@@ -93,38 +93,83 @@ func Create(ctx context.Context, req CreateRequest, sink Sink) (CreateResult, er
 		return CreateResult{}, err
 	}
 
-	res, needsFinalize, err := CreateInStore(ctx, req, st, sink)
-	if err != nil || !needsFinalize {
+	res, tail, err := CreateInStore(ctx, req, st, sink)
+	if err != nil {
 		return res, err
+	}
+	if tail.Refresh != nil {
+		if err := tail.Refresh.Apply(ctx, req.RepoRoot, res.WtPath); err != nil {
+			sink.Warn("%v", err)
+		}
+	}
+	if !tail.Finalize {
+		return res, nil
 	}
 	return finishCreate(ctx, req, res, sink)
 }
 
+// CreateTail is the work CreateInStore leaves for its caller to run off
+// the create's latency path: the base refresh, then the hooks+prepare
+// finalize.
+type CreateTail struct {
+	Finalize bool
+	Refresh  *BaseRefresh
+}
+
+// BaseRefresh describes a new branch seeded from the local, possibly
+// stale, origin/<Remote> at commit Seed without fetching first, so the
+// create never waits on the network.
+type BaseRefresh struct {
+	Remote string
+	Seed   string
+}
+
+// Apply fetches origin/<Remote> and fast-forwards the worktree onto it
+// while its branch still sits at the seed commit, so the branch starts
+// from the current upstream tip. A branch the user has already moved is
+// left alone.
+func (r BaseRefresh) Apply(ctx context.Context, repoRoot, wtPath string) error {
+	if _, err := gitcmd.OutputRW(ctx, repoRoot, false, "fetch", "--quiet", "origin", r.Remote); err != nil {
+		return fmt.Errorf("refresh the base of %s: %w", wtPath, err)
+	}
+	head, err := gitcmd.String(ctx, wtPath, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("refresh the base of %s: %w", wtPath, err)
+	}
+	if head != r.Seed {
+		return nil
+	}
+	if _, err := gitcmd.OutputRW(ctx, wtPath, false, "merge", "--ff-only", "--quiet", "origin/"+r.Remote); err != nil {
+		return fmt.Errorf("fast-forward %s onto origin/%s: %w", wtPath, r.Remote, err)
+	}
+	return nil
+}
+
 // CreateInStore is the store-injected core of worktree creation: git
 // worktree add + SQLite registration + port allocation, against the
-// supplied store (which it does NOT close — the caller owns it). It does
-// NOT dispatch the hooks+prepare tail; instead it returns needsFinalize
-// to tell the caller whether to run FinalizeWorktree. This is the entry
-// point the daemon's worktree_create task uses with its warm store, so
-// the registration write lands on the single daemon writer.
+// supplied store (which it does NOT close — the caller owns it). It
+// neither fetches the base nor dispatches the hooks+prepare tail; it
+// returns both as the CreateTail for the caller to run. This is the
+// entry point the daemon's worktree_create task uses with its warm
+// store, so the registration write lands on the single daemon writer.
 //
-// Terminal-status cases (noop, no_finalize) set res.Status and return
-// needsFinalize=false; the "caller should finalize" case leaves
-// res.Status empty and returns needsFinalize=true.
-func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink Sink) (CreateResult, bool, error) {
+// Terminal-status cases (noop, no_finalize) set res.Status and leave
+// tail.Finalize false; the "caller should finalize" case leaves
+// res.Status empty and sets tail.Finalize.
+func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink Sink) (CreateResult, CreateTail, error) {
 	if sink == nil {
 		sink = NoopSink{}
 	}
 	if req.Branch == "" {
-		return CreateResult{}, false, errors.New("branch is required")
+		return CreateResult{}, CreateTail{}, errors.New("branch is required")
 	}
 	if req.RepoRoot == "" {
-		return CreateResult{}, false, errors.New("repo_root is required")
+		return CreateResult{}, CreateTail{}, errors.New("repo_root is required")
 	}
 
 	cfg, err := resolve.LoadResolved(req.RepoRoot)
 	if err != nil {
-		return CreateResult{}, false, err
+		return CreateResult{}, CreateTail{}, err
 	}
 
 	wtPath := req.Path
@@ -140,31 +185,32 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 	if _, err := os.Stat(wtPath); err == nil {
 		existing, err := IsMatchingExistingWorktree(ctx, req.RepoRoot, wtPath, req.Branch)
 		if err != nil {
-			return CreateResult{}, false, err
+			return CreateResult{}, CreateTail{}, err
 		}
 		if existing {
 			sink.Info("worktree already exists at %s on %s — no-op", wtPath, req.Branch)
-			return CreateResult{WtPath: wtPath, Status: CreatedNoop}, false, nil
+			return CreateResult{WtPath: wtPath, Status: CreatedNoop}, CreateTail{}, nil
 		}
 		if gitenv.IsGitWorktree(wtPath) {
-			return CreateResult{}, false, fmt.Errorf("destination path already exists: %s", wtPath)
+			return CreateResult{}, CreateTail{}, fmt.Errorf("destination path already exists: %s", wtPath)
 		}
 		moved, err := moveAsideDirOnlyLeftover(WorktreesRoot(cfg, req.RepoRoot), wtPath, sink)
 		if err != nil {
-			return CreateResult{}, false, err
+			return CreateResult{}, CreateTail{}, err
 		}
 		if !moved {
-			return CreateResult{}, false, fmt.Errorf(
+			return CreateResult{}, CreateTail{}, fmt.Errorf(
 				"destination %s exists but is not a git worktree (leftover from an earlier teardown?) "+
 					"— move it aside or remove it, then re-run", wtPath)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(wtPath), 0o755); err != nil {
-		return CreateResult{}, false, err
+		return CreateResult{}, CreateTail{}, err
 	}
 
-	if err := addGitWorktree(ctx, req, &wtPath); err != nil {
-		return CreateResult{}, false, err
+	refresh, err := addGitWorktree(ctx, req, &wtPath)
+	if err != nil {
+		return CreateResult{}, CreateTail{}, err
 	}
 
 	sl := slug.For(wtPath, req.Branch)
@@ -175,7 +221,7 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 	// + ports must exist first because the daemon keys its work off them.
 	reg, err := registerAndAllocate(ctx, req, &cfg, wtPath, sl, st)
 	if err != nil {
-		return CreateResult{}, false, err
+		return CreateResult{}, CreateTail{}, err
 	}
 	tplCtx := template.FromSlug(sl).WithPorts(reg.portMap)
 
@@ -192,7 +238,8 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 		Ports:      reg.portMap,
 	}
 
-	return resolveCreateTail(ctx, &cfg, req, wtPath, tplCtx, result, sink)
+	result, finalize, err := resolveCreateTail(ctx, &cfg, req, wtPath, tplCtx, result, sink)
+	return result, CreateTail{Finalize: finalize, Refresh: refresh}, err
 }
 
 // resolveCreateTail decides the terminal create outcome after the row +
@@ -320,11 +367,11 @@ func bringInAndPatch(
 	return applyPatches(ctx, cfg.Patches, wtPath, tplCtx, sink)
 }
 
-// addGitWorktree decides the base ref (with an optional pre-fetch),
-// runs `git worktree add`, and resolves the worktree path to absolute.
-// Mutates *wtPath in place. Extracted from Create as a mechanical lift
-// of the git-creation phase.
-func addGitWorktree(ctx context.Context, req CreateRequest, wtPath *string) error {
+// addGitWorktree decides the base ref, runs `git worktree add`, and
+// resolves the worktree path to absolute. Mutates *wtPath in place. A
+// new branch seeded from origin/<base> returns the BaseRefresh that
+// brings it up to date off the latency path.
+func addGitWorktree(ctx context.Context, req CreateRequest, wtPath *string) (*BaseRefresh, error) {
 	// Clear stale worktree admin entries whose working dir was removed
 	// out-of-band — e.g. a prior create whose finalize failed and got
 	// reaped, leaving `.git/worktrees/<name>` behind. Without this,
@@ -333,17 +380,16 @@ func addGitWorktree(ctx context.Context, req CreateRequest, wtPath *string) erro
 	// longer exists. Best-effort: a prune failure must not block create.
 	_ = gitcmd.RunPiped(ctx, req.RepoRoot, nil, nil, "worktree", "prune")
 
-	// Decide base ref + optional pre-fetch.
-	base := req.From
-	if base == "" {
-		base = DetectDefaultBranch(ctx, req.RepoRoot)
+	baseName := req.From
+	if baseName == "" {
+		baseName = DetectDefaultBranch(ctx, req.RepoRoot)
 	}
-	baseName := base
+	base := baseName
 	branchExists := gitcmd.Exists(ctx, req.RepoRoot, "refs/heads/"+req.Branch)
-	if !branchExists && !req.NoFetch {
-		_ = gitcmd.RunPiped(ctx, req.RepoRoot, nil, nil, "fetch", "origin", base, "--quiet")
-		if RefExistsRemote(ctx, req.RepoRoot, base) {
-			base = "origin/" + base
+	if !branchExists {
+		var err error
+		if base, err = seedBase(ctx, req.RepoRoot, baseName, req.NoFetch); err != nil {
+			return nil, err
 		}
 	}
 	var gitArgs []string
@@ -371,17 +417,45 @@ func addGitWorktree(ctx context.Context, req CreateRequest, wtPath *string) erro
 	var errBuf bytes.Buffer
 	if err := gitcmd.RunPiped(ctx, req.RepoRoot, os.Stderr, io.MultiWriter(os.Stderr, &errBuf), gitArgs...); err != nil {
 		if tail := strings.TrimSpace(errBuf.String()); tail != "" {
-			return fmt.Errorf("git worktree add: %w: %s", err, tail)
+			return nil, fmt.Errorf("git worktree add: %w: %s", err, tail)
 		}
-		return fmt.Errorf("git worktree add: %w", err)
-	}
-	if !branchExists {
-		gitcmd.RecordBranchBase(ctx, req.RepoRoot, req.Branch, baseName)
+		return nil, fmt.Errorf("git worktree add: %w", err)
 	}
 	if abs, err := filepath.Abs(*wtPath); err == nil {
 		*wtPath = abs
 	}
-	return nil
+	if branchExists {
+		return nil, nil
+	}
+	gitcmd.RecordBranchBase(ctx, req.RepoRoot, req.Branch, baseName)
+	if req.NoFetch || base != "origin/"+baseName {
+		return nil, nil
+	}
+	seed, err := gitcmd.String(ctx, *wtPath, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("read the seed commit of %s: %w", *wtPath, err)
+	}
+	return &BaseRefresh{Remote: baseName, Seed: seed}, nil
+}
+
+// seedBase resolves the ref a new branch forks from without touching the
+// network whenever it can: origin/<base> as last fetched, else <base>
+// itself. Only a base known nowhere locally is fetched first, since
+// there is nothing to seed from otherwise.
+func seedBase(ctx context.Context, repoRoot, base string, noFetch bool) (string, error) {
+	if RefExistsRemote(ctx, repoRoot, base) {
+		return "origin/" + base, nil
+	}
+	if noFetch || gitcmd.Exists(ctx, repoRoot, base+"^{commit}") {
+		return base, nil
+	}
+	if _, err := gitcmd.OutputRW(ctx, repoRoot, false, "fetch", "--quiet", "origin", base); err != nil {
+		return "", fmt.Errorf("base %q is not known locally and fetching it from origin failed: %w", base, err)
+	}
+	if RefExistsRemote(ctx, repoRoot, base) {
+		return "origin/" + base, nil
+	}
+	return base, nil
 }
 
 // registration bundles the derived ids/ports a Create call needs after

@@ -248,7 +248,7 @@ func TestCreateForkedBranchDoesNotTrackBase(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	// Self-remote, so create's pre-fetch resolves the base to origin/develop.
+	// Self-remote, so create seeds the branch from origin/develop.
 	git("remote", "add", "origin", repo)
 	git("branch", "feature-remote")
 	git("fetch", "-q", "origin")
@@ -272,5 +272,83 @@ func TestCreateForkedBranchDoesNotTrackBase(t *testing.T) {
 	}
 	if got := git("rev-parse", "--abbrev-ref", "feature-remote@{upstream}"); got != "origin/feature-remote" {
 		t.Errorf("remote-only checkout upstream = %q, want origin/feature-remote", got)
+	}
+}
+
+// staleOriginRepo returns a self-remote repo whose origin/develop lags
+// develop by one commit, plus the tip origin/develop will reach on the
+// next fetch.
+func staleOriginRepo(t *testing.T) (repo, upstreamTip string, git func(dir string, args ...string) string) {
+	t.Helper()
+	repo = gitRepo(t, "develop")
+	git = func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(repo, "remote", "add", "origin", repo)
+	git(repo, "fetch", "-q", "origin")
+	git(repo, "commit", "-q", "--allow-empty", "-m", "upstream moved on")
+	return repo, git(repo, "rev-parse", "develop"), git
+}
+
+// TestCreateInStoreSeedsWithoutFetchThenRefreshes pins that the create
+// itself never waits on the network: the branch is seeded from the
+// last-fetched origin/<base>, and the returned BaseRefresh brings it up
+// to the upstream tip afterwards.
+func TestCreateInStoreSeedsWithoutFetchThenRefreshes(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	st := withTempStore(t)
+	repo, upstreamTip, git := staleOriginRepo(t)
+	stale := git(repo, "rev-parse", "origin/develop")
+
+	ctx := context.Background()
+	res, tail, err := CreateInStore(ctx, CreateRequest{RepoRoot: repo, Branch: "feature-fresh", SkipHooks: true}, st, NoopSink{})
+	if err != nil {
+		t.Fatalf("CreateInStore: %v", err)
+	}
+	if got := git(res.WtPath, "rev-parse", "HEAD"); got != stale {
+		t.Fatalf("create HEAD = %s, want the last-fetched origin/develop %s (no fetch on the create path)", got, stale)
+	}
+	if tail.Refresh == nil {
+		t.Fatal("create seeded from origin/develop returned no base refresh")
+	}
+	if err := tail.Refresh.Apply(ctx, repo, res.WtPath); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := git(res.WtPath, "rev-parse", "HEAD"); got != upstreamTip {
+		t.Errorf("refreshed HEAD = %s, want upstream tip %s", got, upstreamTip)
+	}
+}
+
+// TestBaseRefreshLeavesMovedBranchAlone pins that the background refresh
+// never rewrites a branch the user already committed on.
+func TestBaseRefreshLeavesMovedBranchAlone(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	st := withTempStore(t)
+	repo, _, git := staleOriginRepo(t)
+
+	ctx := context.Background()
+	res, tail, err := CreateInStore(ctx, CreateRequest{RepoRoot: repo, Branch: "feature-busy", SkipHooks: true}, st, NoopSink{})
+	if err != nil {
+		t.Fatalf("CreateInStore: %v", err)
+	}
+	if tail.Refresh == nil {
+		t.Fatal("create seeded from origin/develop returned no base refresh")
+	}
+	git(res.WtPath, "commit", "-q", "--allow-empty", "-m", "own work")
+	mine := git(res.WtPath, "rev-parse", "HEAD")
+	if err := tail.Refresh.Apply(ctx, repo, res.WtPath); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := git(res.WtPath, "rev-parse", "HEAD"); got != mine {
+		t.Errorf("HEAD = %s after refresh, want the user's commit %s untouched", got, mine)
 	}
 }

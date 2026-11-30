@@ -584,13 +584,14 @@ func runTaskConfigWrite(ctx context.Context, st *State, task rpc.Task) (json.Raw
 
 // runTaskWorktreeCreate performs the git-front of worktree creation
 // (git worktree add + register + port alloc) on the daemon's warm store,
-// then runs the hooks+prepare finalize tail. By default the tail is
-// kicked asynchronously (under BgCtx, so it outlives the result RPC) and
-// the task returns the new path + ids at once. With args.Wait, or with
-// no daemon to outlive the call (SyncFinalize), the tail runs inline on
-// the plan's run id — a foreground caller streams its events — and its
-// failure fails the task (#129). FinalizeWorktree records the failure
-// event itself either way.
+// then runs the tail: the base refresh (fetch + fast-forward, kept off
+// the create's latency path) and the hooks+prepare finalize. By default
+// the tail is kicked asynchronously (under BgCtx, so it outlives the
+// result RPC) and the task returns the new path + ids at once. With
+// args.Wait, or with no daemon to outlive the call (SyncFinalize), the
+// tail runs inline on the plan's run id — a foreground caller streams
+// its events — and a finalize failure fails the task (#129).
+// FinalizeWorktree records the failure event itself either way.
 func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
 	args := rpc.WorktreeCreateArgsOf(task)
 	req := wt.CreateRequest{
@@ -604,29 +605,44 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 		Env:         task.InheritedEnv,
 	}
 	unmark := st.MarkCreateInFlight(req.RepoRoot)
-	res, needsFinalize, err := wt.CreateInStore(ctx, req, st.Store, nil)
+	res, tail, err := wt.CreateInStore(ctx, req, st.Store, nil)
 	unmark()
 	if err != nil {
 		return nil, err
 	}
-	if !needsFinalize {
+	if !tail.Finalize && tail.Refresh == nil {
 		return json.Marshal(res)
 	}
 	repoRoot, wtPath, env := req.RepoRoot, res.WtPath, req.Env
+	runTail := func(ctx context.Context) error {
+		if tail.Refresh != nil {
+			if err := tail.Refresh.Apply(gitcmd.WithPath(ctx, env["PATH"]), repoRoot, wtPath); err != nil {
+				slog.Warn("create base refresh", "wt", wtPath, "err", err)
+			}
+		}
+		if !tail.Finalize {
+			return nil
+		}
+		return FinalizeWorktree(ctx, st, repoRoot, wtPath, env, req.SkipPrepare)
+	}
 	if args.Wait || st.SyncFinalize {
-		if err := FinalizeWorktree(ctx, st, repoRoot, wtPath, env, req.SkipPrepare); err != nil {
+		if err := runTail(ctx); err != nil {
 			return nil, fmt.Errorf("worktree %s was created but its setup failed: %w", wtPath, err)
 		}
-		res.Status = wt.CreatedReady
+		if tail.Finalize {
+			res.Status = wt.CreatedReady
+		}
 		return json.Marshal(res)
 	}
 	safeGo(lblWorktreeFinalize, "", func() {
 		bg := inheritTrigger(runid.With(st.BgCtx, runid.New()), ctx)
-		if err := FinalizeWorktree(bg, st, repoRoot, wtPath, env, req.SkipPrepare); err != nil {
+		if err := runTail(bg); err != nil {
 			slog.Warn("create finalize", "wt", wtPath, "err", err)
 		}
 	})
-	res.Status = wt.CreatedQueued
+	if tail.Finalize {
+		res.Status = wt.CreatedQueued
+	}
 	return json.Marshal(res)
 }
 
