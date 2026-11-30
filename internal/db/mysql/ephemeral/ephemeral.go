@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,23 @@ import (
 const Label = "dev.stubbe.treeman.ephemeral"
 
 const internalPort = "3306/tcp"
+
+// socket is where the private mysqld listens locally and where the
+// in-container client looks for it, inside the datadir: the one
+// directory the server always owns.
+const socket = "/var/lib/mysql/mysqld.sock"
+
+// serverBase makes mysqld ignore the image's option files and names
+// everything it relies on, so the private server behaves the same on
+// every image and host, including ones where it cannot read them.
+// --no-defaults must come first.
+var serverBase = []string{
+	"--no-defaults",
+	"--datadir=/var/lib/mysql",
+	"--socket=" + socket,
+	"--pid-file=/var/lib/mysql/mysqld.pid",
+	"--secure-file-priv=NULL",
+}
 
 var noDurability = []string{
 	"--disable-log-bin",
@@ -230,8 +248,8 @@ func Initialize(ctx context.Context, spec Spec, dir string) error {
 	}
 	args := append([]string{
 		"run", "--rm", "--entrypoint", "mysqld", "--user", userFlag(uid, gid),
-		"-v", dir + ":/var/lib/mysql", spec.Image, "--initialize-insecure",
-	}, spec.Settings...)
+		"-v", dir + ":/var/lib/mysql", spec.Image,
+	}, append(append(slices.Clone(serverBase), "--initialize-insecure"), spec.Settings...)...)
 	if out, err := run(ctx, spec.EngineBin, args...); err != nil {
 		return fmt.Errorf("initialize a mysqld datadir at %s with %s: %w: %s", dir, spec.Image, err, out)
 	}
@@ -257,7 +275,7 @@ func Start(ctx context.Context, spec Spec, name, datadir string, labels map[stri
 	for k, v := range labels {
 		args = append(args, "--label", k+"="+v)
 	}
-	args = append(append(append(args, spec.Image), spec.Settings...), noDurability...)
+	args = append(append(append(append(args, spec.Image), serverBase...), spec.Settings...), noDurability...)
 	srv := Server{EngineBin: spec.EngineBin, Container: name, Datadir: datadir}
 	if out, err := run(ctx, spec.EngineBin, args...); err != nil {
 		return srv, fmt.Errorf("start mysqld container %s on %s: %w: %s", name, datadir, err, out)
@@ -280,17 +298,20 @@ func (s Server) awaitReady(ctx context.Context) error {
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
+	logs := func() string {
+		out, _ := run(context.WithoutCancel(ctx), s.EngineBin, "logs", "--tail", "20", s.Container)
+		return out
+	}
 	for {
-		if _, err := run(ctx, s.EngineBin, "exec", s.Container, "mysql", "-uroot", "-e", "SELECT 1"); err == nil {
+		if _, err := run(ctx, s.EngineBin, "exec", s.Container, "mysql", "--socket="+socket, "-uroot", "-e", "SELECT 1"); err == nil {
 			return nil
 		}
-		if !s.Running(ctx) {
-			logs, _ := run(context.WithoutCancel(ctx), s.EngineBin, "logs", "--tail", "20", s.Container)
-			return fmt.Errorf("mysqld container %s exited before accepting queries: %s", s.Container, logs)
+		if ctx.Err() == nil && !s.Running(ctx) {
+			return fmt.Errorf("mysqld container %s exited before accepting queries: %s", s.Container, logs())
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("wait for mysqld container %s to accept queries: %w", s.Container, ctx.Err())
+			return fmt.Errorf("wait for mysqld container %s to accept queries: %w: %s", s.Container, ctx.Err(), logs())
 		case <-tick.C:
 		}
 	}
@@ -321,7 +342,7 @@ func (s Server) publishedAddr(ctx context.Context) (string, uint16, error) {
 
 // ExecRoot runs SQL as root over the container's local socket.
 func (s Server) ExecRoot(ctx context.Context, sqlText string) error {
-	cmd := exec.CommandContext(ctx, s.EngineBin, "exec", "-i", s.Container, "mysql", "-uroot")
+	cmd := exec.CommandContext(ctx, s.EngineBin, "exec", "-i", s.Container, "mysql", "--socket="+socket, "-uroot")
 	cmd.Stdin = strings.NewReader(sqlText)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("run SQL as root in %s: %w: %s", s.Container, err, bytes.TrimSpace(out))
