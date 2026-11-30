@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/stubbedev/treeman/internal/db/ident"
 )
@@ -132,22 +133,39 @@ func (d *Driver) serverBoot(ctx context.Context) (string, error) {
 	return logged.String, nil
 }
 
-// schemaDigest hashes what DDL changes in schema: each InnoDB table's
-// dictionary identity (a new TABLE_ID on CREATE, TRUNCATE and table
-// rebuilds), its index ids, every column definition, and the views,
-// triggers, routines and events with their definitions. Names are
-// [A-Za-z0-9_], so InnoDB's "<schema>/<table>" names of schema are
+type sharedTablespaceError struct{ schema, table string }
+
+func (e sharedTablespaceError) Error() string {
+	return fmt.Sprintf(
+		"table %s.%s has no file-per-table tablespace, so its rebuilds are invisible to the schema digest",
+		e.schema,
+		e.table,
+	)
+}
+
+// schemaDigest hashes what DDL changes in schema: each table's
+// tablespace id (a new FILE_ID on CREATE, TRUNCATE and table rebuilds),
+// every index and column definition, and the views, triggers, routines
+// and events with their definitions. Every part reads a data-dictionary
+// view through its per-schema index, so the cost follows the size of
+// schema, never the number of other schemas on the server. Names are
+// [A-Za-z0-9_], so the "<schema>/<table>" tablespaces of schema are
 // exactly the range ["<schema>/", "<schema>0").
 func (d *Driver) schemaDigest(ctx context.Context, schema string) (string, error) {
 	lo, hi := schema+"/", schema+"0"
 	rows, err := d.DB.QueryContext(ctx, `
-		SELECT 'T', CONVERT(t.NAME USING utf8mb4), CAST(t.TABLE_ID AS CHAR), CAST(t.N_COLS AS CHAR)
-		  FROM information_schema.INNODB_TABLES t WHERE t.NAME >= ? AND t.NAME < ?
+		SELECT 'B', CONVERT(TABLE_NAME USING utf8mb4), '', ''
+		  FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
 		UNION ALL
-		SELECT 'I', CONVERT(t.NAME USING utf8mb4), CAST(i.INDEX_ID AS CHAR), CONVERT(i.NAME USING utf8mb4)
-		  FROM information_schema.INNODB_TABLES t
-		  JOIN information_schema.INNODB_INDEXES i ON i.TABLE_ID = t.TABLE_ID
-		 WHERE t.NAME >= ? AND t.NAME < ?
+		SELECT 'F', CONVERT(TABLESPACE_NAME USING utf8mb4), CAST(FILE_ID AS CHAR), ''
+		  FROM information_schema.FILES WHERE TABLESPACE_NAME >= ? AND TABLESPACE_NAME < ?
+		UNION ALL
+		SELECT 'S', CONVERT(TABLE_NAME USING utf8mb4),
+		       CONCAT(CONVERT(INDEX_NAME USING utf8mb4), ':', LPAD(SEQ_IN_INDEX, 5, '0')),
+		       CONCAT_WS('|', NON_UNIQUE, COALESCE(CONVERT(COLUMN_NAME USING utf8mb4), '<expr>'),
+		                 COALESCE(COLLATION, '<null>'), COALESCE(SUB_PART, '<null>'), INDEX_TYPE, IS_VISIBLE,
+		                 COALESCE(CONVERT(EXPRESSION USING utf8mb4), '<null>'))
+		  FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ?
 		UNION ALL
 		SELECT 'C', CONVERT(TABLE_NAME USING utf8mb4),
 		       CONCAT(LPAD(ORDINAL_POSITION, 5, '0'), ':', CONVERT(COLUMN_NAME USING utf8mb4)),
@@ -167,16 +185,24 @@ func (d *Driver) schemaDigest(ctx context.Context, schema string) (string, error
 		SELECT 'E', CONVERT(EVENT_NAME USING utf8mb4), CAST(LAST_ALTERED AS CHAR), CONVERT(EVENT_DEFINITION USING utf8mb4)
 		  FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?
 		ORDER BY 1, 2, 3`,
-		lo, hi, lo, hi, schema, schema, schema, schema, schema)
+		schema, lo, hi, schema, schema, schema, schema, schema, schema)
 	if err != nil {
 		return "", fmt.Errorf("read the schema of %s: %w", schema, err)
 	}
 	defer func() { _ = rows.Close() }()
 	h := sha256.New()
+	var baseTables []string
+	tablespaces := map[string]struct{}{}
 	var cols [4]sql.NullString
 	for rows.Next() {
 		if err := rows.Scan(&cols[0], &cols[1], &cols[2], &cols[3]); err != nil {
 			return "", fmt.Errorf("read the schema of %s: %w", schema, err)
+		}
+		switch cols[0].String {
+		case "B":
+			baseTables = append(baseTables, cols[1].String)
+		case "F":
+			tablespaces[tablespaceTable(cols[1].String)] = struct{}{}
 		}
 		for _, c := range cols {
 			field := "\x01"
@@ -189,5 +215,17 @@ func (d *Driver) schemaDigest(ctx context.Context, schema string) (string, error
 	if err := rows.Err(); err != nil {
 		return "", fmt.Errorf("read the schema of %s: %w", schema, err)
 	}
+	for _, table := range baseTables {
+		if _, ok := tablespaces[schema+"/"+table]; !ok {
+			return "", sharedTablespaceError{schema: schema, table: table}
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil)[:16]), nil
+}
+
+func tablespaceTable(name string) string {
+	if i := strings.Index(strings.ToLower(name), "#p#"); i >= 0 {
+		return name[:i]
+	}
+	return name
 }
