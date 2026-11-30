@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -341,16 +341,18 @@ func branchKnown(ctx context.Context, repoRoot, branch string) (bool, error) {
 // name / Ctrl+C to enter the branch wizard. The selection lands via
 // `route`, which prints the destination path for the shell `cd` shim.
 func switchInteractive(ctx context.Context, repoRoot string, opts spawnOpts, route switchRoute) error {
-	items, targets, err := buildSwitchMenu(ctx, repoRoot)
+	menu, err := buildSwitchMenu(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
-	if len(items) == 0 {
+	targets := menu.targets
+	if len(targets) == 0 {
 		return wizardThenRoute(ctx, repoRoot, "", opts, route)
 	}
 	// Rows are decorated (markers, paths); the fuzzy filter matches the
 	// raw branch names in parallel Values.
-	res, err := tui.Select(items, tui.Options{Prompt: "switch/create", CancelHint: "wizard", Values: targets})
+	res, err := selectWithMarkers(ctx, tui.Select, menu.worktrees, menu.branches,
+		tui.Options{Prompt: "switch/create", CancelHint: "wizard", Values: targets})
 	switch {
 	case errors.Is(err, tui.ErrAborted):
 		return nil // Esc — quit the whole command, no wizard
@@ -363,76 +365,121 @@ func switchInteractive(ctx context.Context, repoRoot string, opts spawnOpts, rou
 	}
 }
 
-// buildSwitchMenu returns parallel display/target slices for the switch
-// picker: `[worktree] <branch><markers>  →  <path>` rows (newest-commit
-// first) for live worktrees other than the current one, followed by
-// `[branch]   <name>` rows for branches not occupying a worktree. Each
-// target is the branch name goCheckout should route on.
-func buildSwitchMenu(ctx context.Context, repoRoot string) (items, targets []string, err error) {
+// switchMenu is the switch picker's content: `[worktree] <branch>
+// <markers>  →  <path>` rows (newest-commit first) for live worktrees
+// other than the current one, followed by `[branch]   <name>` rows for
+// branches not occupying a worktree. targets holds the branch each row
+// routes on, worktree rows first.
+type switchMenu struct {
+	worktrees []markerRow
+	branches  []string
+	targets   []string
+}
+
+func buildSwitchMenu(ctx context.Context, repoRoot string) (switchMenu, error) {
 	occ, err := occupiedWorktrees(ctx, repoRoot)
 	if err != nil {
-		return nil, nil, err
+		return switchMenu{}, err
 	}
 	cwdTop, err := currentWorktreeTop()
 	if err != nil {
-		return nil, nil, err
+		return switchMenu{}, err
 	}
 	// The branch we're already on has nothing to switch to.
 	curBranch, err := currentBranch(ctx, cmp.Or(cwdTop, repoRoot))
 	if err != nil {
-		return nil, nil, err
+		return switchMenu{}, err
 	}
 
-	type wtRow struct {
-		label, branch string
-		ts            int64
-	}
-	// Per-worktree state (HEAD timestamp + dirty/unpushed markers) costs
-	// ~3 git forks each, and `git status` on a big tree is the slow one.
-	// Scan all worktrees CONCURRENTLY — the menu opens after the slowest
-	// single worktree instead of the sum (this was the 12s `gwt`).
-	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		wrows []wtRow
-	)
+	var branches []string
 	for branch, path := range occ {
 		if path == cwdTop || branch == curBranch {
-			continue // already here — nothing to switch to
+			continue
 		}
-		wg.Add(1)
-		go func(branch, path string) {
-			defer wg.Done()
-			ts := int64(0)
-			if s, err := gitcmd.String(ctx, path, "log", "-1", "--format=%ct", "HEAD"); err == nil {
-				ts, _ = strconv.ParseInt(s, 10, 64)
-			}
-			// Existing worktrees are cyan (live — switching is an instant
-			// cd); branch rows below stay default (checkout/create).
-			row := wtRow{
-				label:  ui.Cyan("[worktree] "+branch+worktreeMarkers(ctx, path)) + "  " + ui.SymArrow + "  " + ui.Dim(path),
-				branch: branch, ts: ts,
-			}
-			mu.Lock()
-			wrows = append(wrows, row)
-			mu.Unlock()
-		}(branch, path)
+		branches = append(branches, branch)
 	}
-	wg.Wait()
-	sort.Slice(wrows, func(i, j int) bool { return wrows[i].ts > wrows[j].ts })
-	for _, r := range wrows {
-		items = append(items, r.label)
-		targets = append(targets, r.branch)
-	}
+	ts := branchCommitTs(ctx, repoRoot)
+	sort.Slice(branches, func(i, j int) bool {
+		if ti, tj := ts[branches[i]], ts[branches[j]]; ti != tj {
+			return ti > tj
+		}
+		return branches[i] < branches[j]
+	})
 
+	var menu switchMenu
+	for _, b := range branches {
+		menu.worktrees = append(menu.worktrees, worktreeMarkerRow(b, occ[b], ui.Dim(occ[b])))
+		menu.targets = append(menu.targets, b)
+	}
 	for _, b := range allBranches(repoRoot) {
 		if _, taken := occ[b]; taken || b == curBranch {
 			continue
 		}
-		items = append(items, "[branch]   "+b)
-		targets = append(targets, b)
+		menu.branches = append(menu.branches, "[branch]   "+b)
+		menu.targets = append(menu.targets, b)
 	}
-	return items, targets, nil
+	return menu, nil
+}
+
+// markerRow is a picker row for a worktree whose dirty/unpushed
+// markers are probed while the picker is already open.
+type markerRow struct {
+	path  string
+	label func(markers string) string
+}
+
+// worktreeMarkerRow is the cyan `[worktree] <branch><markers>  →  <path>`
+// row (cyan: switching to a live worktree is an instant cd).
+func worktreeMarkerRow(branch, path, shownPath string) markerRow {
+	return markerRow{path: path, label: func(markers string) string {
+		return ui.Cyan("[worktree] "+branch+markers) + "  " + ui.SymArrow + "  " + shownPath
+	}}
+}
+
+// markersPending stands in for a row's markers until its probe lands,
+// so an unprobed worktree never reads as clean and pushed.
+const markersPending = " …"
+
+// selectWithMarkers opens sel over rows (items 0..len(rows)-1) followed
+// by tail, rendering at once and streaming each row's worktreeMarkers in
+// as its probe finishes. A probe costs a `git status`, which on a big
+// repo is the whole wait, so probes run behind the open picker and are
+// cancelled once it closes. They are capped at half the CPUs: an
+// unbounded fan-out starves the picker's own first paint.
+func selectWithMarkers(
+	ctx context.Context,
+	sel func([]string, tui.Options) (tui.Result, error),
+	rows []markerRow,
+	tail []string,
+	opts tui.Options,
+) (tui.Result, error) {
+	items := make([]string, 0, len(rows)+len(tail))
+	for _, r := range rows {
+		items = append(items, r.label(markersPending))
+	}
+	items = append(items, tail...)
+
+	probeCtx, cancel := context.WithCancel(ctx)
+	updates := make(chan tui.ItemUpdate, len(rows))
+	slots := make(chan struct{}, max(runtime.NumCPU()/2, 1))
+	var wg sync.WaitGroup
+	for i, r := range rows {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			updates <- tui.ItemUpdate{Index: i, Item: r.label(worktreeMarkers(probeCtx, r.path))}
+		})
+	}
+	go func() {
+		wg.Wait()
+		close(updates)
+	}()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	opts.Updates = updates
+	return sel(items, opts)
 }
 
 // worktreeMarkers returns " *" (dirty) / " !" (unpushed commits) / " *!"
@@ -560,38 +607,26 @@ func pickWorktrees(ctx context.Context, repoRoot, prompt string) ([]string, erro
 	if err != nil {
 		return nil, err
 	}
-	type row struct{ label, path string }
-	// Markers cost a `git status` per worktree — scan concurrently,
-	// same as buildSwitchMenu.
-	var (
-		mu   sync.Mutex
-		wg   sync.WaitGroup
-		rows []row
-	)
+	var branches []string
 	for branch, p := range occ {
 		if p == repoRoot || p == cwdTop {
 			continue // skip the main worktree and the one we're standing in
 		}
-		wg.Add(1)
-		go func(branch, p string) {
-			defer wg.Done()
-			r := row{branch + worktreeMarkers(ctx, p) + "  " + ui.SymArrow + "  " + p, p}
-			mu.Lock()
-			rows = append(rows, r)
-			mu.Unlock()
-		}(branch, p)
+		branches = append(branches, branch)
 	}
-	wg.Wait()
-	if len(rows) == 0 {
+	if len(branches) == 0 {
 		ui.Info("No linked worktrees found.")
 		return nil, nil
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].label < rows[j].label })
-	items := make([]string, len(rows))
-	for i, r := range rows {
-		items[i] = r.label
+	sort.Strings(branches)
+	rows := make([]markerRow, len(branches))
+	for i, branch := range branches {
+		p := occ[branch]
+		rows[i] = markerRow{path: p, label: func(markers string) string {
+			return branch + markers + "  " + ui.SymArrow + "  " + p
+		}}
 	}
-	res, err := tui.MultiSelect(items, tui.Options{Prompt: prompt})
+	res, err := selectWithMarkers(ctx, tui.MultiSelect, rows, nil, tui.Options{Prompt: prompt})
 	if errors.Is(err, tui.ErrCanceled) || len(res.Indices) == 0 {
 		return nil, nil
 	}

@@ -7,12 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -83,42 +84,19 @@ func worktreeActionPicker(ctx context.Context, c *cli.Command, repoRoot string) 
 	if err != nil {
 		return err
 	}
-	type row struct{ label, path, branch string }
-	// Markers cost a `git status` per worktree — scan concurrently,
-	// same as buildSwitchMenu.
-	var (
-		mu   sync.Mutex
-		wg   sync.WaitGroup
-		rows []row
-	)
-	for branch, p := range occ {
-		wg.Add(1)
-		go func(branch, p string) {
-			defer wg.Done()
-			r := row{
-				label:  ui.Cyan("[worktree] "+branch+worktreeMarkers(ctx, p)) + "  " + ui.SymArrow + "  " + p,
-				path:   p,
-				branch: branch,
-			}
-			mu.Lock()
-			rows = append(rows, r)
-			mu.Unlock()
-		}(branch, p)
-	}
-	wg.Wait()
-	if len(rows) == 0 {
+	if len(occ) == 0 {
 		ui.Info("No worktrees yet.")
 		ui.Hint("create one with: treeman worktree create <branch>")
 		return nil
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].branch < rows[j].branch })
-	items := make([]string, len(rows))
-	paths := make([]string, len(rows))
-	for i, r := range rows {
-		items[i] = r.label
-		paths[i] = r.path
+	branches := slices.Sorted(maps.Keys(occ))
+	rows := make([]markerRow, len(branches))
+	paths := make([]string, len(branches))
+	for i, branch := range branches {
+		paths[i] = occ[branch]
+		rows[i] = worktreeMarkerRow(branch, paths[i], paths[i])
 	}
-	res, err := tui.Select(items, tui.Options{
+	res, err := selectWithMarkers(ctx, tui.Select, rows, nil, tui.Options{
 		Prompt: "manage worktree (enter=open, ctrl+d delete, ctrl+s show, ctrl+n new)",
 		Values: paths,
 		Actions: []tui.Action{

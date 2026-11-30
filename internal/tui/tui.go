@@ -66,7 +66,19 @@ type Options struct {
 	// the fuzzy filter and ranking run against these, not the display
 	// text. Nil → items are matched as-is. Must match items 1:1.
 	Values []string
+	// Updates optionally streams replacement display rows while the
+	// picker is open, so slow per-row decorations can land after it
+	// renders. Values stay fixed: filtering is unaffected.
+	Updates <-chan ItemUpdate
 }
+
+// ItemUpdate replaces the display text of the item at Index.
+type ItemUpdate struct {
+	Index int
+	Item  string
+}
+
+type itemUpdateMsg ItemUpdate
 
 // Result is the outcome of a picker run.
 type Result struct {
@@ -141,6 +153,9 @@ func run(items []string, opts Options) (Result, error) {
 	if !ok {
 		return Result{Canceled: true}, ErrCanceled
 	}
+	if fm.err != nil {
+		return Result{Canceled: true}, fm.err
+	}
 	if fm.aborted {
 		return Result{Query: fm.input.Value(), Canceled: true}, ErrAborted
 	}
@@ -167,6 +182,7 @@ type model struct {
 	canceled bool // Ctrl+C — cancel this step
 	aborted  bool // Esc — quit the whole command
 	quit     bool
+	err      error
 }
 
 func newModel(items []string, opts Options) *model {
@@ -178,12 +194,36 @@ func newModel(items []string, opts Options) *model {
 	// View() draws the same static "▌" half-block cursor as the plain
 	// input prompt.
 	ti.Cursor.SetMode(cursor.CursorHide)
-	m := &model{items: items, opts: opts, input: ti, marked: map[int]bool{}, width: ui.TermWidth()}
+	m := &model{items: slices.Clone(items), opts: opts, input: ti, marked: map[int]bool{}, width: ui.TermWidth()}
 	m.refilter()
 	return m
 }
 
-func (m *model) Init() tea.Cmd { return nil }
+func (m *model) Init() tea.Cmd { return m.awaitUpdate() }
+
+// awaitUpdate waits for the next row from opts.Updates; a closed
+// channel ends the stream.
+func (m *model) awaitUpdate() tea.Cmd {
+	if m.opts.Updates == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		u, ok := <-m.opts.Updates
+		if !ok {
+			return nil
+		}
+		return itemUpdateMsg(u)
+	}
+}
+
+func (m *model) applyUpdate(u itemUpdateMsg) tea.Cmd {
+	if u.Index < 0 || u.Index >= len(m.items) {
+		m.err = fmt.Errorf("tui: update for item %d, picker has %d items", u.Index, len(m.items))
+		return tea.Quit
+	}
+	m.items[u.Index] = u.Item
+	return m.awaitUpdate()
+}
 
 // refilter recomputes the visible subset from the current query and
 // clamps the cursor. Queries are matched fuzzily (smart-case
@@ -241,6 +281,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// shrunk terminal must not keep the stale geometry.
 		m.width = sz.Width
 		return m, nil
+	}
+	if u, ok := msg.(itemUpdateMsg); ok {
+		return m, m.applyUpdate(u)
 	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
@@ -396,7 +439,7 @@ func (m *model) result() Result {
 //	  ↓ 12 more
 //	  enter switch · tab mark · ctrl+c cancel
 func (m *model) View() string {
-	if m.quit || m.canceled || m.aborted {
+	if m.quit || m.canceled || m.aborted || m.err != nil {
 		return "" // clear the inline picker on exit
 	}
 	var b strings.Builder

@@ -297,3 +297,47 @@ func TestViewRendersCaretAtPosition(t *testing.T) {
 		t.Errorf("view missing caret at position: %q", m.View())
 	}
 }
+
+// drive runs a tea.Cmd chain from Init the way the bubbletea loop
+// would, feeding each produced message back through Update until the
+// chain ends.
+func drive(m *model, cmd tea.Cmd) {
+	for cmd != nil {
+		msg := cmd()
+		if msg == nil {
+			return
+		}
+		_, cmd = m.Update(msg)
+	}
+}
+
+func TestUpdatesReplaceRowsWhileOpen(t *testing.T) {
+	items := []string{"a …", "b …", "plain"}
+	updates := make(chan ItemUpdate, 2)
+	m := newModel(items, Options{Height: 10, Values: []string{"a", "b", "plain"}, Updates: updates})
+	feed(m, "down")
+	updates <- ItemUpdate{Index: 1, Item: "b *"}
+	updates <- ItemUpdate{Index: 0, Item: "a"}
+	close(updates)
+	drive(m, m.Init())
+
+	if got := m.View(); !strings.Contains(got, "b *") || !strings.Contains(got, "  a\n") || strings.Contains(got, "…") {
+		t.Errorf("view after updates = %q, want rows replaced", got)
+	}
+	if r := m.result(); r.Index != 1 {
+		t.Errorf("cursor moved by updates: index %d, want 1", r.Index)
+	}
+	if items[0] != "a …" {
+		t.Errorf("caller's items mutated: %q", items[0])
+	}
+}
+
+func TestUpdateOutOfRangeFails(t *testing.T) {
+	updates := make(chan ItemUpdate, 1)
+	m := newModel([]string{"a"}, Options{Height: 10, Updates: updates})
+	updates <- ItemUpdate{Index: 3, Item: "x"}
+	drive(m, m.Init())
+	if m.err == nil {
+		t.Error("out-of-range update accepted")
+	}
+}
