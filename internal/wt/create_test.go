@@ -2,7 +2,9 @@ package wt
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +38,13 @@ func (r *recordingSink) joined() string {
 
 func TestCreateValidation(t *testing.T) {
 	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "treeman.db")
+	t.Setenv("TREEMAN_DB_PATH", dbPath)
+	t.Cleanup(func() {
+		if _, err := os.Stat(dbPath); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("an invalid request opened the treeman store at %s (stat err %v)", dbPath, err)
+		}
+	})
 	_, err := Create(ctx, CreateRequest{}, NoopSink{})
 	if err == nil || !strings.Contains(err.Error(), "branch is required") {
 		t.Fatalf("missing branch should error, got %v", err)

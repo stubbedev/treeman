@@ -89,6 +89,9 @@ func Create(ctx context.Context, req CreateRequest, sink Sink) (CreateResult, er
 	if sink == nil {
 		sink = NoopSink{}
 	}
+	if err := req.validate(); err != nil {
+		return CreateResult{}, err
+	}
 	st, err := openSharedDefaultStore(ctx)
 	if err != nil {
 		return CreateResult{}, err
@@ -107,6 +110,16 @@ func Create(ctx context.Context, req CreateRequest, sink Sink) (CreateResult, er
 		return res, nil
 	}
 	return finishCreate(ctx, req, res, sink)
+}
+
+func (r CreateRequest) validate() error {
+	if r.Branch == "" {
+		return errors.New("branch is required")
+	}
+	if r.RepoRoot == "" {
+		return errors.New("repo_root is required")
+	}
+	return nil
 }
 
 // CreateTail is the work CreateInStore leaves for its caller to run off
@@ -161,11 +174,8 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 	if sink == nil {
 		sink = NoopSink{}
 	}
-	if req.Branch == "" {
-		return CreateResult{}, CreateTail{}, errors.New("branch is required")
-	}
-	if req.RepoRoot == "" {
-		return CreateResult{}, CreateTail{}, errors.New("repo_root is required")
+	if err := req.validate(); err != nil {
+		return CreateResult{}, CreateTail{}, err
 	}
 
 	cfg, err := resolve.LoadResolved(req.RepoRoot)
