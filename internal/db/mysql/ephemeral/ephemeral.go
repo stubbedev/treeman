@@ -218,15 +218,20 @@ func quoteString(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
 }
 
-// Initialize creates a fresh datadir at dir, owned by this process's
-// user, or by the image's mysql user when this process is root.
+// Initialize creates a fresh datadir at dir, owned by the user mysqld
+// runs as (see serverUser).
 func Initialize(ctx context.Context, spec Spec, dir string) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create datadir %s: %w", dir, err)
 	}
-	args := append([]string{"run", "--rm", "--entrypoint", "mysqld"}, containerUser()...)
-	args = append(args, "-v", dir+":/var/lib/mysql", spec.Image, "--initialize-insecure")
-	args = append(append(args, mysqldUser()...), spec.Settings...)
+	uid, gid := serverUser()
+	if err := os.Chown(dir, uid, gid); err != nil {
+		return fmt.Errorf("hand datadir %s to uid %d: %w", dir, uid, err)
+	}
+	args := append([]string{
+		"run", "--rm", "--entrypoint", "mysqld", "--user", userFlag(uid, gid),
+		"-v", dir + ":/var/lib/mysql", spec.Image, "--initialize-insecure",
+	}, spec.Settings...)
 	if out, err := run(ctx, spec.EngineBin, args...); err != nil {
 		return fmt.Errorf("initialize a mysqld datadir at %s with %s: %w: %s", dir, spec.Image, err, out)
 	}
@@ -245,12 +250,14 @@ type Server struct {
 // Start runs a private mysqld named name on datadir, published on a
 // free loopback port, and waits until it accepts queries.
 func Start(ctx context.Context, spec Spec, name, datadir string, labels map[string]string) (Server, error) {
-	args := append([]string{"run", "-d", "--name", name, "--entrypoint", "mysqld"}, containerUser()...)
-	args = append(args, "-v", datadir+":/var/lib/mysql", "-p", "127.0.0.1::3306", "--label", Label+"=1")
+	args := []string{
+		"run", "-d", "--name", name, "--entrypoint", "mysqld", "--user", userFlag(serverUser()),
+		"-v", datadir + ":/var/lib/mysql", "-p", "127.0.0.1::3306", "--label", Label + "=1",
+	}
 	for k, v := range labels {
 		args = append(args, "--label", k+"="+v)
 	}
-	args = append(append(append(append(args, spec.Image), mysqldUser()...), spec.Settings...), noDurability...)
+	args = append(append(append(args, spec.Image), spec.Settings...), noDurability...)
 	srv := Server{EngineBin: spec.EngineBin, Container: name, Datadir: datadir}
 	if out, err := run(ctx, spec.EngineBin, args...); err != nil {
 		return srv, fmt.Errorf("start mysqld container %s on %s: %w: %s", name, datadir, err, out)
@@ -380,23 +387,23 @@ func Idle(ctx context.Context, db *sql.DB) (bool, error) {
 	return n == 0, nil
 }
 
-// containerUser runs mysqld as this process's user, so the datadirs
-// it writes stay ours. Root keeps the image's default user instead:
-// mysqld refuses to run as root.
-func containerUser() []string {
+// unprivilegedID owns the datadirs and runs mysqld when treeman runs
+// as root: mysqld refuses uid 0, and handing it the datadir on the host
+// spares it a chown inside the container, which a container without
+// CAP_CHOWN cannot do.
+const unprivilegedID = 65532
+
+// serverUser is the uid:gid mysqld runs as: this process's own, so the
+// datadirs stay its own, or unprivilegedID under root.
+func serverUser() (uid, gid int) {
 	if os.Geteuid() == 0 {
-		return nil
+		return unprivilegedID, unprivilegedID
 	}
-	return []string{"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())}
+	return os.Getuid(), os.Getgid()
 }
 
-// mysqldUser makes a mysqld started as root drop to the image's mysql
-// user, which then owns the datadir.
-func mysqldUser() []string {
-	if os.Geteuid() == 0 {
-		return []string{"--user=mysql"}
-	}
-	return nil
+func userFlag(uid, gid int) string {
+	return strconv.Itoa(uid) + ":" + strconv.Itoa(gid)
 }
 
 func run(ctx context.Context, bin string, args ...string) (string, error) {
