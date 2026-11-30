@@ -1,7 +1,7 @@
 {
   perSystem = { go, lib, pkgs, ... }:
     let
-      version = "2.5.132";
+      version = "2.5.133";
       treeman = pkgs.buildGoModule.override { inherit go; } {
         pname = "treeman";
         inherit version;
