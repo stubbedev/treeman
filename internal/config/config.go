@@ -1674,6 +1674,19 @@ type DatabaseConfig struct {
 	// dead config.
 	PhysicalCloneMinBytes *int64 `yaml:"physical_clone_min_bytes,omitempty" jsonschema:"minimum=0"`
 
+	// EphemeralServer serves this database's source and test clones
+	// from a private mysqld while the shared server is still building
+	// them, so a new worktree or a migration change is usable in
+	// seconds. The private server boots on a reflink copy of a template
+	// datadir built once per migration fingerprint; the daemon builds
+	// the shared copies in the background, points the patches back at
+	// the shared server and stops the private one once no client uses
+	// it. Patches reach the database through `{db:<i>}`,
+	// `{db_host:<i>}` and `{db_port:<i>}`; `migrate.env` / `seed.env`
+	// must point at `{target_host}` / `{target_port}`. MySQL with
+	// `test_clones` and a container connection only.
+	EphemeralServer bool `yaml:"ephemeral_server,omitempty"`
+
 	// BranchScoped turns this database into a git-for-databases
 	// working copy: the app always talks to one stable ACTIVE
 	// namespace, while treeman keeps a DURABLE per-branch copy of its

@@ -65,6 +65,13 @@ const (
 	EvtClonesRestoreEnd   = "clones:restore:end"
 	EvtClonesRestoreError = "clones:restore:error"
 
+	// databases[].ephemeral_server — private mysqld lifecycle
+	EvtEphemeralTemplateStart = "ephemeral:template:start"
+	EvtEphemeralTemplateEnd   = "ephemeral:template:end"
+	EvtEphemeralServe         = "ephemeral:serve"
+	EvtEphemeralRetire        = "ephemeral:retire"
+	EvtEphemeralError         = "ephemeral:error"
+
 	// snapshots
 	EvtSnapshotsCacheHit      = "snapshots:cache:hit"
 	EvtSnapshotsCacheMiss     = "snapshots:cache:miss"

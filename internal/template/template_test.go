@@ -114,7 +114,7 @@ func TestValidateAllowedPorts(t *testing.T) {
 }
 
 func TestDBTokensRenderByIndex(t *testing.T) {
-	c := ctx().WithDBs([]string{"app_proj_1234", "mongodb_testing"})
+	c := ctx().WithDBs([]DB{{Name: "app_proj_1234"}, {Name: "mongodb_testing"}})
 	got, err := Render("{db:0}/{db:1}", c)
 	if err != nil {
 		t.Fatal(err)
@@ -142,5 +142,50 @@ func TestValidateDBCount(t *testing.T) {
 	}
 	if err := Validate("{db:0}", Scope{}); err == nil {
 		t.Errorf("want error when scope disallows db tokens")
+	}
+}
+
+func TestDBServerTokensRenderTheServerOfANetworkDatabase(t *testing.T) {
+	c := ctx().WithDBs([]DB{{Name: "app_x", Server: &Server{Host: "127.0.0.1", Port: 33061}}, {Name: "/tmp/app.sqlite"}})
+	got, err := Render("{db_host:0}:{db_port:0}/{db:0}", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "127.0.0.1:33061/app_x" {
+		t.Errorf("got %q", got)
+	}
+	for _, tmpl := range []string{"{db_host:1}", "{db_port:1}", "{db_host:2}", "{db_port:x}"} {
+		var re *RenderError
+		if _, err := Render(tmpl, c); !errors.As(err, &re) || re.UnknownKey == "" {
+			t.Errorf("Render(%q): want unknown-key error, got %v", tmpl, err)
+		}
+	}
+}
+
+func TestTargetServerTokensNeedWithTargetServer(t *testing.T) {
+	got, err := Render("{target_host}:{target_port}", ctx().WithTargetServer(Server{Host: "10.0.0.5", Port: 3307}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "10.0.0.5:3307" {
+		t.Errorf("got %q", got)
+	}
+	if _, err := Render("{target_host}", ctx()); err == nil {
+		t.Errorf("want error when {target_host} used without WithTargetServer")
+	}
+}
+
+func TestValidateServerTokensFollowTheScope(t *testing.T) {
+	if err := Validate("{db_host:0}", Scope{DBCount: 2, DBServers: []bool{true, false}}); err != nil {
+		t.Errorf("want valid, got %v", err)
+	}
+	if err := Validate("{db_port:1}", Scope{DBCount: 2, DBServers: []bool{true, false}}); err == nil {
+		t.Errorf("want error for a database without a server")
+	}
+	if err := Validate("{target_port}", Scope{AllowTargetServer: true}); err != nil {
+		t.Errorf("want valid, got %v", err)
+	}
+	if err := Validate("{target_port}", Scope{AllowTargetDB: true}); err == nil {
+		t.Errorf("want error when scope disallows target server tokens")
 	}
 }

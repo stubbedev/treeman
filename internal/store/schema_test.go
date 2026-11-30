@@ -36,6 +36,7 @@ func TestFreshDBHasExpectedSchema(t *testing.T) {
 		"branch_durables",
 		"config_generations",
 		"dir_hashes",
+		"ephemeral_servers",
 		"events",
 		"file_hashes",
 		"hook_log_chunks",

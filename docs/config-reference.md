@@ -219,6 +219,7 @@ databases:
       fanout: 0
       prewarm: 0
       physical_clone_min_bytes: 0
+      ephemeral_server: false
       branch_scoped: false
 # Lifecycle hooks fired around worktree create/delete/checkout and
 hooks:
@@ -869,6 +870,20 @@ config load for non-MySQL engines so the knob never reads as
 dead config.
 
 _min: 0_
+
+#### `ephemeral_server` *(boolean)*
+
+EphemeralServer serves this database's source and test clones
+from a private mysqld while the shared server is still building
+them, so a new worktree or a migration change is usable in
+seconds. The private server boots on a reflink copy of a template
+datadir built once per migration fingerprint; the daemon builds
+the shared copies in the background, points the patches back at
+the shared server and stops the private one once no client uses
+it. Patches reach the database through `{db:<i>}`,
+`{db_host:<i>}` and `{db_port:<i>}`; `migrate.env` / `seed.env`
+must point at `{target_host}` / `{target_port}`. MySQL with
+`test_clones` and a container connection only.
 
 #### `branch_scoped` *(boolean)*
 

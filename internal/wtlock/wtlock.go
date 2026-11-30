@@ -39,6 +39,9 @@ const (
 	Finalize = "finalize"
 	// Prepare covers one prepare.Run / RunFiltered call.
 	Prepare = "prepare"
+	// EphemeralTemplate covers the build of one ephemeral-server
+	// template datadir, keyed by its path.
+	EphemeralTemplate = "ephemeral-template"
 )
 
 // pollInterval is how often a blocked Acquire retries.

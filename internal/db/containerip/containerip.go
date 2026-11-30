@@ -398,7 +398,8 @@ type inspectInfo struct {
 		} `json:"Ports"`
 	} `json:"NetworkSettings"`
 	Config struct {
-		Env []string `json:"Env"`
+		Env   []string `json:"Env"`
+		Image string   `json:"Image"`
 	} `json:"Config"`
 	// RestartCount is a top-level docker-inspect field (sibling of
 	// State/Config) — how many times the daemon has restarted the
@@ -512,6 +513,26 @@ func EnvLookup(ctx context.Context, opts Opts) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// Image returns the image the container referenced by opts runs.
+func Image(ctx context.Context, opts Opts) (string, error) {
+	if opts.empty() {
+		return "", errors.New("no container or compose service configured")
+	}
+	engine := opts.EngineBin()
+	id, err := resolveContainerID(ctx, opts)
+	if err != nil {
+		return "", err
+	}
+	info, err := inspectContainer(ctx, engine, id)
+	if err != nil {
+		return "", err
+	}
+	if info.Config.Image == "" {
+		return "", fmt.Errorf("%s inspect %s: no image", engine, id)
+	}
+	return info.Config.Image, nil
 }
 
 // Health is a container's liveness snapshot from `<engine> inspect`.

@@ -29,16 +29,17 @@ import (
 // plumbing, in the same colon-hierarchy convention as event types and
 // the internal daemon labels. Passed to safego.Go for panic recovery.
 const (
-	lblWatchdog       = "loop:watchdog"
-	lblTeardownResume = "boot:teardown-resume"
-	lblSnapshotGC     = "loop:snapshot-gc"
-	lblWALCheckpoint  = "loop:wal-checkpoint"
-	lblLogPrune       = "loop:log-prune"
-	lblAutoFetch      = "loop:auto-fetch"
-	lblHUPReload      = "loop:hup-reload"
-	lblAccept         = "rpc:accept"
-	lblConn           = "rpc:conn"
-	lblBoot           = "boot"
+	lblWatchdog        = "loop:watchdog"
+	lblTeardownResume  = "boot:teardown-resume"
+	lblEphemeralResume = "boot:ephemeral-resume"
+	lblSnapshotGC      = "loop:snapshot-gc"
+	lblWALCheckpoint   = "loop:wal-checkpoint"
+	lblLogPrune        = "loop:log-prune"
+	lblAutoFetch       = "loop:auto-fetch"
+	lblHUPReload       = "loop:hup-reload"
+	lblAccept          = "rpc:accept"
+	lblConn            = "rpc:conn"
+	lblBoot            = "boot"
 )
 
 // slogLevel parses a daemon.log_level YAML value into a slog.Level.
@@ -225,6 +226,11 @@ func run(dcfg config.DaemonConfig) error {
 	// Finish teardowns the previous daemon was stopped in the middle
 	// of. Off the boot path: a resumed engine drop can take minutes.
 	safego.Go(lblTeardownResume, "", func() { daemon.SweepInterruptedTeardowns(st.BgCtx, st) })
+
+	// Re-enter prepare for worktrees a private mysqld was serving, so a
+	// catch-up the previous daemon was killed in the middle of resumes
+	// and a dead server is replaced instead of left on the patches.
+	safego.Go(lblEphemeralResume, "", func() { daemon.ResumeEphemeralServers(st.BgCtx, st) })
 
 	// Watchdog for in-flight FinalizeWorktree goroutines: cancels +
 	// flags any that exceed the prepare timeout. Catches the

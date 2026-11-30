@@ -24,7 +24,6 @@ import (
 	"github.com/stubbedev/treeman/internal/runid"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/internal/wtlock"
 )
@@ -555,15 +554,13 @@ func applyFinalizePatches(
 	sl slug.Slug,
 	repoID, wtID int64,
 ) {
-	portMap, err := st.Store.LoadWorktreePorts(ctx, wtID)
+	tplCtx, err := prepare.PatchContext(ctx, cfg, sl, wtRoot, st.Store, wtID)
 	if err != nil {
-		slog.Warn("patches skipped: the worktree's ports could not be read, so {{ port.* }} would render empty",
-			"wt", wtRoot, "err", err)
+		slog.Warn("patches skipped: the worktree's template context could not be built", "wt", wtRoot, "err", err)
 		_ = st.Store.WriteEvent(ctx, store.LevelWarn, store.EvtPatchesApply,
-			"patches skipped: read the worktree's ports: "+err.Error(), repoID, wtID, "", 0, map[string]string{"error": err.Error()})
+			"patches skipped: "+err.Error(), repoID, wtID, "", 0, map[string]string{"error": err.Error()})
 		return
 	}
-	tplCtx := template.FromSlug(sl).WithPorts(portMap)
 	files := make([]string, 0, len(cfg.Patches))
 	for _, p := range cfg.Patches {
 		files = append(files, p.File)
@@ -632,10 +629,8 @@ func runFinalizeSetupPipeline(
 		// Serialise against a queued `prepare` / `db reset` task or a
 		// watcher re-prepare for this same worktree — they build the same
 		// source databases (issue #28).
-		st.withWorktreePrepare(wtRoot, func() {
-			_, prepErr = prepare.RunFiltered(reachability.WithStartupWait(ctx), cfg, wtRoot, sl, st.Store,
-				repoID, wtID, inheritedEnv, st.finalizeRunOptions(wtRoot))
-		})
+		_, prepErr = st.prepareLinked(reachability.WithStartupWait(ctx), cfg, wtRoot, sl, isMain,
+			repoID, wtID, inheritedEnv, st.finalizeRunOptions(wtRoot))
 		ctx, prepErr = afterPrepare(lease, prepErr)
 		if prepErr != nil && !preempted(ctx) {
 			return false, fmt.Errorf("prepare: %w", prepErr)
@@ -1017,9 +1012,8 @@ func FinalizeWorktreeForWatch(
 	// builds; otherwise cache-hits. No separate force-rebuild knob.
 	var prepErr error
 	failure.enginesTouched = true
-	st.withWorktreePrepare(wtRoot, func() {
-		_, prepErr = prepare.RunFiltered(reachability.WithStartupWait(ctx), &cfg, wtRoot, sl, st.Store, repoID, wtID, inheritedEnv, opts)
-	})
+	_, prepErr = st.prepareLinked(reachability.WithStartupWait(ctx), &cfg, wtRoot, sl, id.IsMain,
+		repoID, wtID, inheritedEnv, opts)
 	ctx, prepErr = afterPrepare(lease, prepErr)
 	if prepErr != nil && !preempted(ctx) {
 		return fmt.Errorf("prepare (watch-trigger): %w", prepErr)
@@ -1080,6 +1074,7 @@ func TeardownWorktree(
 	defer st.UnmarkTeardownInFlight(wtRoot)
 
 	preemptFinalize(ctx, st, wtRoot)
+	st.cancelCatchUps(wtRoot)
 
 	repoID, err := st.Store.LookupRepoID(ctx, repoRoot)
 	if err != nil {

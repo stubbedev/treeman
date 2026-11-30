@@ -11,7 +11,6 @@ import (
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/wtlock"
 )
 
@@ -105,11 +104,10 @@ func runLocalFinalizeSteps(
 		if _, err := ports.New().Allocate(ctx, st, cfg, repoID, wtID); err != nil {
 			return false, fmt.Errorf("allocate ports for %s: %w", wtPath, err)
 		}
-		portMap, err := st.LoadWorktreePorts(ctx, wtID)
+		tplCtx, err := prepare.PatchContext(ctx, cfg, sl, wtPath, st, wtID)
 		if err != nil {
-			return false, fmt.Errorf("load ports for %s: %w", wtPath, err)
+			return false, fmt.Errorf("build the patch context of %s: %w", wtPath, err)
 		}
-		tplCtx := template.FromSlug(sl).WithPorts(portMap)
 		if err := applyPatches(ctx, cfg.Patches, wtPath, tplCtx, sink); err != nil {
 			return false, err
 		}

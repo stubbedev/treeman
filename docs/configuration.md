@@ -153,7 +153,9 @@ worktree's slug:
 | `{slug_redis_cache}` | `12` — checksum-derived Redis DB index (6–15), distinct from queue |
 | `{port_<name>}` | allocated port for the `ports:` slot `<name>` (e.g. `{port_octane}`) |
 | `{target_db}` | the rendered per-run DB name (only in `migrate.env` / `seed.env` / `rollback.env`) |
-| `{db:<index>}` | the rendered name of `databases[<index>]` in the current context (only in `migrate.env` / `seed.env` / `rollback.env`) |
+| `{target_host}` / `{target_port}` | the server the step runs against (only in a MySQL database's `migrate.env` / `seed.env` / `rollback.env`) |
+| `{db:<index>}` | the rendered name of `databases[<index>]` in the current context (step env and patches) |
+| `{db_host:<index>}` / `{db_port:<index>}` | the server holding MySQL `databases[<index>]`: the connection's `host` / `port`, or its ephemeral server while one serves the worktree (step env and patches) |
 | `{n}` | test-clone index, 1-based (only in `test_clones.name_template`) |
 
 A `databases[]` entry's `name_template` (or `key_prefix` for Redis,
@@ -525,6 +527,55 @@ framework. Copy + paste into the `databases:` array of an existing
     clones: auto          # auto = one clone per CPU (framework detected, not worker-config parsed)
     name_template: "app_test_{slug}_w{n}"
 ```
+
+## Ephemeral MySQL servers
+
+Restoring a MySQL schema with hundreds of tables into N test clones is
+DDL-bound, and the shared server serialises that DDL: a worktree waits
+minutes for databases that hold almost no data. `ephemeral_server: true`
+on a MySQL database with `test_clones` skips that wait.
+
+- Once per migration fingerprint, treeman builds a **template datadir**
+  in a private mysqld that runs the shared container's image with its
+  `sql_mode`, charset, collation and accounts, and without fsync. It
+  loads the dumps and migrates, or, when the datadir of an ancestor
+  fingerprint exists, copies that and applies only the new migrations,
+  then clones the source into the test clones and shuts down cleanly.
+- A worktree whose shared databases are not current gets a **reflink
+  copy** of that datadir and a private mysqld booted on it: its
+  databases are usable in seconds, independent of how many tables or
+  other schemas exist.
+- The daemon then builds the shared copies in the background, points
+  the patches back at the shared server, and stops the private server
+  and deletes its datadir once no client is connected (or after ten
+  minutes). The private server only runs between a create or
+  migration change and that catch-up.
+
+Patches must reach the database through tokens, so treeman can point
+them at whichever server serves it, and the steps must target the
+server they run against:
+
+```yaml
+connections:
+  mysql: {host: 127.0.0.1, port: 3306, user: root, container: app-mysql}
+databases:
+  - engine: mysql
+    name_template: "app_testing_{slug}"
+    ephemeral_server: true
+    test_clones: {clones: auto, name_template: "app_testing_{slug}_test_{n}"}
+    migrate:
+      run: php artisan migrate --force
+      env: {DB_DATABASE: "{target_db}", DB_HOST: "{target_host}", DB_PORT: "{target_port}"}
+patches:
+  - file: .env.testing
+    format: dotenv
+    set: {DB_DATABASE: "{db:0}", DB_HOST: "{db_host:0}", DB_PORT: "{db_port:0}"}
+```
+
+Inside a private server the databases carry a fixed pseudo slug, so one
+template datadir serves every worktree; `{db:<index>}` renders that
+name while the server serves the worktree. Template datadirs live next
+to the treeman store and are removed with their snapshot.
 
 ## Credential resolution from .env
 

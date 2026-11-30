@@ -626,7 +626,7 @@ func TestValidateFileFamily(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := c.d.validate("databases[0]", 1)
+			err := c.d.validate("databases[0]", []bool{false})
 			if c.want == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -640,5 +640,64 @@ func TestValidateFileFamily(t *testing.T) {
 				t.Fatalf("error %q should contain %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestValidateEphemeralServer(t *testing.T) {
+	clones := &TestClonesSpec{Clones: ClonesSetting{Fixed: 2}, NameTemplate: "app_{slug}_test_{n}"}
+	redirected := &Step{Run: "migrate", Env: map[string]string{
+		"DB_DATABASE": "{target_db}", "DB_HOST": "{target_host}", "DB_PORT": "{target_port}",
+	}}
+	valid := DatabaseConfig{
+		Engine: "mysql", NameTemplate: "app_{slug}", TestClones: clones, Migrate: redirected, EphemeralServer: true,
+	}
+	cases := []struct {
+		name string
+		edit func(*DatabaseConfig)
+		want string
+	}{
+		{name: "valid", edit: func(*DatabaseConfig) {}},
+		{name: "mariadb rejected", edit: func(d *DatabaseConfig) { d.Engine = "mariadb" }, want: "mysql-only"},
+		{name: "test_clones required", edit: func(d *DatabaseConfig) { d.TestClones = nil }, want: "needs test_clones"},
+		{name: "branch_scoped rejected", edit: func(d *DatabaseConfig) { d.BranchScoped = true }, want: "mutually exclusive"},
+		{
+			name: "migrate env must target the private server",
+			edit: func(d *DatabaseConfig) {
+				d.Migrate = &Step{Run: "migrate", Env: map[string]string{"DB_HOST": "{target_host}"}}
+			},
+			want: "migrate.env: ephemeral_server builds the template on a private server, so a value must use {target_port}",
+		},
+		{
+			name: "seed env must target the private server",
+			edit: func(d *DatabaseConfig) { d.Seed = &Step{Run: "seed"} },
+			want: "seed.env: ephemeral_server builds the template on a private server, so a value must use {target_host}",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := valid
+			c.edit(&d)
+			err := d.validate("databases[0]", []bool{true})
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error %v should contain %q", err, c.want)
+			}
+		})
+	}
+
+	withConn := func(conn MysqlConn) error {
+		c := Config{Connections: ConnectionsConfig{Mysql: &conn}, Databases: []DatabaseConfig{valid}}
+		return c.Validate()
+	}
+	if err := withConn(MysqlConn{User: "root", Container: "db"}); err != nil {
+		t.Fatalf("container connection: unexpected error %v", err)
+	}
+	if err := withConn(MysqlConn{User: "root"}); err == nil || !strings.Contains(err.Error(), "needs container or compose_service") {
+		t.Fatalf("plain connection: error %v should demand a container", err)
 	}
 }

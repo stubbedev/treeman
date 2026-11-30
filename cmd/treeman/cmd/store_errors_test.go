@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -100,11 +101,11 @@ func TestLookupWorktreeContainingCwdSurfacesQueryErrors(t *testing.T) {
 func TestPatchTemplateContextSurfacesStoreErrors(t *testing.T) {
 	st, _ := newBrokenStoreFixture(t)
 	dropTable(t, st, "worktree_ports")
-	if _, err := buildTemplateContext(context.Background(), "/tmp/repo", "/tmp/repo/wt"); err == nil ||
+	if _, err := buildTemplateContext(context.Background(), &config.Config{}, "/tmp/repo", "/tmp/repo/wt"); err == nil ||
 		!strings.Contains(err.Error(), "/tmp/repo/wt") {
 		t.Fatalf("an unreadable ports table must surface naming the worktree, got %v", err)
 	}
-	if _, err := buildTemplateContext(context.Background(), "/tmp/other", "/tmp/other/wt"); err != nil {
+	if _, err := buildTemplateContext(context.Background(), &config.Config{}, "/tmp/other", "/tmp/other/wt"); err != nil {
 		t.Fatalf("an unregistered repo still renders from the path slug: %v", err)
 	}
 }

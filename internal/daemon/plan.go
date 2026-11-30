@@ -276,12 +276,8 @@ func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 // building the same source databases (issue #28).
 func lockedPrepare(ctx context.Context, st *State, id taskIdentity, task rpc.Task) ([]prepare.Outcome, error) {
 	opts := prepare.RunOptions{Fresh: rpc.PrepareArgsOf(task).Fresh, CloneSlots: st.cloneSlots}
-	var outs []prepare.Outcome
-	var err error
-	st.withWorktreePrepare(task.WorktreePath, func() {
-		outs, err = prepare.RunFiltered(ctx, &id.cfg, task.WorktreePath, id.sl, st.Store, id.repoID, id.wtID, task.InheritedEnv, opts)
-	})
-	return outs, err
+	return st.prepareLinked(ctx, &id.cfg, task.WorktreePath, id.sl, id.isMain,
+		id.repoID, id.wtID, task.InheritedEnv, opts)
 }
 
 func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {

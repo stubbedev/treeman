@@ -14,6 +14,7 @@ import (
 	"github.com/stubbedev/treeman/internal/fspath"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/patcher"
+	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/template"
@@ -105,7 +106,7 @@ func runPatchFilter(ctx context.Context, mode, relPath string, in io.Reader, out
 		return passthrough(out, body)
 	}
 
-	tplCtx, err := buildTemplateContext(ctx, repoRoot, worktreePath)
+	tplCtx, err := buildTemplateContext(ctx, &cfg, repoRoot, worktreePath)
 	if err != nil {
 		return unchanged("read the template context", err)
 	}
@@ -156,7 +157,7 @@ func isMainWorktreePath(repoRoot, worktreePath string) bool {
 	return fspath.Canonical(repoRoot) == fspath.Canonical(worktreePath)
 }
 
-func buildTemplateContext(ctx context.Context, repoRoot, worktreePath string) (template.Context, error) {
+func buildTemplateContext(ctx context.Context, cfg *config.Config, repoRoot, worktreePath string) (template.Context, error) {
 	pathSlug := template.FromSlug(slug.For(worktreePath, ""))
 	st, err := openDefaultStore(ctx)
 	if err != nil {
@@ -178,9 +179,9 @@ func buildTemplateContext(ctx context.Context, repoRoot, worktreePath string) (t
 	if row.ID == 0 {
 		return pathSlug, nil
 	}
-	ports, err := st.LoadWorktreePorts(ctx, row.ID)
+	tplCtx, err := prepare.PatchContext(ctx, cfg, slug.Slug{Value: row.Slug, Source: slug.SourceTicket}, worktreePath, st, row.ID)
 	if err != nil {
-		return template.Context{}, fmt.Errorf("read the ports of worktree %s: %w", worktreePath, err)
+		return template.Context{}, fmt.Errorf("build the patch context of worktree %s: %w", worktreePath, err)
 	}
-	return template.FromSlug(slug.Slug{Value: row.Slug, Source: slug.SourceTicket}).WithPorts(ports), nil
+	return tplCtx, nil
 }

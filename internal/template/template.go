@@ -18,10 +18,19 @@
 //	{port_<name>}       — per-worktree port for the slot named `<name>`
 //	                     declared in the top-level `ports:` block. Only
 //	                     valid when `.WithPorts()` populated the context.
+//	{target_host}       — host of the server the step runs against
+//	{target_port}       — port of the server the step runs against
+//	                     (both only valid when `.WithTargetServer()` was
+//	                     used, i.e. inside a MySQL database's step env)
 //	{db:<index>}        — the rendered namespace of `databases[<index>]`
 //	                     in the current context (main-worktree overlay
 //	                     applied). Only valid when `.WithDBs()` populated
-//	                     the context, i.e. inside step env values.
+//	                     the context: step env values and patches.
+//	{db_host:<index>}   — host of the server holding `databases[<index>]`
+//	{db_port:<index>}   — port of the server holding `databases[<index>]`
+//	                     (both only for a MySQL database; an ephemeral
+//	                     server replaces the configured one while it
+//	                     serves the worktree)
 //
 // Unknown keys fail loudly (RenderError.UnknownKey) so a YAML typo
 // doesn't silently render as empty and quietly break some downstream
@@ -48,6 +57,7 @@ type Context struct {
 	HasN           bool
 	TargetDB       string // valid only when HasTargetDB is true
 	HasTargetDB    bool
+	TargetServer   *Server // nil outside a step that targets a network server
 	// Ports holds per-worktree port assignments keyed by the slot
 	// name declared in the top-level `ports:` block. Tokens of the
 	// form `{port_<name>}` resolve to ports[name]. Empty map means
@@ -60,7 +70,20 @@ type Context struct {
 	// resolve to DBs[index], so a step that migrates several engines at
 	// once can point each sibling connection at its own per-context
 	// namespace instead of the worktree's `.env` (#132).
-	DBs []string
+	DBs []DB
+}
+
+// Server is the network address a database is reached at.
+type Server struct {
+	Host string
+	Port uint16
+}
+
+// DB is one `databases[]` entry as the context sees it: its rendered
+// namespace and, for a network engine, the server that holds it.
+type DB struct {
+	Name   string
+	Server *Server
 }
 
 // FromSlug builds a Context from a Slug. The `N` field stays unset
@@ -92,6 +115,13 @@ func (c Context) WithTargetDB(db string) Context {
 	return c
 }
 
+// WithTargetServer returns a copy whose `{target_host}` and
+// `{target_port}` resolve to srv.
+func (c Context) WithTargetServer(srv Server) Context {
+	c.TargetServer = &srv
+	return c
+}
+
 // WithPorts returns a copy with the per-worktree port slots set.
 // A nil/empty map clears any previously-set ports.
 func (c Context) WithPorts(ports map[string]uint16) Context {
@@ -107,7 +137,7 @@ func (c Context) WithPorts(ports map[string]uint16) Context {
 
 // WithDBs returns a copy with the per-context namespaces of every
 // `databases[]` entry set, index-aligned with the config.
-func (c Context) WithDBs(dbs []string) Context {
+func (c Context) WithDBs(dbs []DB) Context {
 	c.DBs = slices.Clone(dbs)
 	return c
 }
@@ -205,10 +235,12 @@ func renderWith(tmpl string, lookup func(key string) (string, bool)) (string, er
 // number of `databases[]` entries `{db:<index>}` may reference; 0
 // means "no db tokens allowed in this scope".
 type Scope struct {
-	AllowN        bool
-	AllowTargetDB bool
-	AllowedPorts  []string
-	DBCount       int
+	AllowN            bool
+	AllowTargetDB     bool
+	AllowTargetServer bool
+	AllowedPorts      []string
+	DBCount           int
+	DBServers         []bool
 }
 
 // Validate checks that `tmpl` only references known keys allowed by
@@ -237,8 +269,16 @@ func Validate(tmpl string, sc Scope) error {
 		}
 		ctx = ctx.WithPorts(ports)
 	}
+	if sc.AllowTargetServer {
+		ctx = ctx.WithTargetServer(Server{Host: "x", Port: 1})
+	}
 	if sc.DBCount > 0 {
-		ctx.DBs = make([]string, sc.DBCount)
+		ctx.DBs = make([]DB, sc.DBCount)
+		for i := range ctx.DBs {
+			if i < len(sc.DBServers) && sc.DBServers[i] {
+				ctx.DBs[i].Server = &Server{Host: "x", Port: 1}
+			}
+		}
 	}
 	_, err := Render(tmpl, ctx)
 	return err
@@ -264,6 +304,16 @@ func lookup(key string, ctx Context) (string, bool) {
 			return "", false
 		}
 		return ctx.TargetDB, true
+	case "target_host":
+		if ctx.TargetServer == nil {
+			return "", false
+		}
+		return ctx.TargetServer.Host, true
+	case "target_port":
+		if ctx.TargetServer == nil {
+			return "", false
+		}
+		return strconv.Itoa(int(ctx.TargetServer.Port)), true
 	}
 	if name, ok := strings.CutPrefix(key, "port_"); ok {
 		if port, exists := ctx.Ports[name]; exists {
@@ -272,21 +322,41 @@ func lookup(key string, ctx Context) (string, bool) {
 		return "", false
 	}
 	if idx, ok := strings.CutPrefix(key, "db:"); ok {
-		return lookupDB(idx, ctx.DBs)
+		db, found := lookupDB(idx, ctx.DBs)
+		return db.Name, found
 	}
-	return "", false
+	return lookupServer(key, ctx.DBs)
+}
+
+// lookupServer resolves `{db_host:<index>}` and `{db_port:<index>}`.
+func lookupServer(key string, dbs []DB) (string, bool) {
+	idx, isHost := strings.CutPrefix(key, "db_host:")
+	if !isHost {
+		var isPort bool
+		if idx, isPort = strings.CutPrefix(key, "db_port:"); !isPort {
+			return "", false
+		}
+	}
+	db, found := lookupDB(idx, dbs)
+	if !found || db.Server == nil {
+		return "", false
+	}
+	if isHost {
+		return db.Server.Host, true
+	}
+	return strconv.Itoa(int(db.Server.Port)), true
 }
 
 // lookupDB resolves the `<index>` of a `{db:<index>}` token. Only a
 // plain decimal index inside the declared databases resolves; signs,
 // spaces and out-of-range indices are unknown keys.
-func lookupDB(idx string, dbs []string) (string, bool) {
+func lookupDB(idx string, dbs []DB) (DB, bool) {
 	if idx == "" || strings.Trim(idx, "0123456789") != "" {
-		return "", false
+		return DB{}, false
 	}
 	n, err := strconv.Atoi(idx)
 	if err != nil || n >= len(dbs) {
-		return "", false
+		return DB{}, false
 	}
 	return dbs[n], true
 }

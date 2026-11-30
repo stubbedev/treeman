@@ -19,6 +19,7 @@ import (
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/patcher"
 	"github.com/stubbedev/treeman/internal/ports"
+	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
@@ -223,7 +224,10 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 	if err != nil {
 		return CreateResult{}, CreateTail{}, err
 	}
-	tplCtx := template.FromSlug(sl).WithPorts(reg.portMap)
+	tplCtx, err := prepare.WithDatabases(ctx, &cfg, template.FromSlug(sl).WithPorts(reg.portMap), wtPath, st, reg.wtID)
+	if err != nil {
+		return CreateResult{}, CreateTail{}, err
+	}
 
 	sink.OK("created worktree #%d slug=%s path=%s", reg.wtID, sl.Value, wtPath)
 	if summary := ports.FormatSummary(reg.allocs); summary != "" {

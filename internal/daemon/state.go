@@ -95,6 +95,11 @@ type State struct {
 	// runs, per engine server (#199).
 	cloneSlots *prepare.CloneSlots
 
+	// catchUps cancels the ephemeral-server catch-ups running for a
+	// worktree path, keyed by container, so a teardown can stop them.
+	catchUpMu sync.Mutex
+	catchUps  map[string]map[string]context.CancelFunc
+
 	// lifecycleSlots caps the finalizes and teardowns running at once
 	// across every repo (#223).
 	lifecycleSlots lifecycleSlots
@@ -565,6 +570,7 @@ const (
 	lblWatcherFS         = "watcher:fs"
 	lblWatchActions      = "watch:actions"
 	lblWatchFinalize     = "watch:finalize"
+	lblEphemeralCatchUp  = "ephemeral:catch-up"
 	lblCreateRetry       = "worktree:create:retry"
 	lblNotify            = "notify:dispatch"
 	lblPlanLane          = "plan:lane"

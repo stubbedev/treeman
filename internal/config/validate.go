@@ -48,12 +48,14 @@ func (c *Config) Validate() error {
 		errs = appendIfErr(errs, r.validate("connections.redis."+name))
 	}
 
+	dbServers := c.DBServers()
 	for i := range c.Databases {
-		errs = appendIfErr(errs, c.Databases[i].validate(fmt.Sprintf("databases[%d]", i), len(c.Databases)))
+		errs = appendIfErr(errs, c.Databases[i].validate(fmt.Sprintf("databases[%d]", i), dbServers))
 	}
 	for i := range c.Databases {
 		errs = appendIfErr(errs, c.validateConnectionSelector(fmt.Sprintf("databases[%d]", i), &c.Databases[i]))
 	}
+	errs = append(errs, c.validateEphemeralConnections()...)
 
 	if n := len(c.MainWorktree.Databases); n > len(c.Databases) {
 		errs = appendIfErr(errs, fmt.Errorf(
@@ -98,7 +100,9 @@ func (c *Config) Validate() error {
 	}
 
 	for i := range c.Patches {
-		errs = appendIfErr(errs, validatePatch(c.Patches[i], fmt.Sprintf("patches[%d]", i), allowedPorts))
+		errs = appendIfErr(errs, validatePatch(c.Patches[i], fmt.Sprintf("patches[%d]", i), template.Scope{
+			AllowedPorts: allowedPorts, DBCount: len(dbServers), DBServers: dbServers,
+		}))
 	}
 
 	errs = appendIfErr(errs, validateNotifications(c.Notifications))
@@ -142,6 +146,47 @@ func (c *Config) PortSlotNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func (c *Config) validateEphemeralConnections() []error {
+	var errs []error
+	for i, d := range c.Databases {
+		if !d.EphemeralServer {
+			continue
+		}
+		conn, err := c.Connections.ResolveMysql(d.Connection)
+		if err == nil && conn != nil && conn.Container == "" && conn.ComposeService == "" {
+			errs = append(errs, fmt.Errorf(
+				"databases[%d]: ephemeral_server runs the shared server's image, so its mysql connection needs container or compose_service",
+				i,
+			))
+		}
+	}
+	return errs
+}
+
+// DBServers reports, index-aligned with Databases, which entries live
+// on a network server that `{db_host:<i>}` / `{db_port:<i>}` resolve.
+func (c *Config) DBServers() []bool {
+	out := make([]bool, len(c.Databases))
+	for i, d := range c.Databases {
+		fam, _ := engine.Canonical(d.Engine)
+		out[i] = fam == engine.FamilyMySQL
+	}
+	return out
+}
+
+// Server is the address the connection's host and port configure,
+// with the documented defaults of 127.0.0.1 and 3306.
+func (c *MysqlConn) Server() template.Server {
+	srv := template.Server{Host: c.Host, Port: c.Port}
+	if srv.Host == "" {
+		srv.Host = "127.0.0.1"
+	}
+	if srv.Port == 0 {
+		srv.Port = 3306
+	}
+	return srv
 }
 
 // mainActiveTemplate returns the effective main-worktree active-namespace
@@ -191,11 +236,10 @@ func validateTemplate(path, tmpl string, sc template.Scope) error {
 	return nil
 }
 
-func validatePatch(p Patch, path string, allowedPorts []string) error {
+func validatePatch(p Patch, path string, sc template.Scope) error {
 	var errs []error
 	for k, v := range p.Set {
-		errs = appendIfErr(errs, validateTemplate(
-			fmt.Sprintf("%s.set[%s]", path, k), v, template.Scope{AllowedPorts: allowedPorts}))
+		errs = appendIfErr(errs, validateTemplate(fmt.Sprintf("%s.set[%s]", path, k), v, sc))
 	}
 	return errors.Join(errs...)
 }
@@ -457,7 +501,7 @@ func (d DatabaseConfig) validateNamespace(fam engine.Family, path string) error 
 	return validateWorktreeScoped(path+".name_template", d.NameTemplate)
 }
 
-func (d DatabaseConfig) validate(path string, dbCount int) error {
+func (d DatabaseConfig) validate(path string, dbServers []bool) error {
 	var errs []error
 	if d.Engine == "" {
 		return fmt.Errorf("%s: engine is required (one of: %s)", path, engine.KnownList())
@@ -480,7 +524,12 @@ func (d DatabaseConfig) validate(path string, dbCount int) error {
 	if d.KeyPrefix != "" {
 		errs = appendIfErr(errs, validateTemplate(path+".key_prefix", d.KeyPrefix, template.Scope{}))
 	}
-	stepEnv := template.Scope{AllowTargetDB: true, DBCount: dbCount}
+	stepEnv := template.Scope{
+		AllowTargetDB:     true,
+		AllowTargetServer: fam == engine.FamilyMySQL,
+		DBCount:           len(dbServers),
+		DBServers:         dbServers,
+	}
 	if d.Migrate != nil {
 		for k, v := range d.Migrate.Env {
 			errs = appendIfErr(errs, validateTemplate(
@@ -528,7 +577,54 @@ func (d DatabaseConfig) validate(path string, dbCount int) error {
 
 	errs = append(errs, d.validatePrewarm(path)...)
 	errs = append(errs, d.validatePhysicalCloneMinBytes(path)...)
+	errs = append(errs, d.validateEphemeralServer(path)...)
 	return errors.Join(errs...)
+}
+
+func (d DatabaseConfig) validateEphemeralServer(path string) []error {
+	if !d.EphemeralServer {
+		return nil
+	}
+	var errs []error
+	if d.Engine != "mysql" {
+		errs = append(errs, fmt.Errorf("%s: ephemeral_server is mysql-only, not %q", path, d.Engine))
+	}
+	if d.TestClones == nil {
+		errs = append(errs, fmt.Errorf("%s: ephemeral_server needs test_clones", path))
+	}
+	if d.BranchScoped {
+		errs = append(errs, fmt.Errorf("%s: ephemeral_server and branch_scoped are mutually exclusive", path))
+	}
+	type stepEnv struct {
+		name string
+		env  map[string]string
+	}
+	var steps []stepEnv
+	if d.Migrate != nil {
+		steps = append(steps, stepEnv{"migrate", d.Migrate.Env})
+	}
+	if d.Seed != nil {
+		steps = append(steps, stepEnv{"seed", d.Seed.Env})
+	}
+	for _, step := range steps {
+		for _, token := range []string{"{target_host}", "{target_port}"} {
+			if !envReferences(step.env, token) {
+				errs = append(errs, fmt.Errorf(
+					"%s.%s.env: ephemeral_server builds the template on a private server, so a value must use %s",
+					path, step.name, token))
+			}
+		}
+	}
+	return errs
+}
+
+func envReferences(env map[string]string, token string) bool {
+	for _, v := range env {
+		if strings.Contains(v, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // PrewarmCapableEngines lists the engine families whose driver

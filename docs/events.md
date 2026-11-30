@@ -86,6 +86,16 @@ that emits it.
 | `clones:restore:end` | `store.EvtClonesRestoreEnd` |
 | `clones:restore:error` | `store.EvtClonesRestoreError` |
 
+## databases[].ephemeral_server — private mysqld lifecycle
+
+| Event | Constant |
+|-------|----------|
+| `ephemeral:template:start` | `store.EvtEphemeralTemplateStart` |
+| `ephemeral:template:end` | `store.EvtEphemeralTemplateEnd` |
+| `ephemeral:serve` | `store.EvtEphemeralServe` |
+| `ephemeral:retire` | `store.EvtEphemeralRetire` |
+| `ephemeral:error` | `store.EvtEphemeralError` |
+
 ## snapshots
 
 | Event | Constant |

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -243,6 +244,9 @@ func (p *dropPool) drop(ctx context.Context, c store.SnapshotEvictionCandidate) 
 	// Prefix-reap is a no-op for engines/templates without spares.
 	if _, err := conn.DropMatching(ctx, c.TemplateName+PrewarmSuffix); err != nil {
 		return fmt.Errorf("drop spare family %s%s*: %w", c.TemplateName, PrewarmSuffix, err)
+	}
+	if fam == engine.FamilyMySQL {
+		return ephemeral.RemoveTemplate(c.Fingerprint)
 	}
 	return nil
 }

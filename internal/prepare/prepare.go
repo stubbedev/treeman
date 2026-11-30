@@ -32,6 +32,7 @@ import (
 	"lukechampine.com/blake3"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/containerip"
 	"github.com/stubbedev/treeman/internal/db/dumpload"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
 	dbes "github.com/stubbedev/treeman/internal/db/es"
@@ -268,6 +269,9 @@ type Outcome struct {
 	// stale errors on every finalize.
 	Skipped    bool
 	SkipReason string
+	// EphemeralServer names the private mysqld container serving this
+	// database while the shared server catches up. Empty otherwise.
+	EphemeralServer string
 	// IncrementalBase is the fingerprint of the ancestor template this
 	// run was built from when the incremental path was taken. Empty
 	// otherwise. Lets callers (and tests) distinguish a full cold
@@ -726,6 +730,12 @@ type RunOptions struct {
 	// clone slots, so the caller can tell a run that waits for or makes
 	// clone progress from a wedged one.
 	Progress ProgressFunc
+	// CatchUp, when set, lets a database with `ephemeral_server` be
+	// served by a private mysqld instead of waiting for the shared one;
+	// CatchUp receives each such server and must bring the shared server
+	// up to date in the background. nil prepares every database on its
+	// shared server.
+	CatchUp func(dbIdx int, srv store.EphemeralServer)
 }
 
 func (o RunOptions) Includes(dbIdx int) bool {
@@ -773,7 +783,7 @@ func RunFiltered(
 	// per-database goroutines below — N databases on one engine pay one
 	// round-trip instead of N.
 	ctx = withProbeCache(ctx)
-	tplCtx, err := withDBNamespaces(cfg, template.FromSlug(sl), worktreePath)
+	tplCtx, err := WithDatabases(ctx, cfg, template.FromSlug(sl), worktreePath, nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -843,32 +853,112 @@ func checkRunPreconditions(ctx context.Context, st *store.Store, worktreeID int6
 	return nil
 }
 
-// withDBNamespaces renders every database's namespace in this run's
-// context and exposes them to step env as `{db:<index>}` (#132). cfg
-// already carries the main-worktree overlay when the run targets the
-// main worktree, so a sibling resolves to the name it actually has
-// here rather than the linked-worktree template. File engines resolve
-// to the same path `{target_db}` would give that database's own steps.
-func withDBNamespaces(cfg *config.Config, tplCtx template.Context, worktreePath string) (template.Context, error) {
-	dbs := make([]string, len(cfg.Databases))
+// WithDatabases renders every database's namespace in this context
+// and the server holding each MySQL one, for `{db:<index>}`,
+// `{db_host:<index>}` and `{db_port:<index>}` in step env and patches.
+// cfg already carries the main-worktree overlay when the context is the
+// main worktree's, so a sibling resolves to the name it actually has
+// there. File engines resolve to the path `{target_db}` would give that
+// database's own steps. A database an ephemeral server currently serves
+// for worktreeID resolves to its name and address on that server.
+func WithDatabases(
+	ctx context.Context,
+	cfg *config.Config,
+	tplCtx template.Context,
+	worktreePath string,
+	st *store.Store,
+	worktreeID int64,
+) (template.Context, error) {
+	var ephemeral map[string]store.EphemeralServer
+	if st != nil && worktreeID != 0 {
+		var err error
+		if ephemeral, err = st.EphemeralServersForWorktree(ctx, worktreeID); err != nil {
+			return tplCtx, err
+		}
+	}
+	dbs := make([]template.DB, len(cfg.Databases))
 	for i, d := range cfg.Databases {
-		fam, _ := engine.Canonical(d.Engine)
-		tmpl, field := d.NameTemplate, "name_template"
-		if fam.Scope() == engine.ScopePrefix {
-			tmpl, field = d.KeyPrefix, "key_prefix"
-		}
-		name, err := template.Render(tmpl, tplCtx)
+		db, err := renderDatabase(ctx, cfg, d, tplCtx, worktreePath)
 		if err != nil {
-			return tplCtx, fmt.Errorf("databases[%d].%s: %w", i, field, err)
+			return tplCtx, fmt.Errorf("databases[%d]: %w", i, err)
 		}
-		if fam == engine.FamilyFile {
-			if name, err = dbfile.SourcePathFor(cfg, d.Connection, worktreePath, name); err != nil {
-				return tplCtx, fmt.Errorf("databases[%d]: %w", i, err)
-			}
+		if srv, ok := ephemeral[db.Name]; ok && db.Server != nil {
+			db = template.DB{Name: srv.ServedDB, Server: &template.Server{Host: srv.Host, Port: srv.Port}}
 		}
-		dbs[i] = name
+		dbs[i] = db
 	}
 	return tplCtx.WithDBs(dbs), nil
+}
+
+// PatchContext is the context the patches of worktreeID render in: its
+// slug, its allocated ports and every database, with the ephemeral
+// servers that currently serve it.
+func PatchContext(
+	ctx context.Context,
+	cfg *config.Config,
+	sl slug.Slug,
+	worktreePath string,
+	st *store.Store,
+	worktreeID int64,
+) (template.Context, error) {
+	ports, err := st.LoadWorktreePorts(ctx, worktreeID)
+	if err != nil {
+		return template.Context{}, fmt.Errorf("read the ports of worktree %d: %w", worktreeID, err)
+	}
+	return WithDatabases(ctx, cfg, template.FromSlug(sl).WithPorts(ports), worktreePath, st, worktreeID)
+}
+
+func renderDatabase(
+	ctx context.Context,
+	cfg *config.Config,
+	d config.DatabaseConfig,
+	tplCtx template.Context,
+	worktreePath string,
+) (template.DB, error) {
+	fam, _ := engine.Canonical(d.Engine)
+	tmpl, field := d.NameTemplate, "name_template"
+	if fam.Scope() == engine.ScopePrefix {
+		tmpl, field = d.KeyPrefix, "key_prefix"
+	}
+	name, err := template.Render(tmpl, tplCtx)
+	if err != nil {
+		return template.DB{}, fmt.Errorf("%s: %w", field, err)
+	}
+	if fam == engine.FamilyFile {
+		name, err = dbfile.SourcePathFor(cfg, d.Connection, worktreePath, name)
+		return template.DB{Name: name}, err
+	}
+	if fam != engine.FamilyMySQL {
+		return template.DB{Name: name}, nil
+	}
+	conn, err := cfg.Connections.ResolveMysql(d.Connection)
+	if err != nil || conn == nil {
+		return template.DB{Name: name}, err
+	}
+	srv, err := mysqlServer(ctx, conn)
+	if err != nil {
+		return template.DB{}, err
+	}
+	return template.DB{Name: name, Server: &srv}, nil
+}
+
+// mysqlServer is the address treeman itself dials for conn: the
+// configured host and port, or for a container connection the
+// container's published port, else its network IP.
+func mysqlServer(ctx context.Context, conn *config.MysqlConn) (template.Server, error) {
+	srv := conn.Server()
+	addr, err := containerip.ResolveAddr(ctx, containerip.FromRef(conn.ContainerRef, srv.Port))
+	if err != nil {
+		return srv, fmt.Errorf("resolve the address of the mysql container: %w", err)
+	}
+	if addr == nil {
+		return srv, nil
+	}
+	srv.Host = addr.Host
+	if addr.Port != 0 {
+		srv.Port = addr.Port
+	}
+	return srv, nil
 }
 
 // DBError is one database's failure inside the error RunFiltered
@@ -1025,6 +1115,8 @@ func prepareMySQL(
 	}
 	drv.SetPhysicalCloneMinBytes(d.PhysicalCloneMinBytes)
 	defer func() { _ = drv.Close() }()
+	targetHost, targetPort := drv.Endpoint()
+	tplCtx = tplCtx.WithTargetServer(template.Server{Host: targetHost, Port: targetPort})
 
 	// Probe keys ride the connection selector: two entries on one
 	// family can target different servers (#44), so the shared probe
@@ -1065,6 +1157,14 @@ func prepareMySQL(
 	// database '_tm_…'` mid-restore.
 	unpinTemplate := snapshot.Pin(key.Fingerprint())
 	defer unpinTemplate()
+
+	if out, handled, err := serveEphemeral(ctx, ephemeralArgs{
+		d: d, dbIdx: dbIdx, tplCtx: tplCtx, worktreePath: worktreePath, st: st,
+		repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv, shared: drv, conn: *mysqlConn,
+		sourceDB: sourceDB, version: version, key: key, inputs: inputs, catchUp: opts.CatchUp,
+	}); err != nil || handled {
+		return out, err
+	}
 
 	// Cache lookup: if SQLite knows a snapshot row for this
 	// fingerprint AND the template DB still exists in MySQL, skip
@@ -4359,6 +4459,11 @@ func TeardownDatabases(
 	st *store.Store,
 ) error {
 	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket})
+	if worktreeID > 0 {
+		if err := retireWorktreeEphemerals(ctx, st, worktreeID); err != nil {
+			return err
+		}
+	}
 
 	errs := make([]error, len(cfg.Databases))
 	var wg sync.WaitGroup
