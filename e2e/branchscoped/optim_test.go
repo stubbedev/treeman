@@ -524,9 +524,16 @@ func TestMySQLWatermarkSourceSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = drv.Close() }()
+	const db = "tm_watermark_source"
+	for _, q := range []string{"DROP DATABASE IF EXISTS " + db, "CREATE DATABASE " + db, "CREATE TABLE " + db + ".a (id INT PRIMARY KEY)"} {
+		if _, err := drv.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() { _ = drv.DropDatabase(context.Background(), db) })
 
 	// performance_schema on by default → per-database token.
-	wm, err := drv.WriteWatermark(ctx, "mysql")
+	wm, err := drv.WriteWatermark(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +555,7 @@ func TestMySQLWatermarkSourceSelection(t *testing.T) {
 			 WHERE NAME='wait/io/table/sql/handler'`)
 	})
 
-	wm2, err := drv.WriteWatermark(ctx, "mysql")
+	wm2, err := drv.WriteWatermark(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
