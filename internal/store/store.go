@@ -82,20 +82,20 @@ type Store struct {
 	bgClosed bool
 	bgWG     sync.WaitGroup
 
-	// Event-hook registry. Hooks fire after every successful WriteEvent
-	// insert (both sync and batched paths). Used by the daemon's
-	// streaming RPC to fan-out events to MCP subscribers without
-	// polling SQLite. Hooks are best-effort — slow or panicking hooks
-	// don't block WriteEvent.
+	// Event-hook registry. Hooks fire once an event's row is committed
+	// (on the batched path, after its batch commits), so a subscriber
+	// that reads the store on seeing an event finds it there. Used by
+	// the daemon's streaming RPC to fan-out events to MCP subscribers
+	// without polling SQLite.
 	hookMu sync.RWMutex
 	hooks  map[string]EventHook
 }
 
 // EventHook is the callback registered via RegisterEventHook. Fires
-// once per WriteEvent (both sync and batched paths). Implementations
-// MUST return quickly — the call is on the WriteEvent path — and spawn
-// a goroutine if any real work (DB lookups, exec) is needed. The Event's
-// ID is best-effort: populated on the sync path, 0 on the batched path.
+// once per committed event, in commit order, with its row ID.
+// Implementations MUST return quickly — the call is on the WriteEvent
+// or flush path — and spawn a goroutine if any real work (DB lookups,
+// exec) is needed.
 type EventHook func(Event)
 
 // pendingEvent is one buffered events-table row awaiting flush.
@@ -246,12 +246,10 @@ func SharedHandleCount() int {
 	return len(sharedOpen)
 }
 
-// RegisterEventHook installs a callback that fires after every
-// WriteEvent insert (both sync and batched paths). id is a caller-
-// chosen unique key — re-registering the same id replaces the prior
-// hook. Hooks see a best-effort Event: ID is populated on the sync
-// path, 0 on the batched path. Cheap to register/unregister; takes
-// only the hook write-lock briefly.
+// RegisterEventHook installs a callback that fires for every event once
+// its row is committed. id is a caller-chosen unique key —
+// re-registering the same id replaces the prior hook. Cheap to
+// register/unregister; takes only the hook write-lock briefly.
 func (s *Store) RegisterEventHook(id string, fn EventHook) {
 	if id == "" || fn == nil {
 		return
@@ -309,12 +307,11 @@ func (s *Store) fireEventHooks(ev Event) {
 	}
 }
 
-// pendingEventToEvent rebuilds an Event from the buffered row shape
-// used on the batched path. ID is 0 because the batched insert
-// doesn't capture lastrowid per row — subscribers that need ordering
-// should rely on Ts instead.
-func pendingEventToEvent(p pendingEvent) Event {
+// pendingEventToEvent rebuilds the Event stored as row id from its
+// buffered row shape.
+func pendingEventToEvent(id int64, p pendingEvent) Event {
 	ev := Event{
+		ID:          id,
 		Ts:          p.tsMillis,
 		Level:       p.level,
 		EventType:   p.eventType,
@@ -422,7 +419,9 @@ func (s *Store) eventBatchLoop() {
 	}
 }
 
-// flushEvents commits every buffered row in one transaction. The
+// flushEvents commits every buffered row in one transaction, then fires
+// the hooks for the committed rows in order. The flush lock is held
+// while they fire, so concurrent flushes announce in commit order. The
 // batch path is fire-and-forget by design (callers use `_ =
 // WriteEvent(...)` everywhere) — so errors are logged via slog
 // instead of returned. One bad row poisoning a whole batch would
@@ -446,48 +445,73 @@ func (s *Store) flushEvents(ctx context.Context) {
 		s.flushEventsFallback(ctx, batch)
 		return
 	}
-	const stmt = `INSERT INTO events(ts, level, repo_id, worktree_id, event_type, phase, message, payload_json, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	committed := make([]Event, 0, len(batch))
 	for _, e := range batch {
-		if _, err := tx.ExecContext(ctx, stmt,
-			e.tsMillis, e.level, e.repoID, e.worktreeID, e.eventType,
-			e.phase, e.message, e.payload, e.durationMs); err != nil {
+		id, err := insertEvent(ctx, tx, e)
+		if err != nil {
 			_ = tx.Rollback()
 			slog.Warn("event batch: row insert failed, falling back to per-row", "err", err, "rows", len(batch))
 			s.flushEventsFallback(ctx, batch)
 			return
 		}
+		committed = append(committed, pendingEventToEvent(id, e))
 	}
 	if err := tx.Commit(); err != nil {
 		slog.Warn("event batch: commit failed, falling back to per-row", "err", err, "rows", len(batch))
 		s.flushEventsFallback(ctx, batch)
+		return
 	}
+	for _, ev := range committed {
+		s.fireEventHooks(ev)
+	}
+}
+
+// eventExecer is what insertEvent writes through: the pool or a
+// transaction.
+type eventExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// insertEvent inserts one events row and returns its id.
+func insertEvent(ctx context.Context, db eventExecer, e pendingEvent) (int64, error) {
+	res, err := db.ExecContext(ctx,
+		`INSERT INTO events(ts, level, repo_id, worktree_id, event_type, phase, message, payload_json, duration_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.tsMillis, e.level, e.repoID, e.worktreeID, e.eventType,
+		e.phase, e.message, e.payload, e.durationMs)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("id of the inserted %s event: %w", e.eventType, err)
+	}
+	return id, nil
 }
 
 // FlushEvents commits every event enqueued so far before returning. A
 // no-op without the batcher, where WriteEvent is synchronous. Call it
-// before announcing that a run finished, so a subscriber that reads the
-// event log as soon as it sees the announcement finds the run's events.
+// before reading back events just written, or before answering a
+// caller who will.
 func (s *Store) FlushEvents(ctx context.Context) {
 	s.flushEvents(ctx)
 }
 
 // flushEventsFallback re-inserts a batch one row at a time when the
-// batched transaction fails. Slower but resilient: a single
-// constraint violation can't lose the rest of the buffer. Per-row
-// errors are surfaced via slog so a stuck disk / corrupted DB
-// doesn't silently vanish the event log.
+// batched transaction fails, firing the hooks for each row that lands.
+// Slower but resilient: a single constraint violation can't lose the
+// rest of the buffer. Per-row errors are surfaced via slog so a stuck
+// disk / corrupted DB doesn't silently vanish the event log.
 func (s *Store) flushEventsFallback(ctx context.Context, batch []pendingEvent) {
-	const stmt = `INSERT INTO events(ts, level, repo_id, worktree_id, event_type, phase, message, payload_json, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	failed := 0
 	for _, e := range batch {
-		if _, err := s.DB.ExecContext(ctx, stmt,
-			e.tsMillis, e.level, e.repoID, e.worktreeID, e.eventType,
-			e.phase, e.message, e.payload, e.durationMs); err != nil {
+		id, err := insertEvent(ctx, s.DB, e)
+		if err != nil {
 			failed++
 			slog.Warn("event row insert failed", "err", err, "type", e.eventType)
+			continue
 		}
+		s.fireEventHooks(pendingEventToEvent(id, e))
 	}
 	if failed > 0 {
 		slog.Warn("event batch fallback: rows lost", "failed", failed, "total", len(batch))
@@ -1365,7 +1389,8 @@ const (
 // enqueued for async flush; the returned error is always nil since
 // the write happens asynchronously. The CLI path runs sync — the
 // short-lived process doesn't benefit from batching and the sync
-// error report stays useful for diagnostics.
+// error report stays useful for diagnostics. Either way the hooks fire
+// only once the row is committed.
 func (s *Store) WriteEvent(ctx context.Context,
 	level, eventType string,
 	message string,
@@ -1418,28 +1443,15 @@ func (s *Store) WriteEvent(ctx context.Context,
 			default:
 			}
 		}
-		// Fire hooks even on the batched path so subscribers see the
-		// event without waiting for the next flush. ID is 0 (assigned
-		// at flush time) — subscribers that need an ID can look it up
-		// via QueryEvents.
-		s.fireEventHooks(pendingEventToEvent(row))
 		return nil
 	}
 	s.batchMu.Unlock()
 
-	res, err := s.DB.ExecContext(ctx,
-		`INSERT INTO events(ts, level, repo_id, worktree_id, event_type, phase, message, payload_json, duration_ms)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		row.tsMillis, row.level, row.repoID, row.worktreeID,
-		row.eventType, row.phase, row.message, row.payload, row.durationMs)
+	id, err := insertEvent(ctx, s.DB, row)
 	if err != nil {
 		return err
 	}
-	ev := pendingEventToEvent(row)
-	if id, idErr := res.LastInsertId(); idErr == nil {
-		ev.ID = id
-	}
-	s.fireEventHooks(ev)
+	s.fireEventHooks(pendingEventToEvent(id, row))
 	return nil
 }
 

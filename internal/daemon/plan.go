@@ -63,7 +63,6 @@ func handleRunPlan(ctx context.Context, st *State, req rpc.Request) rpc.Response
 		bg := withTrigger(runid.With(st.BgCtx, id), requested)
 		_ = st.Store.WriteEvent(bg, store.LevelInfo, store.EvtPlanStart, "plan beginning", 0, 0, "", 0, triggerPayload(bg))
 		results := ExecutePlan(bg, st, args.Groups)
-		st.Store.FlushEvents(bg)
 		if msg := firstFailure(results); msg != "" {
 			_ = st.Store.WriteEvent(bg, store.LevelError, store.EvtPlanError, msg, 0, 0, "", 0, nil)
 			return
