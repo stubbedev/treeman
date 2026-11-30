@@ -12,7 +12,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +22,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/fsclone"
 )
 
 // sidecarSuffixes lists the companion files sqlite and duckdb create
@@ -84,9 +84,6 @@ func CopyDatabase(src, dst string) error {
 	return nil
 }
 
-// copyFileReflink copies one regular file, attempting a reflink first
-// and falling back to a streamed copy when the filesystem doesn't
-// support it.
 func copyFileReflink(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return fmt.Errorf("create parent dir for %s: %w", dst, err)
@@ -95,23 +92,8 @@ func copyFileReflink(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	sf, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = sf.Close() }()
-	df, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	if reflink(df, sf) == nil {
-		return df.Close()
-	}
-	if _, err := io.Copy(df, sf); err != nil {
-		_ = df.Close()
-		return err
-	}
-	return df.Close()
+	_, err = fsclone.CopyFile(src, dst, info.Mode().Perm())
+	return err
 }
 
 // RemoveDatabase deletes the main file and its sidecars. Missing files

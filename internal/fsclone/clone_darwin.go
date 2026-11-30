@@ -1,6 +1,6 @@
 //go:build darwin
 
-package wt
+package fsclone
 
 import (
 	"os"

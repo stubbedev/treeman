@@ -1,6 +1,6 @@
 //go:build linux
 
-package wt
+package fsclone
 
 import (
 	"os"

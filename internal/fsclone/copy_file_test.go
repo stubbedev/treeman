@@ -1,4 +1,4 @@
-package wt
+package fsclone
 
 import (
 	"os"
@@ -6,13 +6,13 @@ import (
 	"testing"
 )
 
-// TestCopyRegularFileFallback pins the contract the clone seams lean
+// TestCopyFileFallback pins the contract the clone seams lean
 // on (#96): on a filesystem without reflink/clonefile support both
-// clone attempts fail and copyRegularFile must still produce a
+// clone attempts fail and CopyFile must still produce a
 // byte-exact copy with the requested permission bits — the
 // always-false non-darwin tryPathClone stub plus the FICLONE
 // EOPNOTSUPP path funnel into the same io.Copy fallback.
-func TestCopyRegularFileFallback(t *testing.T) {
+func TestCopyFileFallback(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "seed.sql")
 	body := "INSERT INTO products VALUES (1);\n-- padding to defeat any same-page shortcuts\n" +
@@ -25,7 +25,7 @@ func TestCopyRegularFileFallback(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	n, err := copyRegularFile(src, dst, 0o755)
+	n, err := CopyFile(src, dst, 0o755)
 	if err != nil {
 		t.Fatalf("copyRegularFile: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestCopyRegularFileFallback(t *testing.T) {
 	if err := os.WriteFile(dst, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := copyRegularFile(src, dst, 0o644); err != nil {
+	if _, err := CopyFile(src, dst, 0o644); err != nil {
 		t.Fatalf("re-copy: %v", err)
 	}
 	got, err = os.ReadFile(dst)
