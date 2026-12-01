@@ -154,3 +154,81 @@ func TestRestoreReapsStagesOfACrashedRun(t *testing.T) {
 		t.Fatalf("live stage %s was reaped (err %v)", live, err)
 	}
 }
+
+func seedRestoreSource(ctx context.Context, t *testing.T, drv *dbmysql.Driver, src string, rows int) {
+	t.Helper()
+	stmts := []string{
+		"DROP DATABASE IF EXISTS " + src, "CREATE DATABASE " + src,
+		"CREATE TABLE " + src + ".filled (id INT PRIMARY KEY, n INT, doubled INT AS (n * 2) STORED)",
+		"CREATE TABLE " + src + ".empty_a (id INT PRIMARY KEY)",
+		"CREATE TABLE " + src + ".empty_b (id INT PRIMARY KEY, a_id INT, FOREIGN KEY (a_id) REFERENCES " + src + ".empty_a(id))",
+		"CREATE VIEW " + src + ".v AS SELECT id, doubled FROM " + src + ".filled",
+	}
+	for i := 1; i <= rows; i++ {
+		stmts = append(stmts, fmt.Sprintf("INSERT INTO %s.filled (id, n) VALUES (%d, %d)", src, i, i))
+	}
+	for _, q := range stmts {
+		if _, err := drv.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+func countRows(ctx context.Context, t *testing.T, drv *dbmysql.Driver, schema, table string) int {
+	t.Helper()
+	var n int
+	if err := drv.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+schema+"."+table).Scan(&n); err != nil {
+		t.Fatalf("count %s.%s: %v", schema, table, err)
+	}
+	return n
+}
+
+func TestStagedRestoreBuildsEveryTableAndFollowsARebuiltTemplate(t *testing.T) {
+	waitMySQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	drv, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = drv.Close() })
+	const src, tpl, target = "tm_plan_src", "tm_plan_tpl", "tm_plan_target"
+	t.Cleanup(func() {
+		for _, n := range []string{src, tpl, target} {
+			_ = drv.DropDatabase(context.Background(), n)
+		}
+	})
+	_ = drv.DropDatabase(ctx, target)
+	seedRestoreSource(ctx, t, drv, src, 3)
+	if err := drv.SnapshotCreate(ctx, src, tpl); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := drv.SnapshotRestoreStaged(ctx, tpl, target); err != nil {
+		t.Fatalf("restore into an absent target: %v", err)
+	}
+	if n := countRows(ctx, t, drv, target, "filled"); n != 3 {
+		t.Fatalf("restored filled rows = %d, want 3", n)
+	}
+	if n := countRows(ctx, t, drv, target, "empty_a") + countRows(ctx, t, drv, target, "empty_b"); n != 0 {
+		t.Fatalf("restored empty tables hold %d rows", n)
+	}
+	var doubled int
+	if err := drv.DB.QueryRowContext(ctx, "SELECT doubled FROM "+target+".v WHERE id = 3").Scan(&doubled); err != nil || doubled != 6 {
+		t.Fatalf("view over the generated column in the restored target = %d (err %v), want 6", doubled, err)
+	}
+	if _, err := drv.DB.ExecContext(ctx, "INSERT INTO "+target+".empty_b VALUES (1, 42)"); err == nil {
+		t.Fatal("the restored foreign key of empty_b does not hold")
+	}
+
+	seedRestoreSource(ctx, t, drv, src, 5)
+	if err := drv.SnapshotCreate(ctx, src, tpl); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.SnapshotRestoreStaged(ctx, tpl, target); err != nil {
+		t.Fatalf("restore over an existing target: %v", err)
+	}
+	if n := countRows(ctx, t, drv, target, "filled"); n != 5 {
+		t.Fatalf("a restore after the template was rebuilt copied %d rows, want the rebuilt template's 5", n)
+	}
+}

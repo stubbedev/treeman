@@ -15,6 +15,15 @@ engine, treeman skips the cold rebuild and `CREATE DATABASE … TEMPLATE`
 Cache-hit vs cold-build is derived purely from those hashes — there is
 no `on: rebuild` knob. To force a rebuild, change an input.
 
+A MySQL template below `physical_clone_min_bytes` is restored
+logically. Its table definitions, and which of its tables hold rows,
+are read once per template and prepare; each clone then runs its
+`CREATE TABLE`s as one batch and copies only the tables that hold
+rows. A clone that does not exist yet is built in place. One that does
+has its tables moved into a private `_tmrs_…_o` schema in one
+`RENAME TABLE` first, so the database never stops existing; that schema
+is dropped in the background.
+
 ### Retention / GC
 
 A periodic daemon sweep (every `snapshots.gc_interval_minutes`, default

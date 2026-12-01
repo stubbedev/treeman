@@ -58,6 +58,9 @@ type Driver struct {
 	strategyCacheMu sync.Mutex
 	strategyCache   map[string]CloneStrategy
 
+	plansMu sync.Mutex
+	plans   map[string]*sharedOnce[clonePlan]
+
 	// physicalMinBytes carries the database's configured
 	// `physical_clone_min_bytes` override (nil = package default).
 	// Written once by SetPhysicalCloneMinBytes immediately after
@@ -357,6 +360,7 @@ func (d *Driver) FlushDatabase(ctx context.Context, name string) error {
 // their data via cloneTables, then the dictionary-only objects (views,
 // triggers) via cloneDictionaryObjects.
 func (d *Driver) SnapshotCreate(ctx context.Context, source, template string) error {
+	d.forgetPlan(template)
 	if err := d.cloneTables(ctx, source, template); err != nil {
 		return err
 	}
@@ -490,86 +494,30 @@ func (d *Driver) sourceDataBytes(ctx context.Context, db string) (int64, error) 
 	return n.Int64, nil
 }
 
-// logicalCloneTables is the always-available clone path. Recreates
-// `dest` and fills it with `source`'s base tables in two phases:
-//
-//  1. Serial DDL pass on a single connection — every base table's
-//     `CREATE TABLE` runs against the new dest, and the
-//     non-generated column list is captured for the data pass.
-//     Doing DDL serially avoids the InnoDB data-dictionary
-//     deadlocks (Error 1213) that parallel CREATE × INSERT pairs
-//     used to trigger on schemas with many FK-linked tables.
-//  2. Parallel data copy via errgroup (mysqlCloneFanout workers) —
-//     each worker holds its own pooled connection so the
-//     `SET SESSION` flags from applyCloneSession remain in scope,
-//     and the INSERTs hit pre-created destination tables so the
-//     lock graph stays purely data-side.
-func (d *Driver) logicalCloneTables(ctx context.Context, source, template string) error {
-	qsource, err := ident.QuoteMySQL(source)
+// logicalCloneTables is the always-available clone path: it recreates
+// `dest` and fills it from `source` following a clonePlan, so the DDL
+// runs as one batch and only tables holding rows are copied.
+func (d *Driver) logicalCloneTables(ctx context.Context, source, dest string) error {
+	qdest, err := ident.QuoteMySQL(dest)
 	if err != nil {
 		return err
 	}
-	qtemplate, err := ident.QuoteMySQL(template)
+	plan, err := d.planClone(ctx, source)
 	if err != nil {
 		return err
 	}
-	if _, err := d.DB.ExecContext(ctx, "DROP DATABASE IF EXISTS "+qtemplate); err != nil {
+	if _, err := d.DB.ExecContext(ctx, "DROP DATABASE IF EXISTS "+qdest); err != nil {
 		return err
 	}
-	if _, err := d.DB.ExecContext(ctx,
-		"CREATE DATABASE "+qtemplate+d.createCharsetClause()); err != nil {
+	if _, err := d.DB.ExecContext(ctx, "CREATE DATABASE "+qdest+d.createCharsetClause()); err != nil {
 		return err
 	}
-
-	tables, _, err := d.listTablesAndViews(ctx, source)
-	if err != nil {
-		return err
-	}
-
-	// Phase 1 — serial DDL pass on a single connection. Captures
-	// each table's non-generated column list so Phase 2 can skip
-	// the per-worker column lookup.
-	jobs, err := d.cloneTablesDDL(ctx, source, qsource, qtemplate, tables)
-	if err != nil {
-		return err
-	}
-
-	// Phase 2 — parallel data copy against pre-created destination
-	// tables.
-	g, gctx := errgroup.WithContext(ctx)
-	limit := mysqlCloneFanout
-	if limit > len(jobs) && len(jobs) > 0 {
-		limit = len(jobs)
-	}
-	if limit < 1 {
-		limit = 1
-	}
-	g.SetLimit(limit)
-	for _, j := range jobs {
-		if len(j.cols) == 0 {
-			// All columns generated; DDL pass already populated
-			// the schema and there's nothing to copy.
-			continue
-		}
-
-		g.Go(func() error {
-			return copyOneTableData(gctx, d.DB, source, template, j.name, j.cols)
-		})
-	}
-	return g.Wait()
+	return d.buildFromPlan(ctx, plan, source, dest)
 }
 
 // schemaObject is one base table or view enumerated from
 // information_schema for the clone. kind is the raw TABLE_TYPE.
 type schemaObject struct{ name, kind string }
-
-// tableJob carries a base table's name plus its non-generated column
-// list (empty → all-generated, nothing to copy) from the serial DDL
-// pass to the parallel data copy.
-type tableJob struct {
-	name string
-	cols []string
-}
 
 // listTablesAndViews enumerates the base tables and views in `source`,
 // splitting them into separate slices so SnapshotCreate can run the
@@ -603,70 +551,6 @@ func (d *Driver) listTablesAndViews(ctx context.Context, source string) (tables,
 		return nil, nil, err
 	}
 	return tables, views, nil
-}
-
-// cloneTablesDDL runs SnapshotCreate's serial DDL pass on a single
-// connection: it recreates every base table in the template and
-// captures each table's non-generated column list for the parallel
-// data copy. Returns the per-table jobs in source order.
-func (d *Driver) cloneTablesDDL(ctx context.Context, source, qsource, qtemplate string, tables []schemaObject) ([]tableJob, error) {
-	jobs := make([]tableJob, 0, len(tables))
-	conn, releaseConn, err := sessionConn(ctx, d.DB)
-	if err != nil {
-		return nil, fmt.Errorf("acquire DDL connection: %w", err)
-	}
-	defer releaseConn()
-	if err := applyCloneSession(ctx, conn); err != nil {
-		return nil, err
-	}
-	if _, err := conn.ExecContext(ctx, "USE "+qtemplate); err != nil {
-		return nil, fmt.Errorf("USE %s: %w", qtemplate, err)
-	}
-	// One schema-wide column lookup instead of a per-table query in
-	// the loop: collapses N information_schema.COLUMNS round trips
-	// into one on the cold-build critical path. Same gating (EXTRA
-	// NOT LIKE '%GENERATED%') and ordinal ordering as the per-table
-	// form, so each table's column list is byte-identical.
-	colsByTable, err := nonGeneratedColumnsBySchema(ctx, conn, source)
-	if err != nil {
-		return nil, fmt.Errorf("list columns for %s: %w", qsource, err)
-	}
-	// Collect every table's CREATE statement, then run them in ONE
-	// multi-statement exec instead of a CREATE round trip per table —
-	// the same round-trip collapse applied to the physical restore
-	// path. The template was just DROP+CREATE DATABASE'd by the caller,
-	// so it's empty and the per-table 1050 stale-table retry can't fire
-	// (hence no need for it here); applyCloneSession disabled
-	// foreign_key_checks, so out-of-order CREATEs are fine.
-	var createBatch strings.Builder
-	for _, tbl := range tables {
-		stmt, err := showCreateTable(ctx, conn, qsource, tbl.name)
-		if err != nil {
-			return nil, err
-		}
-		createBatch.WriteString(stmt)
-		createBatch.WriteString(";\n")
-		jobs = append(jobs, tableJob{name: tbl.name, cols: colsByTable[tbl.name]})
-	}
-	if createBatch.Len() > 0 {
-		if _, err := conn.ExecContext(ctx, createBatch.String()); err != nil {
-			return nil, fmt.Errorf("batch create tables on %s: %w", qtemplate, err)
-		}
-	}
-	return jobs, nil
-}
-
-// showCreateTable returns the CREATE TABLE statement for qsource.name.
-func showCreateTable(ctx context.Context, conn *sql.Conn, qsource, name string) (string, error) {
-	qtbl, err := ident.QuoteMySQL(name)
-	if err != nil {
-		return "", err
-	}
-	var gotName, createStmt string
-	if err := conn.QueryRowContext(ctx, "SHOW CREATE TABLE "+qsource+"."+qtbl).Scan(&gotName, &createStmt); err != nil {
-		return "", fmt.Errorf("SHOW CREATE TABLE %s.%s: %w", qsource, qtbl, err)
-	}
-	return createStmt, nil
 }
 
 // cloneDictionaryObjects replays the schema objects that live only in
@@ -1061,6 +945,14 @@ func backtickJoin(cols []string) (string, error) {
 // a private schema and swapped in by restoreViaSwap, so `target` never
 // stops existing.
 func (d *Driver) SnapshotRestore(ctx context.Context, template, target string) error {
+	if d.chooseStrategy(ctx, template) == CloneStrategyLogical {
+		d.setLastStrategy(CloneStrategyLogical)
+		plan, err := d.planClone(ctx, template)
+		if err != nil {
+			return fmt.Errorf("restore %s into %s: %w", template, target, err)
+		}
+		return d.restoreFromPlan(ctx, plan, template, target)
+	}
 	return d.restoreViaSwap(ctx, template, target, d.cloneTables)
 }
 
@@ -1069,6 +961,14 @@ func (d *Driver) SnapshotRestore(ctx context.Context, template, target string) e
 // template directly (stagedCloneTables), then swapping the result in
 // with restoreViaSwap like SnapshotRestore.
 func (d *Driver) SnapshotRestoreStaged(ctx context.Context, template, target string) error {
+	if d.chooseStrategy(ctx, template) == CloneStrategyLogical {
+		d.setLastStrategy(CloneStrategyLogical)
+		plan, err := d.templatePlan(ctx, template)
+		if err != nil {
+			return fmt.Errorf("restore %s into %s: %w", template, target, err)
+		}
+		return d.restoreFromPlan(ctx, plan, template, target)
+	}
 	return d.restoreViaSwap(ctx, template, target, d.stagedCloneTables)
 }
 
@@ -1094,11 +994,6 @@ func (d *Driver) SnapshotRestoreStaged(ctx context.Context, template, target str
 // available logical clone. logicalCloneTables is called directly so
 // no redundant FLUSH-FOR-EXPORT probe runs per clone.
 func (d *Driver) stagedCloneTables(ctx context.Context, template, dest string) error {
-	if d.chooseStrategy(ctx, template) == CloneStrategyLogical {
-		d.setLastStrategy(CloneStrategyLogical)
-		return d.logicalCloneTables(ctx, template, dest)
-	}
-
 	st, err := d.ensureStage(ctx, template)
 	skip, skipped := errors.AsType[*physicalSkippedError](err)
 	switch {
@@ -1132,6 +1027,7 @@ func (d *Driver) DropSnapshot(ctx context.Context, template string) error {
 	if err != nil {
 		return err
 	}
+	d.forgetPlan(template)
 	_, err = d.DB.ExecContext(ctx, "DROP DATABASE IF EXISTS "+qtemplate)
 	return errors.Join(err, d.dropStage(ctx, template))
 }
@@ -1148,6 +1044,7 @@ func (d *Driver) DropDatabase(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	d.forgetPlan(name)
 	_, err = d.DB.ExecContext(ctx, "DROP DATABASE IF EXISTS "+qn)
 	return err
 }

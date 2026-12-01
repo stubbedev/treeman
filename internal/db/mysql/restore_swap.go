@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	erDBCreateExists   uint16 = 1007
 	erBadDB            uint16 = 1049
 	erTableExists      uint16 = 1050
 	erNoSuchTable      uint16 = 1146
@@ -74,39 +75,10 @@ func (d *Driver) restoreViaSwap(
 // of stage.Incoming into target. Foreign keys follow their renamed
 // parents, so the clone's constraints end up pointing into target.
 func (d *Driver) swapInto(ctx context.Context, stage restorestage.Stage, target string) error {
-	qtarget, err := ident.QuoteMySQL(target)
-	if err != nil {
-		return err
-	}
-	qretired, err := ident.QuoteMySQL(stage.Retired)
-	if err != nil {
-		return err
-	}
 	if err := d.EnsureDB(ctx, target); err != nil {
 		return err
 	}
-	if _, err := d.DB.ExecContext(ctx, "ALTER DATABASE "+qtarget+d.createCharsetClause()); err != nil {
-		return fmt.Errorf("ALTER DATABASE %s: %w", qtarget, err)
-	}
-	if _, err := d.DB.ExecContext(ctx, "CREATE DATABASE "+qretired+d.createCharsetClause()); err != nil {
-		return fmt.Errorf("CREATE DATABASE %s: %w", qretired, err)
-	}
-
-	objs, err := d.listDictionaryObjects(ctx, target)
-	if err != nil {
-		return err
-	}
-	if len(objs) > 0 {
-		script, err := dropDictionaryScript(target, objs)
-		if err != nil {
-			return err
-		}
-		if _, err := d.DB.ExecContext(ctx, script); err != nil {
-			return swapError(target, fmt.Errorf("drop the views, triggers, routines and events of %s: %w", qtarget, err))
-		}
-	}
-
-	current, err := d.baseTableNames(ctx, target)
+	current, err := d.prepareSwap(ctx, stage, target)
 	if err != nil {
 		return err
 	}
@@ -114,21 +86,75 @@ func (d *Driver) swapInto(ctx context.Context, stage restorestage.Stage, target 
 	if err != nil {
 		return err
 	}
-	if len(current)+len(incoming) > 0 {
-		stmt, err := renameSwapStatement(target, stage, current, incoming)
+	if err := d.renameTables(ctx, stage, target, current, incoming); err != nil {
+		return err
+	}
+	return d.requireTables(ctx, target, incoming)
+}
+
+// retireTables empties target, which exists, for a clone built in
+// place: its views, triggers, routines and events are dropped and one
+// RENAME TABLE moves its base tables into stage.Retired, so the
+// database itself never stops existing.
+func (d *Driver) retireTables(ctx context.Context, stage restorestage.Stage, target string) error {
+	current, err := d.prepareSwap(ctx, stage, target)
+	if err != nil {
+		return err
+	}
+	return d.renameTables(ctx, stage, target, current, nil)
+}
+
+func (d *Driver) prepareSwap(ctx context.Context, stage restorestage.Stage, target string) ([]string, error) {
+	qtarget, err := ident.QuoteMySQL(target)
+	if err != nil {
+		return nil, err
+	}
+	qretired, err := ident.QuoteMySQL(stage.Retired)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := d.DB.ExecContext(ctx, "ALTER DATABASE "+qtarget+d.createCharsetClause()); err != nil {
+		return nil, swapError(target, fmt.Errorf("ALTER DATABASE %s: %w", qtarget, err))
+	}
+	if _, err := d.DB.ExecContext(ctx, "CREATE DATABASE "+qretired+d.createCharsetClause()); err != nil {
+		return nil, fmt.Errorf("CREATE DATABASE %s: %w", qretired, err)
+	}
+	objs, err := d.listDictionaryObjects(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	if len(objs) > 0 {
+		script, err := dropDictionaryScript(target, objs)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if _, err := d.DB.ExecContext(ctx, stmt); err != nil {
-			return swapError(target, fmt.Errorf("swap the tables of %s into %s: %w", stage.Incoming, qtarget, err))
+		if _, err := d.DB.ExecContext(ctx, script); err != nil {
+			return nil, swapError(target, fmt.Errorf("drop the views, triggers, routines and events of %s: %w", qtarget, err))
 		}
 	}
+	return d.baseTableNames(ctx, target)
+}
 
+func (d *Driver) renameTables(ctx context.Context, stage restorestage.Stage, target string, current, incoming []string) error {
+	if len(current)+len(incoming) == 0 {
+		return nil
+	}
+	stmt, err := renameSwapStatement(target, stage, current, incoming)
+	if err != nil {
+		return err
+	}
+	if _, err := d.DB.ExecContext(ctx, stmt); err != nil {
+		return swapError(target, fmt.Errorf("move the tables of %s: %w", target, err))
+	}
+	return nil
+}
+
+func (d *Driver) requireTables(ctx context.Context, target string, want []string) error {
 	after, err := d.baseTableNames(ctx, target)
 	if err != nil {
 		return err
 	}
-	if extra, missing := diffNames(after, incoming); len(extra)+len(missing) > 0 {
+	if extra, missing := diffNames(after, want); len(extra)+len(missing) > 0 {
 		return fmt.Errorf(
 			"another client created or dropped tables in %s while it was being restored: unexpected %v, missing %v",
 			target, extra, missing)
