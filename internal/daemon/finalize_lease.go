@@ -33,6 +33,29 @@ func stallCause(ctx context.Context) *finalizeStalledError {
 	return stalled
 }
 
+var errFinalizePreempted = errors.New("finalize preempted by a teardown")
+
+var ErrDaemonStopping = errors.New("treemand is stopping")
+
+type finalizeInterruptedError struct {
+	cause error
+}
+
+func (e *finalizeInterruptedError) Error() string {
+	return "finalize interrupted: " + e.cause.Error()
+}
+
+func (e *finalizeInterruptedError) Unwrap() error {
+	return e.cause
+}
+
+func haltCause(ctx context.Context) error {
+	if stalled := stallCause(ctx); stalled != nil {
+		return stalled
+	}
+	return &finalizeInterruptedError{cause: context.Cause(ctx)}
+}
+
 // leaseState is the watchdog's view of one in-flight finalize. A
 // finalize is armed once it holds its cross-process lock and starts
 // working; until then (waiting on another process's finalize) it
@@ -120,21 +143,26 @@ func (l *finalizeLease) renew() context.Context {
 }
 
 func (l *finalizeLease) end() {
-	l.stop(nil)
+	l.stop(errLeaseEnded)
 }
 
-// annotate adds the stall to err when the lease's work was stalled and
-// err does not carry it yet. A nil lease (the run failed before it
-// started working) leaves err as is.
+var errLeaseEnded = errors.New("finalize lease ended")
+
+// annotate adds why the lease's work was halted (a stall, or an
+// interruption such as the daemon stopping) to err when err does not
+// carry it yet. A nil lease (the run failed before it started working),
+// a live lease and a teardown preempt leave err as is.
 func (l *finalizeLease) annotate(err error) error {
-	if l == nil {
+	if l == nil || l.ctx.Err() == nil || preempted(l.ctx) || errors.Is(context.Cause(l.ctx), errLeaseEnded) {
 		return err
 	}
-	stalled := stallCause(l.ctx)
-	if stalled == nil || errors.Is(err, stalled) {
+	if _, ok := errors.AsType[*finalizeStalledError](err); ok {
 		return err
 	}
-	return fmt.Errorf("%w: %w", stalled, err)
+	if _, ok := errors.AsType[*finalizeInterruptedError](err); ok {
+		return err
+	}
+	return fmt.Errorf("%w: %w", haltCause(l.ctx), err)
 }
 
 // updateLease applies fn to the lease of the in-flight finalize of

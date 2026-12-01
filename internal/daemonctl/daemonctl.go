@@ -6,11 +6,13 @@ package daemonctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/stubbedev/treeman/internal/detach"
 	"github.com/stubbedev/treeman/pkg/rpc"
@@ -31,14 +33,50 @@ var goos = runtime.GOOS
 // exec error. Overridable in tests like goos.
 var systemdAvailable = func() bool { _, err := exec.LookPath("systemctl"); return err == nil }
 
-// Start brings treemand up. Tries the OS-native init first (systemd
-// --user on Linux, launchctl kickstart on macOS) so an installed
-// auto-start unit keeps managing the process; otherwise it forks
-// the `treemand` binary detached and returns the spawned PID.
+const readyTimeout = 10 * time.Second
+
+const readyPoll = 100 * time.Millisecond
+
+// Start brings treemand up and returns once it answers on its socket,
+// so a command issued right after it reaches the daemon (#237). Tries
+// the OS-native init first (systemd --user on Linux, launchctl
+// kickstart on macOS) so an installed auto-start unit keeps managing
+// the process; otherwise it forks the `treemand` binary detached and
+// returns the spawned PID.
 //
 // Returns (pid, nil) when the binary was forked; (0, nil) when the
-// init system handled it.
+// init system handled it. A daemon that answers with another protocol
+// version fails with rpc.ProtocolMismatchError.
 func Start(ctx context.Context) (int, error) {
+	pid, err := launch(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return pid, awaitAnswer(ctx, readyTimeout)
+}
+
+func awaitAnswer(ctx context.Context, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(readyPoll)
+	defer ticker.Stop()
+	for {
+		_, err := rpc.Call(ctx, rpc.Request{Method: rpc.MethodStatus})
+		if err == nil {
+			return nil
+		}
+		if _, mismatch := errors.AsType[*rpc.ProtocolMismatchError](err); mismatch {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("treemand did not answer on its socket within %s: %w", timeout, err)
+		case <-ticker.C:
+		}
+	}
+}
+
+func launch(ctx context.Context) (int, error) {
 	switch goos {
 	case "darwin":
 		uid := os.Getuid()

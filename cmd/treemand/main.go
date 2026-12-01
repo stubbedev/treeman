@@ -132,7 +132,9 @@ func run(dcfg config.DaemonConfig) error {
 		return err
 	}
 
-	st := daemon.NewState(ctx, s, dcfg.LifecycleSlots)
+	bg, stopBg := context.WithCancelCause(context.Background())
+	defer stopBg(daemon.ErrDaemonStopping)
+	st := daemon.NewState(bg, s, dcfg.LifecycleSlots)
 	slog.Info("treemand listening",
 		"event_type", store.EvtDaemonStart,
 		"socket", sockPath,
@@ -262,7 +264,7 @@ func run(dcfg config.DaemonConfig) error {
 	}
 
 	shutdown := make(chan struct{}, 1)
-	safego.Go(lblAccept, "", func() { acceptLoop(ctx, ln, st, shutdown) })
+	safego.Go(lblAccept, "", func() { acceptLoop(bg, ln, st, shutdown) })
 
 	select {
 	case <-ctx.Done():
@@ -275,18 +277,28 @@ func run(dcfg config.DaemonConfig) error {
 	_ = ln.Close()
 	_ = os.Remove(sockPath)
 	stop()
-	drainCtx, cancelDrain := context.WithTimeout(context.Background(), teardownDrainTimeout)
+	stopBg(daemon.ErrDaemonStopping)
+	drainInFlight(st)
+	return nil
+}
+
+func drainInFlight(st *daemon.State) {
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), shutdownDrainTimeout)
 	defer cancelDrain()
 	if stuck := st.WaitTeardownsDrained(drainCtx); len(stuck) > 0 {
 		slog.Error("teardowns still running at shutdown; the next daemon start resumes them", "worktrees", stuck)
 	}
-	return nil
+	if stuck := st.WaitFinalizesDrained(drainCtx); len(stuck) > 0 {
+		slog.Error("finalizes still running at shutdown; the next daemon start fails them for an automatic re-run", "worktrees", stuck)
+	}
 }
 
-// teardownDrainTimeout bounds how long shutdown waits for in-flight
-// teardowns to reach a stopping point before the store closes under
-// them; it stays well inside systemd's default 90s stop timeout.
-const teardownDrainTimeout = 30 * time.Second
+// shutdownDrainTimeout bounds how long shutdown waits for in-flight
+// teardowns and finalizes to reach a stopping point (an interrupted
+// finalize records itself as failed for an automatic re-run) before the
+// store closes under them; it stays well inside systemd's default 90s
+// stop timeout.
+const shutdownDrainTimeout = 30 * time.Second
 
 // resumeRepoWatchers re-spawns per-repo watchers on boot via the same
 // path the watcher_start RPC takes. Failures per-repo are logged +

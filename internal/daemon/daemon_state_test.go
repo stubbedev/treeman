@@ -38,7 +38,7 @@ func TestDispatchDaemonState_EmptyShape(t *testing.T) {
 func TestDispatchDaemonState_SurfacesInFlightFinalize(t *testing.T) {
 	st, cleanup := setup(t)
 	defer cleanup()
-	if !st.MarkFinalizeInFlight("/wt/test", func() {}) {
+	if !st.MarkFinalizeInFlight("/wt/test", func(error) {}) {
 		t.Fatal("expected to mark in-flight successfully")
 	}
 	defer st.UnmarkFinalizeInFlight("/wt/test")

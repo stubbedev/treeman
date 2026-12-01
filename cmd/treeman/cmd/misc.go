@@ -1193,7 +1193,7 @@ func daemonState(ctx context.Context, c *cli.Command) error {
 }
 
 func daemonStart(ctx context.Context, c *cli.Command) error {
-	pid, err := startDaemonProcess(ctx)
+	pid, err := daemonctl.Start(ctx)
 	if err != nil {
 		return err
 	}
@@ -1201,13 +1201,6 @@ func daemonStart(ctx context.Context, c *cli.Command) error {
 		PrintOK("treemand started (pid %d)", pid)
 	}
 	return nil
-}
-
-// startDaemonProcess is a thin wrapper around daemonctl.Start kept
-// so the existing auto-recover paths in wt create / wt delete can
-// keep calling it without an import churn.
-func startDaemonProcess(ctx context.Context) (int, error) {
-	return daemonctl.Start(ctx)
 }
 
 func daemonStop(ctx context.Context, c *cli.Command) error {

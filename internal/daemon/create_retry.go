@@ -41,6 +41,9 @@ func transientCause(err error) (store.CreateRetry, bool) {
 	if de, ok := errors.AsType[*shellenv.DirenvError](err); ok && de.Transient() {
 		return store.CreateRetry{Cause: store.RetryEnvLoadTimeout}, true
 	}
+	if ie, ok := errors.AsType[*finalizeInterruptedError](err); ok && errors.Is(ie.cause, ErrDaemonStopping) {
+		return store.CreateRetry{Cause: store.RetryDaemonRestart}, true
+	}
 	if dbs, ok := unreachableDatabases(err); ok {
 		return store.CreateRetry{Cause: store.RetryEngineUnreachable, DBs: dbs}, true
 	}

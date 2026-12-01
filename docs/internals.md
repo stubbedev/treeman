@@ -72,8 +72,18 @@ daemon restart; any later lifecycle op on the worktree (a manual
 finalize, a teardown) supersedes them, and a worktree with a teardown
 or finalize in flight is skipped.
 
-A create that was still running when treemand stopped is failed at
-the next start with the phase it was in: before engine prepare (the
+When treemand stops (`daemon stop`, SIGTERM, a service restart) it
+cancels its in-flight finalizes and waits up to 30 seconds for them to
+record themselves as interrupted: each writes a `worktree:create:error`
+tagged for an automatic re-run, after resetting the databases it was
+preparing. Only a teardown cancels a finalize cleanly
+(`worktree:create:cancel`); a shutdown never leaves a worktree reading
+`preparing`. `treeman daemon start` returns once the daemon answers on
+its socket.
+
+A create that was still running when treemand stopped and did not
+record itself in time is failed at the next start with the phase it
+was in: before engine prepare (the
 copy/link passes, the `create-before-engines` hooks) it counts as a
 failed setup, so prepare refuses to run until a finalize succeeds, and
 the databases are left alone; from engine prepare on, the databases

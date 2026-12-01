@@ -167,7 +167,7 @@ func (st *State) RefsDigestChanged(repoPath, digest string) bool {
 // goroutine via its context; startedAt is when it claimed the slot;
 // lease is what FinalizeWatchdogLoop judges a stall by.
 type inFlightFinalize struct {
-	cancel    context.CancelFunc
+	cancel    context.CancelCauseFunc
 	startedAt time.Time
 	lease     leaseState
 	// watchReruns holds the watch-triggered re-prepares that arrived
@@ -339,16 +339,24 @@ func (st *State) UnmarkTeardownInFlight(wtPath string) {
 // WaitTeardownsDrained blocks until no teardown is in flight or ctx is
 // done, and returns the paths still in flight at that point.
 func (st *State) WaitTeardownsDrained(ctx context.Context) []string {
+	return waitDrained(ctx, st.SnapshotInFlightTeardowns)
+}
+
+func (st *State) WaitFinalizesDrained(ctx context.Context) []string {
+	return waitDrained(ctx, func() []string { return slices.Sorted(maps.Keys(st.SnapshotInFlightFinalizes())) })
+}
+
+func waitDrained(ctx context.Context, inFlight func() []string) []string {
 	ticker := time.NewTicker(teardownDrainPoll)
 	defer ticker.Stop()
 	for {
-		inFlight := st.SnapshotInFlightTeardowns()
-		if len(inFlight) == 0 {
+		paths := inFlight()
+		if len(paths) == 0 {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return inFlight
+			return paths
 		case <-ticker.C:
 		}
 	}
@@ -381,7 +389,7 @@ func (st *State) IsTeardownInFlight(wtPath string) bool {
 // parallel — both fire setup hooks (composer install, npm
 // install, …) and both call prepare, fighting each other on file
 // locks.
-func (st *State) MarkFinalizeInFlight(wtPath string, cancel context.CancelFunc) bool {
+func (st *State) MarkFinalizeInFlight(wtPath string, cancel context.CancelCauseFunc) bool {
 	st.inFlightMu.Lock()
 	defer st.inFlightMu.Unlock()
 	return st.markFinalizeLocked(wtPath, cancel)
@@ -393,7 +401,7 @@ func (st *State) MarkFinalizeInFlight(wtPath string, cancel context.CancelFunc) 
 // false. Claiming and queueing share one critical section with
 // UnmarkFinalizeInFlight, so a rerun can never be queued on a finalize
 // that has already handed its queue back.
-func (st *State) MarkFinalizeInFlightOrQueue(wtPath string, cancel context.CancelFunc, r WatchRerun) bool {
+func (st *State) MarkFinalizeInFlightOrQueue(wtPath string, cancel context.CancelCauseFunc, r WatchRerun) bool {
 	return st.markFinalizeOrQueue(wtPath, cancel, func(entry *inFlightFinalize) {
 		_, all := entry.watchReruns[-1]
 		switch {
@@ -411,13 +419,13 @@ func (st *State) MarkFinalizeInFlightOrQueue(wtPath string, cancel context.Cance
 
 // MarkFinalizeInFlightOrQueueHead is MarkFinalizeInFlightOrQueue for
 // HEAD-triggered finalizes: a busy slot keeps only the latest r.
-func (st *State) MarkFinalizeInFlightOrQueueHead(wtPath string, cancel context.CancelFunc, r HeadRerun) bool {
+func (st *State) MarkFinalizeInFlightOrQueueHead(wtPath string, cancel context.CancelCauseFunc, r HeadRerun) bool {
 	return st.markFinalizeOrQueue(wtPath, cancel, func(entry *inFlightFinalize) {
 		entry.headRerun = &r
 	})
 }
 
-func (st *State) markFinalizeOrQueue(wtPath string, cancel context.CancelFunc, queue func(*inFlightFinalize)) bool {
+func (st *State) markFinalizeOrQueue(wtPath string, cancel context.CancelCauseFunc, queue func(*inFlightFinalize)) bool {
 	st.inFlightMu.Lock()
 	defer st.inFlightMu.Unlock()
 	if st.markFinalizeLocked(wtPath, cancel) {
@@ -429,12 +437,12 @@ func (st *State) markFinalizeOrQueue(wtPath string, cancel context.CancelFunc, q
 	return false
 }
 
-func (st *State) markFinalizeLocked(wtPath string, cancel context.CancelFunc) bool {
+func (st *State) markFinalizeLocked(wtPath string, cancel context.CancelCauseFunc) bool {
 	if _, exists := st.inFlightFinalizes[wtPath]; exists {
 		return false
 	}
 	if cancel == nil {
-		cancel = func() {}
+		cancel = func(error) {}
 	}
 	st.inFlightFinalizes[wtPath] = inFlightFinalize{cancel: cancel, startedAt: time.Now()}
 	return true
@@ -507,7 +515,7 @@ func (st *State) CancelFinalize(wtPath string) bool {
 	if !ok || entry.cancel == nil {
 		return false
 	}
-	entry.cancel()
+	entry.cancel(errFinalizePreempted)
 	return true
 }
 

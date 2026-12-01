@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"runtime"
-	"time"
 
 	"github.com/stubbedev/treeman/internal/daemonctl"
 	"github.com/stubbedev/treeman/pkg/rpc"
@@ -14,7 +12,7 @@ import (
 
 // EnsureDaemon tries to reach the daemon. If the probe fails it
 // invokes `daemonctl.Start` inline (systemd / launchd when installed,
-// else a detached binary), then polls the socket for up to ~2s.
+// else a detached binary), which returns once the daemon answers.
 // Returns nil when the daemon is reachable and speaks the expected
 // protocol. A ProtocolMismatchError is returned as-is — restarting
 // the daemon behind the user's command would paper over the stale
@@ -29,22 +27,12 @@ func EnsureDaemon(ctx context.Context) error {
 		return err
 	}
 	if _, err := daemonctl.Start(ctx); err != nil {
-		return fmt.Errorf("daemon start: %w", err)
-	}
-	sock, err := rpc.SocketPath()
-	if err != nil {
-		return fmt.Errorf("resolve the daemon socket to wait for: %w", err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(sock); err == nil {
-			if probeDaemon(ctx) == nil {
-				return nil
-			}
+		if errors.As(err, &pme) {
+			return err
 		}
-		time.Sleep(100 * time.Millisecond)
+		return fmt.Errorf("daemon start: %w — %s", err, daemonDebugHint())
 	}
-	return fmt.Errorf("daemon did not respond within 2s — %s", daemonDebugHint())
+	return nil
 }
 
 // probeDaemon reports whether the daemon answers status with the

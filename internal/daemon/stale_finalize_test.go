@@ -59,7 +59,7 @@ func armedFinalize(st *State, lastProgress time.Time, queued int) *error {
 	var cause error
 	st.inFlightMu.Lock()
 	st.inFlightFinalizes[armedWt] = inFlightFinalize{
-		cancel:    func() {},
+		cancel:    func(error) {},
 		startedAt: lastProgress,
 		lease: leaseState{
 			stall:        func(err error) { cause = err },
@@ -238,10 +238,10 @@ func TestAfterPrepareReportsStallWhenPrepareFailed(t *testing.T) {
 func TestAfterPrepareTreatsPreemptAsCleanStop(t *testing.T) {
 	st, cleanup := setup(t)
 	defer cleanup()
-	parent, preempt := context.WithCancel(context.Background())
+	parent, preempt := context.WithCancelCause(context.Background())
 	lease := st.leaseFinalize(parent, "/repo/wt")
 	defer lease.end()
-	preempt()
+	preempt(errFinalizePreempted)
 
 	ctx, err := afterPrepare(lease, context.Canceled)
 	if !preempted(ctx) {
@@ -250,6 +250,39 @@ func TestAfterPrepareTreatsPreemptAsCleanStop(t *testing.T) {
 	stop, stopErr := stopBefore(ctx, st, "post-hooks", 0, 0, err)
 	if !stop || stopErr != nil {
 		t.Fatalf("a teardown preempt is a clean stop, got stop=%v err=%v", stop, stopErr)
+	}
+}
+
+func TestAfterPrepareReportsDaemonStopAsRetryableInterruption(t *testing.T) {
+	st, cleanup := setup(t)
+	defer cleanup()
+	parent, stopDaemon := context.WithCancelCause(context.Background())
+	lease := st.leaseFinalize(parent, "/repo/wt")
+	defer lease.end()
+	stopDaemon(ErrDaemonStopping)
+
+	ctx, err := afterPrepare(lease, context.Canceled)
+	if preempted(ctx) {
+		t.Fatal("a daemon stop is not a teardown preempt")
+	}
+	stop, stopErr := stopBefore(ctx, st, "post-hooks", 0, 0, err)
+	if !stop || !errors.Is(stopErr, ErrDaemonStopping) {
+		t.Fatalf("a daemon stop must halt the run with an error naming it, got stop=%v err=%v", stop, stopErr)
+	}
+	retry, ok := createRetryFor(lease.annotate(err), 0)
+	if !ok || retry.Cause != store.RetryDaemonRestart {
+		t.Fatalf("a finalize interrupted by a daemon stop must be retried as a daemon restart, got %+v ok=%v", retry, ok)
+	}
+}
+
+func TestLeaseAnnotateIgnoresItsOwnEnd(t *testing.T) {
+	st, cleanup := setup(t)
+	defer cleanup()
+	lease := st.leaseFinalize(context.Background(), "/repo/wt")
+	lease.end()
+	failure := errors.New("migrate failed")
+	if got := lease.annotate(failure); got.Error() != failure.Error() {
+		t.Fatalf("an ended lease must leave the failure as is, got %v", got)
 	}
 }
 

@@ -1,7 +1,11 @@
 package daemon
 
 import (
+	"context"
+	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -93,4 +97,64 @@ func TestTeardownPreemptsAQueuedFinalize(t *testing.T) {
 	if len(evs) != 0 {
 		t.Errorf("a finalize preempted while queued must not start, got %+v", evs)
 	}
+}
+
+func TestDaemonStopFailsAnInFlightFinalizeForRetry(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "migrate-started")
+	st, repo, wt := newWatchWorktree(t, "'touch "+started+"; sleep 30'")
+	repoID, err := st.Store.EnsureRepo(t.Context(), repo, filepath.Base(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtID, err := st.Store.EnsureWorktree(t.Context(), repoID, wt, "feat", "feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemonCtx, stopDaemon := context.WithCancelCause(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- FinalizeWorktree(daemonCtx, st, repo, wt, nil, false) }()
+	waitForWorktreeState(t, st, wtID, store.StatePreparing)
+	waitForFile(t, started)
+
+	stopDaemon(ErrDaemonStopping)
+	if err := <-done; !errors.Is(err, ErrDaemonStopping) {
+		t.Fatalf("a finalize interrupted by a daemon stop must fail naming the stop, got %v", err)
+	}
+	waitForWorktreeState(t, st, wtID, store.StateError)
+	pending, err := st.Store.PendingCreateRetries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Retry.Cause != store.RetryDaemonRestart {
+		t.Fatalf("the interrupted finalize must be queued for an automatic re-run, got %+v", pending)
+	}
+}
+
+func TestWaitFinalizesDrainedReportsTheStuckOnes(t *testing.T) {
+	st := newTestState(t)
+	if !st.MarkFinalizeInFlight("/wt/b", nil) || !st.MarkFinalizeInFlight("/wt/a", nil) {
+		t.Fatal("claim the finalize slots")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if got := st.WaitFinalizesDrained(ctx); !slices.Equal(got, []string{"/wt/a", "/wt/b"}) {
+		t.Fatalf("stuck finalizes = %v, want both in path order", got)
+	}
+	st.UnmarkFinalizeInFlight("/wt/a")
+	st.UnmarkFinalizeInFlight("/wt/b")
+	if got := st.WaitFinalizesDrained(t.Context()); got != nil {
+		t.Fatalf("drained finalizes must report none stuck, got %v", got)
+	}
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s did not appear", path)
 }

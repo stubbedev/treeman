@@ -20,12 +20,18 @@ package daemonctl
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 // fakeBins writes recording stubs for the named commands into a temp
@@ -76,7 +82,7 @@ func TestStartDarwinKickstartsLaunchd(t *testing.T) {
 	setGOOS(t, "darwin")
 	calls := fakeBins(t, "launchctl")
 
-	pid, err := Start(context.Background())
+	pid, err := launch(context.Background())
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -106,7 +112,7 @@ func TestStartLinuxStartsSystemdUnit(t *testing.T) {
 	setGOOS(t, "linux")
 	calls := fakeBins(t, "systemctl")
 
-	pid, err := Start(context.Background())
+	pid, err := launch(context.Background())
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -219,7 +225,7 @@ func TestStartForksWhenUnitNotEnabled(t *testing.T) {
 		"#!/bin/sh\necho up > \""+marker+"\"\nsleep 30\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	pid, err := Start(context.Background())
+	pid, err := launch(context.Background())
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -242,5 +248,43 @@ func writeScript(t *testing.T, dir, name, body string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAwaitAnswerWaitsForTheDaemonSocket(t *testing.T) {
+	sock := testsock.Path(t, "d.sock")
+	t.Setenv(rpc.SocketEnv, sock)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var req rpc.Request
+		if err := json.NewDecoder(conn).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := json.NewEncoder(conn).Encode(rpc.Response{Kind: rpc.KindStatus, ProtocolVersion: rpc.ProtocolVersion}); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := awaitAnswer(t.Context(), 5*time.Second); err != nil {
+		t.Fatalf("a daemon that comes up within the timeout must be awaited, got %v", err)
+	}
+}
+
+func TestAwaitAnswerTimesOutWithoutADaemon(t *testing.T) {
+	t.Setenv(rpc.SocketEnv, testsock.Path(t, "none.sock"))
+	err := awaitAnswer(t.Context(), 300*time.Millisecond)
+	if !errors.Is(err, rpc.ErrDaemonUnreachable) {
+		t.Fatalf("a daemon that never answers must time out naming the unreachable socket, got %v", err)
 	}
 }

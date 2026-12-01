@@ -24,7 +24,7 @@ func TestReportedProgressRestartsTheClock(t *testing.T) {
 			st, cleanup := setup(t)
 			defer cleanup()
 			ctx := context.Background()
-			if !st.MarkFinalizeInFlight(armedWt, func() {}) {
+			if !st.MarkFinalizeInFlight(armedWt, func(error) {}) {
 				t.Fatal("claim the finalize slot")
 			}
 			lease := st.leaseFinalize(ctx, armedWt)

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -143,7 +144,7 @@ func FinalizeWorktree(
 	inheritedEnv map[string]string, skipPrepare bool,
 ) error {
 	return finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, skipPrepare,
-		func(cancel context.CancelFunc) bool { return st.MarkFinalizeInFlight(worktreePath, cancel) })
+		func(cancel context.CancelCauseFunc) bool { return st.MarkFinalizeInFlight(worktreePath, cancel) })
 }
 
 // FinalizeWorktreeForHead is FinalizeWorktree for a HEAD or git-op
@@ -154,7 +155,7 @@ func FinalizeWorktreeForHead(ctx context.Context, st *State, repoPath, worktreeP
 	ctx = withTrigger(ctx, trigger{Source: triggerHeadChange})
 	rerun := HeadRerun{RepoPath: repoPath, Env: inheritedEnv, RunID: runid.From(ctx)}
 	return finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, false,
-		func(cancel context.CancelFunc) bool {
+		func(cancel context.CancelCauseFunc) bool {
 			claimed := st.MarkFinalizeInFlightOrQueueHead(worktreePath, cancel, rerun)
 			if !claimed {
 				slog.Info("head-triggered finalize queued behind in-flight finalize", "wt", worktreePath)
@@ -168,7 +169,7 @@ func finalizeWorktree(
 	st *State,
 	repoPath, worktreePath string,
 	inheritedEnv map[string]string, skipPrepare bool,
-	claim func(context.CancelFunc) bool,
+	claim func(context.CancelCauseFunc) bool,
 ) (err error) {
 	repoRoot, wtRoot := repoPath, worktreePath
 	// Captured by the terminal-event defer below. Populated once the
@@ -225,8 +226,8 @@ func finalizeWorktree(
 	// creates databases the cleanup would then have to chase. The work
 	// itself runs on a lease (see leaseFinalize) that the watchdog
 	// cancels once it stops making progress.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 
 	// Pin the caller's shell PATH onto ctx for every git subprocess
 	// this finalize spawns — notably EnsureFilter's `git add
@@ -779,32 +780,34 @@ func watchRunOptions(prior store.Event, dbIdx, dbCount int, base prepare.RunOpti
 }
 
 // unlessCancelled drops err when ctx was cancelled by a teardown
-// preempt: a run stopped that way is a clean stop, not a failure. A
-// stalled run keeps its error, annotated with the stall.
+// preempt: a run stopped that way is a clean stop, not a failure. A run
+// stalled or interrupted (the daemon stopping) keeps its error,
+// annotated with why it was halted.
 func unlessCancelled(ctx context.Context, err error) error {
 	if ctx.Err() == nil {
 		return err
 	}
-	if stalled := stallCause(ctx); stalled != nil {
-		return fmt.Errorf("%w: %w", stalled, err)
+	if preempted(ctx) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: %w", haltCause(ctx), err)
 }
 
 // stopBefore is a phase-boundary checkpoint. When a concurrent
 // TeardownWorktree has fired `cancel`, it records a
 // worktree:create:cancel event naming the phase about to be skipped,
 // plus the error the interrupted step returned on the way out (usually
-// the cancellation itself), and reports a clean stop (true, nil). When
-// the watchdog stalled the work, it reports a stop with the stall as its
-// error. Isolating the ctx.Err() check here keeps the "cancelled, not an
-// error" return out of the call site's error-handling flow.
+// the cancellation itself), and reports a clean stop (true, nil); the
+// teardown's own events close the worktree's state. Any other halt (the
+// watchdog stalled the work, the daemon is stopping) is a stop with
+// that cause as its error, so the run is recorded as failed instead of
+// left reading `preparing` (#237).
 func stopBefore(ctx context.Context, st *State, phase string, repoID, wtID int64, interrupted error) (bool, error) {
 	if ctx.Err() == nil {
 		return false, nil
 	}
-	if stalled := stallCause(ctx); stalled != nil {
-		return true, fmt.Errorf("stopped before %s: %w", phase, stalled)
+	if !preempted(ctx) {
+		return true, fmt.Errorf("stopped before %s: %w", phase, haltCause(ctx))
 	}
 	var payload map[string]string
 	if interrupted != nil {
@@ -815,10 +818,9 @@ func stopBefore(ctx context.Context, st *State, phase string, repoID, wtID int64
 	return true, nil
 }
 
-// preempted reports whether ctx was cancelled by a teardown preempt
-// rather than by the watchdog.
+// preempted reports whether ctx was cancelled by a teardown preempt.
 func preempted(ctx context.Context) bool {
-	return ctx.Err() != nil && stallCause(ctx) == nil
+	return ctx.Err() != nil && errors.Is(context.Cause(ctx), errFinalizePreempted)
 }
 
 // afterPrepare settles a finished prepare against its lease's stall and
@@ -921,8 +923,8 @@ func FinalizeWorktreeForWatch(
 	}()
 
 	ctx = withTrigger(ctx, trigger{Source: triggerFileChange})
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	// Same PATH pin as FinalizeWorktree — this watcher path re-applies
 	// patches (EnsureFilter → `git add --renormalize` → clean filter)
 	// and runs on st.BgCtx with no inherited override.
