@@ -81,6 +81,16 @@ it touched are reset like after a failed prepare. Either way it is
 re-run like a transient failure, counting the interrupted run's own
 re-run number.
 
+Every finalize holds its worktree's finalize lock from its
+`worktree:create:start` until its terminal event, and the lock dies
+with the process holding it. A started finalize whose lock nobody
+holds therefore has no process left to finish it: a
+`worktree finalize --local` that was killed, say. Each watchdog tick
+fails such a finalize the same way, so the worktree leaves `preparing`
+within about 2 minutes instead of at the next daemon start. The
+start-up sweep also checks the lock, so a `--local` finalize still
+running across a daemon restart is left alone.
+
 A create whose prepare failed only because engines were unreachable
 (the connection refused or timed out, the engine's container stopped
 or not created yet, the connection dropped during the protocol

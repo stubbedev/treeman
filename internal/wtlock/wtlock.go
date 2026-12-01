@@ -97,20 +97,18 @@ func AcquireDaemon() (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("open daemon lock %s: %w", p, err)
 	}
-	if err := tryLock(f); err != nil {
+	release, ok, err := lockOpenFile(f, p)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !ok {
 		holder, readErr := io.ReadAll(f)
 		_ = f.Close()
-		if !errors.Is(err, errBusy) {
-			return nil, fmt.Errorf("lock %s: %w", p, err)
-		}
 		if readErr != nil || len(holder) == 0 {
 			return nil, fmt.Errorf("%w (lock %s)", ErrDaemonRunning, p)
 		}
 		return nil, fmt.Errorf("%w (pid %s, lock %s)", ErrDaemonRunning, strings.TrimSpace(string(holder)), p)
-	}
-	release := func() {
-		_ = unlock(f)
-		_ = f.Close()
 	}
 	if err := f.Truncate(0); err != nil {
 		release()
@@ -121,6 +119,36 @@ func AcquireDaemon() (func(), error) {
 		return nil, fmt.Errorf("record pid in %s: %w", p, err)
 	}
 	return release, nil
+}
+
+func lockOpenFile(f *os.File, p string) (release func(), ok bool, err error) {
+	err = tryLock(f)
+	if err == nil {
+		return func() {
+			_ = unlock(f)
+			_ = f.Close()
+		}, true, nil
+	}
+	if errors.Is(err, errBusy) {
+		return nil, false, nil
+	}
+	return nil, false, fmt.Errorf("lock %s: %w", p, err)
+}
+
+func TryAcquire(kind, wtPath string) (release func(), ok bool, err error) {
+	p, err := Path(kind, wtPath)
+	if err != nil {
+		return nil, false, err
+	}
+	f, err := openLockFile(p)
+	if err != nil {
+		return nil, false, err
+	}
+	release, ok, err = lockOpenFile(f, p)
+	if !ok {
+		_ = f.Close()
+	}
+	return release, ok, err
 }
 
 // Acquire takes the exclusive (kind, wtPath) lock, blocking until it is
@@ -141,16 +169,13 @@ func Acquire(ctx context.Context, kind, wtPath string, onWait func()) (func(), e
 	}
 	waited := false
 	for {
-		err := tryLock(f)
-		if err == nil {
-			return func() {
-				_ = unlock(f)
-				_ = f.Close()
-			}, nil
-		}
-		if !errors.Is(err, errBusy) {
+		release, ok, err := lockOpenFile(f, p)
+		if err != nil {
 			_ = f.Close()
-			return nil, fmt.Errorf("lock %s: %w", p, err)
+			return nil, err
+		}
+		if ok {
+			return release, nil
 		}
 		if !waited && onWait != nil {
 			onWait()

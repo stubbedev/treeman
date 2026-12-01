@@ -9,6 +9,7 @@ import (
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/wtlock"
 )
 
 // finalizeTimeout is how long a finalize may go without progress
@@ -37,8 +38,10 @@ const watchdogInterval = 2 * time.Minute
 
 // SweepStalePreparing fails-out any worktree row whose most recent
 // finalize event is `worktree:create:queued` or `worktree:create:start`
-// — by definition, no goroutine
-// owns that work anymore once the daemon has restarted. That holds only
+// while no process holds the worktree's finalize lock: every writer of
+// `worktree:create:start` holds that lock until it has written the
+// run's terminal event, and the lock dies with its holder. Queued runs
+// belong to the daemon alone, so none survives a restart. That holds only
 // because treemand claims the store-wide daemon lock (wtlock.AcquireDaemon)
 // before this runs: a second daemon on the same store would otherwise
 // fail the first one's live creates (issue #127). Without this
@@ -64,69 +67,113 @@ const watchdogInterval = 2 * time.Minute
 // the message includes the worktree:create:start timestamp so consecutive
 // stale entries don't lose information.
 func SweepStalePreparing(ctx context.Context, st *State) {
+	sweepStaleFinalizes(ctx, st, bootSweep)
+}
+
+func sweepOrphanedFinalizes(ctx context.Context, st *State) {
+	sweepStaleFinalizes(ctx, st, liveSweep)
+}
+
+type staleSweep struct {
+	label         string
+	message       string
+	retryCause    store.RetryCause
+	includeQueued bool
+}
+
+var (
+	bootSweep = staleSweep{
+		label:         "stale-preparing sweep",
+		message:       "stale finalize: nothing was running it when treemand started (treemand restarted, or the process running it exited)",
+		retryCause:    store.RetryDaemonRestart,
+		includeQueued: true,
+	}
+	liveSweep = staleSweep{
+		label:      "orphaned-finalize sweep",
+		message:    "stale finalize: the process running it exited before finishing it",
+		retryCause: store.RetryOwnerExited,
+	}
+)
+
+var finalizeEventTypes = []string{
+	store.EvtWorktreeCreateQueued,
+	store.EvtWorktreeCreateStart,
+	store.EvtWorktreeCreateEnd,
+	store.EvtWorktreeCreateError,
+	store.EvtWorktreeCreateCancel,
+}
+
+func (s staleSweep) covers(last store.Event) bool {
+	return last.EventType == store.EvtWorktreeCreateStart ||
+		(s.includeQueued && last.EventType == store.EvtWorktreeCreateQueued)
+}
+
+func sweepStaleFinalizes(ctx context.Context, st *State, sweep staleSweep) {
 	wts, err := st.Store.ListActiveWorktreeRows(ctx)
 	if err != nil {
-		slog.Warn("stale-preparing sweep: list worktrees", "err", err)
+		slog.Warn(sweep.label+": list worktrees", "err", err)
 		return
 	}
 	ids := make([]int64, len(wts))
 	for i := range wts {
 		ids[i] = wts[i].ID
 	}
-	// One query for every row's latest finalize event — the sweep used
-	// to fire two queries per worktree at boot (row lookup + events).
-	latest, err := st.Store.LatestEventPerWorktree(ctx, ids, []string{
-		store.EvtWorktreeCreateQueued,
-		store.EvtWorktreeCreateStart,
-		store.EvtWorktreeCreateEnd,
-		store.EvtWorktreeCreateError,
-		store.EvtWorktreeCreateCancel,
-	})
+	latest, err := st.Store.LatestEventPerWorktree(ctx, ids, finalizeEventTypes)
 	if err != nil {
-		slog.Warn("stale-preparing sweep: query events", "err", err)
+		slog.Warn(sweep.label+": query events", "err", err)
 		return
 	}
-	var stale []store.WorktreeRow
-	var staleIDs []int64
 	for _, row := range wts {
-		if last, ok := latest[row.ID]; ok && finalizeOpen(last) {
-			stale = append(stale, row)
-			staleIDs = append(staleIDs, row.ID)
+		if last, ok := latest[row.ID]; ok && sweep.covers(last) {
+			failUnownedFinalize(ctx, st, sweep, row)
 		}
 	}
-	if len(stale) == 0 {
-		return
-	}
-	reached, err := st.Store.LatestEventPerWorktree(ctx, staleIDs, store.FinalizeProgressEventTypes)
+}
+
+func failUnownedFinalize(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow) {
+	release, free, err := wtlock.TryAcquire(wtlock.Finalize, row.Path)
 	if err != nil {
-		slog.Warn("stale-preparing sweep: query how far the finalizes got", "err", err)
+		slog.Warn(sweep.label+": probe the finalize lock", "wt", row.Path, "err", err)
 		return
 	}
-	for _, row := range stale {
-		failStaleFinalize(ctx, st, row, latest[row.ID], reached[row.ID])
+	if !free {
+		return
 	}
+	defer release()
+	st.Store.FlushEvents(ctx)
+	latest, err := st.Store.LatestEventPerWorktree(ctx, []int64{row.ID}, finalizeEventTypes)
+	if err != nil {
+		slog.Warn(sweep.label+": re-read the finalize under its lock", "wt", row.Path, "err", err)
+		return
+	}
+	start := latest[row.ID]
+	if !sweep.covers(start) {
+		return
+	}
+	reached, err := st.Store.LatestEventPerWorktree(ctx, []int64{row.ID}, store.FinalizeProgressEventTypes)
+	if err != nil {
+		slog.Warn(sweep.label+": query how far the finalize got", "wt", row.Path, "err", err)
+		return
+	}
+	failStaleFinalize(ctx, st, sweep, row, start, reached[row.ID])
 }
 
-func finalizeOpen(last store.Event) bool {
-	return last.EventType == store.EvtWorktreeCreateQueued || last.EventType == store.EvtWorktreeCreateStart
-}
-
-// failStaleFinalize records the restart-interrupted finalize of row,
+// failStaleFinalize records the interrupted finalize of row,
 // opened by start, whose newest hook-run or prepare start is reached
 // (the zero Event when it has none), and recovers the engines it
 // touched.
-func failStaleFinalize(ctx context.Context, st *State, row store.WorktreeRow, start, reached store.Event) {
+func failStaleFinalize(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow, start, reached store.Event) {
 	t, err := triggerOf(start)
 	if err != nil {
-		slog.Warn("stale-preparing sweep: read the trigger of the interrupted finalize", "wt", row.Path, "err", err)
+		slog.Warn(sweep.label+": read the trigger of the interrupted finalize", "wt", row.Path, "err", err)
 	}
 	phase := interruptedPhase(t, start, reached)
-	msg := "stale finalize: daemon restarted while it was queued or in flight"
+	msg := sweep.message
 	payload := map[string]any{
-		"reason":         "daemon_restart",
+		"reason":         string(sweep.retryCause),
 		"start_event_ts": start.Ts,
 	}
-	if retry, ok := retryWithinAttempts(store.CreateRetry{Cause: store.RetryDaemonRestart}, t.Attempt); ok {
+	if retry, ok := retryWithinAttempts(store.CreateRetry{Cause: sweep.retryCause}, t.Attempt); ok {
 		retry.AddTo(payload)
 		msg += "\n" + retryHint(retry)
 	} else {
@@ -211,6 +258,7 @@ func FinalizeWatchdogLoop(ctx context.Context, st *State) {
 			return
 		case <-ticker.C:
 			sweepExpiredFinalizes(ctx, st)
+			sweepOrphanedFinalizes(ctx, st)
 			sweepCreateRetries(ctx, st)
 		}
 	}

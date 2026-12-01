@@ -13,7 +13,9 @@ import (
 func setup(t *testing.T) (*State, func()) {
 	t.Helper()
 	ctx := context.Background()
-	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	t.Setenv("TREEMAN_DB_PATH", dbPath)
+	s, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

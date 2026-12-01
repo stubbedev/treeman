@@ -126,6 +126,28 @@ func holdForParent() {
 	os.Exit(0)
 }
 
+func TestTryAcquireReportsAHeldLockWithoutWaiting(t *testing.T) {
+	isolate(t)
+	wt := t.TempDir()
+	release, err := Acquire(context.Background(), Finalize, wt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := TryAcquire(Finalize, wt); err != nil || ok {
+		t.Fatalf("TryAcquire while held: ok=%v err=%v, want busy", ok, err)
+	}
+	release()
+
+	again, ok, err := TryAcquire(Finalize, wt)
+	if err != nil || !ok {
+		t.Fatalf("TryAcquire after release: ok=%v err=%v, want it taken", ok, err)
+	}
+	if _, ok, _ := TryAcquire(Finalize, wt); ok {
+		t.Fatal("a lock TryAcquire took was handed out twice")
+	}
+	again()
+}
+
 func TestAcquireDaemonIsExclusivePerStore(t *testing.T) {
 	store := filepath.Join(t.TempDir(), "treeman.db")
 	t.Setenv("TREEMAN_DB_PATH", store)

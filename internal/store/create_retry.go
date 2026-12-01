@@ -22,11 +22,12 @@ const (
 	// RetryDaemonRestart: treemand restarted while the create was in
 	// flight; nothing about the worktree caused the failure.
 	RetryDaemonRestart RetryCause = "daemon_restart"
+	RetryOwnerExited   RetryCause = "owner_exited"
 )
 
 func (c RetryCause) valid() bool {
 	switch c {
-	case RetryEnvLoadTimeout, RetryEngineUnreachable, RetryDaemonRestart:
+	case RetryEnvLoadTimeout, RetryEngineUnreachable, RetryDaemonRestart, RetryOwnerExited:
 		return true
 	}
 	return false
