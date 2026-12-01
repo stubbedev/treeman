@@ -22,7 +22,10 @@ are read once per template and prepare; each clone then runs its
 rows. A clone that does not exist yet is built in place. One that does
 has its tables moved into a private `_tmrs_…_o` schema in one
 `RENAME TABLE` first, so the database never stops existing; that schema
-is dropped in the background.
+is dropped in the background, and any left behind holding tables is
+dropped by the next restore or daemon start. `treeman doctor` reports
+the template, durable and restore-stage schemas on each MySQL server,
+with their table count and size on disk.
 
 ### Retention / GC
 

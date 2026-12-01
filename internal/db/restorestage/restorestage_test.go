@@ -52,3 +52,11 @@ func TestStaleReapsOnlyOldStages(t *testing.T) {
 		t.Fatalf("stale stages = %v, want %v", got, want)
 	}
 }
+
+func TestIsRetiredRecognisesOnlyTheRetiredHalf(t *testing.T) {
+	s := New(time.Unix(1_800_000_000, 0))
+	if !IsRetired(s.Retired) || IsRetired(s.Incoming) || IsRetired("_tmrs_app_o") {
+		t.Fatalf("IsRetired(%q, %q, _tmrs_app_o) = %v, %v, %v; want true, false, false",
+			s.Retired, s.Incoming, IsRetired(s.Retired), IsRetired(s.Incoming), IsRetired("_tmrs_app_o"))
+	}
+}

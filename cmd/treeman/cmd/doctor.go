@@ -328,6 +328,13 @@ func checkSnapshots(ctx context.Context, repoRoot string) doctorResult {
 	}
 	detail := fmt.Sprintf("%d cached template(s) (cap %d), %.1f MiB recorded across repos",
 		rowCount, cfg.Snapshots.CapPerRepo, float64(totalBytes)/(1<<20))
+	footprint, err := snapshot.FootprintSummary(ctx, &cfg)
+	if footprint != "" {
+		detail += "; " + footprint
+	}
+	if err != nil {
+		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; measure the engine-side footprint: " + err.Error()}
+	}
 	counts, err := snapshot.SpareCounts(ctx, &cfg)
 	if err != nil {
 		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; count pre-warmed spares: " + err.Error()}

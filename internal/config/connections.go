@@ -278,3 +278,22 @@ func addNames[T any](m map[string]*T, out map[string]struct{}) {
 		out[name] = struct{}{}
 	}
 }
+
+func (c *Config) MysqlConnections() ([]MysqlConn, error) {
+	var out []MysqlConn
+	var errs []error
+	for _, d := range c.Databases {
+		if fam, _ := engine.Canonical(d.Engine); fam != engine.FamilyMySQL {
+			continue
+		}
+		conn, err := c.Connections.ResolveMysql(d.Connection)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("resolve the mysql connection %q: %w", d.Connection, err))
+			continue
+		}
+		if conn != nil {
+			out = append(out, *conn)
+		}
+	}
+	return out, errors.Join(errs...)
+}

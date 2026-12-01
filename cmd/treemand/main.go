@@ -32,6 +32,7 @@ const (
 	lblWatchdog        = "loop:watchdog"
 	lblTeardownResume  = "boot:teardown-resume"
 	lblEphemeralResume = "boot:ephemeral-resume"
+	lblStageReap       = "boot:restore-stage-reap"
 	lblSnapshotGC      = "loop:snapshot-gc"
 	lblWALCheckpoint   = "loop:wal-checkpoint"
 	lblLogPrune        = "loop:log-prune"
@@ -233,6 +234,8 @@ func run(dcfg config.DaemonConfig) error {
 	// catch-up the previous daemon was killed in the middle of resumes
 	// and a dead server is replaced instead of left on the patches.
 	safego.Go(lblEphemeralResume, "", func() { daemon.ResumeEphemeralServers(st.BgCtx, st) })
+
+	safego.Go(lblStageReap, "", func() { daemon.ReapRestoreStages(st.BgCtx, st) })
 
 	// Watchdog for in-flight FinalizeWorktree goroutines: cancels +
 	// flags any that exceed the prepare timeout. Catches the

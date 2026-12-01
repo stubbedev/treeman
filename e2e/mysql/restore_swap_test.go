@@ -5,6 +5,8 @@ package mysql_e2e
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -230,5 +232,133 @@ func TestStagedRestoreBuildsEveryTableAndFollowsARebuiltTemplate(t *testing.T) {
 	}
 	if n := countRows(ctx, t, drv, target, "filled"); n != 5 {
 		t.Fatalf("a restore after the template was rebuilt copied %d rows, want the rebuilt template's 5", n)
+	}
+}
+
+func TestRestoreCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
+	waitMySQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	drv, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = drv.Close() })
+	const src, tpl, target = "tm_scale_src", "tm_scale_tpl", "tm_scale_target"
+	const unrelated, tablesEach = 300, 20
+	t.Cleanup(func() {
+		for _, n := range []string{src, tpl, target} {
+			_ = drv.DropDatabase(context.Background(), n)
+		}
+		for i := range unrelated {
+			_ = drv.DropDatabase(context.Background(), fmt.Sprintf("tm_unrelated_%03d", i))
+		}
+	})
+	seedRestoreSource(ctx, t, drv, src, 50)
+	if err := drv.SnapshotCreate(ctx, src, tpl); err != nil {
+		t.Fatal(err)
+	}
+	measure := func() time.Duration {
+		t.Helper()
+		start := time.Now()
+		for range 3 {
+			if err := drv.SnapshotRestoreStaged(ctx, tpl, target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := drv.WriteWatermark(ctx, target); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return time.Since(start)
+	}
+	before := measure()
+	for i := range unrelated {
+		var b strings.Builder
+		fmt.Fprintf(&b, "CREATE DATABASE tm_unrelated_%03d;\n", i)
+		for j := range tablesEach {
+			fmt.Fprintf(&b, "CREATE TABLE tm_unrelated_%03d.t%02d (id INT PRIMARY KEY, name VARCHAR(64), KEY k (name));\n", i, j)
+		}
+		if _, err := drv.DB.ExecContext(ctx, b.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := measure()
+	if limit := 3*before + 3*time.Second; after > limit {
+		t.Fatalf("restore + watermark took %s with %d unrelated schemas on the server, %s without (limit %s)",
+			after, unrelated, before, limit)
+	}
+}
+
+func TestReapRestoreStagesDropsSwappedRetiredStagesOnly(t *testing.T) {
+	waitMySQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	drv, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = drv.Close() })
+	now := time.Now()
+	swapped := restorestage.New(now)
+	inFlight := restorestage.New(now)
+	for _, n := range []string{swapped.Retired, inFlight.Incoming, inFlight.Retired} {
+		if err := drv.EnsureDB(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = drv.DropDatabase(context.Background(), n) })
+	}
+	if _, err := drv.DB.ExecContext(ctx, "CREATE TABLE "+swapped.Retired+".old (id INT PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+
+	dropped, err := drv.ReapRestoreStages(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(dropped, swapped.Retired) {
+		t.Fatalf("a retired stage holding swapped-out tables must be reaped at once, dropped %v", dropped)
+	}
+	for _, n := range []string{inFlight.Incoming, inFlight.Retired} {
+		if ok, err := drv.DatabaseExists(ctx, n); err != nil || !ok {
+			t.Fatalf("stage %s of a restore that may still be in flight was reaped (err %v)", n, err)
+		}
+	}
+}
+
+func TestFootprintCountsTheSchemasTreemanOwns(t *testing.T) {
+	waitMySQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	drv, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = drv.Close() })
+	const tpl, durable = "_tm_footprint0001", "_tmbs_footprint0001"
+	for _, q := range []string{
+		"CREATE DATABASE " + tpl, "CREATE TABLE " + tpl + ".a (id INT PRIMARY KEY)", "CREATE TABLE " + tpl + ".b (id INT PRIMARY KEY)",
+		"CREATE DATABASE " + durable, "CREATE TABLE " + durable + ".a (id INT PRIMARY KEY)",
+	} {
+		if _, err := drv.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() {
+		_ = drv.DropDatabase(context.Background(), tpl)
+		_ = drv.DropDatabase(context.Background(), durable)
+	})
+	fps, err := drv.Footprint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]dbmysql.Footprint{}
+	for _, f := range fps {
+		got[f.Kind] = f
+	}
+	if f := got["snapshot templates"]; f.Schemas < 1 || f.Tables < 2 || f.Bytes <= 0 {
+		t.Errorf("snapshot templates footprint = %+v, want at least 1 schema, 2 tables and some bytes", f)
+	}
+	if f := got["branch durables"]; f.Schemas < 1 || f.Tables < 1 || f.Bytes <= 0 {
+		t.Errorf("branch durables footprint = %+v, want at least 1 schema, 1 table and some bytes", f)
 	}
 }

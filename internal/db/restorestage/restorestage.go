@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -40,6 +41,10 @@ func New(now time.Time) Stage {
 // Is reports whether name is a restore stage name.
 func Is(name string) bool {
 	return stageName.MatchString(name)
+}
+
+func IsRetired(name string) bool {
+	return Is(name) && strings.HasSuffix(name, "_o")
 }
 
 // Stale returns the names among names that are restore stages created

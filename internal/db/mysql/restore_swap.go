@@ -369,16 +369,47 @@ func (d *Driver) dropRestoreStage(ctx context.Context, stage restorestage.Stage)
 // behind. It never fails the restore that runs it: a leftover that
 // cannot be dropped is logged and retried by the next restore.
 func (d *Driver) reapStaleRestoreStages(ctx context.Context, now time.Time) {
+	if _, err := d.ReapRestoreStages(ctx, now); err != nil {
+		slog.Warn("mysql: reap leftover restore stages", "err", err)
+	}
+}
+
+func (d *Driver) ReapRestoreStages(ctx context.Context, now time.Time) ([]string, error) {
 	names, err := d.ListMatching(ctx, restorestage.Prefix)
 	if err != nil {
-		slog.Warn("mysql: list leftover restore stages", "prefix", restorestage.Prefix, "err", err)
-		return
+		return nil, fmt.Errorf("list the restore stages: %w", err)
 	}
-	stale := restorestage.Stale(names, now)
-	if len(stale) == 0 {
-		return
+	garbage := restorestage.Stale(names, now)
+	stale := make(map[string]bool, len(garbage))
+	for _, n := range garbage {
+		stale[n] = true
 	}
-	if err := d.dropSchemas(ctx, stale...); err != nil {
-		slog.Warn("mysql: drop leftover restore stages", "schemas", stale, "err", err)
+	for _, n := range names {
+		if stale[n] || !restorestage.IsRetired(n) {
+			continue
+		}
+		held, err := d.holdsTables(ctx, n)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			garbage = append(garbage, n)
+		}
 	}
+	if len(garbage) == 0 {
+		return nil, nil
+	}
+	if err := d.dropSchemas(ctx, garbage...); err != nil {
+		return nil, fmt.Errorf("drop the restore stages %v: %w", garbage, err)
+	}
+	return garbage, nil
+}
+
+func (d *Driver) holdsTables(ctx context.Context, schema string) (bool, error) {
+	var held bool
+	if err := d.DB.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?)`, schema).Scan(&held); err != nil {
+		return false, fmt.Errorf("check whether %s holds tables: %w", schema, err)
+	}
+	return held, nil
 }
