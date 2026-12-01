@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Segment is one step in a dotted path. Exactly one of Key or
@@ -217,6 +217,8 @@ func Marshal(doc *yaml.Node) ([]byte, error) {
 // KindName returns a human-readable label for a yaml.Kind.
 func KindName(k yaml.Kind) string {
 	switch k {
+	case yaml.StreamNode:
+		return "stream"
 	case yaml.DocumentNode:
 		return "document"
 	case yaml.SequenceNode:

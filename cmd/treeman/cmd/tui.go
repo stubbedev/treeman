@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/internal/store"
@@ -61,7 +61,7 @@ func runDashboard(ctx context.Context) error {
 	defer stopEvents()
 
 	m := newDashboard(ctx, st, events)
-	p := tea.NewProgram(&m, tea.WithAltScreen())
+	p := tea.NewProgram(&m)
 	_, err = p.Run()
 	return err
 }
@@ -217,8 +217,14 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		d.state = "event stream closed"
 		return d, nil
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return d.handleKey(msg)
+
+	case tea.PasteMsg:
+		if d.filterQ {
+			d.filter += msg.Content
+		}
+		return d, nil
 	}
 	return d, nil
 }
@@ -234,17 +240,17 @@ func (d *dashboard) appendEventLine(ev rpc.EventEnvelope) {
 	}
 }
 
-func (d *dashboard) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (d *dashboard) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if d.filterQ {
-		switch key.Type { //nolint:exhaustive // unmatched keys are printable rune appends
-		case tea.KeyEnter, tea.KeyEsc:
+		switch key.Code {
+		case tea.KeyEnter, tea.KeyEscape:
 			d.filterQ = false
 		case tea.KeyBackspace:
 			if r := []rune(d.filter); len(r) > 0 {
 				d.filter = string(r[:len(r)-1])
 			}
-		case tea.KeyRunes:
-			d.filter += string(key.Runes)
+		default:
+			d.filter += key.Text
 		}
 		return d, nil
 	}
@@ -279,7 +285,13 @@ func (d *dashboard) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // ─────────────────────────── view ───────────────────────────
 
-func (d dashboard) View() string {
+func (d dashboard) View() tea.View {
+	v := tea.NewView(d.render())
+	v.AltScreen = true
+	return v
+}
+
+func (d dashboard) render() string {
 	if d.width == 0 {
 		return "loading…"
 	}

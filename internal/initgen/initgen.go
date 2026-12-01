@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/config"
 	enginepkg "github.com/stubbedev/treeman/internal/engine"

@@ -6,52 +6,35 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // key builds a KeyMsg the model's Update understands. Multi-char
 // strings that aren't a known special key are treated as typed runes.
-func key(s string) tea.KeyMsg {
-	switch s {
-	case "enter":
-		return tea.KeyMsg{Type: tea.KeyEnter}
-	case "tab":
-		return tea.KeyMsg{Type: tea.KeyTab}
-	case "shift+tab":
-		return tea.KeyMsg{Type: tea.KeyShiftTab}
-	case "up":
-		return tea.KeyMsg{Type: tea.KeyUp}
-	case "down":
-		return tea.KeyMsg{Type: tea.KeyDown}
-	case "pgup":
-		return tea.KeyMsg{Type: tea.KeyPgUp}
-	case "pgdown":
-		return tea.KeyMsg{Type: tea.KeyPgDown}
-	case "left":
-		return tea.KeyMsg{Type: tea.KeyLeft}
-	case "right":
-		return tea.KeyMsg{Type: tea.KeyRight}
-	case "delete":
-		return tea.KeyMsg{Type: tea.KeyDelete}
-	case "home", "ctrl+a":
-		return tea.KeyMsg{Type: tea.KeyHome}
-	case "end", "ctrl+e":
-		return tea.KeyMsg{Type: tea.KeyEnd}
-	case "ctrl+c":
-		return tea.KeyMsg{Type: tea.KeyCtrlC}
-	case "esc":
-		return tea.KeyMsg{Type: tea.KeyEsc}
-	case "ctrl+x":
-		return tea.KeyMsg{Type: tea.KeyCtrlX}
-	case "ctrl+w":
-		return tea.KeyMsg{Type: tea.KeyCtrlW}
-	case "ctrl+u":
-		return tea.KeyMsg{Type: tea.KeyCtrlU}
-	case "backspace":
-		return tea.KeyMsg{Type: tea.KeyBackspace}
-	default:
-		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+func key(s string) tea.KeyPressMsg {
+	special := map[string]tea.Key{
+		"enter":     {Code: tea.KeyEnter},
+		"tab":       {Code: tea.KeyTab},
+		"shift+tab": {Code: tea.KeyTab, Mod: tea.ModShift},
+		"up":        {Code: tea.KeyUp},
+		"down":      {Code: tea.KeyDown},
+		"pgup":      {Code: tea.KeyPgUp},
+		"pgdown":    {Code: tea.KeyPgDown},
+		"left":      {Code: tea.KeyLeft},
+		"right":     {Code: tea.KeyRight},
+		"delete":    {Code: tea.KeyDelete},
+		"home":      {Code: tea.KeyHome},
+		"end":       {Code: tea.KeyEnd},
+		"esc":       {Code: tea.KeyEscape},
+		"backspace": {Code: tea.KeyBackspace},
 	}
+	if k, ok := special[s]; ok {
+		return tea.KeyPressMsg(k)
+	}
+	if c, ok := strings.CutPrefix(s, "ctrl+"); ok {
+		return tea.KeyPressMsg{Code: []rune(c)[0], Mod: tea.ModCtrl}
+	}
+	return tea.KeyPressMsg{Code: []rune(s)[0], Text: s}
 }
 
 // feed replays a sequence of keys through the model.
@@ -293,8 +276,8 @@ func TestViewRendersCaretAtPosition(t *testing.T) {
 	feed(m, "a", "b", "c", "left")
 	// Color is off in tests, so ui.Dim is identity: the prompt line
 	// literally contains the caret before the final rune.
-	if !strings.Contains(m.View(), "ab▌c") {
-		t.Errorf("view missing caret at position: %q", m.View())
+	if !strings.Contains(m.View().Content, "ab▌c") {
+		t.Errorf("view missing caret at position: %q", m.View().Content)
 	}
 }
 
@@ -321,7 +304,7 @@ func TestUpdatesReplaceRowsWhileOpen(t *testing.T) {
 	close(updates)
 	drive(m, m.Init())
 
-	if got := m.View(); !strings.Contains(got, "b *") || !strings.Contains(got, "  a\n") || strings.Contains(got, "…") {
+	if got := m.View().Content; !strings.Contains(got, "b *") || !strings.Contains(got, "  a\n") || strings.Contains(got, "…") {
 		t.Errorf("view after updates = %q, want rows replaced", got)
 	}
 	if r := m.result(); r.Index != 1 {
@@ -339,5 +322,16 @@ func TestUpdateOutOfRangeFails(t *testing.T) {
 	drive(m, m.Init())
 	if m.err == nil {
 		t.Error("out-of-range update accepted")
+	}
+}
+
+func TestPastedTextFiltersLikeTypedText(t *testing.T) {
+	m := newModel([]string{"alpha", "beta"}, Options{Height: 10})
+	m.Update(tea.PasteMsg{Content: "bet"})
+	if got := m.input.Value(); got != "bet" {
+		t.Fatalf("query after paste = %q, want bet", got)
+	}
+	if len(m.filtered) != 1 || m.items[m.filtered[0]] != "beta" {
+		t.Errorf("rows after pasting bet = %v, want only beta", m.filtered)
 	}
 }

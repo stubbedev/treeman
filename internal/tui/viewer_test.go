@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/bubbles/viewport"
+	"charm.land/bubbles/v2/viewport"
 )
 
 func TestFindLineFrom(t *testing.T) {
@@ -41,7 +41,7 @@ func TestFindLineFrom(t *testing.T) {
 }
 
 func TestViewerJumpWraps(t *testing.T) {
-	vp := viewport.New(40, 3)
+	vp := viewport.New(viewport.WithWidth(40), viewport.WithHeight(3))
 	lines := []string{"alpha", "beta", "gamma", "alpha"}
 	vp.SetContent(strings.Join(lines, "\n"))
 	m := &viewerModel{
@@ -53,19 +53,19 @@ func TestViewerJumpWraps(t *testing.T) {
 	}
 	// Forward from the top lands on line 0…
 	m.jumpToQuery(0, 1)
-	if m.vp.YOffset != 0 {
-		t.Fatalf("first forward jump = %d, want 0", m.vp.YOffset)
+	if m.vp.YOffset() != 0 {
+		t.Fatalf("first forward jump = %d, want 0", m.vp.YOffset())
 	}
 	// …then wraps: the later alpha is line 3, clamped to the viewport's
 	// max offset (4 lines - 3 height = 1), which still shows it.
-	m.jumpToQuery(m.vp.YOffset+1, 1)
-	if m.vp.YOffset != 1 {
-		t.Errorf("wrapped forward jump = %d, want 1 (clamped max offset)", m.vp.YOffset)
+	m.jumpToQuery(m.vp.YOffset()+1, 1)
+	if m.vp.YOffset() != 1 {
+		t.Errorf("wrapped forward jump = %d, want 1 (clamped max offset)", m.vp.YOffset())
 	}
 	// Backward from just above the wrapped match finds the FIRST alpha
 	// (line 0) — the previous match scanning up.
-	m.jumpToQuery(m.vp.YOffset-1, -1)
-	if m.vp.YOffset != 0 {
-		t.Errorf("backward jump = %d, want 0 (the first alpha)", m.vp.YOffset)
+	m.jumpToQuery(m.vp.YOffset()-1, -1)
+	if m.vp.YOffset() != 0 {
+		t.Errorf("backward jump = %d, want 0 (the first alpha)", m.vp.YOffset())
 	}
 }

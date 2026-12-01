@@ -78,8 +78,8 @@ func (d *Driver) PrefixExistsFiltered(ctx context.Context, prefix string, keep f
 		count = 100
 	}
 	iter := c.Scan(ctx, 0, globEscape(prefix)+"*", count).Iterator()
-	for iter.Next(ctx) {
-		if keep == nil || keep(iter.Val()) {
+	for k := range iter.Vals(ctx) {
+		if keep == nil || keep(k) {
 			return true, nil
 		}
 	}
@@ -121,8 +121,7 @@ func (d *Driver) DropPrefixFiltered(ctx context.Context, prefix string, keep fun
 		batch = batch[:0]
 		return nil
 	}
-	for iter.Next(ctx) {
-		k := iter.Val()
+	for k := range iter.Vals(ctx) {
 		if keep != nil && !keep(k) {
 			continue
 		}
@@ -303,8 +302,7 @@ func (d *Driver) copyByPrefixCOPY(ctx context.Context, srcPrefix, dstPrefix stri
 		pending = 0
 		return nil
 	}
-	for iter.Next(ctx) {
-		src := iter.Val()
+	for src := range iter.Vals(ctx) {
 		if keep != nil && !keep(src) {
 			continue
 		}
@@ -396,8 +394,7 @@ func (d *Driver) copyByPrefixDumpRestore(ctx context.Context, srcPrefix, dstPref
 		return nil
 	}
 
-	for iter.Next(ctx) {
-		k := iter.Val()
+	for k := range iter.Vals(ctx) {
 		if keep != nil && !keep(k) {
 			continue
 		}
@@ -454,8 +451,8 @@ func (d *Driver) ListTemplatePrefixes(ctx context.Context, p string) ([]string, 
 	iter := c.Scan(ctx, 0, globEscape(p)+"*", 1000).Iterator()
 	seen := map[string]bool{}
 	var out []string
-	for iter.Next(ctx) {
-		if tp := extractTemplatePrefix(iter.Val()); tp != "" && !seen[tp] {
+	for k := range iter.Vals(ctx) {
+		if tp := extractTemplatePrefix(k); tp != "" && !seen[tp] {
 			seen[tp] = true
 			out = append(out, tp)
 		}

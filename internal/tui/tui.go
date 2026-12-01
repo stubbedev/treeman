@@ -18,9 +18,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/cursor"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/mattn/go-isatty"
 
 	"github.com/stubbedev/treeman/internal/ui"
@@ -193,7 +192,7 @@ func newModel(items []string, opts Options) *model {
 	// ponytail: bubbles' own reverse-video blink cursor is hidden here —
 	// View() draws the same static "▌" half-block cursor as the plain
 	// input prompt.
-	ti.Cursor.SetMode(cursor.CursorHide)
+	ti.SetVirtualCursor(false)
 	m := &model{items: slices.Clone(items), opts: opts, input: ti, marked: map[int]bool{}, width: ui.TermWidth()}
 	m.refilter()
 	return m
@@ -285,7 +284,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if u, ok := msg.(itemUpdateMsg); ok {
 		return m, m.applyUpdate(u)
 	}
-	key, ok := msg.(tea.KeyMsg)
+	if paste, ok := msg.(tea.PasteMsg); ok {
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(paste)
+		m.refilter()
+		return m, cmd
+	}
+	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
@@ -298,7 +303,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // tryAction consumes a user-defined action key. Returns handled=true
 // when the key matched one (cmd is tea.Quit unless the action needed a
 // selection there wasn't one, in which case it's a no-op).
-func (m *model) tryAction(key tea.KeyMsg) (bool, tea.Cmd) {
+func (m *model) tryAction(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	for _, a := range m.opts.Actions {
 		if key.String() != a.Key {
 			continue
@@ -317,7 +322,7 @@ func (m *model) tryAction(key tea.KeyMsg) (bool, tea.Cmd) {
 // else (runes, backspace/delete, caret movement, ctrl+w/u, paste…)
 // through the textinput. List nav is dispatched first so the keys the
 // list owns never reach the editor.
-func (m *model) handleKey(key tea.KeyMsg) tea.Cmd {
+func (m *model) handleKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "esc":
 		m.aborted = true
@@ -438,7 +443,11 @@ func (m *model) result() Result {
 //	  ○ item
 //	  ↓ 12 more
 //	  enter switch · tab mark · ctrl+c cancel
-func (m *model) View() string {
+func (m *model) View() tea.View {
+	return tea.NewView(m.render())
+}
+
+func (m *model) render() string {
 	if m.quit || m.canceled || m.aborted || m.err != nil {
 		return "" // clear the inline picker on exit
 	}

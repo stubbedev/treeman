@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/yamlpatch"
 )
@@ -157,7 +157,7 @@ func redactNode(n *yaml.Node, key string) {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			redactNode(n.Content[i+1], n.Content[i].Value)
 		}
-	case yaml.DocumentNode, yaml.SequenceNode:
+	case yaml.StreamNode, yaml.DocumentNode, yaml.SequenceNode:
 		for _, c := range n.Content {
 			redactNode(c, key)
 		}

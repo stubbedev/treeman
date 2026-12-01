@@ -4,9 +4,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/cursor"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -35,7 +34,7 @@ func Input(opts InputOptions) (string, error) {
 	ti.Focus()
 	// ponytail: bubbles' own reverse-video blink cursor is hidden here — View()
 	// draws the same static "▌" half-block cursor as the fuzzy picker instead.
-	ti.Cursor.SetMode(cursor.CursorHide)
+	ti.SetVirtualCursor(false)
 
 	m := &inputModel{ti: ti, label: opts.Prompt}
 	p := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithInput(os.Stdin))
@@ -67,7 +66,7 @@ type inputModel struct {
 func (m *inputModel) Init() tea.Cmd { return nil }
 
 func (m *inputModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyMsg); ok {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
 		case "esc":
 			m.aborted = true
@@ -85,7 +84,11 @@ func (m *inputModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m *inputModel) View() string {
+func (m *inputModel) View() tea.View {
+	return tea.NewView(m.render())
+}
+
+func (m *inputModel) render() string {
 	if m.done || m.canceled {
 		return ""
 	}

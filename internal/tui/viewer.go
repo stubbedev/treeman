@@ -5,10 +5,10 @@ import (
 	"os"
 	"strings"
 
-	bubbleskey "github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
+	bubbleskey "charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -55,7 +55,7 @@ func ViewContent(title, content string) error {
 		return ErrNotTTY
 	}
 	ui.EnableColorForStderr()
-	vp := viewport.New(80, 24)
+	vp := viewport.New(viewport.WithWidth(80), viewport.WithHeight(24))
 	vp.SetContent(content)
 	input := textinput.New()
 	input.Prompt = "/"
@@ -66,7 +66,7 @@ func ViewContent(title, content string) error {
 		title: title,
 		lines: strings.Split(content, "\n"),
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(os.Stderr), tea.WithInput(os.Stdin))
+	p := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithInput(os.Stdin))
 	_, err := p.Run()
 	return err
 }
@@ -120,22 +120,27 @@ func (m *viewerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		if !m.ready {
-			m.vp = viewport.New(msg.Width, msg.Height-1)
+			m.vp = viewport.New(viewport.WithWidth(msg.Width), viewport.WithHeight(msg.Height-1))
 			m.vp.SetContent(strings.Join(m.lines, "\n"))
 			m.ready = true
 		} else {
-			m.vp.Width = msg.Width
-			m.vp.Height = msg.Height - 1
+			m.vp.SetWidth(msg.Width)
+			m.vp.SetHeight(msg.Height - 1)
 		}
 		return m, nil
-	case tea.KeyMsg:
+	case tea.PasteMsg:
+		if m.search {
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		}
+	case tea.KeyPressMsg:
 		if m.search {
 			switch msg.String() {
 			case "enter":
 				m.query = strings.TrimSpace(m.input.Value())
 				m.search = false
 				m.input.Blur()
-				m.jumpToQuery(m.vp.YOffset, 1)
+				m.jumpToQuery(m.vp.YOffset(), 1)
 				return m, nil
 			case "esc":
 				m.search = false
@@ -154,10 +159,10 @@ func (m *viewerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.input.SetValue(m.query)
 			return m, textinput.Blink
 		case bubbleskey.Matches(msg, m.keys.Next):
-			m.jumpToQuery(m.vp.YOffset+1, 1)
+			m.jumpToQuery(m.vp.YOffset()+1, 1)
 			return m, nil
 		case bubbleskey.Matches(msg, m.keys.Prev):
-			m.jumpToQuery(m.vp.YOffset-1, -1)
+			m.jumpToQuery(m.vp.YOffset()-1, -1)
 			return m, nil
 		}
 	}
@@ -165,7 +170,13 @@ func (m *viewerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m *viewerModel) View() string {
+func (m *viewerModel) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	return v
+}
+
+func (m *viewerModel) render() string {
 	if !m.ready {
 		return "loading…"
 	}

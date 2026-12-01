@@ -35,8 +35,8 @@ import (
 	"strings"
 
 	toml "github.com/pelletier/go-toml/v2"
+	"go.yaml.in/yaml/v4"
 	"gopkg.in/ini.v1"
-	"gopkg.in/yaml.v3"
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/template"
