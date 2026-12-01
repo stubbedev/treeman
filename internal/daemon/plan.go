@@ -291,7 +291,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	var outs []prepare.Outcome
 	var resetErr error
 	st.withWorktreePrepare(task.WorktreePath, func() {
-		resetErr = prepare.ResetBranchScoped(ctx, &id.cfg, task.WorktreePath, id.repoID, id.wtID, st.Store, engineFilter)
+		resetErr = prepare.ResetBranchScoped(ctx, &id.cfg, id.sl, id.repoID, id.wtID, st.Store, engineFilter)
 		if resetErr == nil {
 			outs, resetErr = prepare.RunFiltered(ctx, &id.cfg, task.WorktreePath, id.sl, st.Store, id.repoID, id.wtID, task.InheritedEnv,
 				prepare.RunOptions{CloneSlots: st.cloneSlots})
@@ -317,7 +317,7 @@ func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessa
 	saves, err := prepare.SaveBranchScoped(
 		ctx,
 		&id.cfg,
-		task.WorktreePath,
+		id.sl,
 		id.repoID,
 		id.wtID,
 		st.Store,
@@ -465,17 +465,23 @@ func runTaskMainPurgeDBs(ctx context.Context, st *State, task rpc.Task) (json.Ra
 }
 
 func runTaskWorktreeRegister(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
-	repoID, err := st.Store.EnsureRepo(ctx, task.RepoPath, filepath.Base(task.RepoPath))
-	if err != nil {
-		return nil, err
-	}
 	branch := task.Params[rpc.ParamBranch]
-	sl := slug.For(task.WorktreePath, branch)
-	wtID, err := st.Store.EnsureWorktree(ctx, repoID, task.WorktreePath, sl.Value, branch)
+	if branch == "" {
+		branch = detectBranch(task.WorktreePath)
+	}
+	var adopt *slug.Slug
+	if v := task.Params[rpc.ParamSlug]; v != "" {
+		sl, err := slug.Parse(v)
+		if err != nil {
+			return nil, err
+		}
+		adopt = &sl
+	}
+	res, err := wtreg.Register(ctx, st.Store, task.RepoPath, task.WorktreePath, branch, adopt)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"worktree_id": wtID, "slug": sl.Value, "repo_id": repoID})
+	return json.Marshal(res)
 }
 
 func runTaskWorktreeUnregister(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {

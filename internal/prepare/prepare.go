@@ -4580,7 +4580,7 @@ func teardownSlugsVia(
 			// Branch-scoped databases tear down through the swap layer,
 			// which owns its connection lifecycle — fall back to it.
 			if d.BranchScoped {
-				if err := teardownBranchScoped(ctx, cfg, d, repoID, worktreeID, st); err != nil {
+				if err := teardownBranchScoped(ctx, cfg, d, slug.Slug{Value: sl}, repoID, worktreeID, st); err != nil {
 					slog.Warn("batch teardown", "slug", sl, "engine", d.Engine, "err", err)
 					failed = true
 				}
@@ -4630,7 +4630,7 @@ func teardownOne(
 	// swap layer: capture the current branch into its durable copy,
 	// drop the active namespace, keep the per-branch durable copies.
 	if d.BranchScoped {
-		return teardownBranchScoped(ctx, cfg, d, repoID, worktreeID, st)
+		return teardownBranchScoped(ctx, cfg, d, slug.Slug{Value: sl}, repoID, worktreeID, st)
 	}
 	fam, ok := engine.Canonical(d.Engine)
 	if !ok {

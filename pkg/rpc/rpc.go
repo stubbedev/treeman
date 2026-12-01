@@ -203,6 +203,7 @@ const (
 	ParamUntilMs      = "until_ms"
 	ParamRepo         = "repo"
 	ParamWorktree     = "worktree"
+	ParamSlug         = "slug"
 )
 
 // RepoRegisterArgs — Register or update a repo.

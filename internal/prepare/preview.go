@@ -37,7 +37,7 @@ func PreviewTeardown(cfg *config.Config, repoRoot, worktreePath, slugValue, curr
 			if !ok {
 				continue
 			}
-			active, err := activeNamespace(d, scope, worktreePath)
+			active, err := activeNamespace(d, scope, slugValue)
 			if err != nil {
 				return nil, err
 			}

@@ -19,9 +19,9 @@ import (
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/schema"
-	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
+	wtpkg "github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/internal/wtreg"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
@@ -442,64 +442,19 @@ func checkFrameworks(repoRoot string) doctorResult {
 }
 
 func checkRegistry(ctx context.Context, repoRoot string) doctorResult {
-	gitPaths, err := gitWorktreePaths(ctx, repoRoot)
-	if err != nil {
-		return doctorResult{Name: "registry", Status: "fail", Detail: err.Error()}
-	}
 	st, err := openStore(ctx)
 	if err != nil {
 		return doctorResult{Name: "registry", Status: "fail", Detail: err.Error()}
 	}
 	defer func() { _ = st.Close() }()
-	rows, err := st.DB.QueryContext(ctx, `SELECT w.path FROM worktrees w
-		JOIN repos r ON r.id = w.repo_id WHERE r.path = ? COLLATE NOCASE AND w.deleted_at IS NULL`, repoRoot)
+	drift, registered, err := wtreg.DetectDrift(ctx, st, repoRoot, detectBranch)
 	if err != nil {
 		return doctorResult{Name: "registry", Status: "fail", Detail: err.Error()}
 	}
-	defer func() { _ = rows.Close() }()
-	dbPaths := map[string]bool{}
-	for rows.Next() {
-		var p string
-		if rows.Scan(&p) == nil {
-			dbPaths[p] = true
-		}
+	if drift.InSync() {
+		return doctorResult{Name: "registry", Status: "ok", Detail: fmt.Sprintf("%d worktree(s) synced with git", registered)}
 	}
-	if err := rows.Err(); err != nil {
-		return doctorResult{Name: "registry", Status: "fail", Detail: err.Error()}
-	}
-	gitSet := map[string]bool{}
-	// GitWorktreePaths lists LINKED worktrees only; the repo root is a
-	// valid checkout too, and main-worktree enrollment registers it —
-	// without this exemption an enrolled main is a permanent false
-	// "registered but missing from git" warning.
-	gitSet[repoRoot] = true
-	var onlyInGit, onlyInDB []string
-	for _, p := range gitPaths {
-		gitSet[p] = true
-		if !dbPaths[p] {
-			onlyInGit = append(onlyInGit, p)
-		}
-	}
-	for p := range dbPaths {
-		if !gitSet[p] {
-			onlyInDB = append(onlyInDB, p)
-		}
-	}
-	if len(onlyInGit) == 0 && len(onlyInDB) == 0 {
-		return doctorResult{Name: "registry", Status: "ok", Detail: fmt.Sprintf("%d worktree(s) synced with git", len(dbPaths))}
-	}
-	parts := []string{}
-	if len(onlyInGit) > 0 {
-		parts = append(parts, fmt.Sprintf("%d in git but not registered: %s", len(onlyInGit), strings.Join(onlyInGit, ", ")))
-	}
-	if len(onlyInDB) > 0 {
-		parts = append(parts, fmt.Sprintf("%d registered but missing from git: %s", len(onlyInDB), strings.Join(onlyInDB, ", ")))
-	}
-	return doctorResult{Name: "registry", Status: "warn", Detail: strings.Join(parts, "; "), Hint: "treeman worktree register|unregister"}
-}
-
-func gitWorktreePaths(ctx context.Context, repoRoot string) ([]string, error) {
-	return wtreg.GitWorktreePaths(ctx, repoRoot)
+	return doctorResult{Name: "registry", Status: "warn", Detail: drift.Summary(), Hint: wtreg.DriftHint}
 }
 
 // ─── config_get / validate / schema ───────────────────────────────
@@ -1145,7 +1100,15 @@ func slugComputeTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in slugComp
 	if _, unregistered := errors.AsType[*noWorktreeMatchError](err); err != nil && !unregistered {
 		return nil, slugComputeOut{}, err
 	}
-	sl := slug.For(wt, branch)
+	st, err := openStore(ctx)
+	if err != nil {
+		return nil, slugComputeOut{}, err
+	}
+	defer func() { _ = st.Close() }()
+	sl, err := wtpkg.RegisteredSlug(ctx, st, wt)
+	if err != nil {
+		return nil, slugComputeOut{}, err
+	}
 	q, ca := sl.RedisIndices()
 	return nil, slugComputeOut{
 		Slug:            sl.Value,

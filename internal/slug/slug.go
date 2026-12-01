@@ -88,6 +88,18 @@ func (s Slug) RedisIndices() (queueDB, cacheDB uint8) {
 	return
 }
 
+var slugRe = regexp.MustCompile(`^[a-z0-9_]+_[0-9a-f]{8}$`)
+
+func Parse(v string) (Slug, error) {
+	if len(v) > 32 || !slugRe.MatchString(v) {
+		return Slug{}, fmt.Errorf(
+			"invalid slug %q: want at most 32 lowercase letters, digits and underscores ending in _<8 hex digits>, like wt_65bee91d",
+			v,
+		)
+	}
+	return Slug{Value: v}, nil
+}
+
 var ticketRe = regexp.MustCompile(`([A-Z]+)-([0-9]+)`)
 
 // For derives a linked worktree's slug purely from its filesystem

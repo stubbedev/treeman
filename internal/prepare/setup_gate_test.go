@@ -34,7 +34,7 @@ func TestRunRefusesWorktreeWhoseSetupFailed(t *testing.T) {
 	if _, ok := errors.AsType[*SetupIncompleteError](err); !ok {
 		t.Fatalf("want a *SetupIncompleteError, got %v", err)
 	}
-	if err := ResetBranchScoped(ctx, cfg, wt, repoID, wtID, st, ""); err == nil {
+	if err := ResetBranchScoped(ctx, cfg, sl, repoID, wtID, st, ""); err == nil {
 		t.Error("a reset must not drop branch databases of a worktree whose setup failed")
 	}
 

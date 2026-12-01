@@ -29,6 +29,15 @@ the branch name), so two worktrees never share a slug.
 concurrent CI jobs apart. `treeman slug [path]` prints the slug for a
 path.
 
+A linked worktree's slug is derived once, when it is registered, and
+then stays with its registration. A worktree moved with
+`git worktree move` keeps its slug, and with it its databases and
+patched `.env`: `treeman doctor` reports it as moved, and
+`treeman registry repair` (or `treeman worktree register <new path>`)
+moves the registration. A worktree whose registration was dropped and
+created anew can take its old slug back with
+`treeman worktree register --slug <old slug> <path>`.
+
 Config fields such as `name_template` reference the slug through
 [template tokens](configuration.md#templated-names):
 `myapp_testing_{slug}` becomes `myapp_testing_proj_123_33a85ab4`.

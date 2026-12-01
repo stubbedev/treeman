@@ -293,3 +293,16 @@ func TestSlugSuffix(t *testing.T) {
 		t.Errorf("clearing the suffix must restore the original slugs")
 	}
 }
+
+func TestParseAcceptsDerivedSlugsOnly(t *testing.T) {
+	for _, v := range []string{For("/r/.worktrees/x", "").Value, For("/r/PROJ-12-fix", "").Value, ForMain("/r", "develop").Value, "x_65bee91d"} {
+		if _, err := Parse(v); err != nil {
+			t.Errorf("Parse(%q) = %v, want a derivable slug accepted", v, err)
+		}
+	}
+	for _, v := range []string{"", "wt_65bee91", "WT_65bee91d", "wt-65bee91d", "x;drop_65bee91d", "a_very_long_readable_prefix_text_65bee91d"} {
+		if _, err := Parse(v); err == nil {
+			t.Errorf("Parse(%q) accepted an invalid slug", v)
+		}
+	}
+}

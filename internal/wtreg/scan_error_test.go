@@ -8,7 +8,7 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-func TestLoadRepairRowsFailsOnAnUnreadableRow(t *testing.T) {
+func TestLoadActiveRowsFailsOnAnUnreadableRow(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
 	if err != nil {
@@ -28,7 +28,7 @@ func TestLoadRepairRowsFailsOnAnUnreadableRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if rows, err := loadRepairRows(ctx, tx, repoID); err == nil {
+	if rows, err := loadActiveRows(ctx, tx, repoID); err == nil {
 		t.Fatalf("an unreadable worktree row was skipped instead of failing the repair: %v", rows)
 	}
 }

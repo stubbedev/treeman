@@ -87,6 +87,7 @@ register a worktree path (metadata only)
 |---|---|
 | `-b`, `--branch` |  |
 | `-r`, `--repo` |  |
+| `--slug` | adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move |
 | `--json` |  |
 
 ### `treeman worktree unregister`

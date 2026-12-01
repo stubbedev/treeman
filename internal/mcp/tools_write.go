@@ -476,6 +476,7 @@ type registryRegisterIn struct {
 	Repo   string `json:"repo,omitempty"`
 	Path   string `json:"path"             jsonschema:"absolute worktree path"`
 	Branch string `json:"branch,omitempty" jsonschema:"branch name; derived from .git/HEAD when omitted"`
+	Slug   string `json:"slug,omitempty"   jsonschema:"slug to adopt (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move"`
 }
 type registryRegisterOut struct {
 	WorktreeID int64  `json:"worktree_id"`
@@ -483,6 +484,7 @@ type registryRegisterOut struct {
 	Slug       string `json:"slug"`
 	Branch     string `json:"branch,omitempty"`
 	Path       string `json:"path"`
+	MovedFrom  string `json:"moved_from,omitempty"`
 }
 
 func registryRegisterTool(
@@ -492,6 +494,14 @@ func registryRegisterTool(
 ) (*mcpsdk.CallToolResult, registryRegisterOut, error) {
 	if in.Path == "" {
 		return nil, registryRegisterOut{}, errors.New("path is required")
+	}
+	var adopt *slug.Slug
+	if in.Slug != "" {
+		sl, err := slug.Parse(in.Slug)
+		if err != nil {
+			return nil, registryRegisterOut{}, err
+		}
+		adopt = &sl
 	}
 	wt, err := filepath.Abs(in.Path)
 	if err != nil {
@@ -510,26 +520,23 @@ func registryRegisterTool(
 		return nil, registryRegisterOut{}, err
 	}
 	defer func() { _ = st.Close() }()
-	repoID, err := st.EnsureRepo(ctx, repoRoot, filepath.Base(repoRoot))
+	res, err := wtreg.Register(ctx, st, repoRoot, wt, branch, adopt)
 	if err != nil {
-		return nil, registryRegisterOut{}, fmt.Errorf("ensure repo: %w", err)
+		return nil, registryRegisterOut{}, err
 	}
-	sl := slug.For(wt, branch)
-	wtID, err := st.EnsureWorktree(ctx, repoID, wt, sl.Value, branch)
-	if err != nil {
-		return nil, registryRegisterOut{}, fmt.Errorf("ensure worktree: %w", err)
-	}
-	writeMCPEvent(context.Background(), store.EvtMCPRegistryRegister, "registered "+wt, repoID, map[string]string{
-		"path":   wt,
-		"slug":   sl.Value,
-		"branch": branch,
+	writeMCPEvent(context.Background(), store.EvtMCPRegistryRegister, "registered "+wt, res.RepoID, map[string]string{
+		"path":       wt,
+		"slug":       res.Slug,
+		"branch":     branch,
+		"moved_from": res.MovedFrom,
 	})
 	return nil, registryRegisterOut{
-		WorktreeID: wtID,
-		RepoID:     repoID,
-		Slug:       sl.Value,
+		WorktreeID: res.WorktreeID,
+		RepoID:     res.RepoID,
+		Slug:       res.Slug,
 		Branch:     branch,
 		Path:       wt,
+		MovedFrom:  res.MovedFrom,
 	}, nil
 }
 

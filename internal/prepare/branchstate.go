@@ -648,19 +648,19 @@ func connectS3Branch(ctx context.Context, cfg *config.Config, scope bsScope, lab
 // activeNamespace renders the branch-INDEPENDENT active namespace for a
 // branch-scoped database: the DB name / key prefix the app connects to,
 // which must stay stable as the branch changes underneath it. It keys
-// off the worktree's path (not the current branch) so an in-worktree
-// `git checkout` doesn't rename the database.
+// off the worktree's registered slug (not the current branch) so an
+// in-worktree `git checkout` doesn't rename the database, and a moved
+// worktree keeps it (#238).
 //
 // For the main worktree the caller passes a `cfg`/`d` that already has
 // the main_worktree overlay applied (a bare, slug-free template), so
 // the rendered name is constant regardless of the slug.
-func activeNamespace(d config.DatabaseConfig, scope bsScope, worktreePath string) (string, error) {
+func activeNamespace(d config.DatabaseConfig, scope bsScope, worktreeSlug string) (string, error) {
 	tmpl := d.NameTemplate
 	if scope == scopePrefix {
 		tmpl = d.KeyPrefix
 	}
-	stable := slug.For(worktreePath, "") // branch-independent
-	return template.Render(tmpl, template.FromSlug(stable))
+	return template.Render(tmpl, template.FromSlug(slug.Slug{Value: worktreeSlug}))
 }
 
 // branchScopedArgs bundles the inputs to runBranchScoped. The adapter
@@ -731,7 +731,7 @@ type branchScopedArgs struct {
 // durable/parent restore, which would double-insert.
 func runBranchScoped(ctx context.Context, a branchScopedArgs) (Outcome, error) {
 	started := time.Now()
-	active, err := activeNamespace(a.d, a.eng.scope, a.worktreePath)
+	active, err := activeNamespace(a.d, a.eng.scope, a.tplCtx.Slug)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("render active namespace: %w", err)
 	}
@@ -1247,7 +1247,7 @@ func (a branchScopedArgs) baseBranchDurable(ctx context.Context, branch string) 
 		if wt.IsMain && a.dbIdx < len(mainCfg.Databases) {
 			dbForWt = mainCfg.Databases[a.dbIdx]
 		}
-		act, aerr := activeNamespace(dbForWt, a.eng.scope, wt.Path)
+		act, aerr := activeNamespace(dbForWt, a.eng.scope, wt.Slug)
 		if aerr != nil {
 			continue
 		}
@@ -1308,7 +1308,7 @@ func (a branchScopedArgs) parentSourceKeep(ctx context.Context, parent string) (
 		if wt.IsMain && a.dbIdx < len(mainCfg.Databases) {
 			dbForWt = mainCfg.Databases[a.dbIdx]
 		}
-		p, perr := activeNamespace(dbForWt, a.eng.scope, wt.Path)
+		p, perr := activeNamespace(dbForWt, a.eng.scope, wt.Slug)
 		if perr != nil || p == parent || !strings.HasPrefix(p, parent) {
 			continue
 		}
@@ -1600,6 +1600,7 @@ func teardownBranchScoped(
 	ctx context.Context,
 	cfg *config.Config,
 	d config.DatabaseConfig,
+	sl slug.Slug,
 	repoID, worktreeID int64,
 	st *store.Store,
 ) error {
@@ -1607,14 +1608,7 @@ func teardownBranchScoped(
 	if !ok {
 		return nil
 	}
-	wtPath, err := st.WorktreePathByID(ctx, worktreeID)
-	if err != nil {
-		return err
-	}
-	if wtPath == "" {
-		return nil
-	}
-	active, err := activeNamespace(d, scope, wtPath)
+	active, err := activeNamespace(d, scope, sl.Value)
 	if err != nil {
 		return err
 	}
@@ -1667,7 +1661,7 @@ func teardownActive(ctx context.Context, eng *branchEngine, st *store.Store, rep
 func ResetBranchScoped(
 	ctx context.Context,
 	cfg *config.Config,
-	worktreePath string,
+	sl slug.Slug,
 	repoID, worktreeID int64,
 	st *store.Store,
 	engineFilter string,
@@ -1695,7 +1689,7 @@ func ResetBranchScoped(
 		if filterLabel != "" && label != filterLabel {
 			continue
 		}
-		active, err := activeNamespace(d, scope, worktreePath)
+		active, err := activeNamespace(d, scope, sl.Value)
 		if err != nil {
 			return fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}
@@ -1792,7 +1786,7 @@ type BranchScopedSave struct {
 func SaveBranchScoped(
 	ctx context.Context,
 	cfg *config.Config,
-	worktreePath string,
+	sl slug.Slug,
 	repoID, worktreeID int64,
 	st *store.Store,
 	engineFilter string,
@@ -1815,7 +1809,7 @@ func SaveBranchScoped(
 		if filterLabel != "" && label != filterLabel {
 			continue
 		}
-		active, err := activeNamespace(d, scope, worktreePath)
+		active, err := activeNamespace(d, scope, sl.Value)
 		if err != nil {
 			return saves, fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}
@@ -1942,7 +1936,8 @@ type BranchScopedDB struct {
 func BranchScopedStatus(
 	ctx context.Context,
 	cfg *config.Config,
-	repoRoot, worktreePath string,
+	repoRoot string,
+	sl slug.Slug,
 	worktreeID int64,
 	st *store.Store,
 ) ([]BranchScopedDB, error) {
@@ -1956,7 +1951,7 @@ func BranchScopedStatus(
 		if !ok {
 			continue
 		}
-		active, err := activeNamespace(d, scope, worktreePath)
+		active, err := activeNamespace(d, scope, sl.Value)
 		if err != nil {
 			return nil, fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}

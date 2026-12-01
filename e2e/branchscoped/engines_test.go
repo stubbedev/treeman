@@ -256,7 +256,7 @@ func TestDbResetSparesSiblingPrefixElasticsearch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := prepare.ResetBranchScoped(ctx, cfg, repoRoot, repoID, mainWtID, st, ""); err != nil {
+	if err := prepare.ResetBranchScoped(ctx, cfg, slug.Slug{Value: "main"}, repoID, mainWtID, st, ""); err != nil {
 		t.Fatalf("ResetBranchScoped: %v", err)
 	}
 
@@ -328,7 +328,7 @@ func TestDbResetSparesSiblingPrefixRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := prepare.ResetBranchScoped(ctx, cfg, repoRoot, repoID, mainWtID, st, ""); err != nil {
+	if err := prepare.ResetBranchScoped(ctx, cfg, slug.Slug{Value: "main"}, repoID, mainWtID, st, ""); err != nil {
 		t.Fatalf("ResetBranchScoped: %v", err)
 	}
 
@@ -506,7 +506,7 @@ func TestDbResetReseedsFromParentMySQL(t *testing.T) {
 	mustExec(t, active, "INSERT INTO items(v) VALUES('local-change')")
 	assertItems(t, active, "base", "local-change")
 
-	if err := prepare.ResetBranchScoped(ctx, cfg, wtPath, repoID, wtID, st, ""); err != nil {
+	if err := prepare.ResetBranchScoped(ctx, cfg, sl, repoID, wtID, st, ""); err != nil {
 		t.Fatalf("ResetBranchScoped: %v", err)
 	}
 	if _, err := prepare.Run(ctx, cfg, wtPath, sl, st, repoID, wtID, nil); err != nil {
@@ -567,7 +567,7 @@ func TestDbResetDropsActiveExactNotPrefixMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := prepare.ResetBranchScoped(ctx, cfg, repoRoot, repoID, wtID, st, ""); err != nil {
+	if err := prepare.ResetBranchScoped(ctx, cfg, slug.Slug{Value: "main"}, repoID, wtID, st, ""); err != nil {
 		t.Fatalf("ResetBranchScoped: %v", err)
 	}
 

@@ -260,9 +260,7 @@ func resolveBaseSourceDB(
 		if w.IsMain {
 			return renderMainBaseDB(cfg, dbIdx, scope, w.Path, baseBranch)
 		}
-		// A linked worktree's active namespace is branch-independent —
-		// keyed off its path, not its stored (branch-derived) slug.
-		return renderWorktreeBaseDB(cfg, dbIdx, scope, slug.For(w.Path, ""))
+		return renderWorktreeBaseDB(cfg, dbIdx, scope, slug.Slug{Value: w.Slug})
 	}
 
 	// Base branch not in any tracked worktree row — is the repo root

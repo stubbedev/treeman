@@ -77,7 +77,7 @@ func RecoverDatabases(
 			continue
 		}
 		if d.BranchScoped {
-			if err := recoverBranchScoped(ctx, cfg, d, worktreePath, repoID, worktreeID, st); err != nil {
+			if err := recoverBranchScoped(ctx, cfg, d, sl, repoID, worktreeID, st); err != nil {
 				_ = st.WriteEvent(ctx, store.LevelWarn, store.EvtWorktreeRecoverError,
 					fmt.Sprintf("engine=%s branch_scoped: %v", d.Engine, err),
 					repoID, worktreeID, "", 0, map[string]string{
@@ -163,7 +163,7 @@ func recoverBranchScoped(
 	ctx context.Context,
 	cfg *config.Config,
 	d config.DatabaseConfig,
-	worktreePath string,
+	sl string,
 	repoID, worktreeID int64,
 	st *store.Store,
 ) error {
@@ -186,7 +186,7 @@ func recoverBranchScoped(
 	if fam, _ := engine.Canonical(d.Engine); fam == engine.FamilyS3 {
 		return nil
 	}
-	active, err := activeNamespace(d, scope, worktreePath)
+	active, err := activeNamespace(d, scope, sl)
 	if err != nil {
 		return err
 	}

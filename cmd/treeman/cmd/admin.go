@@ -57,7 +57,12 @@ func RegistryCmd() *cli.Command {
 						return err
 					}
 					var res wtreg.RepairResult
-					_ = json.Unmarshal(payload, &res)
+					if err := json.Unmarshal(payload, &res); err != nil {
+						return fmt.Errorf("decode the repair result of %s: %w", repoRoot, err)
+					}
+					for _, m := range res.Moved {
+						PrintOK("moved %s -> %s (slug %s and its databases kept)", m.From, m.To, m.Slug)
+					}
 					for _, p := range res.Registered {
 						PrintOK("registered %s", p)
 					}
@@ -67,7 +72,7 @@ func RegistryCmd() *cli.Command {
 					for _, e := range res.Errors {
 						PrintWarn("%s", e)
 					}
-					if len(res.Registered)+len(res.Unregistered) == 0 && len(res.Errors) == 0 {
+					if len(res.Registered)+len(res.Unregistered)+len(res.Moved) == 0 && len(res.Errors) == 0 {
 						PrintInfo("registry already in sync with git")
 					}
 					return nil

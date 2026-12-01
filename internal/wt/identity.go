@@ -89,13 +89,20 @@ func PlanIdentity(
 		config.ApplyMainWorktreeOverlay(cfg)
 		return Identity{Slug: slug.ForMain(wtPath, branch), Branch: branch, IsMain: true}, nil
 	}
-	// A linked worktree's slug is keyed off its PATH, not its current
-	// branch: the directory is fixed for the worktree's lifetime, so
-	// `slug.For(wtPath, "")` is stable across an in-worktree
-	// `git checkout`. This keeps a worktree's DB names / patched `.env`
-	// / ports fixed while the branch swaps underneath it — the
-	// foundation `branch_scoped` swapping relies on. For the common
-	// case (the worktree directory was named after its branch at
-	// `wt create`) this is identical to `slug.For(wtPath, branch)`.
-	return Identity{Slug: slug.For(wtPath, ""), Branch: branch}, nil
+	sl, err := RegisteredSlug(ctx, st, wtPath)
+	if err != nil {
+		return Identity{}, err
+	}
+	return Identity{Slug: sl, Branch: branch}, nil
+}
+
+func RegisteredSlug(ctx context.Context, st *store.Store, wtPath string) (slug.Slug, error) {
+	row, err := st.LookupActiveWorktreeByPath(ctx, wtPath)
+	if err != nil {
+		return slug.Slug{}, fmt.Errorf("look up the registration of %s: %w", wtPath, err)
+	}
+	if row.ID != 0 && !row.IsMain {
+		return slug.Slug{Value: row.Slug}, nil
+	}
+	return slug.For(wtPath, ""), nil
 }

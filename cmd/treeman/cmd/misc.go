@@ -532,7 +532,7 @@ func RunDbStatusOnWorktree(ctx context.Context, worktree, repoOverride string) (
 	if err != nil {
 		return nil, err
 	}
-	return prepare.BranchScopedStatus(ctx, &cfg, repoRoot, wt, id.WtID, st)
+	return prepare.BranchScopedStatus(ctx, &cfg, repoRoot, id.Slug, id.WtID, st)
 }
 
 // HookCmd — `treeman hook run <phase>` runs the configured hooks
@@ -1447,14 +1447,25 @@ func SlugCmd() *cli.Command {
 // slugForPath returns the slug treeman uses for path. The main checkout
 // goes through the identity decision prepare uses (#167): with
 // main_worktree enabled, or an active main row, its slug is the main
-// one, and slug.For would name a worktree no prepare ever touches. Any
-// other path (a linked worktree, a subdirectory, or a path outside a
-// git repo) keeps slug.For, which is what PlanIdentity returns for a
-// linked worktree anyway.
+// one, and slug.For would name a worktree no prepare ever touches. A
+// linked worktree's slug is its registered one, kept across a move
+// (#238). Any other path (a subdirectory, a path outside a git repo)
+// keeps slug.For.
 func slugForPath(ctx context.Context, path, branch string) (slug.Slug, error) {
 	repoRoot, err := gitenv.MainRoot(ctx, path)
-	if err != nil || fspath.Canonical(repoRoot) != fspath.Canonical(path) {
+	if err != nil {
 		return slug.For(path, branch), nil
+	}
+	if fspath.Canonical(repoRoot) != fspath.Canonical(path) {
+		if !gitenv.IsLinkedWorktree(path) {
+			return slug.For(path, branch), nil
+		}
+		st, err := openDefaultStore(ctx)
+		if err != nil {
+			return slug.Slug{}, err
+		}
+		defer func() { _ = st.Close() }()
+		return wt2.RegisteredSlug(ctx, st, path)
 	}
 	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, repoRoot)
 	if err != nil {

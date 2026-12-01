@@ -23,10 +23,12 @@ import (
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/wtreg"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -965,6 +967,10 @@ func wtRegister() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "branch", Aliases: []string{"b"}},
 			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
+			&cli.StringFlag{
+				Name:  "slug",
+				Usage: "adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move",
+			},
 			&cli.BoolFlag{Name: "json"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -983,10 +989,17 @@ func wtRegister() *cli.Command {
 					return err
 				}
 			}
-			branch := c.String("branch")
+			params := map[string]string{rpc.ParamBranch: c.String("branch")}
+			if v := c.String("slug"); v != "" {
+				sl, err := slug.Parse(v)
+				if err != nil {
+					return err
+				}
+				params[rpc.ParamSlug] = sl.Value
+			}
 			task := rpc.Task{
 				Type: rpc.TaskWorktreeRegister, RepoPath: repoRoot, WorktreePath: path,
-				Params: map[string]string{rpc.ParamBranch: branch},
+				Params: params,
 			}
 			if c.Bool("json") {
 				return runResultJSON(ctx, task)
@@ -995,12 +1008,13 @@ func wtRegister() *cli.Command {
 			if err != nil {
 				return err
 			}
-			var r struct {
-				WorktreeID int64  `json:"worktree_id"`
-				RepoID     int64  `json:"repo_id"`
-				Slug       string `json:"slug"`
+			var r wtreg.RegisterResult
+			if err := json.Unmarshal(payload, &r); err != nil {
+				return fmt.Errorf("decode the registration of %s: %w", path, err)
 			}
-			_ = json.Unmarshal(payload, &r)
+			if r.MovedFrom != "" {
+				PrintOK("moved the registration of %s to %s (slug and databases kept)", r.MovedFrom, path)
+			}
 			PrintInfo("worktree #%d slug=%s repo=#%d (%s)", r.WorktreeID, r.Slug, r.RepoID, repoRoot)
 			return nil
 		},

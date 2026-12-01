@@ -529,100 +529,24 @@ func checkFrameworks(repoRoot string) doctorResult {
 	}
 }
 
-// checkRegistry compares `git worktree list --porcelain` against the
-// SQLite registry's active worktrees for this repo. Drifts surface
-// as a warn so the user can run `wt register` (or `unregister`) to
-// reconcile.
+// checkRegistry compares the linked worktrees git reports against the
+// SQLite registry's active worktrees for this repo. Drift surfaces as a
+// warn; a worktree git reports at a new path is named as a move, which
+// `treeman registry repair` reconciles without changing its slug.
 func checkRegistry(ctx context.Context, repoRoot string) doctorResult {
-	gitPaths, err := gitWorktreePaths(ctx, repoRoot)
-	if err != nil {
-		return doctorResult{
-			Name:   "registry",
-			Status: "fail",
-			Detail: err.Error(),
-		}
-	}
 	st, err := openDefaultStore(ctx)
 	if err != nil {
-		return doctorResult{
-			Name:   "registry",
-			Status: "fail",
-			Detail: err.Error(),
-		}
+		return doctorResult{Name: "registry", Status: "fail", Detail: err.Error()}
 	}
 	defer func() { _ = st.Close() }()
-	rows, err := st.DB.QueryContext(ctx, `SELECT w.path FROM worktrees w
-		JOIN repos r ON r.id = w.repo_id WHERE r.path = ? COLLATE NOCASE AND w.deleted_at IS NULL`, repoRoot)
+	drift, registered, err := wtreg.DetectDrift(ctx, st, repoRoot, detectBranchOfWorktree)
 	if err != nil {
-		return doctorResult{
-			Name:   "registry",
-			Status: "fail",
-			Detail: err.Error(),
-		}
+		return doctorResult{Name: "registry", Status: "fail", Detail: err.Error()}
 	}
-	defer func() { _ = rows.Close() }()
-	dbPaths := map[string]bool{}
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			return doctorResult{
-				Name:   "registry",
-				Status: "fail",
-				Detail: fmt.Sprintf("scan a registered worktree of %s: %v", repoRoot, err),
-			}
-		}
-		dbPaths[p] = true
+	if drift.InSync() {
+		return doctorResult{Name: "registry", Status: "ok", Detail: fmt.Sprintf("%d worktree(s) synced with git", registered)}
 	}
-	if err := rows.Err(); err != nil {
-		return doctorResult{Name: "registry", Status: "fail", Detail: fmt.Sprintf("list the registered worktrees of %s: %v", repoRoot, err)}
-	}
-
-	var onlyInGit, onlyInDB []string
-	gitSet := map[string]bool{}
-	// gitWorktreePaths lists LINKED worktrees only; the repo root is a
-	// valid checkout too, and main-worktree enrollment registers it —
-	// without this exemption an enrolled main is a permanent false
-	// "registered but missing from git" warning. Mirrors the MCP
-	// doctor probe (internal/mcp/tools_read.go).
-	gitSet[repoRoot] = true
-	for _, p := range gitPaths {
-		gitSet[p] = true
-		if !dbPaths[p] {
-			onlyInGit = append(onlyInGit, p)
-		}
-	}
-	for p := range dbPaths {
-		if !gitSet[p] {
-			onlyInDB = append(onlyInDB, p)
-		}
-	}
-
-	if len(onlyInGit) == 0 && len(onlyInDB) == 0 {
-		return doctorResult{
-			Name:   "registry",
-			Status: "ok",
-			Detail: fmt.Sprintf("%d worktree(s) synced with git", len(dbPaths)),
-		}
-	}
-	parts := []string{}
-	if len(onlyInGit) > 0 {
-		parts = append(parts, fmt.Sprintf("%d in git but not registered: %s", len(onlyInGit), strings.Join(onlyInGit, ", ")))
-	}
-	if len(onlyInDB) > 0 {
-		parts = append(parts, fmt.Sprintf("%d registered but missing from git: %s", len(onlyInDB), strings.Join(onlyInDB, ", ")))
-	}
-	return doctorResult{
-		Name:   "registry",
-		Status: "warn",
-		Detail: strings.Join(parts, "; "),
-		Hint:   "reconcile via `treeman worktree register <path>` or `treeman worktree unregister <path>`",
-	}
-}
-
-// gitWorktreePaths is a thin shim over wtreg.GitWorktreePaths kept
-// so existing call sites in this file don't need an import churn.
-func gitWorktreePaths(ctx context.Context, repoRoot string) ([]string, error) {
-	return wtreg.GitWorktreePaths(ctx, repoRoot)
+	return doctorResult{Name: "registry", Status: "warn", Detail: drift.Summary(), Hint: wtreg.DriftHint}
 }
 
 func snapshotTotals(ctx context.Context, st *store.Store, repoRoot string) (rowCount int, totalBytes int64, err error) {

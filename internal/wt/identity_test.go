@@ -358,3 +358,40 @@ func TestPlanIdentityAppliesOverlayWithoutWritingRows(t *testing.T) {
 		t.Errorf("PlanIdentity wrote %d worktree rows; it must be read-only", rows)
 	}
 }
+
+func TestResolveIdentityKeepsTheRegisteredSlugOfAMovedWorktree(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	mkRepoOnBranch(t, repo, "main")
+	feat := filepath.Join(tmp, "moved")
+	addLinkedWorktree(t, repo, feat, "feat")
+
+	s, err := store.Open(ctx, filepath.Join(tmp, "tm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	repoID, err := s.EnsureRepo(ctx, repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnsureWorktree(ctx, repoID, feat, "wt_65bee91d", "feat"); err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := ResolveIdentity(ctx, s, &config.Config{}, repo, feat, "feat", repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.Slug.Value != "wt_65bee91d" {
+		t.Fatalf("a registered worktree must keep its slug, got %q (path-derived %q)", id.Slug.Value, slug.For(feat, "").Value)
+	}
+	row, err := s.LookupActiveWorktreeByPath(ctx, feat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Slug != "wt_65bee91d" {
+		t.Fatalf("resolving the identity must not rewrite the registered slug, got %q", row.Slug)
+	}
+}
