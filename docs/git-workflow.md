@@ -14,6 +14,7 @@ treeman git switch            # picker: live worktrees first (* dirty, ! unpushe
 treeman git switch KON-1234   # checkout-or-create, worktree-aware; prints the destination path
 treeman git log               # interactive log: show / cherry-pick / revert / copy hash
 treeman git diff --pick       # three-dot diff against a picked branch (--patch writes a .diff)
+treeman git pull --base       # pull the origin branch the current branch was forked off
 treeman git stash pop         # pick a stash
 treeman git amend|undo|discard|branch-delete|sync-branch|fixup
 ```

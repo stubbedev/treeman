@@ -299,13 +299,14 @@ short status
 
 ### `treeman git pull`
 
-pull current branch (--all, or --pick an origin branch)
+pull current branch (--all, --pick an origin branch, or --base for the branch it was forked off)
 
 | Flag | Usage |
 |---|---|
 | `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `-a`, `--all` | pull all branches |
 | `--pick` | pull a selected origin branch |
+| `--base` | pull the origin branch the current branch was forked off |
 
 ### `treeman git fetch`
 

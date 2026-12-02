@@ -125,3 +125,33 @@ func TestCurrentBranchFromSubdirectory(t *testing.T) {
 		t.Error("outside a repo: want an error")
 	}
 }
+
+func TestCurrentBranchBaseUsesRecordedBase(t *testing.T) {
+	repo, run := newGitRepo(t)
+	run("branch", "develop")
+	run("switch", "-q", "--no-track", "-c", "feature/KON-8", "develop")
+	run("config", "branch.feature/KON-8.treemanBase", "develop")
+
+	if got, err := currentBranchBase(context.Background(), repo); err != nil || got != "develop" {
+		t.Fatalf("currentBranchBase = %q, %v; want develop", got, err)
+	}
+}
+
+func TestCurrentBranchBaseFailsWithoutKnownBase(t *testing.T) {
+	repo, run := newGitRepo(t)
+	run("switch", "-q", "--no-track", "-c", "feature/KON-9", "main")
+
+	_, err := currentBranchBase(context.Background(), repo)
+	if err == nil || !strings.Contains(err.Error(), "feature/KON-9") {
+		t.Fatalf("currentBranchBase err = %v; want a no-base error naming the branch", err)
+	}
+}
+
+func TestCurrentBranchBaseFailsOnDetachedHead(t *testing.T) {
+	repo, run := newGitRepo(t)
+	run("switch", "-q", "--detach")
+
+	if _, err := currentBranchBase(context.Background(), repo); err == nil {
+		t.Fatal("detached HEAD: want an error")
+	}
+}

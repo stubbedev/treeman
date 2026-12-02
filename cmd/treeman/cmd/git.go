@@ -404,20 +404,32 @@ func gitStatus() *cli.Command {
 }
 
 // gitPull — `treeman git pull` (was gg / ggo). --all pulls all
-// branches; --pick pulls a selected origin branch.
+// branches; --pick pulls a selected origin branch; --base pulls the
+// origin branch the current branch was forked off.
 func gitPull() *cli.Command {
 	return &cli.Command{
 		Name:  "pull",
-		Usage: "pull current branch (--all, or --pick an origin branch)",
+		Usage: "pull current branch (--all, --pick an origin branch, or --base for the branch it was forked off)",
 		Flags: []cli.Flag{
 			repoFlag(),
 			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "pull all branches"},
 			&cli.BoolFlag{Name: "pick", Usage: "pull a selected origin branch"},
+			&cli.BoolFlag{Name: "base", Usage: "pull the origin branch the current branch was forked off"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir(c)
 			if err != nil {
 				return err
+			}
+			if c.Bool("base") {
+				if c.Bool("all") || c.Bool("pick") {
+					return errors.New("--base cannot be combined with --all or --pick")
+				}
+				base, err := currentBranchBase(ctx, dir)
+				if err != nil {
+					return err
+				}
+				return runGit(ctx, dir, "pull", "origin", base)
 			}
 			if c.Bool("pick") {
 				branch, err := pickBranch(dir, "select branch to pull from origin")
@@ -442,6 +454,24 @@ func gitPull() *cli.Command {
 			return runGit(ctx, dir, "pull")
 		},
 	}
+}
+
+func currentBranchBase(ctx context.Context, dir string) (string, error) {
+	branch, err := currentBranch(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	if branch == "" {
+		return "", errors.New("detached HEAD: no current branch to resolve a base branch for")
+	}
+	base := gitcmd.ResolveBranchBase(ctx, dir, branch)
+	if base == "" {
+		return "", fmt.Errorf(
+			"no base branch known for %q: it has no recorded treeman base and no upstream other than itself (use --pick)",
+			branch,
+		)
+	}
+	return base, nil
 }
 
 // gitFetch — `treeman git fetch` (was gf).
