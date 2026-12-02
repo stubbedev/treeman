@@ -1192,7 +1192,7 @@ func (a branchScopedArgs) defaultBranch(ctx context.Context, mainPath string) st
 	if err != nil || ref == "" {
 		return ""
 	}
-	def := stripRemotePrefix(ctx, mainPath, ref)
+	def := gitcmd.StripRemotePrefix(ctx, mainPath, ref)
 	if def == "" || !gitcmd.Exists(ctx, mainPath, "refs/heads/"+def) {
 		return ""
 	}

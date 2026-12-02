@@ -19,31 +19,6 @@ func gitRun(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func TestStripRemotePrefix(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	repo := t.TempDir()
-	out, err := exec.Command("git", "init", "-q", "-b", "main", repo).CombinedOutput()
-	if err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
-	// A remote named "origin" must exist for the prefix strip to fire.
-	gitRun(t, repo, "remote", "add", "origin", repo)
-
-	cases := []struct{ in, want string }{
-		{"origin/develop", "develop"},
-		{"origin/release/9.4.0", "release/9.4.0"},
-		{"develop", "develop"},
-		{"upstream/main", "upstream/main"}, // "upstream" not a configured remote
-	}
-	for _, c := range cases {
-		if got := stripRemotePrefix(context.Background(), repo, c.in); got != c.want {
-			t.Errorf("stripRemotePrefix(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-}
-
 func TestRenderWorktreeBaseDB(t *testing.T) {
 	cfg := &config.Config{
 		Databases: []config.DatabaseConfig{

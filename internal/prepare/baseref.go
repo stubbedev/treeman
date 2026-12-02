@@ -12,36 +12,10 @@ import (
 	"github.com/stubbedev/treeman/internal/template"
 )
 
-// baseBranchOf returns the local base branch a worktree's branch was
-// forked off (e.g. "develop"). Returns "" when neither source below knows
-// it — `resolveBaseBranch` then tries the main-worktree fallback, and
-// `branch_scoped` ultimately falls back to the static `dump.path`.
-//
-//  1. The base treeman recorded in git config at create time
-//     (gitcmd.RecordBranchBase). treeman creates branches with
-//     --no-track, so this is the source for every branch it cut.
-//  2. The tracked upstream, remote prefix stripped. Covers branches
-//     cut before --no-track (git's `branch.autoSetupMerge=true` set
-//     their upstream to `origin/<base>`) and branches cut outside
-//     treeman from a remote-tracking start point.
-func baseBranchOf(ctx context.Context, repoRoot, branch string) string {
-	if branch == "" {
-		return ""
-	}
-	if b := gitcmd.BranchBase(ctx, repoRoot, branch); b != "" {
-		return b
-	}
-	out, err := gitcmd.String(ctx, repoRoot, "rev-parse", "--abbrev-ref", branch+"@{upstream}")
-	if err != nil || out == "" {
-		return ""
-	}
-	return stripRemotePrefix(ctx, repoRoot, out)
-}
-
 // resolveBaseBranch returns the local branch a new worktree's
 // branch_scoped seed should mirror. Two-tier resolution:
 //
-//  1. Recorded base or tracked upstream (`baseBranchOf`). Hits for
+//  1. Recorded base or tracked upstream (`gitcmd.ResolveBranchBase`). Hits for
 //     every branch treeman created, and for branches cut off a
 //     remote-tracking start point.
 //  2. Nearest fork point among known branches (`nearestBaseCandidate`).
@@ -64,13 +38,7 @@ func baseBranchOf(ctx context.Context, repoRoot, branch string) string {
 // pointed at `develop` on the remote but the worktree's
 // `@{upstream}` was unset. The tier-2 fallback fills that gap.
 func resolveBaseBranch(ctx context.Context, st *store.Store, repoRoot string, repoID int64, newBranch string) (string, error) {
-	// A pushed feature branch tracks its OWN remote (`git push -u`
-	// sets `@{upstream}` to `origin/<newBranch>`), so baseBranchOf
-	// returns newBranch itself. That is not a base — discard it and
-	// fall through to the main-worktree fallback so the branch still
-	// seeds from `develop`. Without the `b != newBranch` guard every
-	// pushed feature branch silently degraded to `seed:empty`.
-	if b := baseBranchOf(ctx, repoRoot, newBranch); b != "" && b != newBranch {
+	if b := gitcmd.ResolveBranchBase(ctx, repoRoot, newBranch); b != "" {
 		return b, nil
 	}
 	candidates, err := baseCandidates(ctx, st, repoRoot, repoID)
@@ -191,27 +159,6 @@ func lookupMainBranch(ctx context.Context, st *store.Store, repoRoot string, rep
 		return "", nil
 	}
 	return cur, nil
-}
-
-// stripRemotePrefix removes a leading `<remote>/` from `ref` when the
-// first path component names a configured git remote. `origin/develop`
-// → `develop`; a local ref like `develop` is returned unchanged.
-func stripRemotePrefix(ctx context.Context, repoRoot, ref string) string {
-	before, after, ok := strings.Cut(ref, "/")
-	if !ok {
-		return ref
-	}
-	candidate := before
-	remotes, err := gitcmd.Output(ctx, repoRoot, "remote")
-	if err != nil {
-		return ref
-	}
-	for r := range strings.SplitSeq(strings.TrimSpace(string(remotes)), "\n") {
-		if strings.TrimSpace(r) == candidate {
-			return after
-		}
-	}
-	return ref
 }
 
 // resolveBaseSourceDB returns the live database name to dump-stream
