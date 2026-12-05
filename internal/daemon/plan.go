@@ -305,15 +305,11 @@ func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	saves, err := prepare.SaveBranchScoped(
-		ctx,
-		&id.cfg,
-		id.sl,
-		id.repoID,
-		id.wtID,
-		st.Store,
-		task.Params[rpc.ParamEngineFilter],
-	)
+	var saves []prepare.BranchScopedSave
+	st.withWorktreePrepare(task.WorktreePath, func() {
+		saves, err = prepare.SaveBranchScoped(ctx, &id.cfg, task.WorktreePath, id.sl, id.repoID, id.wtID,
+			st.Store, task.Params[rpc.ParamEngineFilter])
+	})
 	if err != nil {
 		return nil, err
 	}

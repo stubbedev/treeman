@@ -67,6 +67,7 @@ var prepareEntryPoints = []string{
 	"prepare.RunFiltered(",
 	"prepare.ResetAndReseed(",
 	"prepare.ResetBranchScoped(",
+	"prepare.SaveBranchScoped(",
 }
 
 func mentionsPrepare(s string) bool {

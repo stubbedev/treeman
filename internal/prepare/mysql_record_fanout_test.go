@@ -47,7 +47,7 @@ func (f *fakeMySQLOps) ops() incrementalOps {
 		snapshotRestoreFanout: f.record("restore-staged"),
 		snapshotCreate:        f.record("create"),
 		cloneStrategy:         func() string { return f.strategy },
-		mergeFanout:           func(context.Context, string) bool { return f.mergeable },
+		mergeFanout:           func(context.Context, string) (bool, error) { return f.mergeable, nil },
 	}
 }
 

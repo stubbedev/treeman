@@ -1942,7 +1942,7 @@ type incrementalOps struct {
 	// template and the test clones from the source together in one
 	// snapshotCreate wave instead of building the template first and
 	// restoring the clones from it.
-	mergeFanout func(ctx context.Context, source string) bool
+	mergeFanout func(ctx context.Context, source string) (bool, error)
 	// appliedBatches reads a framework's batch ledger table from a
 	// database; nil for engines that hold no such table.
 	appliedBatches batchReader
@@ -2495,8 +2495,15 @@ func buildTemplateAndClones(
 		return nil
 	}
 
+	merge := false
+	if ops.mergeFanout != nil {
+		var err error
+		if merge, err = ops.mergeFanout(ctx, source); err != nil {
+			return err
+		}
+	}
 	snapStart := time.Now()
-	if ops.mergeFanout != nil && ops.mergeFanout(ctx, source) {
+	if merge {
 		wave := cloneWave{
 			copy:     ops.snapshotCreate,
 			from:     source,

@@ -20,12 +20,6 @@ import (
 // The ORDER BY in the production query is what guarantees the order
 // reaching scanColumnsByTable; here the caller controls insertion +
 // SELECT order to stand in for that guarantee.
-// rowsFromPairs builds a real *sql.Rows yielding (table_name,
-// column_name) in the given order, so scanColumnsByTable can be
-// exercised exactly as it is against MySQL — without needing one.
-// The ORDER BY in the production query is what guarantees the order
-// reaching scanColumnsByTable; here the caller controls insertion +
-// SELECT order to stand in for that guarantee.
 func rowsFromPairs(t *testing.T, pairs [][2]string) (*sql.Rows, func()) {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -107,6 +101,30 @@ func TestScanColumnsByTable_SingleColumnTable(t *testing.T) {
 // TREEMAN_MYSQL_PHYSICAL_MIN_BYTES env var (kept for e2e + ad-hoc
 // tuning) overrides the database's configured
 // `physical_clone_min_bytes`, which overrides the 1 GiB default.
+// Regression for #244: a failed source-size probe surfaces as an error
+// and is not memoized, instead of silently pinning the database to the
+// logical strategy for the driver's lifetime.
+func TestChooseStrategyReturnsProbeErrorWithoutCaching(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	d := &Driver{DB: db}
+
+	if _, err := d.chooseStrategy(context.Background(), "app"); err == nil {
+		t.Fatal("chooseStrategy succeeded although the size probe cannot run")
+	} else if !strings.Contains(err.Error(), "app") {
+		t.Fatalf("error %q must name the database", err)
+	}
+	if preferLogical, err := d.PreferLogicalFor(context.Background(), "app"); err == nil {
+		t.Fatalf("PreferLogicalFor = %v with no error; a failed probe must not be cached as a strategy", preferLogical)
+	}
+	if _, cached := d.strategyCache["app"]; cached {
+		t.Fatal("a failed probe was memoized")
+	}
+}
+
 func TestPhysicalCloneMinBytes(t *testing.T) {
 	t.Run("default is 1 GiB", func(t *testing.T) {
 		d := &Driver{}

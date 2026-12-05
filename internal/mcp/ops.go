@@ -323,7 +323,7 @@ func runDbSave(ctx context.Context, worktree, repoOverride, engineFilter string)
 		return nil, err
 	}
 	defer func() { _ = sc.st.Close() }()
-	return prepare.SaveBranchScoped(ctx, &sc.cfg, sc.id.Slug, sc.repoID, sc.id.WtID, sc.st, engineFilter)
+	return prepare.SaveBranchScoped(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.repoID, sc.id.WtID, sc.st, engineFilter)
 }
 
 func runBranchScopedStatus(ctx context.Context, worktree, repoOverride string) ([]prepare.BranchScopedDB, error) {

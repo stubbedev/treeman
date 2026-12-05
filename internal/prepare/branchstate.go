@@ -1811,16 +1811,24 @@ type BranchScopedSave struct {
 // SaveBranchScoped captures every branch_scoped active namespace into the
 // CURRENT branch's durable copy without a branch switch — the capture
 // half of swapBranch as a manual checkpoint. Backs `treeman db save`.
-// Other branches' durable copies are untouched. `engineFilter`
-// (lowercased) restricts the save to one engine family when non-empty.
+// Other branches' durable copies are untouched. It holds the
+// worktree's prepare lock, so it never captures a namespace a branch
+// switch is restoring. `engineFilter` (lowercased) restricts the save
+// to one engine family when non-empty.
 func SaveBranchScoped(
 	ctx context.Context,
 	cfg *config.Config,
+	worktreePath string,
 	sl slug.Slug,
 	repoID, worktreeID int64,
 	st *store.Store,
 	engineFilter string,
 ) ([]BranchScopedSave, error) {
+	ctx, unlock, err := lockPrepare(ctx, st, worktreePath, repoID, worktreeID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	filterLabel := engineFilterLabel(engineFilter)
 	var saves []BranchScopedSave
 	for _, d := range cfg.Databases {
