@@ -410,7 +410,11 @@ func (d *Driver) SnapshotCreate(ctx context.Context, source, template string) er
 // emit a snapshot_clone_strategy event. Views and triggers are not
 // copied; callers replay them with cloneDictionaryObjects.
 func (d *Driver) cloneTables(ctx context.Context, source, dest string) error {
-	if d.chooseStrategy(ctx, source) == CloneStrategyLogical {
+	strategy, err := d.chooseStrategy(ctx, source)
+	if err != nil {
+		return fmt.Errorf("clone %s into %s: %w", source, dest, err)
+	}
+	if strategy == CloneStrategyLogical {
 		d.setLastStrategy(CloneStrategyLogical)
 		return d.logicalCloneTables(ctx, source, dest)
 	}
@@ -489,27 +493,35 @@ func (d *Driver) SetPhysicalCloneMinBytes(n *int64) {
 // wave (logical clones don't share a per-source FLUSH lock); the
 // physical path keeps its 2-step snapshot-create + staged-restore flow
 // where the staging dir absorbs the lock contention.
-func (d *Driver) PreferLogicalFor(ctx context.Context, db string) bool {
-	return d.chooseStrategy(ctx, db) == CloneStrategyLogical
+func (d *Driver) PreferLogicalFor(ctx context.Context, db string) (bool, error) {
+	s, err := d.chooseStrategy(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	return s == CloneStrategyLogical, nil
 }
 
 // chooseStrategy picks the optimal clone strategy for `db` by source
 // size: physical only once the data is large enough to amortize its
-// per-table overhead, logical otherwise. A size-probe error falls back
-// to logical (the always-correct path). The size floor comes from
-// physicalCloneMinBytes. Memoized per db on the
-// driver: fan-out waves ask the same question N times.
-func (d *Driver) chooseStrategy(ctx context.Context, db string) CloneStrategy {
+// per-table overhead, logical otherwise. The size floor comes from
+// physicalCloneMinBytes. A size-probe error is returned and nothing is
+// memoized, so a transient failure never pins a large database to the
+// slow path. Memoized per db on the driver otherwise: fan-out waves ask
+// the same question N times.
+func (d *Driver) chooseStrategy(ctx context.Context, db string) (CloneStrategy, error) {
 	d.strategyCacheMu.Lock()
 	if s, ok := d.strategyCache[db]; ok {
 		d.strategyCacheMu.Unlock()
-		return s
+		return s, nil
 	}
 	d.strategyCacheMu.Unlock()
 
 	bytes, err := d.sourceDataBytes(ctx, db)
+	if err != nil {
+		return "", fmt.Errorf("choose clone strategy for %s: probe source size: %w", db, err)
+	}
 	s := CloneStrategyLogical
-	if err == nil && bytes >= d.physicalCloneMinBytes() {
+	if bytes >= d.physicalCloneMinBytes() {
 		s = CloneStrategyPhysical
 	}
 
@@ -519,7 +531,7 @@ func (d *Driver) chooseStrategy(ctx context.Context, db string) CloneStrategy {
 	}
 	d.strategyCache[db] = s
 	d.strategyCacheMu.Unlock()
-	return s
+	return s, nil
 }
 
 // sourceDataBytes returns the on-disk size (data + index length) of
@@ -986,7 +998,11 @@ func backtickJoin(cols []string) (string, error) {
 // a private schema and swapped in by restoreViaSwap, so `target` never
 // stops existing.
 func (d *Driver) SnapshotRestore(ctx context.Context, template, target string) error {
-	if d.chooseStrategy(ctx, template) == CloneStrategyLogical {
+	strategy, err := d.chooseStrategy(ctx, template)
+	if err != nil {
+		return fmt.Errorf("restore %s into %s: %w", template, target, err)
+	}
+	if strategy == CloneStrategyLogical {
 		d.setLastStrategy(CloneStrategyLogical)
 		plan, err := d.planClone(ctx, template)
 		if err != nil {
@@ -1002,7 +1018,11 @@ func (d *Driver) SnapshotRestore(ctx context.Context, template, target string) e
 // template directly (stagedCloneTables), then swapping the result in
 // with restoreViaSwap like SnapshotRestore.
 func (d *Driver) SnapshotRestoreStaged(ctx context.Context, template, target string) error {
-	if d.chooseStrategy(ctx, template) == CloneStrategyLogical {
+	strategy, err := d.chooseStrategy(ctx, template)
+	if err != nil {
+		return fmt.Errorf("restore %s into %s: %w", template, target, err)
+	}
+	if strategy == CloneStrategyLogical {
 		d.setLastStrategy(CloneStrategyLogical)
 		plan, err := d.templatePlan(ctx, template)
 		if err != nil {
