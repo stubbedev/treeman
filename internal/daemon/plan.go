@@ -301,7 +301,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		return nil, resetErr
 	}
 	// db_reset re-seeded content — post-hooks fire like any prepare.
-	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines,
+	if err := runTriggersActions(ctx, st, []hooks.Trigger{hooks.CreateAfterEngines, hooks.ResetAfterEngines},
 		&id.cfg.Hooks, task.RepoPath, task.WorktreePath,
 		id.sl.Value, id.isMain, id.repoID, id.wtID, task.InheritedEnv); err != nil {
 		return nil, err

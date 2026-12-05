@@ -269,7 +269,7 @@ func dbSaveTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in dbSaveIn) (*m
 // ─── hook_run ─────────────────────────────────────────────────────
 
 type hookIn struct {
-	Phase        string            `json:"phase"                   jsonschema:"create-before-engines|create-after-engines|delete-before-engines|delete-after-engines|checkout"`
+	Phase        string            `json:"phase"                   jsonschema:"create-before-engines|create-after-engines|delete-before-engines|delete-after-engines|checkout|reset-after-engines"`
 	Worktree     string            `json:"worktree,omitempty"`
 	EnvOverrides map[string]string `json:"env_overrides,omitempty" jsonschema:"extra env vars merged on top of the captured os.Environ() for this one invocation. Use to retry a flaky hook with a tweaked value without editing .treeman.yaml."`
 }

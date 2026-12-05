@@ -3,6 +3,7 @@ package hooks
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -19,18 +20,27 @@ const (
 	DeleteBeforeEngines
 	DeleteAfterEngines
 	Checkout
+	ResetAfterEngines
 	FileChange
 )
 
 // Triggers returns every trigger in declaration order.
 func Triggers() []Trigger {
-	return []Trigger{CreateBeforeEngines, CreateAfterEngines, DeleteBeforeEngines, DeleteAfterEngines, Checkout, FileChange}
+	return []Trigger{
+		CreateBeforeEngines,
+		CreateAfterEngines,
+		DeleteBeforeEngines,
+		DeleteAfterEngines,
+		Checkout,
+		ResetAfterEngines,
+		FileChange,
+	}
 }
 
 // ManualTriggers returns the triggers an operator can run on demand.
 // FileChange is not one of them: its actions run per watched-path event.
 func ManualTriggers() []Trigger {
-	return []Trigger{CreateBeforeEngines, CreateAfterEngines, DeleteBeforeEngines, DeleteAfterEngines, Checkout}
+	return slices.DeleteFunc(Triggers(), func(t Trigger) bool { return t == FileChange })
 }
 
 // String is the trigger's YAML key under `hooks:` and its recorded phase.
@@ -46,6 +56,8 @@ func (t Trigger) String() string {
 		return "delete-after-engines"
 	case Checkout:
 		return "checkout"
+	case ResetAfterEngines:
+		return "reset-after-engines"
 	case FileChange:
 		return "file-change"
 	default:
@@ -82,6 +94,8 @@ func (t Trigger) Actions(h *config.HooksConfig) []config.Action {
 		return h.OnDeleteAfterEngines
 	case Checkout:
 		return h.OnCheckout
+	case ResetAfterEngines:
+		return h.OnResetAfterEngines
 	case FileChange:
 		out := make([]config.Action, len(h.OnFileChange))
 		for i, fa := range h.OnFileChange {

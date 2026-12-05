@@ -92,8 +92,10 @@ the daemon:
 
 Deletion mirrors it: `delete-before-engines` hooks, database drops,
 `delete-after-engines` hooks, `git worktree remove`. `checkout` hooks
-fire on a branch switch and `file-change` hooks when a watched input
-changes. Actions in one hook list run in parallel.
+fire on a branch switch, once the finalize it re-runs has restored the
+new branch's branch_scoped data; `reset-after-engines` hooks fire after
+`treeman db reset` has re-seeded; `file-change` hooks fire when a
+watched input changes. Actions in one hook list run in parallel.
 
 `treeman status`, `treeman worktree list` and the MCP status tool report
 each worktree as one of:

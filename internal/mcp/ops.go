@@ -259,35 +259,42 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) ([]prepare.O
 	if err != nil {
 		return outs, err
 	}
-	if err := runPostEngineHooks(ctx, sc); err != nil {
+	if err := runPostEngineHooks(ctx, sc, hooks.CreateAfterEngines); err != nil {
 		return outs, err
 	}
 	return outs, nil
 }
 
-// runPostEngineHooks fires create-after-engines after an MCP-driven
-// prepare/db_reset, mirroring the daemon pipeline's post-hook step —
+// runPostEngineHooks fires the triggers, in order, after an MCP-driven
+// prepare/db_reset, mirroring the daemon's post-engine hook steps —
 // these paths mutate engine content just like finalize, so hooks that
-// react to fresh data (cache flushes) must run here too.
-func runPostEngineHooks(ctx context.Context, sc *worktreeScope) error {
-	trigger := hooks.CreateAfterEngines
-	actions := trigger.Actions(&sc.cfg.Hooks)
-	if len(actions) == 0 {
-		return nil
+// react to fresh data (cache flushes) must run here too. The first
+// failing trigger stops the rest.
+func runPostEngineHooks(ctx context.Context, sc *worktreeScope, triggers ...hooks.Trigger) error {
+	env := captureEnv()
+	for _, trigger := range triggers {
+		actions := trigger.Actions(&sc.cfg.Hooks)
+		if len(actions) == 0 {
+			continue
+		}
+		started := hooks.EmitHookStart(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, len(actions))
+		out, err := hooks.RunHooks(ctx, trigger, actions, sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env, true)
+		runIDs := hooks.PersistOutcome(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, started, time.Now().UnixMilli(), out)
+		if err != nil {
+			return fmt.Errorf("%s: %w", trigger, err)
+		}
+		if err := hooks.FirstFailureError(trigger, out, runIDs); err != nil {
+			return err
+		}
 	}
-	started := hooks.EmitHookStart(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, len(actions))
-	out, err := hooks.RunHooks(ctx, trigger, actions, sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, captureEnv(), true)
-	runIDs := hooks.PersistOutcome(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, started, time.Now().UnixMilli(), out)
-	if err != nil {
-		return fmt.Errorf("%s: %w", trigger, err)
-	}
-	return hooks.FirstFailureError(trigger, out, runIDs)
+	return nil
 }
 
 // runDbReset is the self-contained equivalent of cmd's
 // RunDbResetOnWorktree: drops every branch_scoped database's active
 // namespace + current durable copy, then re-runs prepare so each is
-// re-seeded from the live base branch. engineFilter (lowercased)
+// re-seeded from the live base branch, then fires create-after-engines
+// and reset-after-engines. engineFilter (lowercased)
 // restricts the reset to one engine family when non-empty. Returns only
 // the branch_scoped outcomes the reset actually re-seeded.
 func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string) ([]prepare.Outcome, error) {
@@ -303,7 +310,7 @@ func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string
 	if err != nil {
 		return outs, err
 	}
-	if err := runPostEngineHooks(ctx, sc); err != nil {
+	if err := runPostEngineHooks(ctx, sc, hooks.CreateAfterEngines, hooks.ResetAfterEngines); err != nil {
 		return outs, err
 	}
 	// Surface only the branch_scoped databases the reset touched, matched on

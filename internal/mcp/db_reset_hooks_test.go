@@ -1,0 +1,72 @@
+package mcp
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/stubbedev/treeman/internal/hooks"
+	"github.com/stubbedev/treeman/internal/store"
+)
+
+func TestDbResetFiresResetAfterEnginesAfterCreateAfterEngines(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TREEMAN_CONFIG", "")
+	dbPath := filepath.Join(t.TempDir(), "t.db")
+	t.Setenv("TREEMAN_DB_PATH", dbPath)
+	repo := newTempRepo(t)
+	cfg := "auto_fetch:\n  enabled: false\nhooks:\n" +
+		"  create-after-engines:\n    - run: touch after-ran\n" +
+		"  reset-after-engines:\n    - run: test -f after-ran && echo fired >> reset-fired\n"
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(repo, ".worktrees", "feat")
+	for _, args := range [][]string{
+		{"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"worktree", "add", "-q", "-b", "feat", wt},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	ctx := context.Background()
+	if _, err := runDbReset(ctx, wt, repo, ""); err != nil {
+		t.Fatalf("runDbReset: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(wt, "reset-fired"))
+	if err != nil {
+		t.Fatalf("db_reset did not fire reset-after-engines after create-after-engines: %v", err)
+	}
+	if string(body) != "fired\n" {
+		t.Fatalf("reset-after-engines ran %q, want exactly once", body)
+	}
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	runs, err := st.QueryHookRuns(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(runs))
+	for i, r := range runs {
+		got[len(runs)-1-i] = r.Phase
+	}
+	want := []string{hooks.CreateAfterEngines.String(), hooks.ResetAfterEngines.String()}
+	if !slices.Equal(got, want) {
+		t.Fatalf("recorded hook runs %v, want %v", got, want)
+	}
+}

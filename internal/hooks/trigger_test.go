@@ -32,6 +32,7 @@ func TestActionsSelectsTheTriggersSection(t *testing.T) {
 		OnDeleteBeforeEngines: []config.Action{{Run: []string{"delete-before-engines"}}},
 		OnDeleteAfterEngines:  []config.Action{{Run: []string{"delete-after-engines"}}},
 		OnCheckout:            []config.Action{{Run: []string{"checkout"}}},
+		OnResetAfterEngines:   []config.Action{{Run: []string{"reset-after-engines"}}},
 		OnFileChange: []config.FilteredAction{
 			{Match: []string{"migrations"}, Run: []string{"file-change"}},
 		},
@@ -75,6 +76,25 @@ func TestParseManualTriggerRejectsFileChange(t *testing.T) {
 	}
 	if got, err := ParseManualTrigger(Checkout.String()); err != nil || got != Checkout {
 		t.Errorf("ParseManualTrigger(checkout) = %v, %v", got, err)
+	}
+}
+
+func TestManualTriggersAreEveryTriggerButFileChange(t *testing.T) {
+	want := []Trigger{CreateBeforeEngines, CreateAfterEngines, DeleteBeforeEngines, DeleteAfterEngines, Checkout, ResetAfterEngines}
+	if got := ManualTriggers(); !slices.Equal(got, want) {
+		t.Fatalf("ManualTriggers() = %v, want %v", got, want)
+	}
+	for _, tr := range want {
+		if got, err := ParseManualTrigger(tr.String()); err != nil || got != tr {
+			t.Errorf("ParseManualTrigger(%q) = %v, %v", tr, got, err)
+		}
+	}
+}
+
+func TestParseTriggerAcceptsResetAfterEngines(t *testing.T) {
+	got, err := ParseTrigger("reset-after-engines")
+	if err != nil || got != ResetAfterEngines {
+		t.Fatalf("ParseTrigger(reset-after-engines) = %v, %v", got, err)
 	}
 }
 

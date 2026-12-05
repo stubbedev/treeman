@@ -144,17 +144,23 @@ func FinalizeWorktree(
 	inheritedEnv map[string]string, skipPrepare bool,
 ) error {
 	return finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, skipPrepare,
+		nil,
 		func(cancel context.CancelCauseFunc) bool { return st.MarkFinalizeInFlight(worktreePath, cancel) })
 }
 
 // FinalizeWorktreeForHead is FinalizeWorktree for a HEAD or git-op
 // change: when another finalize of the worktree is running, the change
 // is queued and replayed after it instead of being dropped, since the
-// running finalize may have read the tree the change replaced.
+// running finalize may have read the tree the change replaced. The
+// checkout actions run last, once engine prepare has finished the
+// branch_scoped capture/restore and create-after-engines has run; a
+// failing checkout action is recorded but does not fail the finalize,
+// so it never sends the worktree's databases through recovery.
 func FinalizeWorktreeForHead(ctx context.Context, st *State, repoPath, worktreePath string, inheritedEnv map[string]string) error {
 	ctx = withTrigger(ctx, trigger{Source: triggerHeadChange})
 	rerun := HeadRerun{RepoPath: repoPath, Env: inheritedEnv, RunID: runid.From(ctx)}
 	return finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, false,
+		[]hooks.Trigger{hooks.Checkout},
 		func(cancel context.CancelCauseFunc) bool {
 			claimed := st.MarkFinalizeInFlightOrQueueHead(worktreePath, cancel, rerun)
 			if !claimed {
@@ -169,6 +175,7 @@ func finalizeWorktree(
 	st *State,
 	repoPath, worktreePath string,
 	inheritedEnv map[string]string, skipPrepare bool,
+	afterSetup []hooks.Trigger,
 	claim func(context.CancelCauseFunc) bool,
 ) (err error) {
 	repoRoot, wtRoot := repoPath, worktreePath
@@ -381,7 +388,8 @@ func finalizeWorktree(
 	}
 
 	// Three-step setup pipeline: create-before-engines actions →
-	// engine prepare → create-after-engines actions. Each step waits
+	// engine prepare → create-after-engines actions, then the
+	// best-effort afterSetup actions. Each step waits
 	// for the previous on the daemon side; the CLI never sees this
 	// (it already returned).
 	//
@@ -389,7 +397,7 @@ func finalizeWorktree(
 	// concurrent TeardownWorktree fires `cancel` via CancelFinalize,
 	// and the next check bails before prepare creates databases.
 	done, err := runFinalizeSetupPipeline(lease, st, &cfg, repoRoot, wtRoot, sl,
-		isMain, repoID, wtID, inheritedEnv, skipPrepare, &enginesTouched)
+		isMain, repoID, wtID, inheritedEnv, skipPrepare, afterSetup, &enginesTouched)
 	if err != nil {
 		return err
 	}
@@ -586,8 +594,9 @@ func applyFinalizePatches(
 
 // runFinalizeSetupPipeline runs the three-step setup pipeline:
 // create-before-engines actions → engine prepare →
-// create-after-engines actions, each on the lease's current work
-// context. Each phase boundary is a cancellation checkpoint: when a
+// create-after-engines actions → the afterSetup triggers' actions,
+// each on the lease's current work context. An afterSetup failure is
+// logged and recorded with its runs, never returned. Each phase boundary is a cancellation checkpoint: when a
 // concurrent TeardownWorktree fires `cancel`, the next check writes a
 // worktree:create:cancel event and returns (done=true, nil) so the
 // caller stops short of starting the watcher / emitting the done
@@ -610,6 +619,7 @@ func runFinalizeSetupPipeline(
 	repoID, wtID int64,
 	inheritedEnv map[string]string,
 	skipPrepare bool,
+	afterSetup []hooks.Trigger,
 	enginesTouched *bool,
 ) (done bool, err error) {
 	ctx := lease.ctx
@@ -644,6 +654,13 @@ func runFinalizeSetupPipeline(
 		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
 		isMain, repoID, wtID, inheritedEnv); err != nil {
 		return false, err
+	}
+	for _, trigger := range afterSetup {
+		if err := runTriggerActions(ctx, st, trigger,
+			&cfg.Hooks, repoRoot, wtRoot, sl.Value,
+			isMain, repoID, wtID, inheritedEnv); err != nil {
+			slog.Warn("after-setup actions", "trigger", trigger, "wt", wtRoot, "err", err)
+		}
 	}
 	return false, nil
 }
@@ -1302,6 +1319,26 @@ func lowPriorityCommand(ctx context.Context, name string, args []string) *exec.C
 	cmdArgs = append(cmdArgs, name)
 	cmdArgs = append(cmdArgs, args...)
 	return exec.CommandContext(ctx, prefix[0], cmdArgs...)
+}
+
+// runTriggersActions runs each trigger's actions in order via
+// runTriggerActions, stopping at the first error.
+func runTriggersActions(
+	ctx context.Context,
+	st *State,
+	triggers []hooks.Trigger,
+	h *config.HooksConfig,
+	repoRoot, wtRoot, slugVal string,
+	isMain bool,
+	repoID, wtID int64,
+	inheritedEnv map[string]string,
+) error {
+	for _, trigger := range triggers {
+		if err := runTriggerActions(ctx, st, trigger, h, repoRoot, wtRoot, slugVal, isMain, repoID, wtID, inheritedEnv); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // runTriggerActions dispatches one trigger's actions (parallel

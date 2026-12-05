@@ -41,7 +41,7 @@ func TestPipelineEnginesTouchedGate(t *testing.T) {
 
 	touched := false
 	if _, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, wtRoot), st, &cfg, repoRoot, wtRoot, sl,
-		false, repoID, wtID, nil, false, &touched); err == nil {
+		false, repoID, wtID, nil, false, nil, &touched); err == nil {
 		t.Fatal("expected the failing create-before-engines hook to abort the pipeline")
 	}
 	if touched {
@@ -53,7 +53,7 @@ func TestPipelineEnginesTouchedGate(t *testing.T) {
 	cfg.Hooks.OnCreateBeforeEngines = []config.Action{{Run: []string{"true"}}}
 	touched = false
 	if _, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, wtRoot), st, &cfg, repoRoot, wtRoot, sl,
-		false, repoID, wtID, nil, false, &touched); err != nil {
+		false, repoID, wtID, nil, false, nil, &touched); err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
 	if !touched {
@@ -94,7 +94,7 @@ func TestPipelineSkipPrepareGate(t *testing.T) {
 
 	touched := false
 	if _, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, wtRoot), st, &cfg, repoRoot, wtRoot, sl,
-		false, repoID, wtID, nil, true, &touched); err != nil {
+		false, repoID, wtID, nil, true, nil, &touched); err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
 	if touched {

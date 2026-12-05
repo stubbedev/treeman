@@ -727,12 +727,6 @@ func startWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath strin
 		if !ok {
 			return
 		}
-		// Fire user-defined checkout actions in parallel with
-		// the regular finalize re-run (no ordering — both react to
-		// the same event independently).
-		safeGo(lblHeadActions, wtPath, func() {
-			fireTriggerActions(runid.With(st.BgCtx, rid), st, repoPath, wtPath, hooks.Checkout, env)
-		})
 		safeGo(lblHeadFinalize, wtPath, func() {
 			if err := FinalizeWorktreeForHead(runid.With(st.BgCtx, rid), st, repoPath, wtPath, env); err != nil {
 				slog.Warn("head-triggered finalize", "wt", wtPath, "err", err)
@@ -972,62 +966,6 @@ func fireOnFileChange(
 	env["TREEMAN_WATCH_DB_NAME"] = dbName
 	if err := runTriggerActions(ctx, st, hooks.FileChange, &matched, repoPath, wtPath, sl.Value, isMain, repoID, wtID, env); err != nil {
 		slog.Warn("file-change: run actions", "wt", wtPath, "err", err)
-	}
-}
-
-// fireTriggerActions loads the resolved config for a worktree and
-// runs the selected hooks trigger's actions. Used by the on-head-
-// change and on-watch dispatch paths so user-defined hooks can
-// react to those events without sharing the regular finalize logic.
-// Errors are swallowed + logged; this path is best-effort.
-//
-// Main-wt aware via wt.ResolveIdentity: when wtPath is the repo
-// root and main-wt is enabled, the hook subprocess receives
-// $TREEMAN_SLUG=main_<branch> matching the finalize-path slug. A
-// stale slug.For here would corrupt the main row's slug column on
-// every HEAD switch (EnsureWorktree overwrites slug keyed by path).
-func fireTriggerActions(
-	ctx context.Context,
-	st *State,
-	repoPath, wtPath string,
-	trigger hooks.Trigger,
-	inheritedEnv map[string]string,
-) {
-	cfg, err := resolve.LoadResolvedForWorktree(repoPath, wtPath)
-	if err != nil {
-		slog.Warn("trigger actions: load config", "trigger", trigger, "wt", wtPath, "err", err)
-		return
-	}
-	if len(trigger.Actions(&cfg.Hooks)) == 0 {
-		return
-	}
-	repoID, err := st.Store.EnsureRepo(ctx, repoPath, filepath.Base(repoPath))
-	if err != nil {
-		slog.Warn("trigger actions: ensure repo",
-			"trigger", trigger, "wt", wtPath, "repo", repoPath, "err", err)
-		return
-	}
-	id, err := wt.ResolveIdentity(ctx, st.Store, &cfg, repoPath, wtPath, detectBranch(wtPath), repoID)
-	if err != nil {
-		slog.Warn("trigger actions: resolve identity",
-			"trigger", trigger, "wt", wtPath, "err", err)
-		return
-	}
-	if err := runTriggerActions(
-		ctx,
-		st,
-		trigger,
-		&cfg.Hooks,
-		repoPath,
-		wtPath,
-		id.Slug.Value,
-		id.IsMain,
-		repoID,
-		id.WtID,
-		inheritedEnv,
-	); err != nil {
-		slog.Warn("trigger actions: run",
-			"trigger", trigger, "wt", wtPath, "err", err)
 	}
 }
 

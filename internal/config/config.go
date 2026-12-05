@@ -83,12 +83,13 @@ type Config struct {
 	// and optional namespace template.
 	Databases []DatabaseConfig `yaml:"databases,omitempty" scope:"repo"`
 
-	// Lifecycle hooks fired around worktree create/delete/checkout and
-	// on watched-file changes. A flat block of trigger-keyed action
-	// lists (create-before-engines, create-after-engines,
-	// delete-before-engines, delete-after-engines, checkout,
-	// file-change); see HooksConfig. Dispatched non-blocking via
-	// the daemon; when the daemon is unreachable they run inline
+	// Lifecycle hooks fired around worktree create/delete/checkout,
+	// after `treeman db reset`, and on watched-file changes. A flat
+	// block of trigger-keyed action lists (create-before-engines,
+	// create-after-engines, delete-before-engines,
+	// delete-after-engines, checkout, reset-after-engines,
+	// file-change); see HooksConfig. Dispatched non-blocking via the
+	// daemon; when the daemon is unreachable they run inline
 	// (blocking) in the CLI.
 	Hooks HooksConfig `yaml:"hooks,omitempty" scope:"repo"`
 
@@ -1292,8 +1293,20 @@ type Patch struct {
 //     git worktree remove. External notifications (Slack, CDN
 //     purge) that should announce only once the data is gone.
 //   - checkout — fires when the HEAD watcher sees a branch
-//     switch inside an existing worktree. Re-runs in addition to
-//     the regular finalize-on-HEAD-change behaviour.
+//     switch inside an existing worktree, as the last step of the
+//     finalize that switch re-runs: after engine prepare has
+//     finished the branch_scoped capture/restore and after
+//     create-after-engines, so its actions see the new branch's
+//     restored data. A switch made while a finalize runs fires it
+//     once the queued re-run completes; a re-run that fails or is
+//     deferred by a merge/rebase in progress does not fire it. A
+//     failing checkout action is recorded but does not fail the
+//     finalize.
+//   - reset-after-engines — during `treeman db reset` (CLI and the
+//     MCP db_reset tool), after every reset branch_scoped namespace
+//     has been re-seeded and after create-after-engines. The
+//     active namespace keeps its name across a reset, so this is
+//     where caches keyed on the database name are flushed.
 //   - file-change — fires when any `databases[].inputs[]` glob
 //     matches a filesystem event. Each action can optionally
 //     `match: <label>` to filter by the input entry's label.
@@ -1319,8 +1332,15 @@ type HooksConfig struct {
 	OnDeleteAfterEngines []Action `yaml:"delete-after-engines,omitempty"`
 
 	// OnCheckout — actions fire when the HEAD watcher detects a
-	// branch switch inside an existing worktree.
+	// branch switch inside an existing worktree, once the finalize
+	// that switch re-runs has completed: the branch_scoped
+	// capture/restore is finished and create-after-engines has run.
 	OnCheckout []Action `yaml:"checkout,omitempty"`
+
+	// OnResetAfterEngines — actions fire after `treeman db reset`
+	// has re-seeded every reset branch_scoped namespace and
+	// create-after-engines has run.
+	OnResetAfterEngines []Action `yaml:"reset-after-engines,omitempty"`
 
 	// OnFileChange — actions fire when any `databases[].inputs[]`
 	// glob matches a filesystem event. Each action can optionally

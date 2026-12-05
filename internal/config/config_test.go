@@ -97,6 +97,8 @@ hooks:
     - run: "notify-slack"
   checkout:
     - run: "refresh-test-data"
+  reset-after-engines:
+    - run: "flush-query-cache"
 `)
 	cfg, err := LoadLayered(d)
 	if err != nil {
@@ -112,6 +114,7 @@ hooks:
 		{"delete-before-engines", cfg.Hooks.OnDeleteBeforeEngines, "drain-queues"},
 		{"delete-after-engines", cfg.Hooks.OnDeleteAfterEngines, "notify-slack"},
 		{"checkout", cfg.Hooks.OnCheckout, "refresh-test-data"},
+		{"reset-after-engines", cfg.Hooks.OnResetAfterEngines, "flush-query-cache"},
 	}
 	for _, c := range cases {
 		if len(c.actual) != 1 {

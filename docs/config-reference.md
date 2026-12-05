@@ -221,7 +221,7 @@ databases:
       physical_clone_min_bytes: 0
       ephemeral_server: false
       branch_scoped: false
-# Lifecycle hooks fired around worktree create/delete/checkout and
+# Lifecycle hooks fired around worktree create/delete/checkout,
 hooks:
     create-before-engines:
         - run: '...'
@@ -260,6 +260,15 @@ hooks:
           container_engine: '...'
           container_network: '...'
     checkout:
+        - run: '...'
+          continue_on_error: false
+          cwd: '...'
+          container: '...'
+          compose_service: '...'
+          compose_project: '...'
+          container_engine: '...'
+          container_network: '...'
+    reset-after-engines:
         - run: '...'
           continue_on_error: false
           cwd: '...'
@@ -387,12 +396,13 @@ and optional namespace template.
 
 ### `hooks` *([HooksConfig](#hooksconfig))* _[repo]_
 
-Lifecycle hooks fired around worktree create/delete/checkout and
-on watched-file changes. A flat block of trigger-keyed action
-lists (create-before-engines, create-after-engines,
-delete-before-engines, delete-after-engines, checkout,
-file-change); see HooksConfig. Dispatched non-blocking via
-the daemon; when the daemon is unreachable they run inline
+Lifecycle hooks fired around worktree create/delete/checkout,
+after `treeman db reset`, and on watched-file changes. A flat
+block of trigger-keyed action lists (create-before-engines,
+create-after-engines, delete-before-engines,
+delete-after-engines, checkout, reset-after-engines,
+file-change); see HooksConfig. Dispatched non-blocking via the
+daemon; when the daemon is unreachable they run inline
 (blocking) in the CLI.
 
 ### `debounce_ms` *(integer)* _[both]_
@@ -1055,8 +1065,20 @@ Triggers (all optional — omit any you don't need):
     git worktree remove. External notifications (Slack, CDN
     purge) that should announce only once the data is gone.
   - checkout — fires when the HEAD watcher sees a branch
-    switch inside an existing worktree. Re-runs in addition to
-    the regular finalize-on-HEAD-change behaviour.
+    switch inside an existing worktree, as the last step of the
+    finalize that switch re-runs: after engine prepare has
+    finished the branch_scoped capture/restore and after
+    create-after-engines, so its actions see the new branch's
+    restored data. A switch made while a finalize runs fires it
+    once the queued re-run completes; a re-run that fails or is
+    deferred by a merge/rebase in progress does not fire it. A
+    failing checkout action is recorded but does not fail the
+    finalize.
+  - reset-after-engines — during `treeman db reset` (CLI and the
+    MCP db_reset tool), after every reset branch_scoped namespace
+    has been re-seeded and after create-after-engines. The
+    active namespace keeps its name across a reset, so this is
+    where caches keyed on the database name are flushed.
   - file-change — fires when any `databases[].inputs[]` glob
     matches a filesystem event. Each action can optionally
     `match: <label>` to filter by the input entry's label.
@@ -1088,7 +1110,15 @@ remove on delete.
 #### `checkout` *(array of [Action](#action))*
 
 OnCheckout — actions fire when the HEAD watcher detects a
-branch switch inside an existing worktree.
+branch switch inside an existing worktree, once the finalize
+that switch re-runs has completed: the branch_scoped
+capture/restore is finished and create-after-engines has run.
+
+#### `reset-after-engines` *(array of [Action](#action))*
+
+OnResetAfterEngines — actions fire after `treeman db reset`
+has re-seeded every reset branch_scoped namespace and
+create-after-engines has run.
 
 #### `file-change` *(array of [FilteredAction](#filteredaction))*
 

@@ -623,7 +623,14 @@
             "$ref": "#/$defs/Action"
           },
           "type": "array",
-          "description": "OnCheckout — actions fire when the HEAD watcher detects a\nbranch switch inside an existing worktree."
+          "description": "OnCheckout — actions fire when the HEAD watcher detects a\nbranch switch inside an existing worktree, once the finalize\nthat switch re-runs has completed: the branch_scoped\ncapture/restore is finished and create-after-engines has run."
+        },
+        "reset-after-engines": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "type": "array",
+          "description": "OnResetAfterEngines — actions fire after `treeman db reset`\nhas re-seeded every reset branch_scoped namespace and\ncreate-after-engines has run."
         },
         "file-change": {
           "items": {
@@ -635,7 +642,7 @@
       },
       "additionalProperties": false,
       "type": "object",
-      "description": "HooksConfig — `hooks:` block. A flat set of trigger-keyed action\nlists. Each key's value is a list of Actions that fire when that\ntrigger happens. Actions in the same list run in parallel; the\ntrigger key itself encodes BOTH the lifecycle phase AND the timing\npoint, so there's no separate `when:` field anywhere.\n\nTriggers (all optional — omit any you don't need):\n\n  - create-before-engines — during `worktree create`, after patches +\n    bring-in (copies/links), BEFORE engine prepare. Standard\n    home of dependency installs (composer/yarn/pip) so migrate\n    can find vendor/. The engine databases do NOT exist yet in\n    this phase, so a hook that BOOTS THE APP and queries the DB\n    (e.g. a Laravel `composer install` whose post-autoload-dump\n    runs a framework command) fails with \"Unknown database\". Keep\n    DB-touching work in create-after-engines.\n  - create-after-engines — during `worktree create`, after engine\n    prepare. Use when actions need a populated database\n    (cache warming, seed verification).\n  - delete-before-engines — during `worktree delete`, BEFORE DB\n    drop. Graceful shutdown: drain queues, docker compose stop.\n  - delete-after-engines — during `worktree delete`, AFTER DB drop +\n    git worktree remove. External notifications (Slack, CDN\n    purge) that should announce only once the data is gone.\n  - checkout — fires when the HEAD watcher sees a branch\n    switch inside an existing worktree. Re-runs in addition to\n    the regular finalize-on-HEAD-change behaviour.\n  - file-change — fires when any `databases[].inputs[]` glob\n    matches a filesystem event. Each action can optionally\n    `match: \u003clabel\u003e` to filter by the input entry's label.\n\nDaemon execution is always non-blocking from the CLI's\nperspective — each list of actions dispatches in parallel."
+      "description": "HooksConfig — `hooks:` block. A flat set of trigger-keyed action\nlists. Each key's value is a list of Actions that fire when that\ntrigger happens. Actions in the same list run in parallel; the\ntrigger key itself encodes BOTH the lifecycle phase AND the timing\npoint, so there's no separate `when:` field anywhere.\n\nTriggers (all optional — omit any you don't need):\n\n  - create-before-engines — during `worktree create`, after patches +\n    bring-in (copies/links), BEFORE engine prepare. Standard\n    home of dependency installs (composer/yarn/pip) so migrate\n    can find vendor/. The engine databases do NOT exist yet in\n    this phase, so a hook that BOOTS THE APP and queries the DB\n    (e.g. a Laravel `composer install` whose post-autoload-dump\n    runs a framework command) fails with \"Unknown database\". Keep\n    DB-touching work in create-after-engines.\n  - create-after-engines — during `worktree create`, after engine\n    prepare. Use when actions need a populated database\n    (cache warming, seed verification).\n  - delete-before-engines — during `worktree delete`, BEFORE DB\n    drop. Graceful shutdown: drain queues, docker compose stop.\n  - delete-after-engines — during `worktree delete`, AFTER DB drop +\n    git worktree remove. External notifications (Slack, CDN\n    purge) that should announce only once the data is gone.\n  - checkout — fires when the HEAD watcher sees a branch\n    switch inside an existing worktree, as the last step of the\n    finalize that switch re-runs: after engine prepare has\n    finished the branch_scoped capture/restore and after\n    create-after-engines, so its actions see the new branch's\n    restored data. A switch made while a finalize runs fires it\n    once the queued re-run completes; a re-run that fails or is\n    deferred by a merge/rebase in progress does not fire it. A\n    failing checkout action is recorded but does not fail the\n    finalize.\n  - reset-after-engines — during `treeman db reset` (CLI and the\n    MCP db_reset tool), after every reset branch_scoped namespace\n    has been re-seeded and after create-after-engines. The\n    active namespace keeps its name across a reset, so this is\n    where caches keyed on the database name are flushed.\n  - file-change — fires when any `databases[].inputs[]` glob\n    matches a filesystem event. Each action can optionally\n    `match: \u003clabel\u003e` to filter by the input entry's label.\n\nDaemon execution is always non-blocking from the CLI's\nperspective — each list of actions dispatches in parallel."
     },
     "Input": {
       "oneOf": [
@@ -1244,7 +1251,7 @@
     },
     "hooks": {
       "$ref": "#/$defs/HooksConfig",
-      "description": "Lifecycle hooks fired around worktree create/delete/checkout and\non watched-file changes. A flat block of trigger-keyed action\nlists (create-before-engines, create-after-engines,\ndelete-before-engines, delete-after-engines, checkout,\nfile-change); see HooksConfig. Dispatched non-blocking via\nthe daemon; when the daemon is unreachable they run inline\n(blocking) in the CLI."
+      "description": "Lifecycle hooks fired around worktree create/delete/checkout,\nafter `treeman db reset`, and on watched-file changes. A flat\nblock of trigger-keyed action lists (create-before-engines,\ncreate-after-engines, delete-before-engines,\ndelete-after-engines, checkout, reset-after-engines,\nfile-change); see HooksConfig. Dispatched non-blocking via the\ndaemon; when the daemon is unreachable they run inline\n(blocking) in the CLI."
     },
     "debounce_ms": {
       "type": "integer",

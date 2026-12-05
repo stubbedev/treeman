@@ -234,11 +234,43 @@ hooks:
 
 Available triggers: `create-before-engines`,
 `create-after-engines`, `delete-before-engines`,
-`delete-after-engines`, `checkout`, `file-change`. The
-`*-before-engines` variants run before treeman touches its managed
-engines, the `*-after-engines` variants after. Worktree creation is
-async-dispatched: the CLI returns a queued result, while the daemon waits
-for each hook phase before proceeding to the next lifecycle phase.
+`delete-after-engines`, `checkout`, `reset-after-engines`,
+`file-change`. The `*-before-engines` variants run before treeman
+touches its managed engines, the `*-after-engines` variants after.
+Worktree creation is async-dispatched: the CLI returns a queued result,
+while the daemon waits for each hook phase before proceeding to the next
+lifecycle phase.
+
+### Flushing caches after a branch switch or reset
+
+A `branch_scoped` database keeps the same active name (`app_<slug>`)
+across branch switches and `treeman db reset`, so an application cache
+that hashes the database name into its keys (Laravel Lada cache, a
+Redis-backed query cache) keeps serving results from the old contents.
+Two triggers fire once the data under that name has changed:
+
+- `checkout` runs last in the finalize a branch switch re-runs: after
+  engine prepare has finished the branch_scoped capture/restore and
+  after `create-after-engines`. Its actions see the new branch's
+  restored data. A switch made while a finalize is running fires it once
+  the queued re-run completes; a re-run that fails, or is deferred by a
+  merge or rebase in progress, does not fire it. A failing `checkout`
+  action is recorded and logged but does not fail the finalize.
+- `reset-after-engines` runs after `treeman db reset` (and the MCP
+  `db_reset` tool) has re-seeded every reset namespace, after
+  `create-after-engines`. Its runs are recorded under
+  `treeman logs hooks` like any other phase.
+
+```yaml
+hooks:
+  checkout:
+    - run: php artisan lada-cache:flush --no-interaction
+  reset-after-engines:
+    - run: php artisan lada-cache:flush --no-interaction
+```
+
+Both can also be run on demand with `treeman hook run checkout` /
+`treeman hook run reset-after-engines`.
 
 ### Optional hook failures
 

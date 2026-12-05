@@ -67,6 +67,7 @@ func TestPipelineContinueOnError(t *testing.T) {
 				wtID,
 				nil,
 				tc.skipPrepare,
+				nil,
 				&touched,
 			)
 			wantSuccess := tc.optional && !tc.requiredFailure

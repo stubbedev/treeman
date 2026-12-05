@@ -88,7 +88,7 @@ hooks:
 
 	// Row's slug column must reflect the post-checkout branch — and
 	// must stay main_<branch>, not get clobbered with a path-hash
-	// slug by EnsureWorktree in fireTriggerActions.
+	// slug by EnsureWorktree in the head-triggered finalize.
 	assertMainRow(t, st, repoRoot, wantSlug, "feature/x")
 }
 
