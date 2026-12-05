@@ -357,7 +357,7 @@
           "type": "integer",
           "maximum": 16,
           "minimum": 0,
-          "description": "Prewarm keeps N spare clones pre-restored from this database's\ncached template (Postgres only — other engines have no\nconstant-time whole-database rename, so the knob is rejected at\nconfig load). A cache-hit prepare claims a spare via\n`ALTER DATABASE … RENAME` (milliseconds, size-independent)\ninstead of paying `CREATE DATABASE … TEMPLATE` per restore; a\ndetached replenisher then tops the pool back up. Spares are\nnamed `\u003ctemplate\u003e_spare\u003cn\u003e`, survive worktree teardown (they\nbelong to the template cache, not a worktree), and are dropped\nwith their template on snapshot eviction. Range 0–16; default\n0 (off). Mutually exclusive with `branch_scoped`."
+          "description": "Prewarm keeps N spare clones pre-restored from this database's\ncached template (MySQL and Postgres; rejected at config load for\nother engines). A cache-hit prepare claims a spare instead of\ncopying the template per restore: Postgres renames the spare\ndatabase over the target (`ALTER DATABASE … RENAME`), MySQL moves\nthe spare's tables into the target with one `RENAME TABLE` and\nreplays the template's views and triggers. Both are metadata-only\nand independent of data size. A claim consumes its spare; a\ndetached replenisher then tops the pool back up. Spares are\nnamed `\u003ctemplate\u003e_spare\u003cn\u003e`, survive worktree teardown (they\nbelong to the template cache, not a worktree), and are dropped\nwith their template on snapshot eviction. Range 0–16; default\n0 (off). Mutually exclusive with `branch_scoped`."
         },
         "physical_clone_min_bytes": {
           "type": "integer",

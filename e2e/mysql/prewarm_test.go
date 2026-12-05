@@ -20,12 +20,12 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-// TestMySQLPrewarmClaimWithoutLogicalRestore exercises
+// TestMySQLPrewarmClaimsSparesOnACacheHit exercises
 // `databases[].prewarm` on MySQL (#53): the replenisher builds
-// `<template>_spareN` via the physical-clone path, and the next
-// prepare's cache hit CLAIMS a spare — a physical clone of the spare,
-// no logical dump load — observable as snapshots:prewarm:claim events.
-func TestMySQLPrewarmClaimWithoutLogicalRestore(t *testing.T) {
+// `<template>_spareN`, and the next prepare's cache hit CLAIMS a spare
+// by moving its tables into the target instead of copying the
+// template, observable as snapshots:prewarm:claim events.
+func TestMySQLPrewarmClaimsSparesOnACacheHit(t *testing.T) {
 	harness.SkipIfNoDocker(t)
 	composeDir := harness.MustAbs(".")
 	t.Cleanup(harness.ComposeUp(t, composeDir))
@@ -44,7 +44,7 @@ func TestMySQLPrewarmClaimWithoutLogicalRestore(t *testing.T) {
 	cfg.Databases[0].Prewarm = 2
 	// Two paratest clones → three restores per cache hit (source + 2
 	// clones) against a pool of 2: both spares are claimed and the third
-	// restore falls back to the staged clone.
+	// restore falls back to a copy of the template.
 	cfg.Databases[0].TestClones = &config.TestClonesSpec{
 		Clones:       config.ClonesSetting{Fixed: 2},
 		NameTemplate: "treeman_e2e_{slug}_w{n}",
@@ -90,7 +90,7 @@ func TestMySQLPrewarmClaimWithoutLogicalRestore(t *testing.T) {
 			t.Errorf("claim event payload = %s, want engine=mysql", c.PayloadJSON)
 		}
 	}
-	// The replenisher tops the pool back up after the claims.
+	// A claim consumes its spare; the replenisher tops the pool back up.
 	waitForMySQLSpares(t, spare1, spare2)
 
 	// ── teardown: spares survive with the template ──

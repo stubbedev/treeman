@@ -114,8 +114,7 @@ func AppendEngines(path string, engines []string) error {
 // follows the template path in RenderTemplate: name-scoped engines
 // (mysql/postgres/mongo) get a name_template + test_clones;
 // prefix-scoped engines (redis/es/s3) get a key_prefix. The spare-
-// capable families (postgres: rename claims; mysql: physical-clone
-// claims) also scaffold prewarm, where the knob is valid.
+// capable families also scaffold prewarm, where the knob is valid.
 func engineEntry(name, engine string, fam enginepkg.Family) *yaml.Node {
 	db := mapNode("engine", scalar(engine))
 	switch fam {
@@ -127,12 +126,17 @@ func engineEntry(name, engine string, fam enginepkg.Family) *yaml.Node {
 			"clones", scalar("auto"),
 			"name_template", scalar(name+"_testing_{slug}_test_{n}"),
 		))
-		if fam == enginepkg.FamilyPostgres || fam == enginepkg.FamilyMySQL {
-			mapSet(db, "prewarm", scalar("2"))
-			mapKeyNode(db, "prewarm").LineComment = "spare clones pre-restored from the template; cache-hit creates claim one cheaply (rename on postgres, physical clone on mysql)"
-		}
+		scaffoldPrewarm(db, fam)
 	}
 	return db
+}
+
+func scaffoldPrewarm(db *yaml.Node, fam enginepkg.Family) {
+	if !config.PrewarmCapableEngines[string(fam)] {
+		return
+	}
+	mapSet(db, "prewarm", scalar("2"))
+	mapKeyNode(db, "prewarm").LineComment = "spare clones pre-restored from the template; cache-hit creates claim one by renaming it into place"
 }
 
 // databaseEntries assembles the databases: block's entries: one per
@@ -190,11 +194,8 @@ func frameworkDbEntry(name string, spec framework.Spec) *yaml.Node {
 		"clones", scalar("auto"),
 		"name_template", scalar(name+"_testing_{slug}_test_{n}"),
 	))
-	// prewarm only applies to the spare-capable engines — scaffold it
-	// where it's valid so users discover the knob.
-	if fam, ok := enginepkg.Canonical(spec.EngineHint); ok && (fam == enginepkg.FamilyPostgres || fam == enginepkg.FamilyMySQL) {
-		mapSet(db, "prewarm", scalar("2"))
-		mapKeyNode(db, "prewarm").LineComment = "spare clones pre-restored from the template; cache-hit creates claim one cheaply (rename on postgres, physical clone on mysql)"
+	if fam, ok := enginepkg.Canonical(spec.EngineHint); ok {
+		scaffoldPrewarm(db, fam)
 	}
 	return db
 }

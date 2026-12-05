@@ -629,8 +629,8 @@ func envReferences(env map[string]string, token string) bool {
 
 // PrewarmCapableEngines lists the engine families whose driver
 // implements the spare capabilities (engineconn.SnapshotCreator +
-// SpareClaimer): Postgres claims spares via a constant-time catalog
-// rename, MySQL via a staged physical clone. It lives here because
+// SpareClaimer): Postgres claims spares by renaming the spare database,
+// MySQL by moving its tables with RENAME TABLE. It lives here because
 // engineconn imports config — a cycle would result the other way —
 // and engineconn's tests cross-check that every listed family's conn
 // really implements both interfaces, so the set can't drift.

@@ -65,13 +65,14 @@ type SnapshotCreator interface {
 }
 
 // SpareClaimer is the optional capability of landing a pre-warmed
-// spare onto `target` cheaply, replacing `target` in place so it never
-// stops existing — Postgres by renaming the spare over it (a
-// catalog-only, millisecond operation), MySQL by a staged physical
-// clone of the spare swapped into it (file-copy import, no logical dump
-// load) (#53, #186).
+// spare of `template` onto `target` cheaply, consuming the spare and
+// replacing `target` in place so it never stops existing — Postgres by
+// renaming the spare database over it, MySQL by moving the spare's
+// tables into it with one RENAME TABLE and replaying `template`'s
+// views and triggers. Both are metadata-only, independent of data size
+// (#53, #186).
 type SpareClaimer interface {
-	ClaimSpare(ctx context.Context, spare, target string) error
+	ClaimSpare(ctx context.Context, template, spare, target string) error
 }
 
 // DatabaseDropper is the capability of dropping exactly one named
@@ -95,7 +96,7 @@ func (c postgresConn) CreateSnapshot(ctx context.Context, template, target strin
 	return c.d.SnapshotRestore(ctx, template, target)
 }
 
-func (c postgresConn) ClaimSpare(ctx context.Context, spare, target string) error {
+func (c postgresConn) ClaimSpare(ctx context.Context, _, spare, target string) error {
 	return c.d.ReplaceDatabase(ctx, spare, target)
 }
 
@@ -103,8 +104,8 @@ func (c mysqlConn) CreateSnapshot(ctx context.Context, template, target string) 
 	return c.d.SnapshotRestore(ctx, template, target)
 }
 
-func (c mysqlConn) ClaimSpare(ctx context.Context, spare, target string) error {
-	return c.d.SnapshotRestore(ctx, spare, target)
+func (c mysqlConn) ClaimSpare(ctx context.Context, template, spare, target string) error {
+	return c.d.ClaimSpare(ctx, template, spare, target)
 }
 
 type mysqlConn struct{ d *dbmysql.Driver }

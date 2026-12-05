@@ -86,7 +86,7 @@ func (d *Driver) swapInto(ctx context.Context, stage restorestage.Stage, target 
 	if err != nil {
 		return err
 	}
-	if err := d.renameTables(ctx, stage, target, current, incoming); err != nil {
+	if err := d.renameTables(ctx, target, stage.Retired, stage.Incoming, current, incoming); err != nil {
 		return err
 	}
 	return d.requireTables(ctx, target, incoming)
@@ -101,7 +101,7 @@ func (d *Driver) retireTables(ctx context.Context, stage restorestage.Stage, tar
 	if err != nil {
 		return err
 	}
-	return d.renameTables(ctx, stage, target, current, nil)
+	return d.renameTables(ctx, target, stage.Retired, stage.Incoming, current, nil)
 }
 
 func (d *Driver) prepareSwap(ctx context.Context, stage restorestage.Stage, target string) ([]string, error) {
@@ -135,11 +135,11 @@ func (d *Driver) prepareSwap(ctx context.Context, stage restorestage.Stage, targ
 	return d.baseTableNames(ctx, target)
 }
 
-func (d *Driver) renameTables(ctx context.Context, stage restorestage.Stage, target string, current, incoming []string) error {
+func (d *Driver) renameTables(ctx context.Context, target, retired, source string, current, incoming []string) error {
 	if len(current)+len(incoming) == 0 {
 		return nil
 	}
-	stmt, err := renameSwapStatement(target, stage, current, incoming)
+	stmt, err := renameSwapStatement(target, retired, source, current, incoming)
 	if err != nil {
 		return err
 	}
@@ -174,38 +174,124 @@ func swapError(target string, err error) error {
 }
 
 // renameSwapStatement renders the single RENAME TABLE that moves every
-// table in current out of target into stage.Retired and then every
-// table in incoming from stage.Incoming into target. The moves out come
-// first because MySQL renames left to right.
-func renameSwapStatement(target string, stage restorestage.Stage, current, incoming []string) (string, error) {
+// table in current out of target into retired and then every table in
+// incoming from source into target. The moves out come first because
+// MySQL renames left to right.
+func renameSwapStatement(target, retired, source string, current, incoming []string) (string, error) {
 	qtarget, err := ident.QuoteMySQL(target)
 	if err != nil {
 		return "", err
 	}
-	qretired, err := ident.QuoteMySQL(stage.Retired)
+	qretired, err := ident.QuoteMySQL(retired)
 	if err != nil {
 		return "", err
 	}
-	qincoming, err := ident.QuoteMySQL(stage.Incoming)
+	qincoming, err := ident.QuoteMySQL(source)
 	if err != nil {
 		return "", err
 	}
 	moves := make([]string, 0, len(current)+len(incoming))
-	for _, t := range current {
-		qt, err := ident.QuoteMySQL(t)
-		if err != nil {
-			return "", err
-		}
-		moves = append(moves, qtarget+"."+qt+" TO "+qretired+"."+qt)
+	if moves, err = appendMoves(moves, qtarget, qretired, current); err != nil {
+		return "", err
 	}
-	for _, t := range incoming {
-		qt, err := ident.QuoteMySQL(t)
-		if err != nil {
-			return "", err
-		}
-		moves = append(moves, qincoming+"."+qt+" TO "+qtarget+"."+qt)
+	if moves, err = appendMoves(moves, qincoming, qtarget, incoming); err != nil {
+		return "", err
 	}
 	return "RENAME TABLE " + strings.Join(moves, ", "), nil
+}
+
+func appendMoves(moves []string, qfrom, qto string, tables []string) ([]string, error) {
+	for _, t := range tables {
+		qt, err := ident.QuoteMySQL(t)
+		if err != nil {
+			return nil, err
+		}
+		moves = append(moves, qfrom+"."+qt+" TO "+qto+"."+qt)
+	}
+	return moves, nil
+}
+
+func (d *Driver) ClaimSpare(ctx context.Context, template, spare, target string) (err error) {
+	for _, n := range []string{template, spare, target} {
+		if err := ident.ValidateMySQL(n); err != nil {
+			return err
+		}
+	}
+	tables, err := d.completeSpareTables(ctx, template, spare)
+	if err != nil {
+		return fmt.Errorf("claim spare %s into %s: %w", spare, target, err)
+	}
+	now := time.Now()
+	d.reapStaleRestoreStages(ctx, now)
+	stage := restorestage.New(now)
+	defer func() {
+		if serr := d.drops.start(func(ctx context.Context) { d.dropRestoreStage(ctx, stage) }); serr != nil {
+			err = errors.Join(err, fmt.Errorf("claim spare %s into %s: drop %s: %w", spare, target, stage.Retired, serr))
+		}
+	}()
+	if err := d.moveSpareInto(ctx, stage, spare, target, tables); err != nil {
+		return fmt.Errorf("claim spare %s into %s: %w", spare, target, err)
+	}
+	if err := d.DropDatabase(ctx, spare); err != nil {
+		return fmt.Errorf("claim spare %s into %s: drop the emptied spare: %w", spare, target, err)
+	}
+	if err := d.cloneDictionaryObjects(ctx, template, target); err != nil {
+		return fmt.Errorf("claim spare %s into %s: %w", spare, target, err)
+	}
+	return nil
+}
+
+func (d *Driver) completeSpareTables(ctx context.Context, template, spare string) ([]string, error) {
+	exists, err := d.DatabaseExists(ctx, spare)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, fmt.Errorf("spare %s does not exist", spare)
+	}
+	want, err := d.baseTableNames(ctx, template)
+	if err != nil {
+		return nil, err
+	}
+	have, err := d.baseTableNames(ctx, spare)
+	if err != nil {
+		return nil, err
+	}
+	if extra, missing := diffNames(have, want); len(extra)+len(missing) > 0 {
+		return nil, fmt.Errorf("spare %s is not a complete copy of %s: unexpected %v, missing %v",
+			spare, template, extra, missing)
+	}
+	return have, nil
+}
+
+func (d *Driver) moveSpareInto(ctx context.Context, stage restorestage.Stage, spare, target string, tables []string) error {
+	objs, err := d.listDictionaryObjects(ctx, spare)
+	if err != nil {
+		return err
+	}
+	if len(objs) > 0 {
+		script, err := dropDictionaryScript(spare, objs)
+		if err != nil {
+			return err
+		}
+		if _, err := d.DB.ExecContext(ctx, script); err != nil {
+			return fmt.Errorf("drop the views, triggers, routines and events of %s: %w", spare, err)
+		}
+	}
+	if err := d.EnsureDB(ctx, target); err != nil {
+		return err
+	}
+	current, err := d.prepareSwap(ctx, stage, target)
+	if err != nil {
+		return err
+	}
+	if err := d.renameTables(ctx, target, stage.Retired, spare, current, tables); err != nil {
+		if hasErrorNumber(err, erNoSuchTable, erTrgInWrongSchema) {
+			return fmt.Errorf("another client claimed or changed spare %s: %w", spare, err)
+		}
+		return err
+	}
+	return d.requireTables(ctx, target, tables)
 }
 
 // diffNames returns the names only in got (extra) and only in want
