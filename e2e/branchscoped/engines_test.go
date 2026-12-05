@@ -256,7 +256,7 @@ func TestDbResetSparesSiblingPrefixElasticsearch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := prepare.ResetBranchScoped(ctx, cfg, slug.Slug{Value: "main"}, repoID, mainWtID, st, ""); err != nil {
+	if err := prepare.ResetBranchScoped(ctx, cfg, repoRoot, slug.Slug{Value: "main"}, repoID, mainWtID, st, ""); err != nil {
 		t.Fatalf("ResetBranchScoped: %v", err)
 	}
 
@@ -328,7 +328,7 @@ func TestDbResetSparesSiblingPrefixRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := prepare.ResetBranchScoped(ctx, cfg, slug.Slug{Value: "main"}, repoID, mainWtID, st, ""); err != nil {
+	if err := prepare.ResetBranchScoped(ctx, cfg, repoRoot, slug.Slug{Value: "main"}, repoID, mainWtID, st, ""); err != nil {
 		t.Fatalf("ResetBranchScoped: %v", err)
 	}
 
@@ -506,11 +506,8 @@ func TestDbResetReseedsFromParentMySQL(t *testing.T) {
 	mustExec(t, active, "INSERT INTO items(v) VALUES('local-change')")
 	assertItems(t, active, "base", "local-change")
 
-	if err := prepare.ResetBranchScoped(ctx, cfg, sl, repoID, wtID, st, ""); err != nil {
-		t.Fatalf("ResetBranchScoped: %v", err)
-	}
-	if _, err := prepare.Run(ctx, cfg, wtPath, sl, st, repoID, wtID, nil); err != nil {
-		t.Fatalf("prepare after reset: %v", err)
+	if _, err := prepare.ResetAndReseed(ctx, cfg, wtPath, sl, st, repoID, wtID, nil, "", prepare.RunOptions{}); err != nil {
+		t.Fatalf("ResetAndReseed: %v", err)
 	}
 
 	// Re-seeded from the live parent: the local divergence is gone and the
@@ -567,7 +564,7 @@ func TestDbResetDropsActiveExactNotPrefixMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := prepare.ResetBranchScoped(ctx, cfg, slug.Slug{Value: "main"}, repoID, wtID, st, ""); err != nil {
+	if err := prepare.ResetBranchScoped(ctx, cfg, repoRoot, slug.Slug{Value: "main"}, repoID, wtID, st, ""); err != nil {
 		t.Fatalf("ResetBranchScoped: %v", err)
 	}
 

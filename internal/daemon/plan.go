@@ -17,7 +17,6 @@ import (
 
 	"github.com/stubbedev/treeman/internal/atomicfile"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
@@ -284,21 +283,13 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if err != nil {
 		return nil, err
 	}
-	engineFilter := task.Params[rpc.ParamEngineFilter]
-	// Reset + rebuild are one unit: dropping the branch-scoped state and
-	// then racing a concurrent build against the same databases is the
-	// collision issue #28 describes, so both run under the lock.
 	var outs []prepare.Outcome
-	var resetErr error
 	st.withWorktreePrepare(task.WorktreePath, func() {
-		resetErr = prepare.ResetBranchScoped(ctx, &id.cfg, id.sl, id.repoID, id.wtID, st.Store, engineFilter)
-		if resetErr == nil {
-			outs, resetErr = prepare.RunFiltered(ctx, &id.cfg, task.WorktreePath, id.sl, st.Store, id.repoID, id.wtID, task.InheritedEnv,
-				prepare.RunOptions{CloneSlots: st.cloneSlots})
-		}
+		outs, err = prepare.ResetAndReseed(ctx, &id.cfg, task.WorktreePath, id.sl, st.Store, id.repoID, id.wtID,
+			task.InheritedEnv, task.Params[rpc.ParamEngineFilter], prepare.RunOptions{CloneSlots: st.cloneSlots})
 	})
-	if resetErr != nil {
-		return nil, resetErr
+	if err != nil {
+		return nil, err
 	}
 	// db_reset re-seeded content — post-hooks fire like any prepare.
 	if err := runTriggersActions(ctx, st, []hooks.Trigger{hooks.CreateAfterEngines, hooks.ResetAfterEngines},
@@ -306,7 +297,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		id.sl.Value, id.isMain, id.repoID, id.wtID, task.InheritedEnv); err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"outcomes": seededOutcomes(outs, &id.cfg, engineFilter)})
+	return json.Marshal(map[string]any{"outcomes": outs})
 }
 
 func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
@@ -327,39 +318,6 @@ func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessa
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"saved": saves})
-}
-
-// seededOutcomes filters prepare outcomes to the branch-scoped databases
-// the reset actually touched, honoring an optional engine filter. Mirrors
-// the CLI's RunDbResetOnWorktree post-filter.
-func seededOutcomes(outs []prepare.Outcome, cfg *config.Config, engineFilter string) []prepare.Outcome {
-	filterLabel := engineFilter
-	if engineFilter != "" {
-		if fam, ok := engine.Canonical(engineFilter); ok {
-			filterLabel = string(fam)
-		}
-	}
-	var seeded []prepare.Outcome
-	for _, o := range outs {
-		for _, d := range cfg.Databases {
-			if !d.BranchScoped {
-				continue
-			}
-			fam, ok := engine.Canonical(d.Engine)
-			if !ok {
-				continue
-			}
-			label := string(fam)
-			if filterLabel != "" && label != filterLabel {
-				continue
-			}
-			if label == o.Engine {
-				seeded = append(seeded, o)
-				break
-			}
-		}
-	}
-	return seeded
 }
 
 func runTaskHookRun(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {

@@ -757,14 +757,63 @@ func RunFiltered(
 	inheritedEnv map[string]string,
 	opts RunOptions,
 ) ([]Outcome, error) {
+	ctx, unlock, err := lockPrepare(ctx, st, worktreePath, repoID, worktreeID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return runLocked(ctx, cfg, worktreePath, sl, st, repoID, worktreeID, inheritedEnv, opts, nil)
+}
+
+// ResetAndReseed resets every branch_scoped database engineFilter
+// selects (see ResetBranchScoped) and prepares the worktree again so
+// each is re-seeded from the live parent branch, as one unit under the
+// worktree's prepare lock: no other prepare, in this process or
+// another, can capture or restore those databases between the drop and
+// the re-seed (#28, #241). It returns the outcomes of only the
+// databases it reset.
+func ResetAndReseed(
+	ctx context.Context,
+	cfg *config.Config,
+	worktreePath string,
+	sl slug.Slug,
+	st *store.Store,
+	repoID, worktreeID int64,
+	inheritedEnv map[string]string,
+	engineFilter string,
+	opts RunOptions,
+) ([]Outcome, error) {
+	ctx, unlock, err := lockPrepare(ctx, st, worktreePath, repoID, worktreeID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	filterLabel := engineFilterLabel(engineFilter)
+	if err := resetBranchScoped(ctx, cfg, sl, repoID, worktreeID, st, filterLabel); err != nil {
+		return nil, err
+	}
+	reset := func(dbIdx int) bool {
+		_, ok := branchScopedTarget(cfg.Databases[dbIdx], filterLabel)
+		return ok
+	}
+	return runLocked(ctx, cfg, worktreePath, sl, st, repoID, worktreeID, inheritedEnv, opts, reset)
+}
+
+// lockPrepare takes the worktree's cross-process prepare lock, waiting
+// for any other prepare of it — including ones in other processes
+// (`finalize --local`, the MCP server) that the daemon's in-process
+// withWorktreePrepare cannot see (#123). Two builds of the same source
+// database drop and reload it under each other and leave it
+// half-migrated. The returned context carries a run id.
+func lockPrepare(
+	ctx context.Context,
+	st *store.Store,
+	worktreePath string,
+	repoID, worktreeID int64,
+) (context.Context, func(), error) {
 	if runid.From(ctx) == "" {
 		ctx = runid.With(ctx, runid.New())
 	}
-	// Serialise against any other prepare of this worktree — including
-	// ones in other processes (`finalize --local`, the MCP server) that
-	// the daemon's in-process withWorktreePrepare cannot see (#123).
-	// Two builds of the same source database drop and reload it under
-	// each other and leave it half-migrated.
 	unlock, err := wtlock.Acquire(ctx, wtlock.Prepare, worktreePath, func() {
 		if st != nil {
 			_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtPrepareWait,
@@ -773,9 +822,25 @@ func RunFiltered(
 		}
 	})
 	if err != nil {
-		return nil, fmt.Errorf("wait for concurrent prepare: %w", err)
+		return ctx, nil, fmt.Errorf("wait for concurrent prepare of %s: %w", worktreePath, err)
 	}
-	defer unlock()
+	return ctx, unlock, nil
+}
+
+// runLocked is RunFiltered's body; the caller holds the prepare lock.
+// When report is non-nil only the outcomes of the databases it selects
+// are returned; every database's error is still reported.
+func runLocked(
+	ctx context.Context,
+	cfg *config.Config,
+	worktreePath string,
+	sl slug.Slug,
+	st *store.Store,
+	repoID, worktreeID int64,
+	inheritedEnv map[string]string,
+	opts RunOptions,
+	report func(dbIdx int) bool,
+) ([]Outcome, error) {
 	if err := checkRunPreconditions(ctx, st, worktreeID, opts); err != nil {
 		return nil, err
 	}
@@ -821,7 +886,7 @@ func RunFiltered(
 	// can log a partial-success picture before surfacing it.
 	var outcomes []Outcome
 	for i, ok := range hasResult {
-		if ok {
+		if ok && (report == nil || report(i)) {
 			outcomes = append(outcomes, results[i])
 		}
 	}

@@ -1656,37 +1656,67 @@ func teardownActive(ctx context.Context, eng *branchEngine, st *store.Store, rep
 // ResetBranchScoped drops the current branch's durable copy AND clears
 // the active-branch marker for every branch_scoped database, so the
 // next prepare re-seeds the active namespace from the live parent
-// branch. Backs `treeman db reset`. `engineFilter` (lowercased)
-// restricts the reset to one engine when non-empty.
+// branch. It holds the worktree's prepare lock so no prepare captures
+// or restores those databases while they are dropped. `engineFilter`
+// (lowercased) restricts the reset to one engine when non-empty.
+// ResetAndReseed also re-seeds them under the same lock.
 func ResetBranchScoped(
 	ctx context.Context,
 	cfg *config.Config,
+	worktreePath string,
 	sl slug.Slug,
 	repoID, worktreeID int64,
 	st *store.Store,
 	engineFilter string,
 ) error {
+	ctx, unlock, err := lockPrepare(ctx, st, worktreePath, repoID, worktreeID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return resetBranchScoped(ctx, cfg, sl, repoID, worktreeID, st, engineFilterLabel(engineFilter))
+}
+
+// engineFilterLabel canonicalizes an engine filter so `--engine mysql`
+// also matches a database declared as `mariadb`/`tidb`, `--engine
+// postgres` matches `postgresql`, etc. Empty stays empty (no filter).
+func engineFilterLabel(engineFilter string) string {
+	if fam, ok := engine.Canonical(engineFilter); ok {
+		return string(fam)
+	}
+	return engineFilter
+}
+
+// branchScopedTarget reports whether d is a branch_scoped database of a
+// known engine that filterLabel (canonical, empty for all) selects, and
+// its scope.
+func branchScopedTarget(d config.DatabaseConfig, filterLabel string) (bsScope, bool) {
+	if !d.BranchScoped {
+		return scopeName, false
+	}
+	scope, label, ok := branchScopeFor(d.Engine)
+	if !ok || (filterLabel != "" && label != filterLabel) {
+		return scopeName, false
+	}
+	return scope, true
+}
+
+// resetBranchScoped is ResetBranchScoped's body; the caller holds the
+// worktree's prepare lock.
+func resetBranchScoped(
+	ctx context.Context,
+	cfg *config.Config,
+	sl slug.Slug,
+	repoID, worktreeID int64,
+	st *store.Store,
+	filterLabel string,
+) error {
 	if err := requireSetup(ctx, st, worktreeID); err != nil {
 		return err
 	}
-	// Canonicalize the filter so `--engine mysql` also matches a DB
-	// declared as `mariadb`/`tidb`, `--engine postgres` matches
-	// `postgresql`, etc.
-	filterLabel := engineFilter
-	if engineFilter != "" {
-		if fam, ok := engine.Canonical(engineFilter); ok {
-			filterLabel = string(fam)
-		}
-	}
 	for _, d := range cfg.Databases {
-		if !d.BranchScoped {
-			continue
-		}
-		scope, label, ok := branchScopeFor(d.Engine)
+		scope, ok := branchScopedTarget(d, filterLabel)
 		if !ok {
-			continue
-		}
-		if filterLabel != "" && label != filterLabel {
 			continue
 		}
 		active, err := activeNamespace(d, scope, sl.Value)
@@ -1791,22 +1821,11 @@ func SaveBranchScoped(
 	st *store.Store,
 	engineFilter string,
 ) ([]BranchScopedSave, error) {
-	filterLabel := engineFilter
-	if engineFilter != "" {
-		if fam, ok := engine.Canonical(engineFilter); ok {
-			filterLabel = string(fam)
-		}
-	}
+	filterLabel := engineFilterLabel(engineFilter)
 	var saves []BranchScopedSave
 	for _, d := range cfg.Databases {
-		if !d.BranchScoped {
-			continue
-		}
-		scope, label, ok := branchScopeFor(d.Engine)
+		scope, ok := branchScopedTarget(d, filterLabel)
 		if !ok {
-			continue
-		}
-		if filterLabel != "" && label != filterLabel {
 			continue
 		}
 		active, err := activeNamespace(d, scope, sl.Value)

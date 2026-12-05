@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,7 +39,7 @@ func TestPrepareCallSitesHoldWorktreeLock(t *testing.T) {
 		// Split on top-level func declarations so each chunk is one
 		// function body (plus its doc comment).
 		for fn := range strings.SplitSeq(string(body), "\nfunc ") {
-			if !strings.Contains(fn, "prepare.Run(") && !strings.Contains(fn, "prepare.RunFiltered(") {
+			if !mentionsPrepare(fn) {
 				continue
 			}
 			// Skip comment-only mentions: a chunk that names prepare.Run
@@ -49,7 +50,7 @@ func TestPrepareCallSitesHoldWorktreeLock(t *testing.T) {
 			found++
 			if !strings.Contains(fn, "withWorktreePrepare") {
 				name, _, _ := strings.Cut(fn, "(")
-				t.Errorf("%s: func %s calls prepare.Run/RunFiltered without withWorktreePrepare — "+
+				t.Errorf("%s: func %s calls a prepare entry point without withWorktreePrepare — "+
 					"concurrent builds would collide on the same source databases (issue #28)", f, name)
 			}
 		}
@@ -59,15 +60,28 @@ func TestPrepareCallSitesHoldWorktreeLock(t *testing.T) {
 	}
 }
 
-// callsPrepare reports whether any non-comment line in the chunk calls
-// prepare.Run / prepare.RunFiltered.
+// prepareEntryPoints are the prepare calls that build or drop a
+// worktree's databases.
+var prepareEntryPoints = []string{
+	"prepare.Run(",
+	"prepare.RunFiltered(",
+	"prepare.ResetAndReseed(",
+	"prepare.ResetBranchScoped(",
+}
+
+func mentionsPrepare(s string) bool {
+	return slices.ContainsFunc(prepareEntryPoints, func(call string) bool { return strings.Contains(s, call) })
+}
+
+// callsPrepare reports whether any non-comment line in the chunk calls a
+// prepare entry point.
 func callsPrepare(chunk string) bool {
 	for line := range strings.SplitSeq(chunk, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "//") {
 			continue
 		}
-		if strings.Contains(trimmed, "prepare.Run(") || strings.Contains(trimmed, "prepare.RunFiltered(") {
+		if mentionsPrepare(trimmed) {
 			return true
 		}
 	}

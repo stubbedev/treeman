@@ -14,7 +14,6 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/fspath"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/hooks"
@@ -290,59 +289,29 @@ func runPostEngineHooks(ctx context.Context, sc *worktreeScope, triggers ...hook
 	return nil
 }
 
-// runDbReset is the self-contained equivalent of cmd's
-// RunDbResetOnWorktree: drops every branch_scoped database's active
+// runDbReset is the self-contained equivalent of the daemon's db_reset
+// task: drops every branch_scoped database's active
 // namespace + current durable copy, then re-runs prepare so each is
-// re-seeded from the live base branch, then fires create-after-engines
-// and reset-after-engines. engineFilter (lowercased)
-// restricts the reset to one engine family when non-empty. Returns only
-// the branch_scoped outcomes the reset actually re-seeded.
+// re-seeded from the live base branch — both under the worktree's
+// prepare lock (prepare.ResetAndReseed) — then fires create-after-engines
+// and reset-after-engines. engineFilter (lowercased) restricts the reset
+// to one engine family when non-empty. Returns only the branch_scoped
+// outcomes the reset actually re-seeded.
 func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string) ([]prepare.Outcome, error) {
 	sc, err := openWorktreeScope(ctx, worktree, repoOverride)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = sc.st.Close() }()
-	if err := prepare.ResetBranchScoped(ctx, &sc.cfg, sc.id.Slug, sc.repoID, sc.id.WtID, sc.st, engineFilter); err != nil {
-		return nil, err
-	}
-	outs, err := prepare.Run(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, captureEnv())
+	outs, err := prepare.ResetAndReseed(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, captureEnv(),
+		engineFilter, prepare.RunOptions{})
 	if err != nil {
 		return outs, err
 	}
 	if err := runPostEngineHooks(ctx, sc, hooks.CreateAfterEngines, hooks.ResetAfterEngines); err != nil {
 		return outs, err
 	}
-	// Surface only the branch_scoped databases the reset touched, matched on
-	// the canonical engine family so an alias (mariadb/postgresql/…) and an
-	// `--engine` filter written as the family name both line up.
-	filterLabel := engineFilter
-	if engineFilter != "" {
-		if fam, ok := engine.Canonical(engineFilter); ok {
-			filterLabel = string(fam)
-		}
-	}
-	var seeded []prepare.Outcome
-	for _, o := range outs {
-		for _, d := range sc.cfg.Databases {
-			if !d.BranchScoped {
-				continue
-			}
-			fam, ok := engine.Canonical(d.Engine)
-			if !ok {
-				continue
-			}
-			label := string(fam)
-			if filterLabel != "" && label != filterLabel {
-				continue
-			}
-			if label == o.Engine {
-				seeded = append(seeded, o)
-				break
-			}
-		}
-	}
-	return seeded, nil
+	return outs, nil
 }
 
 // runDbSave captures a worktree's branch_scoped active namespaces into
