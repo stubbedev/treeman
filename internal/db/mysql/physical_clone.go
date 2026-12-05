@@ -30,7 +30,7 @@ const (
 	CloneStrategyLogical CloneStrategy = "logical"
 )
 
-// ErrPhysicalCloneSkipped is returned by tryPhysicalSnapshotCreate when
+// physicalSkippedError is returned by tryPhysicalSnapshotCreate when
 // the preconditions for physical clone aren't met (no ContainerRef, no
 // docker on PATH, non-InnoDB tables, etc.). Treated as a signal to fall
 // back, not a hard failure.

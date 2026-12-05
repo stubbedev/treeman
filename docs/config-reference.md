@@ -875,7 +875,8 @@ clone's per-table overhead swamps a wide-and-tiny schema even at
 size; lower it to take the disk-speed win earlier on a large
 dataset. Default 1073741824 (1 GiB). The TREEMAN_MYSQL_PHYSICAL_MIN_BYTES
 env var overrides this key (config < env) — e2e tests set it to 0
-to exercise the physical path on small fixtures. Rejected at
+to exercise the physical path on small fixtures; a value that is
+not a non-negative integer fails every MySQL connect. Rejected at
 config load for non-MySQL engines so the knob never reads as
 dead config.
 

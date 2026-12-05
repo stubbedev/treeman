@@ -67,6 +67,11 @@ type Driver struct {
 	// Connect, before the driver is shared with any goroutine.
 	physicalMinBytes *int64
 
+	// envPhysicalMinBytes carries the threshold parsed from
+	// physicalMinBytesEnv by Connect (nil = unset). It wins over
+	// physicalMinBytes.
+	envPhysicalMinBytes *int64
+
 	// drops runs the DROP DATABASE of each finished restore's stage
 	// off the restore's critical path. Close drains it before closing
 	// DB. See background_drops.go.
@@ -110,25 +115,36 @@ func (d *Driver) setLastStrategy(s CloneStrategy) {
 //     (`unix(/var/run/mysqld/mysqld.sock)`), TCP probe skipped.
 //   - Otherwise → plain TCP. Probe runs first so unreachable
 //     services surface a clean error before sqlx-style noise.
+//
+// An unparseable or negative TREEMAN_MYSQL_PHYSICAL_MIN_BYTES fails
+// Connect before any dial, so a typo never silently picks a different
+// clone strategy than the one asked for.
 func Connect(ctx context.Context, cfg config.MysqlConn) (*Driver, error) {
+	envMinBytes, err := physicalCloneMinBytesFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	if cfg.Port == 0 {
 		cfg.Port = 3306
 	}
 	if strings.HasPrefix(cfg.Host, "/") {
-		return adapter.Await(ctx, func(ctx context.Context) (*Driver, error) { return dial(ctx, cfg, cfg.Host) })
+		return adapter.Await(ctx, func(ctx context.Context) (*Driver, error) {
+			return dial(ctx, cfg, cfg.Host, envMinBytes)
+		})
 	}
 	return adapter.Connect(ctx, "mysql", containerip.FromRef(cfg.ContainerRef, cfg.Port), cfg.Host, cfg.Port,
 		func(ctx context.Context, host string, port uint16) (*Driver, error) {
 			c := cfg
 			c.Host, c.Port = host, port
-			return dial(ctx, c, net.JoinHostPort(host, strconv.Itoa(int(port))))
+			return dial(ctx, c, net.JoinHostPort(host, strconv.Itoa(int(port))), envMinBytes)
 		})
 }
 
 // dial opens a pool against cfg and completes one handshake. A
 // handshake the server never got to answer (the connection refused,
 // reset or closed) is an engine-unreachable failure at addr.
-func dial(ctx context.Context, cfg config.MysqlConn, addr string) (*Driver, error) {
+// envMinBytes is the already-validated physicalMinBytesEnv override.
+func dial(ctx context.Context, cfg config.MysqlConn, addr string, envMinBytes *int64) (*Driver, error) {
 	dsn, err := connDSN(cfg)
 	if err != nil {
 		return nil, err
@@ -143,7 +159,12 @@ func dial(ctx context.Context, cfg config.MysqlConn, addr string) (*Driver, erro
 		return nil, fmt.Errorf("ping mysql: %w",
 			reachability.HandshakeError(ctx, "mysql", addr, err, gomysql.ErrInvalidConn, driver.ErrBadConn))
 	}
-	return &Driver{DB: db, cfg: cfg, drops: newBackgroundDrops(backgroundDropLimit)}, nil
+	return &Driver{
+		DB:                  db,
+		cfg:                 cfg,
+		drops:               newBackgroundDrops(backgroundDropLimit),
+		envPhysicalMinBytes: envMinBytes,
+	}, nil
 }
 
 // connDSN renders cfg as a go-sql-driver DSN: a unix socket when Host
@@ -417,16 +438,36 @@ func (d *Driver) cloneTables(ctx context.Context, source, dest string) error {
 // (cheap when tables are small). 1 GiB is deliberately conservative.
 const defaultPhysicalCloneMinBytes int64 = 1 << 30
 
+// physicalMinBytesEnv names the env var that overrides the
+// physical-clone threshold of every database (e2e tests force the
+// physical path through it).
+const physicalMinBytesEnv = "TREEMAN_MYSQL_PHYSICAL_MIN_BYTES"
+
+// physicalCloneMinBytesFromEnv parses physicalMinBytesEnv: nil when
+// unset or empty, an error naming the variable and its value when it
+// is not a non-negative base-10 integer.
+func physicalCloneMinBytesFromEnv() (*int64, error) {
+	v := os.Getenv(physicalMinBytesEnv)
+	if v == "" {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("%s=%q: want a non-negative integer byte count: %w", physicalMinBytesEnv, v, err)
+	}
+	if n < 0 {
+		return nil, fmt.Errorf("%s=%q: want a non-negative integer byte count", physicalMinBytesEnv, v)
+	}
+	return &n, nil
+}
+
 // physicalCloneMinBytes resolves the threshold: the
-// TREEMAN_MYSQL_PHYSICAL_MIN_BYTES env var wins over the database's
-// configured `physical_clone_min_bytes`, which wins over the package
-// default (config < env — e2e tests force the physical path via the
-// env var).
+// physicalMinBytesEnv override parsed by Connect wins over the
+// database's configured `physical_clone_min_bytes`, which wins over
+// the package default.
 func (d *Driver) physicalCloneMinBytes() int64 {
-	if v := os.Getenv("TREEMAN_MYSQL_PHYSICAL_MIN_BYTES"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			return n
-		}
+	if d.envPhysicalMinBytes != nil {
+		return *d.envPhysicalMinBytes
 	}
 	if d.physicalMinBytes != nil {
 		return *d.physicalMinBytes
@@ -455,8 +496,8 @@ func (d *Driver) PreferLogicalFor(ctx context.Context, db string) bool {
 // chooseStrategy picks the optimal clone strategy for `db` by source
 // size: physical only once the data is large enough to amortize its
 // per-table overhead, logical otherwise. A size-probe error falls back
-// to logical (the always-correct path). No user knob — treeman always
-// takes the faster path for the data at hand. Memoized per db on the
+// to logical (the always-correct path). The size floor comes from
+// physicalCloneMinBytes. Memoized per db on the
 // driver: fan-out waves ask the same question N times.
 func (d *Driver) chooseStrategy(ctx context.Context, db string) CloneStrategy {
 	d.strategyCacheMu.Lock()

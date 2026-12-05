@@ -1,10 +1,13 @@
 package mysql
 
 import (
+	"context"
 	"database/sql"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -122,24 +125,55 @@ func TestPhysicalCloneMinBytes(t *testing.T) {
 	})
 
 	t.Run("env var overrides the configured threshold", func(t *testing.T) {
-		t.Setenv("TREEMAN_MYSQL_PHYSICAL_MIN_BYTES", "4096")
+		t.Setenv(physicalMinBytesEnv, "4096")
+		env, err := physicalCloneMinBytesFromEnv()
+		if err != nil {
+			t.Fatalf("physicalCloneMinBytesFromEnv: %v", err)
+		}
 		configured := int64(1 << 20)
-		d := &Driver{}
+		d := &Driver{envPhysicalMinBytes: env}
 		d.SetPhysicalCloneMinBytes(&configured)
 		if got := d.physicalCloneMinBytes(); got != 4096 {
 			t.Fatalf("got %d, want 4096", got)
 		}
 	})
 
-	t.Run("unparseable env var falls through to config", func(t *testing.T) {
-		t.Setenv("TREEMAN_MYSQL_PHYSICAL_MIN_BYTES", "not-a-number")
+	t.Run("empty env var leaves the configured threshold", func(t *testing.T) {
+		t.Setenv(physicalMinBytesEnv, "")
+		env, err := physicalCloneMinBytesFromEnv()
+		if err != nil {
+			t.Fatalf("physicalCloneMinBytesFromEnv: %v", err)
+		}
 		configured := int64(1 << 20)
-		d := &Driver{}
+		d := &Driver{envPhysicalMinBytes: env}
 		d.SetPhysicalCloneMinBytes(&configured)
-		if got := d.physicalCloneMinBytes(); got != 1<<20 {
-			t.Fatalf("got %d, want %d", got, int64(1<<20))
+		if got := d.physicalCloneMinBytes(); got != configured {
+			t.Fatalf("got %d, want %d", got, configured)
 		}
 	})
+}
+
+// Regression for #242: an unparseable or negative
+// TREEMAN_MYSQL_PHYSICAL_MIN_BYTES fails Connect with an error naming
+// the variable and the value, instead of silently falling through to
+// the configured threshold and picking a different clone strategy.
+func TestConnectRejectsInvalidPhysicalMinBytesEnv(t *testing.T) {
+	for _, v := range []string{"1G", "1_000", "not-a-number", "-1", " 4096"} {
+		t.Run(v, func(t *testing.T) {
+			t.Setenv(physicalMinBytesEnv, v)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			drv, err := Connect(ctx, config.MysqlConn{Host: "/nonexistent/mysqld.sock", User: "root"})
+			if err == nil {
+				_ = drv.Close()
+				t.Fatalf("Connect succeeded, want an error for %s=%q", physicalMinBytesEnv, v)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, physicalMinBytesEnv) || !strings.Contains(msg, strconv.Quote(v)) {
+				t.Fatalf("Connect error %q must name %s and the value %q", msg, physicalMinBytesEnv, v)
+			}
+		})
+	}
 }
 
 // TestCreateCharsetClause pins the charset/collation plumbing: the
