@@ -132,3 +132,17 @@ func TestResetAndReseedWaitsForConcurrentPrepare(t *testing.T) {
 		t.Fatalf("outcomes %+v, want none: the only database is not branch_scoped, so the reset did not touch it", outs)
 	}
 }
+
+// TestSaveWaitsForConcurrentPrepare: a db save must not capture a
+// branch namespace while a prepare in another process — a branch
+// switch restoring it — holds the worktree (#245).
+func TestSaveWaitsForConcurrentPrepare(t *testing.T) {
+	f := newLockFixture(t)
+	err := waitsForPrepareLock(t, f, func() error {
+		_, err := SaveBranchScoped(context.Background(), f.cfg, f.wt, f.sl, f.repoID, f.wtID, f.st, "")
+		return err
+	})
+	if err != nil {
+		t.Fatalf("save after the lock was released: %v", err)
+	}
+}

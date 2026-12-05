@@ -37,8 +37,8 @@ import (
 const (
 	// Finalize covers a whole setup + prepare tail (hooks included).
 	Finalize = "finalize"
-	// Prepare covers one prepare.RunFiltered, ResetBranchScoped or
-	// ResetAndReseed call.
+	// Prepare covers one prepare.RunFiltered, ResetBranchScoped,
+	// ResetAndReseed or SaveBranchScoped call.
 	Prepare = "prepare"
 	// EphemeralTemplate covers the build of one ephemeral-server
 	// template datadir, keyed by its path.

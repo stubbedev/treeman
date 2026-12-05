@@ -617,7 +617,7 @@ func (st *State) repoTeardownLock(repoPath string) *sync.Mutex {
 
 // withWorktreePrepare runs fn holding the per-worktree engine-prepare
 // mutex. Every caller that runs a prepare entry point (prepare.Run,
-// RunFiltered, ResetAndReseed, ResetBranchScoped) for a
+// RunFiltered, ResetAndReseed, ResetBranchScoped, SaveBranchScoped) for a
 // worktree must go through it, so concurrent builds queue instead of
 // colliding on the same source database (see prepareLks). The unlock is
 // deferred: a panic in fn (recovered by safego) must not leave every
