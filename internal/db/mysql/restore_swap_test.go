@@ -13,7 +13,13 @@ import (
 
 func TestRenameSwapStatementMovesTargetOutBeforeMovingCloneIn(t *testing.T) {
 	stage := restorestage.Stage{Incoming: "_tmrs_1_0123456789abcdef_n", Retired: "_tmrs_1_0123456789abcdef_o"}
-	got, err := renameSwapStatement("app_test_6", stage, []string{"appearances", "users"}, []string{"appearances", "orders"})
+	got, err := renameSwapStatement(
+		"app_test_6",
+		stage.Retired,
+		stage.Incoming,
+		[]string{"appearances", "users"},
+		[]string{"appearances", "orders"},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +35,7 @@ func TestRenameSwapStatementMovesTargetOutBeforeMovingCloneIn(t *testing.T) {
 
 func TestRenameSwapStatementRejectsUnsafeNames(t *testing.T) {
 	stage := restorestage.Stage{Incoming: "_tmrs_1_0123456789abcdef_n", Retired: "_tmrs_1_0123456789abcdef_o"}
-	if _, err := renameSwapStatement("app", stage, []string{"a`b"}, nil); err == nil {
+	if _, err := renameSwapStatement("app", stage.Retired, stage.Incoming, []string{"a`b"}, nil); err == nil {
 		t.Fatal("a table name with a backtick was accepted")
 	}
 }
