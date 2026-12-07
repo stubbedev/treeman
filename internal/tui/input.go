@@ -6,6 +6,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -26,17 +27,7 @@ func Input(opts InputOptions) (string, error) {
 		return "", ErrNotTTY
 	}
 	ui.EnableColorForStderr()
-	ti := textinput.New()
-	ti.Prompt = ui.Cyan(ui.SymPointer + " ")
-	ti.Placeholder = opts.Placeholder
-	ti.SetValue(opts.Initial)
-	ti.CursorEnd()
-	ti.Focus()
-	// ponytail: bubbles' own reverse-video blink cursor is hidden here — View()
-	// draws the same static "▌" half-block cursor as the fuzzy picker instead.
-	ti.SetVirtualCursor(false)
-
-	m := &inputModel{ti: ti, label: opts.Prompt}
+	m := &inputModel{ti: newLineEditor(opts.Initial, opts.Placeholder), label: opts.Prompt}
 	p := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithInput(os.Stdin))
 	final, err := p.Run()
 	if err != nil {
@@ -85,30 +76,42 @@ func (m *inputModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *inputModel) View() tea.View {
-	return tea.NewView(m.render())
+	content, caret := m.render()
+	v := tea.NewView(content)
+	v.Cursor = caret
+	return v
 }
 
-func (m *inputModel) render() string {
-	if m.done || m.canceled {
-		return ""
+func (m *inputModel) render() (string, *tea.Cursor) {
+	if m.done || m.canceled || m.aborted {
+		return "", nil
 	}
 	label := m.label
 	if label == "" {
 		label = "input"
 	}
 	hint := "  " + ui.Dim(label+" "+ui.SymDot+" enter accept "+ui.SymDot+" esc cancel")
+	line, caret := editorLine(m.ti)
+	return line + "\n" + hint + "\n", caret
+}
 
-	value := []rune(m.ti.Value())
-	pos := m.ti.Position()
-	var line strings.Builder
-	line.WriteString(m.ti.Prompt)
-	if len(value) == 0 && m.ti.Placeholder != "" {
-		line.WriteString(ui.Dim("▌"))
-		line.WriteString(ui.Dim(m.ti.Placeholder))
-	} else {
-		line.WriteString(string(value[:pos]))
-		line.WriteString(ui.Dim("▌"))
-		line.WriteString(string(value[pos:]))
+func newLineEditor(value, placeholder string) textinput.Model {
+	ti := textinput.New()
+	ti.Prompt = ui.Cyan(ui.SymPointer + " ")
+	ti.Placeholder = placeholder
+	ti.SetValue(value)
+	ti.CursorEnd()
+	ti.Focus()
+	ti.SetVirtualCursor(false)
+	return ti
+}
+
+func editorLine(ti textinput.Model) (string, *tea.Cursor) {
+	value := []rune(ti.Value())
+	caret := tea.NewCursor(ansi.StringWidth(ti.Prompt+string(value[:ti.Position()])), 0)
+	caret.Blink = false
+	if len(value) == 0 && ti.Placeholder != "" {
+		return ti.Prompt + ui.Dim(ti.Placeholder), caret
 	}
-	return line.String() + "\n" + hint + "\n"
+	return ti.Prompt + string(value), caret
 }

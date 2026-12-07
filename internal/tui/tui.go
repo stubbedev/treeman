@@ -184,15 +184,7 @@ type model struct {
 }
 
 func newModel(items []string, opts Options) *model {
-	ti := textinput.New()
-	ti.SetValue(opts.Query)
-	ti.CursorEnd()
-	ti.Focus()
-	// ponytail: bubbles' own reverse-video blink cursor is hidden here —
-	// View() draws the same static "▌" half-block cursor as the plain
-	// input prompt.
-	ti.SetVirtualCursor(false)
-	m := &model{items: slices.Clone(items), opts: opts, input: ti, marked: map[int]bool{}, width: ui.TermWidth()}
+	m := &model{items: slices.Clone(items), opts: opts, input: newLineEditor(opts.Query, ""), marked: map[int]bool{}, width: ui.TermWidth()}
 	m.refilter()
 	return m
 }
@@ -428,7 +420,7 @@ func (m *model) result() Result {
 
 // View renders:
 //
-//	❯ query▌                       12/45
+//	❯ query                        12/45
 //	  <optional dim header>
 //	  ↑ 3 more
 //	❯ ● item (cursor row, bold, match highlighted)
@@ -436,23 +428,20 @@ func (m *model) result() Result {
 //	  ↓ 12 more
 //	  enter switch · tab mark · ctrl+c cancel
 func (m *model) View() tea.View {
-	return tea.NewView(m.render())
+	content, caret := m.render()
+	v := tea.NewView(content)
+	v.Cursor = caret
+	return v
 }
 
-func (m *model) render() string {
+func (m *model) render() (string, *tea.Cursor) {
 	if m.quit || m.canceled || m.aborted || m.err != nil {
-		return "" // clear the inline picker on exit
+		return "", nil
 	}
 	var b strings.Builder
 
-	// Prompt line: pointer + live query with the block caret at its
-	// position + match count.
-	b.WriteString(ui.Cyan(ui.SymPointer + " "))
-	value := []rune(m.input.Value())
-	pos := min(m.input.Position(), len(value))
-	b.WriteString(string(value[:pos]))
-	b.WriteString(ui.Dim("▌"))
-	b.WriteString(string(value[pos:]))
+	line, caret := editorLine(m.input)
+	b.WriteString(line)
 	b.WriteString(ui.Dim(fmt.Sprintf("  %d/%d", len(m.filtered), len(m.items))))
 	b.WriteString("\n")
 
@@ -463,7 +452,7 @@ func (m *model) render() string {
 	if len(m.filtered) == 0 {
 		b.WriteString("  " + ui.Dim("no matches") + "\n")
 		b.WriteString(m.footer())
-		return b.String()
+		return b.String(), caret
 	}
 
 	win := m.visible()
@@ -506,7 +495,7 @@ func (m *model) render() string {
 		b.WriteString("  " + ui.Dim(fmt.Sprintf("↓ %d more", len(m.filtered)-1-last)) + "\n")
 	}
 	b.WriteString(m.footer())
-	return b.String()
+	return b.String(), caret
 }
 
 // highlightMatch underlines every rune the fuzzy matcher paired
