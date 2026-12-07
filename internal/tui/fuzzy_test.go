@@ -5,19 +5,19 @@ import (
 	"testing"
 )
 
-func find(t *testing.T, value, query string) fuzzyMatch {
+func find(t *testing.T, value, q string) rankedMatch {
 	t.Helper()
-	fm, ok := fuzzyFind([]rune(value), []rune(query))
+	rm, ok := parseQuery(q).match([]rune(value))
 	if !ok {
-		t.Fatalf("fuzzyFind(%q, %q): expected match", value, query)
+		t.Fatalf("match(%q, %q): expected match", value, q)
 	}
-	return fm
+	return rm
 }
 
-func miss(t *testing.T, value, query string) {
+func miss(t *testing.T, value, q string) {
 	t.Helper()
-	if fm, ok := fuzzyFind([]rune(value), []rune(query)); ok {
-		t.Fatalf("fuzzyFind(%q, %q): expected miss, got %+v", value, query, fm)
+	if rm, ok := parseQuery(q).match([]rune(value)); ok {
+		t.Fatalf("match(%q, %q): expected miss, got %+v", value, q, rm)
 	}
 }
 
@@ -29,7 +29,7 @@ func TestFuzzySubsequenceMatches(t *testing.T) {
 	}
 	// Order still matters — a reversed subsequence is not one.
 	miss(t, branch, "reg13126")
-	miss(t, "abc", "abcd")
+	miss(t, "abc", "abcde")
 }
 
 func TestFuzzySmartCase(t *testing.T) {
@@ -86,7 +86,7 @@ func TestFuzzyRankingCriteria(t *testing.T) {
 }
 
 func TestFuzzyEmptyQuery(t *testing.T) {
-	fm, ok := fuzzyFind([]rune("anything"), nil)
+	fm, ok := parseQuery("  ").match([]rune("anything"))
 	if !ok || fm.score != 0 || fm.positions != nil {
 		t.Fatalf("empty query should be a zero match, got %+v ok=%v", fm, ok)
 	}

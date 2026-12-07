@@ -178,31 +178,6 @@ type fuzzyMatch struct {
 	positions []int
 }
 
-// fuzzyFind returns the best-scoring smart-case subsequence alignment
-// of query inside value, or ok=false when there is none.
-//
-// Smart case: an all-lowercase query matches case-insensitively; any
-// uppercase rune in the query turns the whole match case-sensitive.
-// An empty query matches with score 0 and no positions.
-func fuzzyFind(value, query []rune) (fuzzyMatch, bool) {
-	if len(query) == 0 {
-		return fuzzyMatch{}, true
-	}
-	caseSensitive := slices.ContainsFunc(query, unicode.IsUpper)
-	if !caseSensitive {
-		query = lowerRunes(query)
-	}
-	return fuzzyMatchV2(caseSensitive, value, query)
-}
-
-func lowerRunes(runes []rune) []rune {
-	out := make([]rune, len(runes))
-	for i, r := range runes {
-		out[i] = unicode.ToLower(r)
-	}
-	return out
-}
-
 // maxFuzzyMatrix is the DP size above which we fall back to the greedy
 // V1 alignment, mirroring fzf's slab-capacity guard (100*1024 cells).
 const maxFuzzyMatrix = 100 * 1024

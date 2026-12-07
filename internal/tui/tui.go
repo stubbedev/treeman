@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -224,37 +223,30 @@ func (m *model) applyUpdate(u itemUpdateMsg) tea.Cmd {
 	return m.awaitUpdate()
 }
 
-// refilter recomputes the visible subset from the current query and
-// clamps the cursor. Queries are matched fuzzily (smart-case
-// subsequence, see fuzzy.go) against each item's VALUE — opts.Values
-// when the display rows are decorated — and the survivors are ranked
-// best-match-first. An empty query keeps every item in input order.
 func (m *model) refilter() {
 	m.filtered = m.filtered[:0]
 	m.matched = nil
-	if m.input.Value() == "" {
+	q := parseQuery(m.input.Value())
+	if q.empty() {
 		for i := range m.items {
 			m.filtered = append(m.filtered, i)
 		}
 	} else {
-		query := []rune(m.input.Value())
 		type hit struct {
 			idx int
-			fm  fuzzyMatch
+			rm  rankedMatch
 		}
 		var hits []hit
 		for i, v := range m.values() {
-			if fm, ok := fuzzyFind([]rune(v), query); ok {
-				hits = append(hits, hit{i, fm})
+			if rm, ok := q.match([]rune(v)); ok {
+				hits = append(hits, hit{i, rm})
 			}
 		}
-		sort.SliceStable(hits, func(a, b int) bool {
-			return hits[a].fm.score > hits[b].fm.score
-		})
-		m.matched = map[int][]int{}
+		slices.SortStableFunc(hits, func(a, b hit) int { return compareRank(a.rm, b.rm) })
+		m.matched = make(map[int][]int, len(hits))
 		for _, h := range hits {
 			m.filtered = append(m.filtered, h.idx)
-			m.matched[h.idx] = h.fm.positions
+			m.matched[h.idx] = h.rm.positions
 		}
 	}
 	if m.cursor >= len(m.filtered) {
@@ -525,7 +517,7 @@ func (m *model) render() string {
 func (m *model) highlightMatch(orig int) string {
 	item := m.items[orig]
 	positions := m.matched[orig]
-	if m.input.Value() == "" || positions == nil || !ui.ColorEnabled() || strings.ContainsRune(item, 0x1b) {
+	if positions == nil || !ui.ColorEnabled() || strings.ContainsRune(item, 0x1b) {
 		return item
 	}
 	return underlinePositions(m.values()[orig], positions)
