@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -185,15 +184,7 @@ type model struct {
 }
 
 func newModel(items []string, opts Options) *model {
-	ti := textinput.New()
-	ti.SetValue(opts.Query)
-	ti.CursorEnd()
-	ti.Focus()
-	// ponytail: bubbles' own reverse-video blink cursor is hidden here —
-	// View() draws the same static "▌" half-block cursor as the plain
-	// input prompt.
-	ti.SetVirtualCursor(false)
-	m := &model{items: slices.Clone(items), opts: opts, input: ti, marked: map[int]bool{}, width: ui.TermWidth()}
+	m := &model{items: slices.Clone(items), opts: opts, input: newLineEditor(opts.Query, ""), marked: map[int]bool{}, width: ui.TermWidth()}
 	m.refilter()
 	return m
 }
@@ -224,37 +215,30 @@ func (m *model) applyUpdate(u itemUpdateMsg) tea.Cmd {
 	return m.awaitUpdate()
 }
 
-// refilter recomputes the visible subset from the current query and
-// clamps the cursor. Queries are matched fuzzily (smart-case
-// subsequence, see fuzzy.go) against each item's VALUE — opts.Values
-// when the display rows are decorated — and the survivors are ranked
-// best-match-first. An empty query keeps every item in input order.
 func (m *model) refilter() {
 	m.filtered = m.filtered[:0]
 	m.matched = nil
-	if m.input.Value() == "" {
+	q := parseQuery(m.input.Value())
+	if q.empty() {
 		for i := range m.items {
 			m.filtered = append(m.filtered, i)
 		}
 	} else {
-		query := []rune(m.input.Value())
 		type hit struct {
 			idx int
-			fm  fuzzyMatch
+			rm  rankedMatch
 		}
 		var hits []hit
 		for i, v := range m.values() {
-			if fm, ok := fuzzyFind([]rune(v), query); ok {
-				hits = append(hits, hit{i, fm})
+			if rm, ok := q.match([]rune(v)); ok {
+				hits = append(hits, hit{i, rm})
 			}
 		}
-		sort.SliceStable(hits, func(a, b int) bool {
-			return hits[a].fm.score > hits[b].fm.score
-		})
-		m.matched = map[int][]int{}
+		slices.SortStableFunc(hits, func(a, b hit) int { return compareRank(a.rm, b.rm) })
+		m.matched = make(map[int][]int, len(hits))
 		for _, h := range hits {
 			m.filtered = append(m.filtered, h.idx)
-			m.matched[h.idx] = h.fm.positions
+			m.matched[h.idx] = h.rm.positions
 		}
 	}
 	if m.cursor >= len(m.filtered) {
@@ -436,7 +420,7 @@ func (m *model) result() Result {
 
 // View renders:
 //
-//	❯ query▌                       12/45
+//	❯ query                        12/45
 //	  <optional dim header>
 //	  ↑ 3 more
 //	❯ ● item (cursor row, bold, match highlighted)
@@ -444,23 +428,20 @@ func (m *model) result() Result {
 //	  ↓ 12 more
 //	  enter switch · tab mark · ctrl+c cancel
 func (m *model) View() tea.View {
-	return tea.NewView(m.render())
+	content, caret := m.render()
+	v := tea.NewView(content)
+	v.Cursor = caret
+	return v
 }
 
-func (m *model) render() string {
+func (m *model) render() (string, *tea.Cursor) {
 	if m.quit || m.canceled || m.aborted || m.err != nil {
-		return "" // clear the inline picker on exit
+		return "", nil
 	}
 	var b strings.Builder
 
-	// Prompt line: pointer + live query with the block caret at its
-	// position + match count.
-	b.WriteString(ui.Cyan(ui.SymPointer + " "))
-	value := []rune(m.input.Value())
-	pos := min(m.input.Position(), len(value))
-	b.WriteString(string(value[:pos]))
-	b.WriteString(ui.Dim("▌"))
-	b.WriteString(string(value[pos:]))
+	line, caret := editorLine(m.input)
+	b.WriteString(line)
 	b.WriteString(ui.Dim(fmt.Sprintf("  %d/%d", len(m.filtered), len(m.items))))
 	b.WriteString("\n")
 
@@ -471,7 +452,7 @@ func (m *model) render() string {
 	if len(m.filtered) == 0 {
 		b.WriteString("  " + ui.Dim("no matches") + "\n")
 		b.WriteString(m.footer())
-		return b.String()
+		return b.String(), caret
 	}
 
 	win := m.visible()
@@ -514,7 +495,7 @@ func (m *model) render() string {
 		b.WriteString("  " + ui.Dim(fmt.Sprintf("↓ %d more", len(m.filtered)-1-last)) + "\n")
 	}
 	b.WriteString(m.footer())
-	return b.String()
+	return b.String(), caret
 }
 
 // highlightMatch underlines every rune the fuzzy matcher paired
@@ -525,7 +506,7 @@ func (m *model) render() string {
 func (m *model) highlightMatch(orig int) string {
 	item := m.items[orig]
 	positions := m.matched[orig]
-	if m.input.Value() == "" || positions == nil || !ui.ColorEnabled() || strings.ContainsRune(item, 0x1b) {
+	if positions == nil || !ui.ColorEnabled() || strings.ContainsRune(item, 0x1b) {
 		return item
 	}
 	return underlinePositions(m.values()[orig], positions)

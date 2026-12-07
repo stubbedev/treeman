@@ -271,13 +271,60 @@ func TestListPaging(t *testing.T) {
 	}
 }
 
-func TestViewRendersCaretAtPosition(t *testing.T) {
+func TestViewPlacesBlockCaretOverRuneWithoutSplittingText(t *testing.T) {
 	m := newModel([]string{"x"}, Options{Height: 10})
 	feed(m, "a", "b", "c", "left")
-	// Color is off in tests, so ui.Dim is identity: the prompt line
-	// literally contains the caret before the final rune.
-	if !strings.Contains(m.View().Content, "ab▌c") {
-		t.Errorf("view missing caret at position: %q", m.View().Content)
+	v := m.View()
+	if !strings.HasPrefix(v.Content, "❯ abc  ") {
+		t.Errorf("prompt line = %q, want the query unbroken", v.Content)
+	}
+	assertBlockCaret(t, v.Cursor, 4)
+}
+
+func TestViewCaretCountsWideRunesByColumns(t *testing.T) {
+	m := newModel([]string{"x"}, Options{Height: 10})
+	feed(m, "漢", "a", "left")
+	assertBlockCaret(t, m.View().Cursor, 4)
+}
+
+func TestViewHidesCaretOnExit(t *testing.T) {
+	m := newModel([]string{"x"}, Options{Height: 10})
+	feed(m, "enter")
+	if c := m.View().Cursor; c != nil {
+		t.Errorf("cursor after accept = %+v, want hidden", c)
+	}
+}
+
+func TestInputPlacesBlockCaret(t *testing.T) {
+	m := &inputModel{ti: newLineEditor("", "type here")}
+	v := m.View()
+	if !strings.HasPrefix(v.Content, "❯ type here\n") {
+		t.Errorf("placeholder line = %q", v.Content)
+	}
+	assertBlockCaret(t, v.Cursor, 2)
+
+	m.Update(key("h"))
+	m.Update(key("i"))
+	m.Update(key("left"))
+	v = m.View()
+	if !strings.HasPrefix(v.Content, "❯ hi\n") {
+		t.Errorf("input line = %q, want the value unbroken", v.Content)
+	}
+	assertBlockCaret(t, v.Cursor, 3)
+
+	m.Update(key("esc"))
+	if c := m.View().Cursor; c != nil {
+		t.Errorf("cursor after esc = %+v, want hidden", c)
+	}
+}
+
+func assertBlockCaret(t *testing.T, c *tea.Cursor, x int) {
+	t.Helper()
+	if c == nil {
+		t.Fatal("no cursor rendered")
+	}
+	if c.X != x || c.Y != 0 || c.Shape != tea.CursorBlock || c.Blink {
+		t.Errorf("cursor = %+v, want steady block at (%d, 0)", c, x)
 	}
 }
 
