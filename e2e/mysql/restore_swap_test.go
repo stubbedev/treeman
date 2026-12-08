@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/treeman/e2e/harness"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	"github.com/stubbedev/treeman/internal/db/restorestage"
 )
@@ -235,57 +236,106 @@ func TestStagedRestoreBuildsEveryTableAndFollowsARebuiltTemplate(t *testing.T) {
 	}
 }
 
-func TestRestoreCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
-	waitMySQL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-	drv, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = drv.Close() })
-	const src, tpl, target = "tm_scale_src", "tm_scale_tpl", "tm_scale_target"
-	const unrelated, tablesEach = 300, 20
-	t.Cleanup(func() {
-		for _, n := range []string{src, tpl, target} {
-			_ = drv.DropDatabase(context.Background(), n)
+func scannedRowsBy(ctx context.Context, t *testing.T, admin *dbmysql.Driver, user string) int64 {
+	t.Helper()
+	harness.WaitForReady(t, "sessions of "+user+" to end", time.Minute, func() error {
+		var live int
+		if err := admin.DB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM performance_schema.threads WHERE PROCESSLIST_USER = ?`, user).Scan(&live); err != nil {
+			return err
 		}
-		for i := range unrelated {
-			_ = drv.DropDatabase(context.Background(), fmt.Sprintf("tm_unrelated_%03d", i))
+		if live > 0 {
+			return fmt.Errorf("%d sessions still open", live)
 		}
+		return nil
 	})
-	seedRestoreSource(ctx, t, drv, src, 50)
-	if err := drv.SnapshotCreate(ctx, src, tpl); err != nil {
-		t.Fatal(err)
+	var n int64
+	if err := admin.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(CAST(SUM(VARIABLE_VALUE) AS SIGNED), 0) FROM performance_schema.status_by_user
+		 WHERE USER = ? AND VARIABLE_NAME = 'Handler_read_rnd_next'`, user).Scan(&n); err != nil {
+		t.Fatalf("read the rows %s read by scanning: %v", user, err)
 	}
-	measure := func() time.Duration {
-		t.Helper()
-		start := time.Now()
-		for range 3 {
-			if err := drv.SnapshotRestoreStaged(ctx, tpl, target); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := drv.WriteWatermark(ctx, target); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return time.Since(start)
-	}
-	before := measure()
-	for i := range unrelated {
+	return n
+}
+
+func createUnrelatedSchemas(ctx context.Context, t *testing.T, admin *dbmysql.Driver, from, to, tablesEach int) {
+	t.Helper()
+	for i := from; i < to; i++ {
 		var b strings.Builder
 		fmt.Fprintf(&b, "CREATE DATABASE tm_unrelated_%03d;\n", i)
 		for j := range tablesEach {
 			fmt.Fprintf(&b, "CREATE TABLE tm_unrelated_%03d.t%02d (id INT PRIMARY KEY, name VARCHAR(64), KEY k (name));\n", i, j)
 		}
-		if _, err := drv.DB.ExecContext(ctx, b.String()); err != nil {
+		if _, err := admin.DB.ExecContext(ctx, b.String()); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestRestoreCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
+	waitMySQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	admin, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	const src, tpl, target = "tm_scale_src", "tm_scale_tpl", "tm_scale_target"
+	const restorer, restorerPassword = "tm_scale_restorer", "restorerpw"
+	const schemasPerBatch, tablesEach = 40, 10
+	const addedTables = schemasPerBatch * tablesEach
+	t.Cleanup(func() {
+		for _, n := range []string{src, tpl, target} {
+			_ = admin.DropDatabase(context.Background(), n)
+		}
+		for i := range 2 * schemasPerBatch {
+			_ = admin.DropDatabase(context.Background(), fmt.Sprintf("tm_unrelated_%03d", i))
+		}
+		_, _ = admin.DB.ExecContext(context.Background(), "DROP USER IF EXISTS "+restorer)
+	})
+	for _, q := range []string{
+		"CREATE USER " + restorer + " IDENTIFIED BY '" + restorerPassword + "'",
+		"GRANT ALL ON *.* TO " + restorer,
+	} {
+		if _, err := admin.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	seedRestoreSource(ctx, t, admin, src, 50)
+	if err := admin.SnapshotCreate(ctx, src, tpl); err != nil {
+		t.Fatal(err)
+	}
+	conn := *buildConfig().Connections.Mysql
+	conn.User, conn.Password = restorer, restorerPassword
+	measure := func() int64 {
+		t.Helper()
+		start := scannedRowsBy(ctx, t, admin, restorer)
+		drv, err := dbmysql.Connect(ctx, conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := drv.SnapshotRestoreStaged(ctx, tpl, target); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := drv.WriteWatermark(ctx, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := drv.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return scannedRowsBy(ctx, t, admin, restorer) - start
+	}
+	createUnrelatedSchemas(ctx, t, admin, 0, schemasPerBatch, tablesEach)
+	measure()
+	before := measure()
+	createUnrelatedSchemas(ctx, t, admin, schemasPerBatch, 2*schemasPerBatch, tablesEach)
 	after := measure()
-	if limit := 3*before + 3*time.Second; after > limit {
-		t.Fatalf("restore + watermark took %s with %d unrelated schemas on the server, %s without (limit %s)",
-			after, unrelated, before, limit)
+	t.Logf("a restore + watermark scanned %d rows with %d unrelated tables on the server, %d with %d",
+		after, 2*addedTables, before, addedTables)
+	if after-before >= addedTables/2 {
+		t.Fatalf("a restore + watermark scanned %d rows with %d unrelated tables on the server, %d with %d; "+
+			"its work must not grow with the tables of schemas it does not touch", after, 2*addedTables, before, addedTables)
 	}
 }
 
