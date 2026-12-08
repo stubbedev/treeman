@@ -102,7 +102,7 @@ func startEnginePostgres(t *testing.T, engine, container string, hostPort uint16
 		// the actual round-trip the way the mongo e2e does, to avoid
 		// the cold-start race that bit us there.
 		out, err := exec.Command(engine, "exec", container,
-			"pg_isready", "-U", "postgres").CombinedOutput()
+			"pg_isready", "-h", "127.0.0.1", "-U", "postgres").CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%s pg_isready: %w (output: %s)", engine, err, out)
 		}
