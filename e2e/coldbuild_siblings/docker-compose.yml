@@ -13,7 +13,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 10s
+      start_period: 5m
+      start_interval: 1s
   mongo:
     image: mongo:7
     container_name: treeman-e2e-siblings-mongo
@@ -24,7 +25,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
   redis:
     image: redis:7
     container_name: treeman-e2e-siblings-redis
@@ -35,7 +37,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 2s
+      start_period: 5m
+      start_interval: 1s
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
     container_name: treeman-e2e-siblings-es
@@ -51,4 +54,5 @@ services:
       interval: 2s
       timeout: 3s
       retries: 60
-      start_period: 15s
+      start_period: 5m
+      start_interval: 1s

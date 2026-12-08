@@ -9,7 +9,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
 
   # Long-running node container — prisma's precompiled engines need
   # a standard linux/glibc base which NixOS hosts can't provide.

@@ -146,8 +146,6 @@ func removeAllEphemerals(t *testing.T) {
 // catch-up builds the shared copies, points the patches back and
 // removes the private server and its datadir.
 func TestEphemeralServerServesUntilTheSharedServerCatchesUp(t *testing.T) {
-	harness.SkipIfNoDocker(t)
-	t.Cleanup(harness.ComposeUp(t, harness.MustAbs(".")))
 	waitMySQL(t)
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
 	t.Cleanup(func() { removeAllEphemerals(t) })

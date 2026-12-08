@@ -14,7 +14,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 10s
+      start_period: 5m
+      start_interval: 1s
 
   mysql-int:
     image: mysql:8.4
@@ -25,7 +26,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 10s
+      start_period: 5m
+      start_interval: 1s
 
   # Postgres ──────────────────────────────────────────
   postgres-pub:
@@ -38,7 +40,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
 
   postgres-int:
     image: postgres:16-alpine
@@ -49,7 +52,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
 
   # MongoDB ───────────────────────────────────────────
   mongo-pub:
@@ -61,7 +65,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
 
   mongo-int:
     image: mongo:7
@@ -71,7 +76,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
 
   # Redis ─────────────────────────────────────────────
   redis-pub:
@@ -108,7 +114,8 @@ services:
       interval: 3s
       timeout: 5s
       retries: 40
-      start_period: 20s
+      start_period: 5m
+      start_interval: 1s
 
   es-int:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
@@ -123,4 +130,5 @@ services:
       interval: 3s
       timeout: 5s
       retries: 40
-      start_period: 20s
+      start_period: 5m
+      start_interval: 1s

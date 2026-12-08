@@ -12,7 +12,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
   pg-reporting:
     image: postgres:16-alpine
     container_name: treeman-e2e-nc-rep
@@ -26,4 +27,5 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s

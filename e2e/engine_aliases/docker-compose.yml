@@ -15,7 +15,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 10s
+      start_period: 5m
+      start_interval: 1s
   postgres:
     image: postgres:16-alpine
     container_name: treeman-e2e-alias-postgres
@@ -28,7 +29,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
     container_name: treeman-e2e-alias-es
@@ -44,4 +46,5 @@ services:
       interval: 3s
       timeout: 5s
       retries: 40
-      start_period: 20s
+      start_period: 5m
+      start_interval: 1s

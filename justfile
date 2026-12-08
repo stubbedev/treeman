@@ -142,9 +142,11 @@ _test-e2e-sandboxed batch parallel:
         echo "==================== batch: $name ===================="
         echo "suites: $suites"
         echo "parallel: {{parallel}}"
-        go test -tags=e2e -p "{{parallel}}" -timeout 30m "${pkgs[@]}"
+        local rc=0
+        go test -tags=e2e -p "{{parallel}}" -timeout 30m "${pkgs[@]}" || rc=$?
         echo "==================== cleanup after $name ===================="
         cleanup_e2e_stacks
+        return "$rc"
     }
 
     if [ "{{batch}}" = "all" ]; then

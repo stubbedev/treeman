@@ -14,4 +14,5 @@ services:
       interval: 3s
       timeout: 5s
       retries: 40
-      start_period: 20s
+      start_period: 5m
+      start_interval: 1s

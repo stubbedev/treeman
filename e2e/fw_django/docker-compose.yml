@@ -9,7 +9,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
 
   django:
     image: python:3.12-slim
@@ -22,7 +23,8 @@ services:
       interval: 3s
       timeout: 3s
       retries: 30
-      start_period: 15s
+      start_period: 5m
+      start_interval: 1s
     depends_on:
       postgres:
         condition: service_healthy

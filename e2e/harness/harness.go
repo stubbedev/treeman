@@ -24,13 +24,15 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-// ComposeUp runs `docker compose up -d` in dir. The returned func
-// brings the stack down and removes the project's named volumes so
-// repeat runs start fresh. Failures during teardown are logged but
-// not failed — the test result is what matters.
+// ComposeUp runs `docker compose up -d` in dir on fresh containers and
+// anonymous volumes, so a stack an earlier test or killed run left
+// behind never carries its state into this test. The returned func
+// brings the stack down and removes the project's named volumes.
+// Failures during teardown are logged but not failed — the test result
+// is what matters.
 func ComposeUp(t *testing.T, dir string) func() {
 	t.Helper()
-	if err := composeRun(dir, "up", "-d", "--wait").Run(); err != nil {
+	if err := composeRun(dir, "up", "-d", "--wait", "--force-recreate", "--renew-anon-volumes").Run(); err != nil {
 		t.Fatalf("compose up (%s): %v", dir, err)
 	}
 	return composeDown(t, dir)

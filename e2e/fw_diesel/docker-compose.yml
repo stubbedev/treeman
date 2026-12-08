@@ -9,7 +9,8 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 5s
+      start_period: 5m
+      start_interval: 1s
 
   rust:
     image: rust:1-slim
@@ -22,7 +23,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 60
-      start_period: 60s
+      start_period: 5m
+      start_interval: 1s
     depends_on:
       postgres:
         condition: service_healthy
