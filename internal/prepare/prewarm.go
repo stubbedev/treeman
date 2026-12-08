@@ -20,8 +20,8 @@ import (
 
 // spareEngine bundles the spare-pool capabilities of one engine's
 // already-connected driver (#53): replenishment clones via
-// SnapshotCreator, cache-hit claims via SpareClaimer (Postgres rename,
-// MySQL staged physical clone). Built from any engineconn.Conn whose
+// SnapshotCreator, cache-hit claims via SpareClaimer (Postgres database
+// rename, MySQL RENAME TABLE). Built from any engineconn.Conn whose
 // driver implements the capabilities.
 type spareEngine struct {
 	engine  string
@@ -71,13 +71,11 @@ func spareEngineFor(ctx context.Context, cfg *config.Config, engineName string) 
 // spareClaimRestore wraps the plain restore with the spare-claim fast
 // path: try to claim one of the template's pre-warmed spares, which
 // replaces the target in place, so it never stops existing. A claim is
-// milliseconds (Postgres rename) or a file-copy import (MySQL physical
-// clone) versus a full logical restore. The restorer serves the
-// cache-hit source AND its fanout clones concurrently, so slots are
-// handed out by one shared allocator: each slot is tried by exactly one
-// restore — no two claims contend for the same spare (Postgres: the
-// rename race; MySQL, where a claim copies rather than consumes the
-// spare: the shared export lock) — and a pool of N covers at most the
+// a metadata-only rename that consumes the spare, versus a full copy of
+// the template. The restorer serves the cache-hit source AND its fanout
+// clones concurrently, so slots are handed out by one shared allocator:
+// each slot is tried by exactly one restore, so no two claims of one
+// prepare race for the same spare, and a pool of N covers at most the
 // first N restores of a prepare. A restore whose slots are exhausted or
 // unclaimable falls back to the plain restore.
 func spareClaimRestore(
@@ -94,7 +92,7 @@ func spareClaimRestore(
 		}
 		for slot := nextSlot.Add(1); slot <= prewarm; slot = nextSlot.Add(1) {
 			spare := snapshot.SpareName(template, int(slot))
-			if err := se.claimer.ClaimSpare(ctx, spare, target); err == nil {
+			if err := se.claimer.ClaimSpare(ctx, template, spare, target); err == nil {
 				_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtSnapshotsPrewarmClaim,
 					fmt.Sprintf("claimed spare %s → %s", spare, target),
 					repoID, worktreeID, "", 0, map[string]string{

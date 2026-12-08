@@ -13,9 +13,9 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-// copyClaimConn is a spare-capable Conn whose claims COPY the spare
-// (MySQL semantics): a spare stays claimable after use, so only the
-// restorer's slot allocator can keep claims distinct and bounded.
+// copyClaimConn is a spare-capable Conn whose claims leave the spare in
+// place, so only the restorer's slot allocator can keep claims distinct
+// and bounded.
 type copyClaimConn struct {
 	engineconn.Conn // unused methods panic via the nil embed
 	mu              sync.Mutex
@@ -26,7 +26,7 @@ func (c *copyClaimConn) DropSnapshot(context.Context, string) error { return nil
 
 func (c *copyClaimConn) CreateSnapshot(context.Context, string, string) error { return nil }
 
-func (c *copyClaimConn) ClaimSpare(_ context.Context, spare, _ string) error {
+func (c *copyClaimConn) ClaimSpare(_ context.Context, _, spare, _ string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.claimed[spare]++

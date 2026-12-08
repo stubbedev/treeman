@@ -3,7 +3,9 @@ package snapshot
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -141,31 +143,40 @@ func listTemplates(ctx context.Context, conn engineconn.Conn, fam engine.Family)
 var spareNamePattern = regexp.MustCompile(`^(_tm_(?:tmpl_[a-z]+_)?[0-9a-f]{16})_spare[0-9]+$`)
 
 // SpareCounts returns the number of pre-warmed spare databases per
-// template name, as they exist engine-side right now. Postgres-only
-// today (the only engine prewarm supports); returns an empty map
-// without error when postgres isn't configured. Feeds the doctor's
-// snapshots probe and the `snapshots list` SPARES column — the only
-// surfaces that make the otherwise-anonymous pool observable.
+// template name, as they exist engine-side right now, across every
+// configured prewarm-capable engine. Feeds the doctor's snapshots
+// probe and the `snapshots list` SPARES column — the only surfaces
+// that make the otherwise-anonymous pool observable.
 func SpareCounts(ctx context.Context, cfg *config.Config) (map[string]int, error) {
-	if !engineconn.Configured(cfg, engine.FamilyPostgres, "") {
-		return map[string]int{}, nil
+	out := map[string]int{}
+	for _, name := range slices.Sorted(maps.Keys(config.PrewarmCapableEngines)) {
+		fam := engine.Family(name)
+		if !engineconn.Configured(cfg, fam, "") {
+			continue
+		}
+		if err := countSpares(ctx, cfg, fam, out); err != nil {
+			return nil, fmt.Errorf("count the %s spares: %w", fam, err)
+		}
 	}
-	conn, _, err := engineconn.Connect(ctx, cfg, engine.FamilyPostgres, "")
+	return out, nil
+}
+
+func countSpares(ctx context.Context, cfg *config.Config, fam engine.Family, out map[string]int) error {
+	conn, _, err := engineconn.Connect(ctx, cfg, fam, "")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = conn.Close() }()
 	names, err := conn.ListMatching(ctx, "_tm_")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := map[string]int{}
 	for _, name := range names {
 		if m := spareNamePattern.FindStringSubmatch(name); m != nil {
 			out[m[1]]++
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // DropOrphans reclaims the given orphans: each template is dropped

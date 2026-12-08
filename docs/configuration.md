@@ -64,9 +64,10 @@ databases:
     dump: { path: storage/dumps/seed.sql.gz }  # resolved in the worktree; a gitignored dump is symlinked from main
     fanout: 0                              # 0 = safe per-engine default (mysql 4, pg GOMAXPROCS, mongo 6, es 8).
                                            # raise only if the server is provisioned (max_connections bumped, etc.).
-    prewarm: 0                             # Postgres only: keep N spare clones pre-restored from the cached
-                                           # template; a cache-hit create claims one via ALTER DATABASE … RENAME
-                                           # (milliseconds, size-independent) instead of a full template copy.
+    prewarm: 0                             # MySQL/Postgres: keep N spare clones pre-restored from the cached
+                                           # template; a cache-hit create claims one by renaming it into place
+                                           # (ALTER DATABASE … RENAME on Postgres, RENAME TABLE on MySQL;
+                                           # size-independent) instead of a full template copy.
                                            # The pool replenishes in the background and is dropped with its
                                            # template on eviction. See `treeman snapshots list` (SPARES column).
     migrate:                               # shell command + env-var redirects (point the CLI at the per-run template DB)

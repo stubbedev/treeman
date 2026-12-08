@@ -1666,11 +1666,13 @@ type DatabaseConfig struct {
 	Fanout uint32 `yaml:"fanout,omitempty" jsonschema:"minimum=0,maximum=64"`
 
 	// Prewarm keeps N spare clones pre-restored from this database's
-	// cached template (Postgres only — other engines have no
-	// constant-time whole-database rename, so the knob is rejected at
-	// config load). A cache-hit prepare claims a spare via
-	// `ALTER DATABASE … RENAME` (milliseconds, size-independent)
-	// instead of paying `CREATE DATABASE … TEMPLATE` per restore; a
+	// cached template (MySQL and Postgres; rejected at config load for
+	// other engines). A cache-hit prepare claims a spare instead of
+	// copying the template per restore: Postgres renames the spare
+	// database over the target (`ALTER DATABASE … RENAME`), MySQL moves
+	// the spare's tables into the target with one `RENAME TABLE` and
+	// replays the template's views and triggers. Both are metadata-only
+	// and independent of data size. A claim consumes its spare; a
 	// detached replenisher then tops the pool back up. Spares are
 	// named `<template>_spare<n>`, survive worktree teardown (they
 	// belong to the template cache, not a worktree), and are dropped
