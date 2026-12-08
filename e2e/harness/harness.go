@@ -38,23 +38,6 @@ func ComposeUp(t *testing.T, dir string) func() {
 	return composeDown(t, dir)
 }
 
-// ComposeServiceUp brings up ONE service (with its dependencies) and
-// reports the error instead of failing the test — matrix suites use it
-// to SKIP a backend whose image is unpullable (the MinIO community
-// edition is EOL and its images are being purged from public
-// registries) while the other backends still run. The caller owns
-// teardown via ComposeDown.
-func ComposeServiceUp(dir, service string) error {
-	return composeRun(dir, "up", "-d", "--wait", service).Run()
-}
-
-// ComposeDown tears a compose project down; teardown failures are
-// logged, never fatal.
-func ComposeDown(t *testing.T, dir string) {
-	t.Helper()
-	composeDown(t, dir)()
-}
-
 // composeRun builds a `docker compose` command in dir with output
 // wired to the test's stderr.
 func composeRun(dir string, args ...string) *exec.Cmd {

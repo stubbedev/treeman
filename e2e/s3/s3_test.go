@@ -2,15 +2,14 @@
 
 // Package s3_e2e exercises the s3 engine's lifecycle — prepare creates
 // the per-worktree bucket, teardown empties it and drops it — against
-// every S3-compatible backend treeman claims to support. Three live
-// backends run side by side: MinIO, RustFS and Garage. All speak the S3
-// API with path-style addressing, so a single driver code path covers
-// them; running them all proves the driver isn't quietly MinIO-specific.
-// No AWS credentials or network access are required.
+// two independent S3-compatible backends, RustFS and Garage. Both speak
+// the S3 API with path-style addressing, so a single driver code path
+// covers them; running both proves the driver isn't quietly specific to
+// one implementation. No AWS credentials or network access are required.
 //
-// Each backend runs as its own subtest and self-skips if it isn't
-// reachable/provisioned, so a flaky or misconfigured backend can't mask
-// the other.
+// Each backend runs as its own subtest. A backend that cannot be
+// started, provisioned or authenticated against fails its subtest: a
+// skip would let the suite report ok while covering nothing.
 package s3_e2e
 
 import (
@@ -71,17 +70,6 @@ type backend struct {
 func backends() []backend {
 	return []backend{
 		{
-			name:      "minio",
-			readyAddr: "127.0.0.1:19000",
-			conn: config.S3Conn{
-				Endpoint:     "http://127.0.0.1:19000",
-				Region:       "us-east-1",
-				AccessKey:    "minioadmin",
-				SecretKey:    "minioadmin",
-				UsePathStyle: true,
-			},
-		},
-		{
 			name:      "rustfs",
 			readyAddr: "127.0.0.1:19020",
 			conn: config.S3Conn{
@@ -110,19 +98,11 @@ func backends() []backend {
 
 func TestS3EndToEnd(t *testing.T) {
 	harness.SkipIfNoDocker(t)
-	composeDir := harness.MustAbs(".")
-	t.Cleanup(func() { harness.ComposeDown(t, composeDir) })
+	t.Cleanup(harness.ComposeUp(t, harness.MustAbs(".")))
 
 	ctx := context.Background()
 	for _, b := range backends() {
 		t.Run(b.name, func(t *testing.T) {
-			// Per-backend bring-up: a backend whose image can no longer
-			// be pulled (MinIO community edition is EOL; its images are
-			// being purged from Docker Hub AND quay) skips instead of
-			// taking the whole matrix down with it.
-			if err := harness.ComposeServiceUp(composeDir, b.name); err != nil {
-				t.Skipf("%s image unavailable (registry withdrew it?): %v", b.name, err)
-			}
 			runBackend(ctx, t, b)
 		})
 	}
@@ -141,15 +121,12 @@ func runBackend(ctx context.Context, t *testing.T, b backend) {
 
 	if b.provision != nil {
 		if err := b.provision(t); err != nil {
-			t.Skipf("%s provisioning failed (backend unavailable): %v", b.name, err)
+			t.Fatalf("%s provisioning: %v", b.name, err)
 		}
 	}
 
-	// Credential smoke check: if the driver can't authenticate against
-	// the backend, skip rather than fail — the backend is unavailable in
-	// this environment, which is not a driver bug.
 	if err := credsWork(ctx, b.conn); err != nil {
-		t.Skipf("%s not authenticating (backend unavailable): %v", b.name, err)
+		t.Fatalf("%s rejected the configured credentials: %v", b.name, err)
 	}
 
 	wt := t.TempDir()
@@ -350,8 +327,8 @@ func assertKeys(ctx context.Context, t *testing.T, conn config.S3Conn, bucket st
 // provisionGarage stages a single-node cluster layout and imports the
 // fixed test key with create-bucket permission. Runs the garage CLI
 // inside the container (the image is shell-less, so this execs the
-// binary directly). Best-effort: a non-zero exit is reported, and the
-// caller decides skip-vs-run via the credential smoke check.
+// binary directly). A non-zero exit is returned and fails the backend's
+// subtest.
 func provisionGarage(t *testing.T) error {
 	t.Helper()
 	nodeID, err := garage(t, "node", "id", "-q")
@@ -445,16 +422,13 @@ func bucketExists(ctx context.Context, t *testing.T, conn config.S3Conn, name st
 	if err == nil {
 		return true
 	}
-	var nf *s3types.NotFound
-	if errors.As(err, &nf) {
+	if _, ok := errors.AsType[*s3types.NotFound](err); ok {
 		return false
 	}
-	var nsk *s3types.NoSuchBucket
-	if errors.As(err, &nsk) {
+	if _, ok := errors.AsType[*s3types.NoSuchBucket](err); ok {
 		return false
 	}
-	var ae smithy.APIError
-	if errors.As(err, &ae) {
+	if ae, ok := errors.AsType[smithy.APIError](err); ok {
 		switch ae.ErrorCode() {
 		case "NoSuchBucket", "NotFound":
 			return false
