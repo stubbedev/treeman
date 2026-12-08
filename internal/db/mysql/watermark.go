@@ -63,7 +63,7 @@ func (d *Driver) rowWriteCounter(ctx context.Context, db string) (string, error)
 		if err := d.DB.QueryRowContext(ctx,
 			`SELECT COALESCE(SUM(COUNT_WRITE), 0)
 			 FROM performance_schema.table_io_waits_summary_by_table
-			 WHERE OBJECT_SCHEMA = ?`, db).Scan(&sum); err == nil {
+			 WHERE OBJECT_TYPE = 'TABLE' AND OBJECT_SCHEMA = ?`, db).Scan(&sum); err == nil {
 			return "ps:" + db + ":" + strconv.FormatInt(sum.Int64, 10), nil
 		}
 	}
