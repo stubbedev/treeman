@@ -10,6 +10,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	"github.com/stubbedev/treeman/internal/initgen"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/resolve"
@@ -307,7 +308,8 @@ func checkTeardowns(ctx context.Context, repoRoot string) doctorResult {
 // recorded size, pre-warmed spare count, and — the part that can rot
 // silently — ORPHAN templates: engine-side `_tm_*` databases/indexes
 // no snapshots row references (a crash between SnapshotCreate and
-// RecordSnapshot strands them; nothing else ever reclaims the disk).
+// RecordSnapshot strands them; nothing else ever reclaims the disk) —
+// and a MySQL data dictionary large enough to slow prepare.
 func checkSnapshots(ctx context.Context, repoRoot string) doctorResult {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
@@ -356,16 +358,34 @@ func checkSnapshots(ctx context.Context, repoRoot string) doctorResult {
 			Hint:   "an engine was unreachable; start it and re-run treeman doctor",
 		}
 	}
+	conns, err := cfg.MysqlConnections()
+	if err != nil {
+		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; resolve the mysql connections: " + err.Error()}
+	}
+	strained, err := dbmysql.StrainedDictionaries(ctx, conns)
+	if err != nil {
+		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; measure the mysql data dictionary: " + err.Error()}
+	}
+	var warnings, hints []string
 	if len(orphans) > 0 {
 		names := make([]string, 0, len(orphans))
 		for _, o := range orphans {
 			names = append(names, fmt.Sprintf("%s:%s", o.Family, o.Name))
 		}
+		warnings = append(warnings, fmt.Sprintf("%d ORPHAN template(s) holding disk: %s", len(orphans), strings.Join(names, ", ")))
+		hints = append(hints, "reclaim with: treeman doctor --fix")
+	}
+	if len(strained) > 0 {
+		warnings = append(warnings, "data dictionary large enough to slow prepare: "+strings.Join(strained, "; "))
+		hints = append(hints, "if most of those tables are treeman's, tighten snapshots and branch durable retention; "+
+			"otherwise drop unused databases or raise innodb_buffer_pool_size")
+	}
+	if len(warnings) > 0 {
 		return doctorResult{
 			Name:   "snapshots",
 			Status: "warn",
-			Detail: fmt.Sprintf("%s; %d ORPHAN template(s) holding disk: %s", detail, len(orphans), strings.Join(names, ", ")),
-			Hint:   "reclaim with: treeman doctor --fix",
+			Detail: detail + "; " + strings.Join(warnings, "; "),
+			Hint:   strings.Join(hints, "; "),
 		}
 	}
 	return doctorResult{Name: "snapshots", Status: "ok", Detail: detail}

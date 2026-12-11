@@ -419,4 +419,12 @@ func TestFootprintCountsTheSchemasTreemanOwns(t *testing.T) {
 	if f := got["branch durables"]; f.Schemas < 1 || f.Tables < 1 || f.Bytes <= 0 {
 		t.Errorf("branch durables footprint = %+v, want at least 1 schema, 1 table and some bytes", f)
 	}
+	dict, err := drv.Dictionary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dict.OwnedTables < 3 || dict.BaseTables < dict.OwnedTables+3 || dict.FileBytes <= 0 || dict.BufferPoolBytes <= 0 {
+		t.Errorf("dictionary = %+v, want at least the 3 owned tables, the server's own base tables, "+
+			"a mysql.ibd size and a buffer pool size", dict)
+	}
 }

@@ -49,6 +49,60 @@ func (d *Driver) Footprint(ctx context.Context) ([]Footprint, error) {
 	return out, nil
 }
 
+const (
+	dictionaryTableLimit   = 100_000
+	dictionaryPoolMultiple = 8
+)
+
+type Dictionary struct {
+	BaseTables      int64
+	OwnedTables     int64
+	FileBytes       int64
+	BufferPoolBytes int64
+}
+
+func (d *Driver) Dictionary(ctx context.Context) (Dictionary, error) {
+	var s Dictionary
+	if err := d.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*),
+		       COALESCE(SUM(TABLE_SCHEMA LIKE '\_tm\_%' OR TABLE_SCHEMA LIKE '\_tmbs\_%'), 0),
+		       (SELECT TOTAL_EXTENTS * EXTENT_SIZE FROM information_schema.FILES WHERE TABLESPACE_NAME = 'mysql'),
+		       @@GLOBAL.innodb_buffer_pool_size
+		FROM information_schema.TABLES
+		WHERE TABLE_TYPE = 'BASE TABLE'`).Scan(&s.BaseTables, &s.OwnedTables, &s.FileBytes, &s.BufferPoolBytes); err != nil {
+		return Dictionary{}, fmt.Errorf("measure the data dictionary of %s: %w", d.Addr(), err)
+	}
+	return s, nil
+}
+
+func (s Dictionary) Strained() bool {
+	return s.BaseTables > dictionaryTableLimit || s.FileBytes > dictionaryPoolMultiple*s.BufferPoolBytes
+}
+
+func (s Dictionary) String() string {
+	return fmt.Sprintf("%d base table(s), %d of them in treeman's _tm_/_tmbs_ schemas; "+
+		"mysql.ibd %.1f MiB against a %.1f MiB innodb_buffer_pool_size",
+		s.BaseTables, s.OwnedTables, float64(s.FileBytes)/(1<<20), float64(s.BufferPoolBytes)/(1<<20))
+}
+
+func StrainedDictionaries(ctx context.Context, conns []config.MysqlConn) ([]string, error) {
+	servers, err := ConnectServers(ctx, conns)
+	errs := []error{err}
+	var out []string
+	for _, drv := range servers {
+		s, err := drv.Dictionary(ctx)
+		_ = drv.Close()
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if s.Strained() {
+			out = append(out, fmt.Sprintf("mysql %s: %s", drv.Addr(), s))
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
 func (d *Driver) Addr() string {
 	host, port := d.Endpoint()
 	if port == 0 {
