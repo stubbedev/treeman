@@ -243,14 +243,12 @@ func (d *Driver) restoreFromPlan(ctx context.Context, plan clonePlan, template, 
 	if err := ident.ValidateMySQL(template); err != nil {
 		return err
 	}
-	now := time.Now()
-	d.reapStaleRestoreStages(ctx, now)
 	created, err := d.createSchema(ctx, target)
 	if err != nil {
 		return fmt.Errorf("restore %s into %s: %w", template, target, err)
 	}
 	if !created {
-		stage := restorestage.New(now)
+		stage := restorestage.New(time.Now())
 		defer func() {
 			if serr := d.drops.start(func(ctx context.Context) { d.dropRestoreStage(ctx, stage) }); serr != nil {
 				err = errors.Join(err, fmt.Errorf("restore %s into %s: drop %s: %w", template, target, stage.Retired, serr))

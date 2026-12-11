@@ -125,7 +125,7 @@ func TestRestoreKeepsTargetExistingWhileAClientRecreatesIt(t *testing.T) {
 	}
 }
 
-func TestRestoreReapsStagesOfACrashedRun(t *testing.T) {
+func TestReapRestoreStagesDropsACrashedRunsStagesOnly(t *testing.T) {
 	waitMySQL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -135,20 +135,21 @@ func TestRestoreReapsStagesOfACrashedRun(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = drv.Close() })
 
-	crashed := fmt.Sprintf("_tmrs_%x_0123456789abcdef_n", time.Now().Add(-48*time.Hour).Unix())
-	live := fmt.Sprintf("_tmrs_%x_fedcba9876543210_n", time.Now().Unix())
-	for _, n := range []string{crashed, live, "tm_reap_tpl"} {
+	now := time.Now()
+	crashed := fmt.Sprintf("_tmrs_%x_0123456789abcdef_n", now.Add(-48*time.Hour).Unix())
+	live := fmt.Sprintf("_tmrs_%x_fedcba9876543210_n", now.Unix())
+	for _, n := range []string{crashed, live} {
 		if err := drv.EnsureDB(ctx, n); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = drv.DropDatabase(context.Background(), n) })
 	}
-	t.Cleanup(func() {
-		for _, n := range []string{crashed, live, "tm_reap_tpl", "tm_reap_target"} {
-			_ = drv.DropDatabase(context.Background(), n)
-		}
-	})
-	if err := drv.SnapshotRestore(ctx, "tm_reap_tpl", "tm_reap_target"); err != nil {
+	dropped, err := drv.ReapRestoreStages(ctx, now)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Contains(dropped, crashed) || slices.Contains(dropped, live) {
+		t.Fatalf("reaped %v, want the crashed run's stage %s and not the live %s", dropped, crashed, live)
 	}
 	if ok, err := drv.DatabaseExists(ctx, crashed); err != nil || ok {
 		t.Fatalf("crashed run's stage %s survived (err %v)", crashed, err)
@@ -236,7 +237,7 @@ func TestStagedRestoreBuildsEveryTableAndFollowsARebuiltTemplate(t *testing.T) {
 	}
 }
 
-func scannedRowsBy(ctx context.Context, t *testing.T, admin *dbmysql.Driver, user string) int64 {
+func steppedRowsBy(ctx context.Context, t *testing.T, admin *dbmysql.Driver, user string) int64 {
 	t.Helper()
 	harness.WaitForReady(t, "sessions of "+user+" to end", time.Minute, func() error {
 		var live int
@@ -252,8 +253,8 @@ func scannedRowsBy(ctx context.Context, t *testing.T, admin *dbmysql.Driver, use
 	var n int64
 	if err := admin.DB.QueryRowContext(ctx,
 		`SELECT COALESCE(CAST(SUM(VARIABLE_VALUE) AS SIGNED), 0) FROM performance_schema.status_by_user
-		 WHERE USER = ? AND VARIABLE_NAME = 'Handler_read_rnd_next'`, user).Scan(&n); err != nil {
-		t.Fatalf("read the rows %s read by scanning: %v", user, err)
+		 WHERE USER = ? AND VARIABLE_NAME IN ('Handler_read_rnd_next', 'Handler_read_next', 'Handler_read_prev')`, user).Scan(&n); err != nil {
+		t.Fatalf("read the rows %s stepped through by scans and index walks: %v", user, err)
 	}
 	return n
 }
@@ -283,13 +284,13 @@ func TestRestoreCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
 	t.Cleanup(func() { _ = admin.Close() })
 	const src, tpl, target = "tm_scale_src", "tm_scale_tpl", "tm_scale_target"
 	const restorer, restorerPassword = "tm_scale_restorer", "restorerpw"
-	const schemasPerBatch, tablesEach = 40, 10
-	const addedTables = schemasPerBatch * tablesEach
+	const tableSchemas, tablesEach, emptySchemas = 40, 10, 400
+	const addedTables, addedSchemas = tableSchemas * tablesEach, tableSchemas + emptySchemas
 	t.Cleanup(func() {
 		for _, n := range []string{src, tpl, target} {
 			_ = admin.DropDatabase(context.Background(), n)
 		}
-		for i := range 2 * schemasPerBatch {
+		for i := range 2 * addedSchemas {
 			_ = admin.DropDatabase(context.Background(), fmt.Sprintf("tm_unrelated_%03d", i))
 		}
 		_, _ = admin.DB.ExecContext(context.Background(), "DROP USER IF EXISTS "+restorer)
@@ -310,7 +311,7 @@ func TestRestoreCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
 	conn.User, conn.Password = restorer, restorerPassword
 	measure := func() int64 {
 		t.Helper()
-		start := scannedRowsBy(ctx, t, admin, restorer)
+		start := steppedRowsBy(ctx, t, admin, restorer)
 		drv, err := dbmysql.Connect(ctx, conn)
 		if err != nil {
 			t.Fatal(err)
@@ -324,18 +325,25 @@ func TestRestoreCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
 		if err := drv.Close(); err != nil {
 			t.Fatal(err)
 		}
-		return scannedRowsBy(ctx, t, admin, restorer) - start
+		return steppedRowsBy(ctx, t, admin, restorer) - start
 	}
-	createUnrelatedSchemas(ctx, t, admin, 0, schemasPerBatch, tablesEach)
+	addBatch := func(batch int) {
+		t.Helper()
+		first := batch * addedSchemas
+		createUnrelatedSchemas(ctx, t, admin, first, first+tableSchemas, tablesEach)
+		createUnrelatedSchemas(ctx, t, admin, first+tableSchemas, first+addedSchemas, 0)
+	}
+	addBatch(0)
 	measure()
 	before := measure()
-	createUnrelatedSchemas(ctx, t, admin, schemasPerBatch, 2*schemasPerBatch, tablesEach)
+	addBatch(1)
 	after := measure()
-	t.Logf("a restore + watermark scanned %d rows with %d unrelated tables on the server, %d with %d",
-		after, 2*addedTables, before, addedTables)
-	if after-before >= addedTables/2 {
-		t.Fatalf("a restore + watermark scanned %d rows with %d unrelated tables on the server, %d with %d; "+
-			"its work must not grow with the tables of schemas it does not touch", after, 2*addedTables, before, addedTables)
+	t.Logf("a restore + watermark stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d",
+		after, 2*addedSchemas, 2*addedTables, before, addedSchemas, addedTables)
+	if after-before >= min(addedTables, addedSchemas)/2 {
+		t.Fatalf("a restore + watermark stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d; "+
+			"its work must not grow with the schemas or tables it does not touch",
+			after, 2*addedSchemas, 2*addedTables, before, addedSchemas, addedTables)
 	}
 }
 

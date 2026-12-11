@@ -32,7 +32,8 @@ const (
 // are handed to the driver's background drops, so the restore does not
 // wait for the DROP DATABASE of target's previous tables; Close waits
 // for them. A crashed run's leftovers, and a drop that failed, are
-// reaped by a later restore once they are restorestage.MaxAge old.
+// left to ReapRestoreStages, so no restore has to list the server's
+// schemas to find them.
 func (d *Driver) restoreViaSwap(
 	ctx context.Context,
 	template, target string,
@@ -44,9 +45,7 @@ func (d *Driver) restoreViaSwap(
 	if err := ident.ValidateMySQL(target); err != nil {
 		return err
 	}
-	now := time.Now()
-	d.reapStaleRestoreStages(ctx, now)
-	stage := restorestage.New(now)
+	stage := restorestage.New(time.Now())
 	defer func() {
 		if serr := d.drops.start(func(ctx context.Context) { d.dropRestoreStage(ctx, stage) }); serr != nil {
 			err = errors.Join(err, fmt.Errorf("restore %s into %s: drop %s and %s: %w",
@@ -221,9 +220,7 @@ func (d *Driver) ClaimSpare(ctx context.Context, template, spare, target string)
 	if err != nil {
 		return fmt.Errorf("claim spare %s into %s: %w", spare, target, err)
 	}
-	now := time.Now()
-	d.reapStaleRestoreStages(ctx, now)
-	stage := restorestage.New(now)
+	stage := restorestage.New(time.Now())
 	defer func() {
 		if serr := d.drops.start(func(ctx context.Context) { d.dropRestoreStage(ctx, stage) }); serr != nil {
 			err = errors.Join(err, fmt.Errorf("claim spare %s into %s: drop %s: %w", spare, target, stage.Retired, serr))
@@ -442,21 +439,12 @@ func (d *Driver) dropSchemas(ctx context.Context, names ...string) error {
 
 // dropRestoreStage drops both schemas of stage. It runs after the
 // restore has returned, so a failure is logged and the leftovers are
-// reaped by a later restore.
+// left to ReapRestoreStages.
 func (d *Driver) dropRestoreStage(ctx context.Context, stage restorestage.Stage) {
 	ctx, cancel := context.WithTimeout(ctx, stageDropTimeout)
 	defer cancel()
 	if err := d.dropSchemas(ctx, stage.Incoming, stage.Retired); err != nil {
 		slog.Warn("mysql: drop restore stage", "schemas", []string{stage.Incoming, stage.Retired}, "err", err)
-	}
-}
-
-// reapStaleRestoreStages drops the restore stages a crashed run left
-// behind. It never fails the restore that runs it: a leftover that
-// cannot be dropped is logged and retried by the next restore.
-func (d *Driver) reapStaleRestoreStages(ctx context.Context, now time.Time) {
-	if _, err := d.ReapRestoreStages(ctx, now); err != nil {
-		slog.Warn("mysql: reap leftover restore stages", "err", err)
 	}
 }
 
@@ -470,18 +458,17 @@ func (d *Driver) ReapRestoreStages(ctx context.Context, now time.Time) ([]string
 	for _, n := range garbage {
 		stale[n] = true
 	}
+	var retired []string
 	for _, n := range names {
-		if stale[n] || !restorestage.IsRetired(n) {
-			continue
-		}
-		held, err := d.holdsTables(ctx, n)
-		if err != nil {
-			return nil, err
-		}
-		if held {
-			garbage = append(garbage, n)
+		if !stale[n] && restorestage.IsRetired(n) {
+			retired = append(retired, n)
 		}
 	}
+	swapped, err := d.schemasHoldingTables(ctx, retired)
+	if err != nil {
+		return nil, err
+	}
+	garbage = append(garbage, swapped...)
 	if len(garbage) == 0 {
 		return nil, nil
 	}
@@ -491,11 +478,37 @@ func (d *Driver) ReapRestoreStages(ctx context.Context, now time.Time) ([]string
 	return garbage, nil
 }
 
-func (d *Driver) holdsTables(ctx context.Context, schema string) (bool, error) {
-	var held bool
-	if err := d.DB.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?)`, schema).Scan(&held); err != nil {
-		return false, fmt.Errorf("check whether %s holds tables: %w", schema, err)
+func (d *Driver) schemasHoldingTables(ctx context.Context, schemas []string) ([]string, error) {
+	if len(schemas) == 0 {
+		return nil, nil
 	}
-	return held, nil
+	query, args := holdingTablesQuery(schemas)
+	rows, err := d.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("check which of %v hold tables: %w", schemas, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, fmt.Errorf("check which of %v hold tables: %w", schemas, err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("check which of %v hold tables: %w", schemas, err)
+	}
+	return out, nil
+}
+
+func holdingTablesQuery(schemas []string) (string, []any) {
+	const probe = "SELECT ? FROM DUAL WHERE EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?)"
+	branches := make([]string, len(schemas))
+	args := make([]any, 0, 2*len(schemas))
+	for i, n := range schemas {
+		branches[i] = probe
+		args = append(args, n, n)
+	}
+	return strings.Join(branches, " UNION ALL "), args
 }

@@ -27,6 +27,10 @@ import (
 //  4. Drop branch_scoped durables unused for durables.max_age_days.
 //  5. Run snapshot.EvictExcess against the repo's CapPerRepo.
 //
+// After the per-repo sweep, every MySQL server's leftover restore
+// stages are reaped, so a stage a crashed run outside the daemon left
+// behind does not wait for the next daemon start.
+//
 // Errors are logged and the loop continues — one flaky repo
 // shouldn't break GC for the others.
 func SnapshotGCLoop(ctx context.Context, st *State) {
@@ -47,6 +51,7 @@ func SnapshotGCLoop(ctx context.Context, st *State) {
 			return
 		case <-t.C:
 			runGCSweep(ctx, st)
+			ReapRestoreStages(ctx, st)
 		}
 	}
 }
