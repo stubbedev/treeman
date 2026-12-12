@@ -29,8 +29,9 @@ func Try(f *os.File, p string) (release func(), ok bool, err error) {
 	err = tryLock(f)
 	if err == nil {
 		return func() {
-			_ = unlock(f)
-			_ = f.Close()
+			if err := errors.Join(unlock(f), f.Close()); err != nil {
+				slog.Warn("could not release a lock", "lock", p, "err", err)
+			}
 		}, true, nil
 	}
 	if errors.Is(err, ErrBusy) {

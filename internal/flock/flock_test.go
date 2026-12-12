@@ -1,9 +1,12 @@
 package flock
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,5 +50,34 @@ func TestARemovableLockIsHeldUntilReleasedAndLeavesNoFile(t *testing.T) {
 	}
 	if held, err := Held(p); err != nil || held {
 		t.Fatalf("Held after release = %v, %v; want false", held, err)
+	}
+}
+
+func TestReleaseLogsUnlockAndCloseFailuresWithTheLockPath(t *testing.T) {
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	p := filepath.Join(t.TempDir(), "held.lock")
+	f, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, ok, err := Try(f, p)
+	if err != nil || !ok {
+		t.Fatalf("Try = %v, %v; want the lock", ok, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	out := logged.String()
+	if !strings.Contains(out, "could not release a lock") || !strings.Contains(out, p) {
+		t.Fatalf("release of an already closed lock logged %q; want a warning naming %s", out, p)
+	}
+	if !strings.Contains(out, os.ErrClosed.Error()) {
+		t.Errorf("release logged %q; want the close error %q", out, os.ErrClosed)
 	}
 }
