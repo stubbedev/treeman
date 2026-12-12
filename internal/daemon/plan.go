@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -401,12 +402,15 @@ func runTaskMainPurgeDBs(ctx context.Context, st *State, task rpc.Task) (json.Ra
 	// names the main-wt finalize path created (mirrors purgeMainDatabases).
 	config.ApplyMainWorktreeOverlay(&cfg)
 
-	branches := localBranchesOf(ctx, task.RepoPath)
-	if current := detectBranch(task.RepoPath); current != "" && !slices.Contains(branches, current) {
-		branches = append(branches, current)
+	branches, err := gitcmd.LocalBranches(ctx, task.RepoPath)
+	if err != nil {
+		return nil, fmt.Errorf("purge main databases of %s: %w", task.RepoPath, err)
+	}
+	if current := detectBranch(task.RepoPath); current != "" {
+		branches[current] = struct{}{}
 	}
 	slugs := make([]string, 0, len(branches))
-	for _, branch := range branches {
+	for _, branch := range slices.Sorted(maps.Keys(branches)) {
 		slugs = append(slugs, slug.ForMain(task.RepoPath, branch).Value)
 	}
 	// One connection per engine family for the whole batch — long
@@ -599,21 +603,4 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 		res.Status = wt.CreatedQueued
 	}
 	return json.Marshal(res)
-}
-
-// localBranchesOf lists the repo's local branches. Empty on error —
-// purge is best-effort. Mirrors the CLI's localBranches.
-func localBranchesOf(ctx context.Context, repoRoot string) []string {
-	out, err := gitcmd.String(ctx, repoRoot,
-		"for-each-ref", "--format=%(refname:short)", "refs/heads/")
-	if err != nil {
-		return nil
-	}
-	var branches []string
-	for line := range strings.SplitSeq(out, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			branches = append(branches, line)
-		}
-	}
-	return branches
 }

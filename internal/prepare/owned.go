@@ -11,6 +11,7 @@ import (
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
 	"github.com/stubbedev/treeman/internal/engine"
+	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
@@ -245,7 +246,7 @@ func adoptLegacyTestClones(
 
 func mainWorktreeSlugs(ctx context.Context, w store.WorktreeRow) ([]slug.Slug, error) {
 	current := slug.Slug{Value: w.Slug, Source: slug.SourceMain}
-	branches, err := localBranchSet(ctx, w.Path)
+	branches, err := gitcmd.LocalBranches(ctx, w.Path)
 	if err != nil {
 		return []slug.Slug{current}, fmt.Errorf("main worktree %s: %w", w.Path, err)
 	}

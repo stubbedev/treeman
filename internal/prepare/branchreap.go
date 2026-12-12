@@ -181,7 +181,7 @@ func ReapOrphanDurables(ctx context.Context, cfg *config.Config, st *store.Store
 	if len(durables) == 0 {
 		return
 	}
-	live, err := localBranchSet(ctx, repoRoot)
+	live, err := gitcmd.LocalBranches(ctx, repoRoot)
 	if err != nil {
 		slog.Warn("reap orphan durables: list branches", "repo_id", repoID, "err", err)
 		return
@@ -551,21 +551,4 @@ func sweepLegacyEngine(
 		dropped = append(dropped, fam)
 	}
 	return dropped, errors.Join(errs...)
-}
-
-// localBranchSet returns the repo's local branch names as a set, or the
-// git error (not a repo / git missing) so a caller can decline to act
-// rather than treat "couldn't list" as "every branch is gone".
-func localBranchSet(ctx context.Context, repoRoot string) (map[string]struct{}, error) {
-	out, err := gitcmd.Output(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
-	if err != nil {
-		return nil, fmt.Errorf("list the local branches of %s: %w", repoRoot, err)
-	}
-	set := map[string]struct{}{}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		if b := strings.TrimSpace(line); b != "" {
-			set[b] = struct{}{}
-		}
-	}
-	return set, nil
 }
