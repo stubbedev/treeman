@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -85,8 +86,9 @@ func WaitRemovable(ctx context.Context, p string) (func(), error) {
 		onDisk, err := os.Stat(p)
 		if err == nil && os.SameFile(locked, onDisk) {
 			return func() {
-				_ = os.Remove(p)
-				release()
+				if err := removeAndRelease(p, release); err != nil {
+					slog.Warn("released a lock but could not remove its file", "lock", p, "err", err)
+				}
 			}, nil
 		}
 		release()

@@ -22,3 +22,12 @@ func tryLock(f *os.File) error {
 func unlock(f *os.File) error {
 	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, new(windows.Overlapped))
 }
+
+func removeAndRelease(p string, release func()) error {
+	release()
+	err := os.Remove(p)
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}

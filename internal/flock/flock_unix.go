@@ -19,3 +19,9 @@ func tryLock(f *os.File) error {
 func unlock(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }
+
+func removeAndRelease(p string, release func()) error {
+	err := os.Remove(p)
+	release()
+	return err
+}
