@@ -4617,7 +4617,7 @@ func (p connPool) get(
 	cfg *config.Config,
 	fam engine.Family,
 	name string,
-	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error),
+	connect connectFunc,
 ) (engineconn.Conn, error) {
 	key := teardownConnKey{fam, name}
 	if c, ok := p[key]; ok {
@@ -4663,54 +4663,69 @@ func teardownSlugsVia(
 	slugs []string,
 	repoID, worktreeID int64,
 	st *store.Store,
-	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error),
+	connect connectFunc,
 ) int {
-	pool := connPool{}
-	defer pool.closeAll()
+	b := newBatchTeardown(cfg, repoID, worktreeID, st, connect)
+	defer b.close()
 
 	purged := 0
 	for _, sl := range slugs {
-		tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket})
-		failed := false
-		for _, d := range cfg.Databases {
-			// Branch-scoped databases tear down through the swap layer,
-			// which owns its connection lifecycle — fall back to it.
-			if d.BranchScoped {
-				if err := teardownBranchScoped(ctx, cfg, d, slug.Slug{Value: sl}, repoID, worktreeID, st); err != nil {
-					slog.Warn("batch teardown", "slug", sl, "engine", d.Engine, "err", err)
-					failed = true
-				}
-				continue
-			}
-			fam, ok := engine.Canonical(d.Engine)
-			if !ok || !engineconn.Configured(cfg, fam, d.Connection) {
-				continue
-			}
-			target, err := teardownTarget(ctx, cfg, st, worktreeID, d, fam, tplCtx)
-			if err != nil {
-				slog.Warn("batch teardown", "slug", sl, "engine", d.Engine, "err", err)
-				failed = true
-				continue
-			}
-			conn, err := pool.get(ctx, cfg, fam, d.Connection, connect)
-			if err != nil {
-				slog.Warn("batch teardown connect", "engine", string(fam), "err", err)
-				failed = true
-				continue
-			}
-			drop := func(ctx context.Context, t string) (int, error) {
-				return dropOwned(ctx, conn, st, fam, d.Connection, t)
-			}
-			if err := teardownGeneric(ctx, string(fam), target, sl, repoID, worktreeID, st, drop); err != nil {
-				slog.Warn("batch teardown", "slug", sl, "engine", d.Engine, "err", err)
-				failed = true
-			}
+		if err := b.slug(ctx, sl); err != nil {
+			slog.Warn("batch teardown", "slug", sl, "err", err)
+			continue
 		}
-		if !failed {
-			purged++
-		}
+		purged++
 	}
 	return purged
+}
+
+type connectFunc func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error)
+
+type batchTeardown struct {
+	cfg                *config.Config
+	repoID, worktreeID int64
+	st                 *store.Store
+	connect            connectFunc
+	pool               connPool
+}
+
+func newBatchTeardown(cfg *config.Config, repoID, worktreeID int64, st *store.Store, connect connectFunc) *batchTeardown {
+	return &batchTeardown{cfg: cfg, repoID: repoID, worktreeID: worktreeID, st: st, connect: connect, pool: connPool{}}
+}
+
+func (b *batchTeardown) close() { b.pool.closeAll() }
+
+func (b *batchTeardown) slug(ctx context.Context, sl string) error {
+	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket})
+	var errs []error
+	for _, d := range b.cfg.Databases {
+		if err := b.database(ctx, d, sl, tplCtx); err != nil {
+			errs = append(errs, fmt.Errorf("%s database: %w", d.Engine, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (b *batchTeardown) database(ctx context.Context, d config.DatabaseConfig, sl string, tplCtx template.Context) error {
+	if d.BranchScoped {
+		return teardownBranchScoped(ctx, b.cfg, d, slug.Slug{Value: sl}, b.repoID, b.worktreeID, b.st)
+	}
+	fam, ok := engine.Canonical(d.Engine)
+	if !ok || !engineconn.Configured(b.cfg, fam, d.Connection) {
+		return nil
+	}
+	target, err := teardownTarget(ctx, b.cfg, b.st, b.worktreeID, d, fam, tplCtx)
+	if err != nil {
+		return err
+	}
+	conn, err := b.pool.get(ctx, b.cfg, fam, d.Connection, b.connect)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	return teardownGeneric(ctx, string(fam), target, sl, b.repoID, b.worktreeID, b.st,
+		func(ctx context.Context, t string) (int, error) {
+			return dropOwned(ctx, conn, b.st, fam, d.Connection, t)
+		})
 }
 
 func teardownOne(

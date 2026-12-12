@@ -3,11 +3,13 @@ package mcp
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/slug"
 )
 
 // TestDaemonControl_InvalidAction — the action validator rejects unknown
@@ -81,13 +83,62 @@ func TestNotifyTest_NoneRejected(t *testing.T) {
 }
 
 func TestPurgeMainDatabasesReportsBranchListingFailure(t *testing.T) {
+	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "tm.db"))
 	notARepo := t.TempDir()
 
-	n, err := purgeMainDatabases(t.Context(), notARepo, &config.Config{})
+	n, err := purgeMainDatabases(t.Context(), notARepo, config.Config{})
 	if err == nil {
 		t.Fatalf("purge outside a git repo purged %d, want the git error", n)
 	}
 	if !strings.Contains(err.Error(), "list the local branches of "+notARepo) {
 		t.Errorf("error %q does not report the failed branch listing of %s", err, notARepo)
+	}
+}
+
+func TestPurgeMainDatabasesReportsFailingBranch(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the read-only directory the failure depends on")
+	}
+	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "tm.db"))
+	repo := newTempRepo(t)
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("checkout", "-q", "-b", "main")
+	git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	git("branch", "feature")
+
+	baseDir := t.TempDir()
+	dataDir := filepath.Join(baseDir, "data")
+	if err := os.Mkdir(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	featureSlug := slug.ForMain(repo, "feature").Value
+	if err := os.WriteFile(filepath.Join(dataDir, featureSlug+".db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o755) })
+	cfg := config.Config{
+		Databases:   []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: "data/{slug}.db"}},
+		Connections: config.ConnectionsConfig{Sqlite: &config.SqliteConn{BaseDir: baseDir}},
+	}
+
+	n, err := purgeMainDatabases(t.Context(), repo, cfg)
+	if err == nil {
+		t.Fatalf("purge with an undeletable feature database succeeded, purged %d", n)
+	}
+	for _, want := range []string{"branch feature", featureSlug, "sqlite database", "permission denied"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	if n != 1 {
+		t.Errorf("purged = %d, want 1 (main tears down, feature fails)", n)
 	}
 }

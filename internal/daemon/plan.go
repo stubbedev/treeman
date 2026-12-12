@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -398,28 +396,18 @@ func runTaskMainPurgeDBs(ctx context.Context, st *State, task rpc.Task) (json.Ra
 	if err != nil {
 		return nil, err
 	}
-	// Apply the main-wt overlay so TeardownDatabases probes the same
-	// names the main-wt finalize path created (mirrors purgeMainDatabases).
-	config.ApplyMainWorktreeOverlay(&cfg)
-
-	branches, err := gitcmd.LocalBranches(ctx, task.RepoPath)
-	if err != nil {
-		return nil, fmt.Errorf("purge main databases of %s: %w", task.RepoPath, err)
+	purged, purgeErr := prepare.PurgeMainDatabases(ctx, cfg, task.RepoPath, repoID, st.Store)
+	level := store.LevelInfo
+	if purgeErr != nil {
+		level = store.LevelWarn
 	}
-	if current := detectBranch(task.RepoPath); current != "" {
-		branches[current] = struct{}{}
-	}
-	slugs := make([]string, 0, len(branches))
-	for _, branch := range slices.Sorted(maps.Keys(branches)) {
-		slugs = append(slugs, slug.ForMain(task.RepoPath, branch).Value)
-	}
-	// One connection per engine family for the whole batch — long
-	// branch history otherwise pays a full dial + handshake per branch
-	// per engine to drop databases that mostly don't exist (#88).
-	purged := prepare.TeardownSlugsConnReuse(ctx, &cfg, slugs, repoID, 0, st.Store)
-	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtMainPurge,
+	_ = st.Store.WriteEvent(ctx, level, store.EvtMainPurge,
 		fmt.Sprintf("tore down DBs for %d branch(es)", purged), repoID, 0, "", 0, nil)
-	return json.Marshal(map[string]any{"purged": purged})
+	payload, err := json.Marshal(map[string]any{"purged": purged})
+	if err != nil {
+		return nil, err
+	}
+	return payload, purgeErr
 }
 
 func runTaskWorktreeRegister(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {

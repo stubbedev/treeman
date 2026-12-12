@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -15,11 +13,9 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/daemon"
-	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/notify"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/yamlpatch"
 	"github.com/stubbedev/treeman/pkg/rpc"
@@ -240,12 +236,12 @@ func mainWorktreeDisable(ctx context.Context, repoRoot string, purge bool) (*mcp
 		return nil, out, nil //nolint:nilerr // failure reported via out.Detail, not as a transport error
 	}
 	if cfgForPurge != nil {
-		n, err := purgeMainDatabases(ctx, repoRoot, cfgForPurge)
+		n, err := purgeMainDatabases(ctx, repoRoot, *cfgForPurge)
+		out.Purged = n
 		if err != nil {
 			out.Detail = "disabled; purge failed: " + err.Error()
 			return nil, out, nil //nolint:nilerr // failure reported via out.Detail, not as a transport error
 		}
-		out.Purged = n
 	}
 	out.Detail = "main worktree disabled"
 	writeMCPEvent(context.Background(), store.EvtMCPMainWorktree, "disabled "+repoRoot, 0, map[string]string{"repo": repoRoot})
@@ -304,17 +300,7 @@ func requestConfigReload(ctx context.Context, repoRoot string) error {
 	return nil
 }
 
-// purgeMainDatabases drops the per-branch DBs the main_<branch> slug owns
-// across every local branch (+ HEAD). Best-effort per branch. Returns the
-// count purged.
-func purgeMainDatabases(ctx context.Context, repoRoot string, cfg *config.Config) (int, error) {
-	branches, err := gitcmd.LocalBranches(ctx, repoRoot)
-	if err != nil {
-		return 0, fmt.Errorf("purge main databases of %s: %w", repoRoot, err)
-	}
-	if cur := detectBranch(repoRoot); cur != "" {
-		branches[cur] = struct{}{}
-	}
+func purgeMainDatabases(ctx context.Context, repoRoot string, cfg config.Config) (int, error) {
 	st, err := openStore(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("open store: %w", err)
@@ -324,17 +310,7 @@ func purgeMainDatabases(ctx context.Context, repoRoot string, cfg *config.Config
 	if err != nil {
 		return 0, fmt.Errorf("ensure repo: %w", err)
 	}
-	config.ApplyMainWorktreeOverlay(cfg)
-
-	var purged int
-	for _, branch := range slices.Sorted(maps.Keys(branches)) {
-		sl := slug.ForMain(repoRoot, branch)
-		if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, 0, st); err != nil {
-			continue
-		}
-		purged++
-	}
-	return purged, nil
+	return prepare.PurgeMainDatabases(ctx, cfg, repoRoot, repoID, st)
 }
 
 // ─── status_overview ───────────────────────────────────────────────
