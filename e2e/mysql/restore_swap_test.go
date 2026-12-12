@@ -467,7 +467,13 @@ type costMeasure struct {
 	measure func() int64
 }
 
-func assertCostDoesNotGrowWithUnrelatedSchemas(ctx context.Context, t *testing.T, admin *dbmysql.Driver, what string, measure func() int64) {
+func assertCostDoesNotGrowWithUnrelatedSchemas(
+	ctx context.Context,
+	t *testing.T,
+	admin *dbmysql.Driver,
+	what string,
+	measure func() int64,
+) {
 	t.Helper()
 	assertCostsDoNotGrowWithUnrelatedSchemas(ctx, t, admin, costMeasure{what, measure})
 }
