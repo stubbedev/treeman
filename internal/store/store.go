@@ -467,14 +467,8 @@ func (s *Store) flushEvents(ctx context.Context) {
 	}
 }
 
-// eventExecer is what insertEvent writes through: the pool or a
-// transaction.
-type eventExecer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
 // insertEvent inserts one events row and returns its id.
-func insertEvent(ctx context.Context, db eventExecer, e pendingEvent) (int64, error) {
+func insertEvent(ctx context.Context, db execer, e pendingEvent) (int64, error) {
 	res, err := db.ExecContext(ctx,
 		`INSERT INTO events(ts, level, repo_id, worktree_id, event_type, phase, message, payload_json, duration_ms)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

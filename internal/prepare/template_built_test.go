@@ -83,7 +83,18 @@ func TestCacheHitGenericAlwaysReturnsCallableFinish(t *testing.T) {
 			_ = st.DeleteSnapshot(ctx, key.Fingerprint())
 			_ = st.ClearTemplateBuiltForKey(ctx, wtID, "db_a")
 			if scenario == "skip-gate" || scenario == "full-restore" {
-				if err := recordSnapshot(ctx, st, key, config.DatabaseConfig{Engine: "mysql"}, "8", "db_a", key.TemplateName(), nil, nil, repoID); err != nil {
+				if err := recordSnapshot(
+					ctx,
+					st,
+					key,
+					config.DatabaseConfig{Engine: "mysql"},
+					"8",
+					"db_a",
+					key.TemplateName(),
+					nil,
+					nil,
+					repoID,
+				); err != nil {
 					t.Fatal(err)
 				}
 			}

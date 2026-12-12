@@ -197,8 +197,8 @@ func registerPlanningReadTools(srv *mcpsdk.Server) {
 
 type (
 	doctorIn struct {
-		Fix         bool `json:"fix,omitempty" jsonschema:"auto-apply remediations for the fixable checks (daemon → start, config → scaffold when yes=true, schema → install, registry → repair, snapshots → drop orphan templates), then re-probe so the returned status reflects the post-fix state"`
-		Yes         bool `json:"yes,omitempty" jsonschema:"with fix: answer yes to fix-time confirms (the config scaffold)"`
+		Fix         bool `json:"fix,omitempty"          jsonschema:"auto-apply remediations for the fixable checks (daemon → start, config → scaffold when yes=true, schema → install, registry → repair, snapshots → drop orphan templates), then re-probe so the returned status reflects the post-fix state"`
+		Yes         bool `json:"yes,omitempty"          jsonschema:"with fix: answer yes to fix-time confirms (the config scaffold)"`
 		LegacySweep bool `json:"legacy_sweep,omitempty" jsonschema:"with fix: also list every template, durable, mysql restore-stage and test-clone namespace on each engine once to drop the leftovers created before treeman recorded pending creates and record the test clones of existing worktrees (reads the whole server; never runs otherwise)"`
 	}
 	doctorOut struct {

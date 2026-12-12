@@ -111,7 +111,10 @@ func TestRecordingADurableClearsItsPendingCreate(t *testing.T) {
 	if len(got) != 1 || got["/_tmbs_bbbbbbbbbbbbbbbb"] {
 		t.Fatalf("pending durables = %v, want only the unrecorded one, flagged untracked", got)
 	}
-	if err := st.ClearPendingCreate(ctx, PendingCreate{Kind: PendingDurable, Engine: engine.FamilyMySQL, Name: "_tmbs_bbbbbbbbbbbbbbbb"}); err != nil {
+	if err := st.ClearPendingCreate(
+		ctx,
+		PendingCreate{Kind: PendingDurable, Engine: engine.FamilyMySQL, Name: "_tmbs_bbbbbbbbbbbbbbbb"},
+	); err != nil {
 		t.Fatal(err)
 	}
 	if got := pendingNames(t, st, PendingDurable); len(got) != 0 {

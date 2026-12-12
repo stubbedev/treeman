@@ -44,7 +44,7 @@ func newServer(names ...string) serverConn {
 	for _, n := range names {
 		live[n] = true
 	}
-	return serverConn{countingConn: countingConn{dropped: &[]string{}}, live: live, listed: new(int)}
+	return serverConn{dropped: &[]string{}, live: live, listed: new(int)}
 }
 
 func (c serverConn) remaining() []string {

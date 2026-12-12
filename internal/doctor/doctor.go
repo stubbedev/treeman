@@ -215,7 +215,12 @@ func daemonUnreachableDetail() string {
 func checkConfig(repoRoot string, cmds Commands) Result {
 	p := filepath.Join(repoRoot, ".treeman.yaml")
 	if _, err := os.Stat(p); err != nil {
-		return Result{Name: configCheck, Status: StatusWarn, Detail: ".treeman.yaml not found in " + repoRoot, Hint: "scaffold one with: " + cmds.Init}
+		return Result{
+			Name:   configCheck,
+			Status: StatusWarn,
+			Detail: ".treeman.yaml not found in " + repoRoot,
+			Hint:   "scaffold one with: " + cmds.Init,
+		}
 	}
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
@@ -243,9 +248,19 @@ func checkSchema(repoRoot string, cmds Commands) Result {
 		return Result{Name: schemaCheck, Status: StatusOK, Detail: "repo file → " + repoPath}
 	}
 	if modelineDetail != "" {
-		return Result{Name: schemaCheck, Status: StatusWarn, Detail: "modeline unresolved: " + modelineDetail, Hint: "regenerate with: " + cmds.SchemaInstall}
+		return Result{
+			Name:   schemaCheck,
+			Status: StatusWarn,
+			Detail: "modeline unresolved: " + modelineDetail,
+			Hint:   "regenerate with: " + cmds.SchemaInstall,
+		}
 	}
-	return Result{Name: schemaCheck, Status: StatusWarn, Detail: "no schema installed", Hint: "install for editor autocompletion: " + cmds.SchemaInstall}
+	return Result{
+		Name:   schemaCheck,
+		Status: StatusWarn,
+		Detail: "no schema installed",
+		Hint:   "install for editor autocompletion: " + cmds.SchemaInstall,
+	}
 }
 
 func checkFrameworks(repoRoot string, cmds Commands) Result {

@@ -106,8 +106,9 @@ func TestAuditPendingProbesOnlyThePendingNames(t *testing.T) {
 		probes: &probes,
 	}
 	k := connKey{engine.FamilyMySQL, ""}
-	var pending []store.PendingCreate
-	for _, n := range []string{live, gone, spareOnly} {
+	names := []string{live, gone, spareOnly}
+	pending := make([]store.PendingCreate, 0, len(names))
+	for _, n := range names {
 		pending = append(pending, store.PendingCreate{Kind: store.PendingTemplate, Engine: k.fam, Name: n})
 	}
 	var audit OrphanAudit
@@ -150,15 +151,13 @@ func TestLegacySweepNeverListsAPendingTemplate(t *testing.T) {
 	const pending, onReplica = "_tm_aaaaaaaaaaaaaaaa", "_tm_bbbbbbbbbbbbbbbb"
 	conn := namespaceConn{listed: []string{pending, SpareName(pending, 1), onReplica}}
 	known := withPending(map[string]bool{}, []store.PendingCreateRow{
-		{PendingCreate: store.PendingCreate{Kind: store.PendingTemplate, Engine: engine.FamilyMySQL, Name: pending}},
-		{PendingCreate: store.PendingCreate{Kind: store.PendingTemplate, Engine: engine.FamilyPostgres, Name: onReplica}},
+		{Kind: store.PendingTemplate, Engine: engine.FamilyMySQL, Name: pending},
+		{Kind: store.PendingTemplate, Engine: engine.FamilyPostgres, Name: onReplica},
 		{
-			PendingCreate: store.PendingCreate{
-				Kind:       store.PendingTemplate,
-				Engine:     engine.FamilyMySQL,
-				Connection: "replica",
-				Name:       onReplica,
-			},
+			Kind:       store.PendingTemplate,
+			Engine:     engine.FamilyMySQL,
+			Connection: "replica",
+			Name:       onReplica,
 		},
 	}, engine.FamilyMySQL)
 	got, err := listLegacyOrphans(context.Background(), conn, engine.FamilyMySQL, known)

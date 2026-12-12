@@ -71,10 +71,24 @@ func TestACaptureStaysPendingUntilItsDurableIsRecorded(t *testing.T) {
 	row := store.BranchDurableRow{RepoID: repoID, Engine: "mysql", DBKey: "app", Branch: "dev", DurableName: eng.durable("app", "dev")}
 
 	crash := errors.New("engine died mid-capture")
-	if err := captureTracked(ctx, eng, st, row, func(context.Context, nsDriver, string, string) error { return crash }); !errors.Is(err, crash) {
+	if err := captureTracked(
+		ctx,
+		eng,
+		st,
+		row,
+		func(context.Context, nsDriver, string, string) error { return crash },
+	); !errors.Is(
+		err,
+		crash,
+	) {
 		t.Fatalf("captureTracked = %v; want the capture error", err)
 	}
-	if rows := pendingOf(t, st, store.PendingDurable); len(rows) != 1 || rows[0].Name != row.DurableName || rows[0].Connection != "replica" || rows[0].Recorded {
+	if rows := pendingOf(
+		t,
+		st,
+		store.PendingDurable,
+	); len(rows) != 1 || rows[0].Name != row.DurableName || rows[0].Connection != "replica" ||
+		rows[0].Recorded {
 		t.Fatalf("pending durables after a failed capture = %+v; want its name, unrecorded", rows)
 	}
 	if err := captureTracked(ctx, eng, st, row, captureVerified); err != nil {

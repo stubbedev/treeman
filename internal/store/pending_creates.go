@@ -37,6 +37,7 @@ type PendingCreateRow struct {
 	Recorded bool
 }
 
+// execer is what a write goes through: the pool or a transaction.
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
@@ -139,7 +140,7 @@ func (s *Store) ListPendingCreates(ctx context.Context, kind PendingKind) ([]Pen
 	defer func() { _ = rows.Close() }()
 	var out []PendingCreateRow
 	for rows.Next() {
-		r := PendingCreateRow{PendingCreate: PendingCreate{Kind: kind}}
+		r := PendingCreateRow{Kind: kind}
 		if err := rows.Scan(&r.Engine, &r.Connection, &r.Name, &r.CreatedAt, &r.Recorded); err != nil {
 			return nil, fmt.Errorf("read a pending %s create: %w", kind, err)
 		}

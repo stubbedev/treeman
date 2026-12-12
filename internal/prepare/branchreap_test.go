@@ -78,9 +78,9 @@ func TestDurableFamily(t *testing.T) {
 
 func TestPendingByTargetKeepsOnlyConfiguredTargets(t *testing.T) {
 	row := func(eng engine.Family, conn, name string) store.PendingCreateRow {
-		return store.PendingCreateRow{PendingCreate: store.PendingCreate{
+		return store.PendingCreateRow{
 			Kind: store.PendingDurable, Engine: eng, Connection: conn, Name: name,
-		}}
+		}
 	}
 	mysqlMain := durableTarget{"mysql", ""}
 	got := pendingByTarget([]store.PendingCreateRow{
@@ -122,7 +122,7 @@ func TestReapPendingDurablesProbesOnlyPendingNames(t *testing.T) {
 	fake.data["_tmbs_unrelated"] = map[string]string{"a": "1"}
 	ns := &probingNS{fakeNS: fake}
 	be := &branchEngine{drv: ns, engine: "mysql"}
-	var pending []store.PendingCreateRow
+	pending := make([]store.PendingCreateRow, 0, 3)
 	for _, p := range []struct {
 		name     string
 		recorded bool
