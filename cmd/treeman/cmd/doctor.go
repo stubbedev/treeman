@@ -10,13 +10,11 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
+	"github.com/stubbedev/treeman/internal/doctor"
 	"github.com/stubbedev/treeman/internal/initgen"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/schema"
-	"github.com/stubbedev/treeman/internal/snapshot"
-	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	wt2 "github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/internal/wtreg"
@@ -49,7 +47,7 @@ func DoctorCmd() *cli.Command {
 			&cli.BoolFlag{Name: "yes", Usage: "with --fix: answer yes to fix-time confirms (e.g. the config scaffold)"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			results := RunDoctorChecks(ctx)
+			results := runDoctorChecks(ctx)
 
 			if c.Bool("fix") {
 				results = applyDoctorFixes(ctx, results, c.Bool("yes"))
@@ -210,42 +208,17 @@ func fixSnapshots(ctx context.Context, repoRoot string, r doctorResult) doctorRe
 	if repoRoot == "" {
 		return r
 	}
-	cfg, err := resolve.LoadResolved(repoRoot)
-	if err != nil {
+	if err := doctor.FixSnapshots(ctx, repoRoot); err != nil {
 		return fixFailed(r, "%v", err)
-	}
-	st, err := openDefaultStore(ctx)
-	if err != nil {
-		return fixFailed(r, "%v", err)
-	}
-	orphans, ferr := snapshot.FindOrphans(ctx, &cfg, st)
-	_ = st.Close()
-	if ferr != nil {
-		return fixFailed(r, "%v", ferr)
-	}
-	if _, errs := snapshot.DropOrphans(ctx, &cfg, orphans); len(errs) > 0 {
-		return fixFailed(r, "%v", errors.Join(errs...))
 	}
 	return checkSnapshots(ctx, repoRoot)
 }
 
-// doctorResult is the shape both the human renderer and the JSON
-// emitter consume. Status ∈ {ok, warn, fail, skip}; Hint is a
-// remediation line shown beneath warn/fail rows.
-type doctorResult struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Detail string `json:"detail"`
-	Hint   string `json:"hint,omitempty"`
-}
+type doctorResult = doctor.Result
 
-// DoctorResult mirrors the internal doctorResult for callers outside
-// the cmd package (e.g. the MCP server).
-type DoctorResult = doctorResult
-
-// RunDoctorChecks executes all health probes and returns the result
-// slice. Shared by the CLI renderer and the MCP `doctor_run` tool.
-func RunDoctorChecks(ctx context.Context) []DoctorResult {
+// runDoctorChecks executes all health probes and returns the result
+// slice.
+func runDoctorChecks(ctx context.Context) []doctorResult {
 	repoRoot, _ := resolveRepo("")
 	results := []doctorResult{}
 	results = append(results, checkDaemon(ctx))
@@ -304,91 +277,8 @@ func checkTeardowns(ctx context.Context, repoRoot string) doctorResult {
 	}
 }
 
-// checkSnapshots probes the template cache: row count vs cap, total
-// recorded size, pre-warmed spare count, and — the part that can rot
-// silently — ORPHAN templates: engine-side `_tm_*` databases/indexes
-// no snapshots row references (a crash between SnapshotCreate and
-// RecordSnapshot strands them; nothing else ever reclaims the disk) —
-// and a MySQL data dictionary large enough to slow prepare.
 func checkSnapshots(ctx context.Context, repoRoot string) doctorResult {
-	cfg, err := resolve.LoadResolved(repoRoot)
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "skip", Detail: "config not loadable: " + err.Error()}
-	}
-	if len(cfg.Databases) == 0 {
-		return doctorResult{Name: "snapshots", Status: "skip", Detail: "no databases configured"}
-	}
-	st, err := openDefaultStore(ctx)
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "fail", Detail: err.Error()}
-	}
-	defer func() { _ = st.Close() }()
-
-	rowCount, totalBytes, err := snapshotTotals(ctx, st, repoRoot)
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "fail", Detail: err.Error()}
-	}
-	detail := fmt.Sprintf("%d cached template(s) (cap %d), %.1f MiB recorded across repos",
-		rowCount, cfg.Snapshots.CapPerRepo, float64(totalBytes)/(1<<20))
-	footprint, err := snapshot.FootprintSummary(ctx, &cfg)
-	if footprint != "" {
-		detail += "; " + footprint
-	}
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; measure the engine-side footprint: " + err.Error()}
-	}
-	counts, err := snapshot.SpareCounts(ctx, &cfg)
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; count pre-warmed spares: " + err.Error()}
-	}
-	if len(counts) > 0 {
-		total := 0
-		for _, n := range counts {
-			total += n
-		}
-		detail += fmt.Sprintf(", %d pre-warmed spare(s) across %d template(s)", total, len(counts))
-	}
-
-	orphans, oerr := snapshot.FindOrphans(ctx, &cfg, st)
-	if oerr != nil {
-		return doctorResult{
-			Name:   "snapshots",
-			Status: "warn",
-			Detail: detail + " — orphan probe incomplete: " + oerr.Error(),
-			Hint:   "an engine was unreachable; start it and re-run treeman doctor",
-		}
-	}
-	conns, err := cfg.MysqlConnections()
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; resolve the mysql connections: " + err.Error()}
-	}
-	strained, err := dbmysql.StrainedDictionaries(ctx, conns)
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; measure the mysql data dictionary: " + err.Error()}
-	}
-	var warnings, hints []string
-	if len(orphans) > 0 {
-		names := make([]string, 0, len(orphans))
-		for _, o := range orphans {
-			names = append(names, fmt.Sprintf("%s:%s", o.Family, o.Name))
-		}
-		warnings = append(warnings, fmt.Sprintf("%d ORPHAN template(s) holding disk: %s", len(orphans), strings.Join(names, ", ")))
-		hints = append(hints, "reclaim with: treeman doctor --fix")
-	}
-	if len(strained) > 0 {
-		warnings = append(warnings, "data dictionary large enough to slow prepare: "+strings.Join(strained, "; "))
-		hints = append(hints, "if most of those tables are treeman's, tighten snapshots and branch durable retention; "+
-			"otherwise drop unused databases or raise innodb_buffer_pool_size")
-	}
-	if len(warnings) > 0 {
-		return doctorResult{
-			Name:   "snapshots",
-			Status: "warn",
-			Detail: detail + "; " + strings.Join(warnings, "; "),
-			Hint:   strings.Join(hints, "; "),
-		}
-	}
-	return doctorResult{Name: "snapshots", Status: "ok", Detail: detail}
+	return doctor.CheckSnapshots(ctx, repoRoot, doctor.Commands{Rerun: "treeman doctor", Fix: "treeman doctor --fix"})
 }
 
 func checkDaemon(ctx context.Context) doctorResult {
@@ -574,23 +464,4 @@ func checkRegistry(ctx context.Context, repoRoot string) doctorResult {
 		return doctorResult{Name: "registry", Status: "ok", Detail: fmt.Sprintf("%d worktree(s) synced with git", registered)}
 	}
 	return doctorResult{Name: "registry", Status: "warn", Detail: drift.Summary(), Hint: wtreg.DriftHint}
-}
-
-func snapshotTotals(ctx context.Context, st *store.Store, repoRoot string) (rowCount int, totalBytes int64, err error) {
-	repoID, err := st.LookupRepoID(ctx, repoRoot)
-	if err != nil {
-		return 0, 0, fmt.Errorf("look up repo %s: %w", repoRoot, err)
-	}
-	if repoID != 0 {
-		rows, err := st.ListSnapshotsForRepo(ctx, repoID)
-		if err != nil {
-			return 0, 0, fmt.Errorf("list the cached templates of %s: %w", repoRoot, err)
-		}
-		rowCount = len(rows)
-	}
-	totalBytes, err = st.SumSnapshotBytes(ctx)
-	if err != nil {
-		return 0, 0, fmt.Errorf("sum the cached template sizes: %w", err)
-	}
-	return rowCount, totalBytes, nil
 }

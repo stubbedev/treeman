@@ -14,6 +14,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/doctor"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/migrations/testfw"
 	"github.com/stubbedev/treeman/internal/prepare"
@@ -206,12 +207,7 @@ type (
 	}
 )
 
-type doctorResult struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // ok|warn|fail|skip
-	Detail string `json:"detail"`
-	Hint   string `json:"hint,omitempty"`
-}
+type doctorResult = doctor.Result
 
 func doctorTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in doctorIn) (*mcpsdk.CallToolResult, doctorOut, error) {
 	results := runDoctorChecks(ctx)
@@ -255,24 +251,8 @@ func applyDoctorFixes(ctx context.Context, results []doctorResult) []doctorResul
 			}
 			results[i] = checkRegistry(ctx, repoRoot)
 		case "snapshots":
-			cfg, err := resolve.LoadResolved(repoRoot)
-			if err != nil {
+			if err := doctor.FixSnapshots(ctx, repoRoot); err != nil {
 				results[i].Hint = fmt.Sprintf("fix failed: %v", err)
-				continue
-			}
-			st, err := openStore(ctx)
-			if err != nil {
-				results[i].Hint = fmt.Sprintf("fix failed: %v", err)
-				continue
-			}
-			orphans, ferr := snapshot.FindOrphans(ctx, &cfg, st)
-			_ = st.Close()
-			if ferr != nil {
-				results[i].Hint = fmt.Sprintf("fix failed: %v", ferr)
-				continue
-			}
-			if _, errs := snapshot.DropOrphans(ctx, &cfg, orphans); len(errs) > 0 {
-				results[i].Hint = fmt.Sprintf("fix failed: %v", errors.Join(errs...))
 				continue
 			}
 			results[i] = checkSnapshots(ctx, repoRoot)
@@ -297,83 +277,8 @@ func runDoctorChecks(ctx context.Context) []doctorResult {
 	return out
 }
 
-// checkSnapshots mirrors the CLI doctor's snapshots probe: cache row
-// count vs cap, recorded size, spare-pool count, and ORPHAN templates
-// (engine-side `_tm_*` namespaces with no snapshots row — stranded by
-// a crash between SnapshotCreate and RecordSnapshot; doctor --fix /
-// fix=true reclaims them).
 func checkSnapshots(ctx context.Context, repoRoot string) doctorResult {
-	cfg, err := resolve.LoadResolved(repoRoot)
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "skip", Detail: "config not loadable: " + err.Error()}
-	}
-	if len(cfg.Databases) == 0 {
-		return doctorResult{Name: "snapshots", Status: "skip", Detail: "no databases configured"}
-	}
-	st, err := openStore(ctx)
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "fail", Detail: err.Error()}
-	}
-	defer func() { _ = st.Close() }()
-
-	fail := func(what string, err error) doctorResult {
-		return doctorResult{Name: "snapshots", Status: "fail", Detail: fmt.Sprintf("%s for %s: %v", what, repoRoot, err)}
-	}
-	repoID, err := st.LookupRepoID(ctx, repoRoot)
-	if err != nil {
-		return fail("look up repo", err)
-	}
-	snaps, err := st.ListSnapshotsForRepo(ctx, repoID)
-	if err != nil {
-		return fail("list cached templates", err)
-	}
-	totalBytes, err := st.SumSnapshotBytes(ctx)
-	if err != nil {
-		return fail("sum recorded template sizes", err)
-	}
-	detail := fmt.Sprintf("%d cached template(s) (cap %d), %.1f MiB recorded across repos",
-		len(snaps), cfg.Snapshots.CapPerRepo, float64(totalBytes)/(1<<20))
-	footprint, err := snapshot.FootprintSummary(ctx, &cfg)
-	if footprint != "" {
-		detail += "; " + footprint
-	}
-	if err != nil {
-		return doctorResult{Name: "snapshots", Status: "warn", Detail: detail + "; measure the engine-side footprint: " + err.Error()}
-	}
-	counts, err := snapshot.SpareCounts(ctx, &cfg)
-	if err != nil {
-		return fail("count pre-warmed spares", err)
-	}
-	if len(counts) > 0 {
-		total := 0
-		for _, n := range counts {
-			total += n
-		}
-		detail += fmt.Sprintf(", %d pre-warmed spare(s) across %d template(s)", total, len(counts))
-	}
-
-	orphans, oerr := snapshot.FindOrphans(ctx, &cfg, st)
-	if oerr != nil {
-		return doctorResult{
-			Name:   "snapshots",
-			Status: "warn",
-			Detail: detail + " — orphan probe incomplete: " + oerr.Error(),
-			Hint:   "an engine was unreachable; start it and re-run doctor",
-		}
-	}
-	if len(orphans) > 0 {
-		names := make([]string, 0, len(orphans))
-		for _, o := range orphans {
-			names = append(names, fmt.Sprintf("%s:%s", o.Family, o.Name))
-		}
-		return doctorResult{
-			Name:   "snapshots",
-			Status: "warn",
-			Detail: fmt.Sprintf("%s; %d ORPHAN template(s) holding disk: %s", detail, len(orphans), strings.Join(names, ", ")),
-			Hint:   "reclaim with doctor fix=true",
-		}
-	}
-	return doctorResult{Name: "snapshots", Status: "ok", Detail: detail}
+	return doctor.CheckSnapshots(ctx, repoRoot, doctor.Commands{Rerun: "doctor", Fix: "doctor fix=true"})
 }
 
 func checkDaemon(ctx context.Context) doctorResult {

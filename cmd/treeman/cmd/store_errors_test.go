@@ -129,11 +129,3 @@ func TestPickerSourcesSurfaceStoreErrors(t *testing.T) {
 		t.Error("registrySlug must fail on an unreadable registry")
 	}
 }
-
-func TestDoctorSnapshotTotalsSurfaceStoreErrors(t *testing.T) {
-	st, _ := newBrokenStoreFixture(t)
-	dropTable(t, st, "snapshots")
-	if _, _, err := snapshotTotals(context.Background(), st, "/tmp/repo"); err == nil {
-		t.Fatal("doctor must report an unreadable snapshot table, not a zero total")
-	}
-}
