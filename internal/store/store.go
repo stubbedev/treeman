@@ -1270,19 +1270,17 @@ func (s *Store) RepoPath(ctx context.Context, repoID int64) (string, error) {
 	return p, nil
 }
 
-// WorktreePathByID returns the path column for a worktree row, or ""
-// when the row is missing.
 func (s *Store) WorktreePathByID(ctx context.Context, worktreeID int64) (string, error) {
 	if worktreeID <= 0 {
-		return "", nil
+		return "", fmt.Errorf("worktree path: invalid worktree id %d", worktreeID)
 	}
-	row := s.DB.QueryRowContext(ctx, "SELECT path FROM worktrees WHERE id = ?", worktreeID)
 	var p string
-	if err := row.Scan(&p); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
-		}
-		return "", err
+	err := s.DB.QueryRowContext(ctx, "SELECT path FROM worktrees WHERE id = ?", worktreeID).Scan(&p)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("worktree path: no worktree with id %d", worktreeID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("worktree path: read worktree %d: %w", worktreeID, err)
 	}
 	return p, nil
 }

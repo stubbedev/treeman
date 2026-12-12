@@ -4559,9 +4559,9 @@ func TeardownDatabases(
 			return err
 		}
 	}
-	wtPath, err := st.WorktreePathByID(ctx, worktreeID)
+	wtPath, err := teardownWorktreePath(ctx, st, worktreeID)
 	if err != nil {
-		return fmt.Errorf("teardown slug %s: look up the path of worktree %d: %w", sl, worktreeID, err)
+		return fmt.Errorf("teardown slug %s: %w", sl, err)
 	}
 
 	errs := make([]error, len(cfg.Databases))
@@ -4678,15 +4678,26 @@ func teardownSlugsVia(
 	st *store.Store,
 	connect connectFunc,
 ) (int, error) {
-	wtPath, err := st.WorktreePathByID(ctx, worktreeID)
+	wtPath, err := teardownWorktreePath(ctx, st, worktreeID)
 	if err != nil {
-		return 0, fmt.Errorf("teardown slugs: look up the path of worktree %d: %w", worktreeID, err)
+		return 0, fmt.Errorf("teardown slugs: %w", err)
 	}
 	targets := make([]batchSlug, 0, len(slugs))
 	for _, sl := range slugs {
 		targets = append(targets, batchSlug{slug: sl, desc: "teardown slug " + sl})
 	}
 	return newBatchTeardown(cfg, repoID, worktreeID, wtPath, st, connect).run(ctx, targets)
+}
+
+func teardownWorktreePath(ctx context.Context, st *store.Store, worktreeID int64) (string, error) {
+	if worktreeID == 0 {
+		return "", nil
+	}
+	p, err := st.WorktreePathByID(ctx, worktreeID)
+	if err != nil {
+		return "", fmt.Errorf("look up the path of worktree %d: %w", worktreeID, err)
+	}
+	return p, nil
 }
 
 type connectFunc func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error)
