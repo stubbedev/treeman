@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/e2e/harness"
+	"github.com/stubbedev/treeman/internal/config"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	"github.com/stubbedev/treeman/internal/db/restorestage"
 )
@@ -273,6 +274,70 @@ func createUnrelatedSchemas(ctx context.Context, t *testing.T, admin *dbmysql.Dr
 	}
 }
 
+func meteredConn(ctx context.Context, t *testing.T, admin *dbmysql.Driver, user string) config.MysqlConn {
+	t.Helper()
+	const password = "meteredpw"
+	t.Cleanup(func() { _, _ = admin.DB.ExecContext(context.Background(), "DROP USER IF EXISTS "+user) })
+	for _, q := range []string{
+		"CREATE USER " + user + " IDENTIFIED BY '" + password + "'",
+		"GRANT ALL ON *.* TO " + user,
+	} {
+		if _, err := admin.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	conn := *buildConfig().Connections.Mysql
+	conn.User, conn.Password = user, password
+	return conn
+}
+
+func stepsOf(ctx context.Context, t *testing.T, admin *dbmysql.Driver, conn config.MysqlConn, op func(*dbmysql.Driver)) int64 {
+	t.Helper()
+	start := steppedRowsBy(ctx, t, admin, conn.User)
+	drv, err := dbmysql.Connect(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op(drv)
+	if err := drv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return steppedRowsBy(ctx, t, admin, conn.User) - start
+}
+
+func addUnrelatedBatch(ctx context.Context, t *testing.T, admin *dbmysql.Driver, batch int) {
+	t.Helper()
+	first := batch * unrelatedSchemas
+	t.Cleanup(func() {
+		for i := first; i < first+unrelatedSchemas; i++ {
+			_ = admin.DropDatabase(context.Background(), fmt.Sprintf("tm_unrelated_%03d", i))
+		}
+	})
+	createUnrelatedSchemas(ctx, t, admin, first, first+unrelatedTableSchemas, unrelatedTablesEach)
+	createUnrelatedSchemas(ctx, t, admin, first+unrelatedTableSchemas, first+unrelatedSchemas, 0)
+}
+
+const (
+	unrelatedTableSchemas, unrelatedTablesEach, unrelatedEmptySchemas = 40, 10, 400
+	unrelatedTables, unrelatedSchemas                                 = unrelatedTableSchemas * unrelatedTablesEach, unrelatedTableSchemas + unrelatedEmptySchemas
+)
+
+func assertCostDoesNotGrowWithUnrelatedSchemas(ctx context.Context, t *testing.T, admin *dbmysql.Driver, what string, measure func() int64) {
+	t.Helper()
+	addUnrelatedBatch(ctx, t, admin, 0)
+	measure()
+	before := measure()
+	addUnrelatedBatch(ctx, t, admin, 1)
+	after := measure()
+	t.Logf("%s stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d",
+		what, after, 2*unrelatedSchemas, 2*unrelatedTables, before, unrelatedSchemas, unrelatedTables)
+	if after-before >= min(unrelatedTables, unrelatedSchemas)/2 {
+		t.Fatalf("%s stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d; "+
+			"its work must not grow with the schemas or tables it does not touch",
+			what, after, 2*unrelatedSchemas, 2*unrelatedTables, before, unrelatedSchemas, unrelatedTables)
+	}
+}
+
 func TestRestoreCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
 	waitMySQL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -283,68 +348,52 @@ func TestRestoreCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = admin.Close() })
 	const src, tpl, target = "tm_scale_src", "tm_scale_tpl", "tm_scale_target"
-	const restorer, restorerPassword = "tm_scale_restorer", "restorerpw"
-	const tableSchemas, tablesEach, emptySchemas = 40, 10, 400
-	const addedTables, addedSchemas = tableSchemas * tablesEach, tableSchemas + emptySchemas
 	t.Cleanup(func() {
 		for _, n := range []string{src, tpl, target} {
 			_ = admin.DropDatabase(context.Background(), n)
 		}
-		for i := range 2 * addedSchemas {
-			_ = admin.DropDatabase(context.Background(), fmt.Sprintf("tm_unrelated_%03d", i))
-		}
-		_, _ = admin.DB.ExecContext(context.Background(), "DROP USER IF EXISTS "+restorer)
 	})
-	for _, q := range []string{
-		"CREATE USER " + restorer + " IDENTIFIED BY '" + restorerPassword + "'",
-		"GRANT ALL ON *.* TO " + restorer,
-	} {
-		if _, err := admin.DB.ExecContext(ctx, q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
+	conn := meteredConn(ctx, t, admin, "tm_scale_restorer")
 	seedRestoreSource(ctx, t, admin, src, 50)
 	if err := admin.SnapshotCreate(ctx, src, tpl); err != nil {
 		t.Fatal(err)
 	}
-	conn := *buildConfig().Connections.Mysql
-	conn.User, conn.Password = restorer, restorerPassword
-	measure := func() int64 {
-		t.Helper()
-		start := steppedRowsBy(ctx, t, admin, restorer)
-		drv, err := dbmysql.Connect(ctx, conn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := drv.SnapshotRestoreStaged(ctx, tpl, target); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := drv.WriteWatermark(ctx, target); err != nil {
-			t.Fatal(err)
-		}
-		if err := drv.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return steppedRowsBy(ctx, t, admin, restorer) - start
+	assertCostDoesNotGrowWithUnrelatedSchemas(ctx, t, admin, "a restore + watermark", func() int64 {
+		return stepsOf(ctx, t, admin, conn, func(drv *dbmysql.Driver) {
+			if err := drv.SnapshotRestoreStaged(ctx, tpl, target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := drv.WriteWatermark(ctx, target); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}
+
+func TestFootprintCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
+	waitMySQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	admin, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
+	if err != nil {
+		t.Fatal(err)
 	}
-	addBatch := func(batch int) {
-		t.Helper()
-		first := batch * addedSchemas
-		createUnrelatedSchemas(ctx, t, admin, first, first+tableSchemas, tablesEach)
-		createUnrelatedSchemas(ctx, t, admin, first+tableSchemas, first+addedSchemas, 0)
+	t.Cleanup(func() { _ = admin.Close() })
+	const tpl = "_tm_footprintcost01"
+	t.Cleanup(func() { _ = admin.DropDatabase(context.Background(), tpl) })
+	for _, q := range []string{"CREATE DATABASE " + tpl, "CREATE TABLE " + tpl + ".a (id INT PRIMARY KEY)"} {
+		if _, err := admin.DB.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
 	}
-	addBatch(0)
-	measure()
-	before := measure()
-	addBatch(1)
-	after := measure()
-	t.Logf("a restore + watermark stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d",
-		after, 2*addedSchemas, 2*addedTables, before, addedSchemas, addedTables)
-	if after-before >= min(addedTables, addedSchemas)/2 {
-		t.Fatalf("a restore + watermark stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d; "+
-			"its work must not grow with the schemas or tables it does not touch",
-			after, 2*addedSchemas, 2*addedTables, before, addedSchemas, addedTables)
-	}
+	conn := meteredConn(ctx, t, admin, "tm_footprint_meter")
+	assertCostDoesNotGrowWithUnrelatedSchemas(ctx, t, admin, "Footprint", func() int64 {
+		return stepsOf(ctx, t, admin, conn, func(drv *dbmysql.Driver) {
+			if _, err := drv.Footprint(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
 }
 
 func TestReapRestoreStagesDropsSwappedRetiredStagesOnly(t *testing.T) {

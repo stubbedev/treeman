@@ -20,15 +20,15 @@ type Footprint struct {
 func (d *Driver) Footprint(ctx context.Context) ([]Footprint, error) {
 	rows, err := d.DB.QueryContext(ctx, `
 		SELECT CASE
-		         WHEN NAME LIKE '\_tmbs\_%' THEN 'branch durables'
-		         WHEN NAME LIKE '\_tmrs\_%' THEN 'restore stages'
+		         WHEN TABLESPACE_NAME LIKE '\_tmbs\_%' THEN 'branch durables'
+		         WHEN TABLESPACE_NAME LIKE '\_tmrs\_%' THEN 'restore stages'
 		         ELSE 'snapshot templates'
 		       END AS kind,
-		       COUNT(DISTINCT SUBSTRING_INDEX(NAME, '/', 1)),
+		       COUNT(DISTINCT SUBSTRING_INDEX(TABLESPACE_NAME, '/', 1)),
 		       COUNT(*),
-		       COALESCE(SUM(ALLOCATED_SIZE), 0)
-		FROM information_schema.INNODB_TABLESPACES
-		WHERE NAME LIKE '\_tm\_%/%' OR NAME LIKE '\_tmbs\_%/%' OR NAME LIKE '\_tmrs\_%/%'
+		       COALESCE(SUM(GREATEST(TOTAL_EXTENTS * EXTENT_SIZE, INITIAL_SIZE)), 0)
+		FROM information_schema.FILES
+		WHERE TABLESPACE_NAME LIKE '\_tm\_%/%' OR TABLESPACE_NAME LIKE '\_tmbs\_%/%' OR TABLESPACE_NAME LIKE '\_tmrs\_%/%'
 		GROUP BY kind
 		ORDER BY kind`)
 	if err != nil {
