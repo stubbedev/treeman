@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -302,6 +303,23 @@ func TestValidate(t *testing.T) {
 				}},
 			},
 			want: "prewarm is not supported",
+		},
+		{
+			name: "prewarm accepts the maximum",
+			cfg: Config{
+				Databases: []DatabaseConfig{{Engine: "mysql", NameTemplate: "app_{slug}", Prewarm: MaxPrewarm}},
+			},
+			want: "",
+		},
+		{
+			name: "prewarm above the maximum is refused naming the database",
+			cfg: Config{
+				Databases: []DatabaseConfig{
+					{Engine: "mysql", NameTemplate: "app_{slug}"},
+					{Engine: "postgres", NameTemplate: "app_{slug}", Prewarm: MaxPrewarm + 1},
+				},
+			},
+			want: fmt.Sprintf("databases[1]: prewarm %d exceeds the maximum of %d spares", MaxPrewarm+1, MaxPrewarm),
 		},
 		{
 			name: "prewarm rejects branch_scoped",

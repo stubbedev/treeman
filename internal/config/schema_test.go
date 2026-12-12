@@ -2,8 +2,10 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -139,5 +141,23 @@ func TestLoadLayeredRejectsGlobalKeyInRepoFile(t *testing.T) {
 		t.Errorf("LoadLayered should reject a repo file with global-only snapshots:")
 	} else if !strings.Contains(err.Error(), "snapshots") {
 		t.Errorf("error should name snapshots: %v", err)
+	}
+}
+
+func TestSchemaPrewarmBoundIsMaxPrewarm(t *testing.T) {
+	r := &jsonschema.Reflector{Anonymous: true, ExpandedStruct: true, FieldNameTag: "yaml", CommentMap: CommentMap()}
+	def, ok := r.Reflect(&Config{}).Definitions["DatabaseConfig"]
+	if !ok {
+		t.Fatal("schema has no DatabaseConfig definition")
+	}
+	prewarm, ok := def.Properties.Get("prewarm")
+	if !ok {
+		t.Fatal("DatabaseConfig schema has no prewarm property")
+	}
+	if want := json.Number(strconv.FormatUint(uint64(MaxPrewarm), 10)); prewarm.Maximum != want {
+		t.Errorf("schema prewarm maximum = %q, want MaxPrewarm %q", prewarm.Maximum, want)
+	}
+	if want := fmt.Sprintf("Range 0–%d;", MaxPrewarm); !strings.Contains(prewarm.Description, want) {
+		t.Errorf("prewarm doc must state %q, the bound validation enforces; got %q", want, prewarm.Description)
 	}
 }

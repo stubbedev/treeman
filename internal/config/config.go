@@ -1516,6 +1516,16 @@ func (a *Action) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
+const MaxPrewarm uint32 = 16
+
+func (DatabaseConfig) JSONSchemaExtend(s *jsonschema.Schema) {
+	prewarm, ok := s.Properties.Get("prewarm")
+	if !ok {
+		panic("config: the DatabaseConfig schema has no prewarm property to bound")
+	}
+	prewarm.Maximum = json.Number(strconv.FormatUint(uint64(MaxPrewarm), 10))
+}
+
 // DatabaseConfig — one `databases:` entry. The `engine` discriminator
 // gates which sub-fields are valid.
 //
@@ -1678,7 +1688,7 @@ type DatabaseConfig struct {
 	// belong to the template cache, not a worktree), and are dropped
 	// with their template on snapshot eviction. Range 0–16; default
 	// 0 (off). Mutually exclusive with `branch_scoped`.
-	Prewarm uint32 `yaml:"prewarm,omitempty" jsonschema:"minimum=0,maximum=16"`
+	Prewarm uint32 `yaml:"prewarm,omitempty" jsonschema:"minimum=0"`
 
 	// PhysicalCloneMinBytes is the MySQL-only source-size floor (in
 	// bytes) at or above which snapshots switch from the logical

@@ -654,6 +654,10 @@ func (d DatabaseConfig) validatePrewarm(path string) []error {
 			"%s: prewarm is not supported for engine %q (capable: mysql, postgres) — it has no cheap spare-claim path",
 			path, d.Engine))
 	}
+	if d.Prewarm > MaxPrewarm {
+		errs = append(errs, fmt.Errorf(
+			"%s: prewarm %d exceeds the maximum of %d spares", path, d.Prewarm, MaxPrewarm))
+	}
 	if d.BranchScoped {
 		errs = append(errs, fmt.Errorf(
 			"%s: branch_scoped and prewarm are mutually exclusive — branch_scoped databases bypass the template cache that spares are cloned from",
