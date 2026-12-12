@@ -90,8 +90,7 @@ func notificationSubject(ctx context.Context, st *State, ev store.Event) (repo, 
 		p, err := st.Store.RepoPath(ctx, ev.RepoID.Int64)
 		if err != nil {
 			slog.Warn("notifications: repo name for the banner", "repo_id", ev.RepoID.Int64, "err", err)
-		}
-		if p != "" {
+		} else {
 			repo = filepath.Base(p)
 		}
 	}
@@ -101,6 +100,7 @@ func notificationSubject(ctx context.Context, st *State, ev store.Event) (repo, 
 	b, err := st.Store.WorktreeBranch(ctx, ev.WorktreeID.Int64)
 	if err != nil {
 		slog.Warn("notifications: worktree branch for the banner", "worktree_id", ev.WorktreeID.Int64, "err", err)
+		return repo, ""
 	}
 	if b != "" {
 		return repo, b
@@ -108,9 +108,7 @@ func notificationSubject(ctx context.Context, st *State, ev store.Event) (repo, 
 	p, err := st.Store.WorktreePathByID(ctx, ev.WorktreeID.Int64)
 	if err != nil {
 		slog.Warn("notifications: worktree path for the banner", "worktree_id", ev.WorktreeID.Int64, "err", err)
+		return repo, ""
 	}
-	if p != "" {
-		target = filepath.Base(p)
-	}
-	return repo, target
+	return repo, filepath.Base(p)
 }

@@ -78,3 +78,20 @@ databases:
 		t.Fatalf("queued after backfill = %+v, %v; want only the refused snapshot, retried next start", left, err)
 	}
 }
+
+func TestLoadRepoConfigNamesAMissingOrUnregisteredOwner(t *testing.T) {
+	st, cleanup := setup(t)
+	defer cleanup()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		repoID int64
+		want   string
+	}{
+		{0, "no repo owns it"},
+		{4242, "no repo with id 4242"},
+	} {
+		if rc := loadRepoConfig(ctx, st.Store, tc.repoID); rc.err == nil || !strings.Contains(rc.err.Error(), tc.want) {
+			t.Errorf("loadRepoConfig(%d) error = %v; want one containing %q", tc.repoID, rc.err, tc.want)
+		}
+	}
+}

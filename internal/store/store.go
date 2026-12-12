@@ -1253,19 +1253,17 @@ func (s *Store) PrevVisitedWorktree(ctx context.Context, repoID int64, exceptPat
 	return p, true, nil
 }
 
-// RepoPath resolves a repo row id back to its absolute path. Returns
-// "" + nil when no row matches.
 func (s *Store) RepoPath(ctx context.Context, repoID int64) (string, error) {
 	if repoID <= 0 {
-		return "", nil
+		return "", fmt.Errorf("repo path: invalid repo id %d", repoID)
 	}
-	row := s.DB.QueryRowContext(ctx, "SELECT path FROM repos WHERE id = ?", repoID)
 	var p string
-	if err := row.Scan(&p); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
-		}
-		return "", err
+	err := s.DB.QueryRowContext(ctx, "SELECT path FROM repos WHERE id = ?", repoID).Scan(&p)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("repo path: no repo with id %d", repoID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("repo path: read repo %d: %w", repoID, err)
 	}
 	return p, nil
 }
@@ -1285,19 +1283,17 @@ func (s *Store) WorktreePathByID(ctx context.Context, worktreeID int64) (string,
 	return p, nil
 }
 
-// WorktreeBranch returns the branch column for a worktree row, or ""
-// when the row is missing or the branch is NULL.
 func (s *Store) WorktreeBranch(ctx context.Context, worktreeID int64) (string, error) {
 	if worktreeID <= 0 {
-		return "", nil
+		return "", fmt.Errorf("worktree branch: invalid worktree id %d", worktreeID)
 	}
-	row := s.DB.QueryRowContext(ctx, "SELECT COALESCE(branch,'') FROM worktrees WHERE id = ?", worktreeID)
 	var b string
-	if err := row.Scan(&b); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
-		}
-		return "", err
+	err := s.DB.QueryRowContext(ctx, "SELECT COALESCE(branch,'') FROM worktrees WHERE id = ?", worktreeID).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("worktree branch: no worktree with id %d", worktreeID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("worktree branch: read worktree %d: %w", worktreeID, err)
 	}
 	return b, nil
 }

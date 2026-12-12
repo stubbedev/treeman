@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -56,12 +57,12 @@ type repoConfig struct {
 }
 
 func loadRepoConfig(ctx context.Context, st *store.Store, repoID int64) repoConfig {
+	if repoID == 0 {
+		return repoConfig{err: errors.New("no repo owns it, so no config names its connection")}
+	}
 	path, err := st.RepoPath(ctx, repoID)
 	if err != nil {
-		return repoConfig{err: fmt.Errorf("look up repo %d: %w", repoID, err)}
-	}
-	if path == "" {
-		return repoConfig{err: fmt.Errorf("no registered repo %d owns it, so no config names its connection", repoID)}
+		return repoConfig{err: fmt.Errorf("look up the owning repo, whose config names its connection: %w", err)}
 	}
 	cfg, err := resolve.LoadResolved(path)
 	if err != nil {

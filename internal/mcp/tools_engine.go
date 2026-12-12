@@ -1168,9 +1168,6 @@ func snapshotDropTool(
 		if err != nil {
 			return nil, out, fmt.Errorf("resolve repo of snapshot %s: %w", in.Fingerprint, err)
 		}
-		if p == "" {
-			return nil, out, fmt.Errorf("snapshot %s belongs to repo id %d, which is no longer registered", in.Fingerprint, rec.RepoID)
-		}
 		repo = p
 	}
 	cfg, cfgErr := loadCfgForRepo(ctx, repo)
