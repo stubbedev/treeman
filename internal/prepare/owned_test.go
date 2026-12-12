@@ -3,11 +3,14 @@ package prepare
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/engineconn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
@@ -88,8 +91,35 @@ func TestDropOwnedDropsTheRecordedClonesByExactName(t *testing.T) {
 	if *srv.listed != 0 {
 		t.Errorf("teardown listed the server %d times; it must drop recorded names without listing", *srv.listed)
 	}
-	if left, err := st.ListTestClones(ctx, owner); err != nil || len(left) != 0 {
+	if left, err := st.ListTestClones(ctx, owner, "", clonePageSize); err != nil || len(left) != 0 {
 		t.Errorf("recorded clones after teardown = %v, %v; every dropped clone must be forgotten", left, err)
+	}
+}
+
+func TestDropOwnedDropsEveryRecordedCloneBeyondOnePage(t *testing.T) {
+	ctx := context.Background()
+	st := openPendingStore(t)
+	owner := store.CloneOwner{Engine: engine.FamilyMySQL, Source: "app"}
+	names := make([]string, 0, 2*clonePageSize+1)
+	for i := range cap(names) {
+		names = append(names, fmt.Sprintf("app_test_%d", i+1))
+	}
+	if err := st.RecordTestClones(ctx, owner, names); err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(append([]string{"app"}, names...)...)
+	n, err := dropOwned(ctx, srv, st, engine.FamilyMySQL, "", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(names)+1 {
+		t.Errorf("dropped %d, want %d (source + every recorded clone)", n, len(names)+1)
+	}
+	if left := srv.remaining(); len(left) != 0 {
+		t.Errorf("remaining = %v, want every recorded clone dropped across pages", left)
+	}
+	if left, err := st.ListTestClones(ctx, owner, "", clonePageSize); err != nil || len(left) != 0 {
+		t.Errorf("recorded clones after teardown = %v, %v; want none", left, err)
 	}
 }
 
@@ -116,7 +146,7 @@ func TestDropOwnedKeepsAFailedCloneRecorded(t *testing.T) {
 	if _, err := dropOwned(ctx, conn, st, engine.FamilyPostgres, "replica", "app"); err == nil {
 		t.Fatal("a failed clone drop must surface")
 	}
-	if left, err := st.ListTestClones(ctx, owner); err != nil || !slices.Equal(left, []string{"app_test_2"}) {
+	if left, err := st.ListTestClones(ctx, owner, "", clonePageSize); err != nil || !slices.Equal(left, []string{"app_test_2"}) {
 		t.Errorf("recorded clones = %v, %v; want the clone whose drop failed kept for the next teardown", left, err)
 	}
 }
@@ -134,6 +164,66 @@ func TestLegacyCloneNamesMatchOnlyTheClonePattern(t *testing.T) {
 	}
 	if want := []string{"app_testing_test_1", "app_testing_test_12"}; !slices.Equal(got, want) {
 		t.Errorf("legacy clones = %v, want %v", got, want)
+	}
+}
+
+func TestAdoptLegacyTestClonesRecordsTheMainWorktreesPerBranchClones(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	gitRun(t, repo, "init", "-q", "-b", "develop")
+	gitRun(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+	gitRun(t, repo, "branch", "feature/x")
+	st := openPendingStore(t)
+	repoID, err := st.EnsureRepo(ctx, repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := slug.ForMain(repo, "develop")
+	if _, err := st.EnsureMainWorktree(ctx, repoID, repo, current.Value, "develop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureWorktree(ctx, repoID, filepath.Join(repo, ".worktrees", "kon-1"), "kon_1", "kon-1"); err != nil {
+		t.Fatal(err)
+	}
+	other := slug.ForMain(repo, "feature/x").Value
+	cfg := &config.Config{
+		Databases: []config.DatabaseConfig{{
+			Engine:       "mysql",
+			NameTemplate: "app_{slug}",
+			TestClones:   &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 2}, NameTemplate: "app_{slug}_test_{n}"},
+		}},
+		MainWorktree: config.MainWorktreeConfig{Databases: []config.DatabaseOverlay{{
+			NameTemplate: "m_{slug}",
+			TestClones:   &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 2}, NameTemplate: "m_{slug}_t{n}"},
+		}}},
+	}
+	cfg.Connections.Mysql = &config.MysqlConn{Host: "127.0.0.1", Port: 3306}
+	srv := newServer(
+		"app_kon_1", "app_kon_1_test_1",
+		"m_"+current.Value, "m_"+current.Value+"_t1", "m_"+current.Value+"_t2",
+		"m_"+other, "m_"+other+"_t1",
+		"m_gone_t1",
+	)
+	connect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+		return srv, true, nil
+	}
+
+	n, err := adoptLegacyTestClones(ctx, cfg, st, repoID, connect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 4 {
+		t.Errorf("adopted %d, want 4 (1 linked + 2 on the checked-out branch + 1 on another local branch)", n)
+	}
+	for source, want := range map[string][]string{
+		"app_kon_1":          {"app_kon_1_test_1"},
+		"m_" + current.Value: {"m_" + current.Value + "_t1", "m_" + current.Value + "_t2"},
+		"m_" + other:         {"m_" + other + "_t1"},
+	} {
+		owner := store.CloneOwner{Engine: engine.FamilyMySQL, Source: source}
+		if got, err := st.ListTestClones(ctx, owner, "", clonePageSize); err != nil || !slices.Equal(got, want) {
+			t.Errorf("recorded clones of %s = %v, %v; want %v", source, got, err, want)
+		}
 	}
 }
 

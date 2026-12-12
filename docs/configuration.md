@@ -172,7 +172,10 @@ still has its higher-numbered clones dropped, and teardown never lists
 the server's databases. Worktrees prepared before treeman recorded clone
 names have their live clones recorded by one `treeman doctor --fix
 --legacy-sweep` run; their next prepare records only the clones it
-creates.
+creates. For the main worktree that run records the clones of the
+checked-out branch and of every other local branch, named through the
+`main_worktree.databases[]` overlay as prepare names them. A clone
+count is at most 128; `clones: auto` stops at 128 on larger machines.
 
 `{db:<index>}` is for a step that migrates more than one engine at once
 (Laravel runs MySQL and MongoDB migrations in one `php artisan migrate`).

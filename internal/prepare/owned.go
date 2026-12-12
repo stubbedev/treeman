@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -70,28 +72,38 @@ func dropOwned(
 		return 0, fmt.Errorf("%s: connection cannot drop a single database", fam)
 	}
 	owner := store.CloneOwner{Engine: fam, Connection: connection, Source: target}
-	clones, err := st.ListTestClones(ctx, owner)
-	if err != nil {
-		return 0, err
-	}
-	var errs []error
 	dropped := 0
-	var forget []string
-	for _, n := range append([]string{target}, clones...) {
-		if err := dropper.DropDatabase(ctx, n); err != nil {
-			errs = append(errs, fmt.Errorf("%s: drop %s: %w", fam, n, err))
-			continue
-		}
+	var errs []error
+	if err := dropper.DropDatabase(ctx, target); err != nil {
+		errs = append(errs, fmt.Errorf("%s: drop %s: %w", fam, target, err))
+	} else {
 		dropped++
-		if n != target {
+	}
+	for after := ""; ; {
+		clones, err := st.ListTestClones(ctx, owner, after, clonePageSize)
+		if err != nil {
+			return dropped, errors.Join(append(errs, err)...)
+		}
+		var forget []string
+		for _, n := range clones {
+			if err := dropper.DropDatabase(ctx, n); err != nil {
+				errs = append(errs, fmt.Errorf("%s: drop %s: %w", fam, n, err))
+				continue
+			}
 			forget = append(forget, n)
 		}
+		dropped += len(forget)
+		if err := st.ForgetTestClones(ctx, owner, forget); err != nil {
+			errs = append(errs, err)
+		}
+		if len(clones) < clonePageSize {
+			return dropped, errors.Join(errs...)
+		}
+		after = clones[len(clones)-1]
 	}
-	if err := st.ForgetTestClones(ctx, owner, forget); err != nil {
-		errs = append(errs, err)
-	}
-	return dropped, errors.Join(errs...)
 }
+
+const clonePageSize = int(config.MaxTestClones)
 
 func ownsClonesByName(fam engine.Family) bool {
 	return fam.Scope() != engine.ScopePrefix && fam != engine.FamilyFile
@@ -184,65 +196,109 @@ func isCloneName(name, prefix, suffix string) bool {
 }
 
 func AdoptLegacyTestClones(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64) (int, error) {
+	return adoptLegacyTestClones(ctx, cfg, st, repoID, engineconn.Connect)
+}
+
+func adoptLegacyTestClones(
+	ctx context.Context,
+	cfg *config.Config,
+	st *store.Store,
+	repoID int64,
+	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error),
+) (int, error) {
 	worktrees, err := st.ListWorktreesForRepo(ctx, repoID)
 	if err != nil {
 		return 0, fmt.Errorf("list the worktrees of repo %d: %w", repoID, err)
 	}
+	var linked, main []template.Context
+	var errs []error
+	for _, w := range worktrees {
+		if !w.IsMain {
+			linked = append(linked, template.FromSlug(slug.Slug{Value: w.Slug, Source: slug.SourceTicket}))
+			continue
+		}
+		slugs, err := mainWorktreeSlugs(ctx, w)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		for _, sl := range slugs {
+			main = append(main, template.FromSlug(sl))
+		}
+	}
+	mainCfg := *cfg
+	config.ApplyMainWorktreeOverlay(&mainCfg)
 	pool := connPool{}
 	defer pool.closeAll()
 	adopted := 0
-	var errs []error
-	for _, d := range cfg.Databases {
-		fam, ok := engine.Canonical(d.Engine)
-		if d.BranchScoped || d.TestClones == nil || !ok || !ownsClonesByName(fam) || !engineconn.Configured(cfg, fam, d.Connection) {
-			continue
-		}
-		conn, err := pool.get(ctx, cfg, fam, d.Connection, engineconn.Connect)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("connect %s %q: %w", fam, d.Connection, err))
-			continue
-		}
-		for _, w := range worktrees {
-			if w.IsMain {
-				continue
-			}
-			n, err := adoptWorktreeClones(
-				ctx,
-				cfg,
-				conn,
-				st,
-				d,
-				fam,
-				template.FromSlug(slug.Slug{Value: w.Slug, Source: slug.SourceTicket}),
-			)
+	for i, d := range cfg.Databases {
+		for _, set := range []struct {
+			d        config.DatabaseConfig
+			contexts []template.Context
+		}{{d, linked}, {mainCfg.Databases[i], main}} {
+			n, err := adoptDatabaseClones(ctx, cfg, st, pool, connect, set.d, set.contexts)
 			adopted += n
-			if err != nil {
-				errs = append(errs, fmt.Errorf("worktree %s: %w", w.Path, err))
-			}
+			errs = append(errs, err)
 		}
 	}
 	return adopted, errors.Join(errs...)
 }
 
-func adoptWorktreeClones(
+func mainWorktreeSlugs(ctx context.Context, w store.WorktreeRow) ([]slug.Slug, error) {
+	current := slug.Slug{Value: w.Slug, Source: slug.SourceMain}
+	branches, err := localBranchSet(ctx, w.Path)
+	if err != nil {
+		return []slug.Slug{current}, fmt.Errorf("main worktree %s: %w", w.Path, err)
+	}
+	out := []slug.Slug{current}
+	for _, b := range slices.Sorted(maps.Keys(branches)) {
+		if sl := slug.ForMain(w.Path, b); sl.Value != current.Value {
+			out = append(out, sl)
+		}
+	}
+	return out, nil
+}
+
+func adoptDatabaseClones(
 	ctx context.Context,
 	cfg *config.Config,
-	conn engineconn.Conn,
 	st *store.Store,
+	pool connPool,
+	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error),
 	d config.DatabaseConfig,
-	fam engine.Family,
-	tplCtx template.Context,
+	contexts []template.Context,
 ) (int, error) {
-	target, err := teardownTarget(ctx, cfg, st, 0, d, fam, tplCtx)
+	fam, ok := engine.Canonical(d.Engine)
+	if len(contexts) == 0 || d.BranchScoped || d.TestClones == nil || !ok || !ownsClonesByName(fam) ||
+		!engineconn.Configured(cfg, fam, d.Connection) {
+		return 0, nil
+	}
+	conn, err := pool.get(ctx, cfg, fam, d.Connection, connect)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("connect %s %q: %w", fam, d.Connection, err)
 	}
-	names, err := legacyCloneNames(ctx, conn, target, d.TestClones, tplCtx)
-	if err != nil {
-		return 0, err
+	adopted := 0
+	var errs []error
+	seen := map[string]bool{}
+	for _, tplCtx := range contexts {
+		target, err := teardownTarget(ctx, cfg, st, 0, d, fam, tplCtx)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if seen[target] {
+			continue
+		}
+		seen[target] = true
+		names, err := legacyCloneNames(ctx, conn, target, d.TestClones, tplCtx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", target, err))
+			continue
+		}
+		if err := st.RecordTestClones(ctx, store.CloneOwner{Engine: fam, Connection: d.Connection, Source: target}, names); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		adopted += len(names)
 	}
-	if err := st.RecordTestClones(ctx, store.CloneOwner{Engine: fam, Connection: d.Connection, Source: target}, names); err != nil {
-		return 0, err
-	}
-	return len(names), nil
+	return adopted, errors.Join(errs...)
 }

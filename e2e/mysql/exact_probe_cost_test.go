@@ -189,7 +189,7 @@ func TestTestCloneTeardownDropsRecordedNamesWithoutListing(t *testing.T) {
 	if !schemaExists(ctx, t, admin, unrecorded) {
 		t.Fatalf("teardown dropped %s, which no prepare recorded", unrecorded)
 	}
-	if left, err := st.ListTestClones(ctx, owner); err != nil || len(left) != 0 {
+	if left, err := st.ListTestClones(ctx, owner, "", int(config.MaxTestClones)); err != nil || len(left) != 0 {
 		t.Fatalf("recorded clones after teardown = %v, %v; want none", left, err)
 	}
 

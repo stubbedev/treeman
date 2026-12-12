@@ -161,3 +161,33 @@ func TestSchemaPrewarmBoundIsMaxPrewarm(t *testing.T) {
 		t.Errorf("prewarm doc must state %q, the bound validation enforces; got %q", want, prewarm.Description)
 	}
 }
+
+func TestSchemaTestClonesBoundIsMaxTestClones(t *testing.T) {
+	r := &jsonschema.Reflector{Anonymous: true, ExpandedStruct: true, FieldNameTag: "yaml", CommentMap: CommentMap()}
+	defs := r.Reflect(&Config{}).Definitions
+	setting, ok := defs["ClonesSetting"]
+	if !ok {
+		t.Fatal("schema has no ClonesSetting definition")
+	}
+	want := json.Number(strconv.FormatUint(uint64(MaxTestClones), 10))
+	bounded := false
+	for _, alt := range setting.OneOf {
+		if alt.Type == "integer" {
+			bounded = alt.Maximum == want
+		}
+	}
+	if !bounded {
+		t.Errorf("schema clones integer maximum is not MaxTestClones %q: %+v", want, setting.OneOf)
+	}
+	spec, ok := defs["TestClonesSpec"]
+	if !ok {
+		t.Fatal("schema has no TestClonesSpec definition")
+	}
+	clones, ok := spec.Properties.Get("clones")
+	if !ok {
+		t.Fatal("TestClonesSpec schema has no clones property")
+	}
+	if want := fmt.Sprintf("Range 0–%d.", MaxTestClones); !strings.Contains(clones.Description, want) {
+		t.Errorf("clones doc must state %q, the bound validation enforces; got %q", want, clones.Description)
+	}
+}

@@ -447,7 +447,12 @@ func TestStagedFanoutRestoreParallel(t *testing.T) {
 		t.Fatalf("clone count = %d, want %d (clones=%v)", len(o.Clones), nClones, o.Clones)
 	}
 	t.Logf("source=%s template=%s clones=%v", o.SourceDB, o.TemplateName, o.Clones)
-	recorded, err := env.Store.ListTestClones(env.Ctx, store.CloneOwner{Engine: engine.FamilyMySQL, Source: o.SourceDB})
+	recorded, err := env.Store.ListTestClones(
+		env.Ctx,
+		store.CloneOwner{Engine: engine.FamilyMySQL, Source: o.SourceDB},
+		"",
+		int(config.MaxTestClones),
+	)
 	if want := slices.Sorted(slices.Values(o.Clones)); err != nil || !slices.Equal(recorded, want) {
 		t.Fatalf("recorded test clones of %s = %v, %v; want every clone prepare created %v", o.SourceDB, recorded, err, want)
 	}

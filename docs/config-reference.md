@@ -1541,8 +1541,8 @@ Number of test-clone databases to pre-warm. `auto` detects the
 project's test framework and pre-warms one clone per CPU
 (`runtime.NumCPU`) when that framework clones per-worker,
 otherwise 1 (falling back to the CPU count when no framework is
-detected). Explicit integer overrides; 0 disables pre-warming
-entirely.
+detected), capped at the maximum. Explicit integer overrides; 0
+disables pre-warming entirely. Range 0–128.
 
 #### `name_template` *(string)* — **required**
 

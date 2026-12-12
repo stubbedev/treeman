@@ -322,6 +322,48 @@ func TestValidate(t *testing.T) {
 			want: fmt.Sprintf("databases[1]: prewarm %d exceeds the maximum of %d spares", MaxPrewarm+1, MaxPrewarm),
 		},
 		{
+			name: "test_clones accepts the maximum",
+			cfg: Config{
+				Databases: []DatabaseConfig{{
+					Engine:       "mysql",
+					NameTemplate: "app_{slug}",
+					TestClones: &TestClonesSpec{
+						Clones:       ClonesSetting{Fixed: MaxTestClones},
+						NameTemplate: "app_{slug}_test_{n}",
+					},
+				}},
+			},
+			want: "",
+		},
+		{
+			name: "test_clones above the maximum is refused naming the database",
+			cfg: Config{
+				Databases: []DatabaseConfig{
+					{Engine: "mysql", NameTemplate: "app_{slug}"},
+					{Engine: "postgres", NameTemplate: "app_{slug}", TestClones: &TestClonesSpec{
+						Clones:       ClonesSetting{Fixed: MaxTestClones + 1},
+						NameTemplate: "app_{slug}_test_{n}",
+					}},
+				},
+			},
+			want: fmt.Sprintf("databases[1].test_clones.clones: %d exceeds the maximum of %d clones",
+				MaxTestClones+1, MaxTestClones),
+		},
+		{
+			name: "main_worktree test_clones above the maximum is refused naming the database",
+			cfg: Config{
+				Databases: []DatabaseConfig{{Engine: "mysql", NameTemplate: "app_{slug}"}},
+				MainWorktree: MainWorktreeConfig{Databases: []DatabaseOverlay{{
+					TestClones: &TestClonesSpec{
+						Clones:       ClonesSetting{Fixed: MaxTestClones + 1},
+						NameTemplate: "app_test_{n}",
+					},
+				}}},
+			},
+			want: fmt.Sprintf("main_worktree.databases[0].test_clones.clones: %d exceeds the maximum of %d clones",
+				MaxTestClones+1, MaxTestClones),
+		},
+		{
 			name: "prewarm rejects branch_scoped",
 			cfg: Config{
 				Databases: []DatabaseConfig{{

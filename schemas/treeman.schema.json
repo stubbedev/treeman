@@ -90,6 +90,7 @@
         },
         {
           "type": "integer",
+          "maximum": 128,
           "minimum": 0,
           "description": "Explicit clone count. 0 disables pre-warming entirely."
         }
@@ -1168,7 +1169,7 @@
       "properties": {
         "clones": {
           "$ref": "#/$defs/ClonesSetting",
-          "description": "Number of test-clone databases to pre-warm. `auto` detects the\nproject's test framework and pre-warms one clone per CPU\n(`runtime.NumCPU`) when that framework clones per-worker,\notherwise 1 (falling back to the CPU count when no framework is\ndetected). Explicit integer overrides; 0 disables pre-warming\nentirely."
+          "description": "Number of test-clone databases to pre-warm. `auto` detects the\nproject's test framework and pre-warms one clone per CPU\n(`runtime.NumCPU`) when that framework clones per-worker,\notherwise 1 (falling back to the CPU count when no framework is\ndetected), capped at the maximum. Explicit integer overrides; 0\ndisables pre-warming entirely. Range 0–128."
         },
         "name_template": {
           "type": "string",

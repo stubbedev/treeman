@@ -4511,6 +4511,7 @@ func resolveCloneNames(p *config.TestClonesSpec, tplCtx template.Context, repoRo
 		if n == 0 {
 			n = testfw.NumCPUs()
 		}
+		n = min(n, config.MaxTestClones)
 	} else {
 		n = p.Clones.Fixed
 	}

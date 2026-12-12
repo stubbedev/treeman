@@ -2149,8 +2149,8 @@ type TestClonesSpec struct {
 	// project's test framework and pre-warms one clone per CPU
 	// (`runtime.NumCPU`) when that framework clones per-worker,
 	// otherwise 1 (falling back to the CPU count when no framework is
-	// detected). Explicit integer overrides; 0 disables pre-warming
-	// entirely.
+	// detected), capped at the maximum. Explicit integer overrides; 0
+	// disables pre-warming entirely. Range 0–128.
 	Clones ClonesSetting `yaml:"clones,omitempty"`
 
 	// Template for clone database names. Supports the same
@@ -2163,6 +2163,8 @@ type TestClonesSpec struct {
 // clonesAuto is the sentinel `clones:` value selecting CPU-based
 // auto-sizing (vs an explicit integer).
 const clonesAuto = "auto"
+
+const MaxTestClones uint32 = 128
 
 // ClonesSetting — `clones: auto | <integer>`.
 type ClonesSetting struct {
@@ -2188,6 +2190,7 @@ func (ClonesSetting) JSONSchema() *jsonschema.Schema {
 			{
 				Type:        "integer",
 				Minimum:     json.Number("0"),
+				Maximum:     json.Number(strconv.FormatUint(uint64(MaxTestClones), 10)),
 				Description: "Explicit clone count. 0 disables pre-warming entirely.",
 			},
 		},

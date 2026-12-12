@@ -299,10 +299,22 @@ func (o DatabaseOverlay) validate(path string) error {
 	if o.KeyPrefix != "" {
 		errs = appendIfErr(errs, validateTemplate(path+".key_prefix", o.KeyPrefix, template.Scope{}))
 	}
-	if o.TestClones != nil && o.TestClones.NameTemplate != "" {
-		errs = appendIfErr(errs, validateCloneTemplate(path+".test_clones.name_template", o.TestClones.NameTemplate))
+	if o.TestClones != nil {
+		errs = append(errs, o.TestClones.validate(path+".test_clones")...)
 	}
 	return errors.Join(errs...)
+}
+
+func (s *TestClonesSpec) validate(path string) []error {
+	var errs []error
+	if s.NameTemplate != "" {
+		errs = appendIfErr(errs, validateCloneTemplate(path+".name_template", s.NameTemplate))
+	}
+	if s.Clones.Fixed > MaxTestClones {
+		errs = append(errs, fmt.Errorf(
+			"%s.clones: %d exceeds the maximum of %d clones", path, s.Clones.Fixed, MaxTestClones))
+	}
+	return errs
 }
 
 // validateCloneTemplate checks a test_clones.name_template: known keys
@@ -551,8 +563,8 @@ func (d DatabaseConfig) validate(path string, dbServers []bool) error {
 				stepEnv))
 		}
 	}
-	if d.TestClones != nil && d.TestClones.NameTemplate != "" {
-		errs = appendIfErr(errs, validateCloneTemplate(path+".test_clones.name_template", d.TestClones.NameTemplate))
+	if d.TestClones != nil {
+		errs = append(errs, d.TestClones.validate(path+".test_clones")...)
 	}
 
 	// branch_scoped and the test-clone fanout are mutually exclusive. A

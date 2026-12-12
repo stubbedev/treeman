@@ -35,25 +35,29 @@ func (s *Store) RecordTestClones(ctx context.Context, o CloneOwner, names []stri
 
 const listTestClonesSQL = `
 	SELECT name FROM test_clones
-	WHERE engine = ? AND connection = ? AND source = ?
-	ORDER BY name`
+	WHERE engine = ? AND connection = ? AND source = ? AND name > ?
+	ORDER BY name
+	LIMIT ?`
 
-func (s *Store) ListTestClones(ctx context.Context, o CloneOwner) ([]string, error) {
-	rows, err := s.DB.QueryContext(ctx, listTestClonesSQL, o.Engine, o.Connection, o.Source)
+func (s *Store) ListTestClones(ctx context.Context, o CloneOwner, after string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("list the %s test clones of %s: page size %d is not positive", o.Engine, o.Source, limit)
+	}
+	rows, err := s.DB.QueryContext(ctx, listTestClonesSQL, o.Engine, o.Connection, o.Source, after, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list the %s test clones of %s: %w", o.Engine, o.Source, err)
+		return nil, fmt.Errorf("list the %s test clones of %s after %q: %w", o.Engine, o.Source, after, err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []string
+	out := make([]string, 0, limit)
 	for rows.Next() {
 		var n string
 		if err := rows.Scan(&n); err != nil {
-			return nil, fmt.Errorf("list the %s test clones of %s: %w", o.Engine, o.Source, err)
+			return nil, fmt.Errorf("list the %s test clones of %s after %q: %w", o.Engine, o.Source, after, err)
 		}
 		out = append(out, n)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the %s test clones of %s: %w", o.Engine, o.Source, err)
+		return nil, fmt.Errorf("list the %s test clones of %s after %q: %w", o.Engine, o.Source, after, err)
 	}
 	return out, nil
 }
