@@ -890,7 +890,7 @@ health-check the local treeman setup
 | `--json` | emit one JSON line per check |
 | `--fix` | auto-apply remediations: `daemon` (start via daemonctl), `config` (scaffold after confirm), `schema` (install), `registry` (repair), `snapshots` (drop orphans); re-runs the probe so the printed result reflects the post-fix state |
 | `--yes` | with --fix: answer yes to fix-time confirms (e.g. the config scaffold) |
-| `--legacy-sweep` | with --fix: also list every template and durable namespace on each engine once to drop the orphans created before treeman recorded pending creates (reads the whole server; never runs otherwise) |
+| `--legacy-sweep` | with --fix: also list every template, durable, mysql restore-stage and test-clone namespace on each engine once to drop the leftovers created before treeman recorded pending creates and record the test clones of existing worktrees (reads the whole server; never runs otherwise) |
 
 ### `treeman registry`
 

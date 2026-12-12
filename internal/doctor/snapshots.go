@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
@@ -58,7 +59,7 @@ func snapshotsOf(ctx context.Context, cfg *config.Config, st *store.Store, repoR
 		}
 		detail += fmt.Sprintf(", %d pre-warmed spare(s) across %d template(s)", total, len(counts))
 	}
-	audit, err := snapshot.FindOrphans(ctx, cfg, st)
+	audit, err := snapshot.FindOrphans(ctx, cfg, st, time.Now())
 	if err != nil {
 		return Result{
 			Name:   snapshotsCheck,
@@ -74,6 +75,9 @@ func snapshotsOf(ctx context.Context, cfg *config.Config, st *store.Store, repoR
 	strained, err := dbmysql.StrainedDictionaries(ctx, conns)
 	if err != nil {
 		return warn("measure the mysql data dictionary", err)
+	}
+	if len(audit.InFlight) > 0 {
+		detail += fmt.Sprintf(", %d template create(s) in flight", len(audit.InFlight))
 	}
 	var warnings, hints []string
 	if len(audit.Orphans) > 0 {
@@ -118,7 +122,7 @@ func dropOrphanTemplates(ctx context.Context, repoRoot string) error {
 		return err
 	}
 	defer func() { _ = st.Close() }()
-	audit, err := snapshot.FindOrphans(ctx, &cfg, st)
+	audit, err := snapshot.FindOrphans(ctx, &cfg, st, time.Now())
 	if err != nil {
 		return fmt.Errorf("find the orphan templates of %s: %w", repoRoot, err)
 	}
@@ -186,7 +190,22 @@ func legacySweep(ctx context.Context, repoRoot string) Result {
 	if err != nil {
 		errs = append(errs, err)
 	}
-	detail := fmt.Sprintf("dropped %d orphan template(s) and %d untracked durable(s) that predate pending-create records", templates, len(durables))
+	stages, err := snapshot.SweepLegacyRestoreStages(ctx, &cfg, st, time.Now())
+	if err != nil {
+		errs = append(errs, fmt.Errorf("sweep the restore stages: %w", err))
+	}
+	clones, err := prepare.AdoptLegacyTestClones(ctx, &cfg, st, repoID)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("adopt the unrecorded test clones: %w", err))
+	}
+	detail := fmt.Sprintf(
+		"dropped %d orphan template(s), %d untracked durable(s) and %d restore stage schema(s) that predate pending-create records; "+
+			"recorded %d test clone(s) created before clone names were recorded, for teardown to drop by name",
+		templates,
+		len(durables),
+		len(stages),
+		clones,
+	)
 	if len(errs) > 0 {
 		return Result{Name: legacySweepName, Status: StatusFail, Detail: detail + "; " + errors.Join(errs...).Error()}
 	}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
@@ -75,22 +76,20 @@ func TestDurableFamily(t *testing.T) {
 	}
 }
 
-func TestDuePendingDurablesWaitOutTheGraceOnConfiguredTargets(t *testing.T) {
-	const cutoff = 1_000
-	row := func(eng engine.Family, conn, name string, at int64) store.PendingCreateRow {
+func TestPendingByTargetKeepsOnlyConfiguredTargets(t *testing.T) {
+	row := func(eng engine.Family, conn, name string) store.PendingCreateRow {
 		return store.PendingCreateRow{PendingCreate: store.PendingCreate{
-			Kind: store.PendingDurable, Engine: eng, Connection: conn, Name: name, CreatedAt: at,
+			Kind: store.PendingDurable, Engine: eng, Connection: conn, Name: name,
 		}}
 	}
 	mysqlMain := durableTarget{"mysql", ""}
-	got := duePendingDurables([]store.PendingCreateRow{
-		row(engine.FamilyMySQL, "", "_tmbs_old", cutoff),
-		row(engine.FamilyMySQL, "", "_tmbs_inflight", cutoff+1),
-		row(engine.FamilyMySQL, "other", "_tmbs_elsewhere", 0),
-		row(engine.FamilyPostgres, "", "_tmbs_unconfigured", 0),
-	}, map[durableTarget]bool{mysqlMain: true}, cutoff)
-	if len(got) != 1 || len(got[mysqlMain]) != 1 || got[mysqlMain][0].Name != "_tmbs_old" {
-		t.Fatalf("due = %+v; want only the capture older than the grace on a configured target", got)
+	got := pendingByTarget([]store.PendingCreateRow{
+		row(engine.FamilyMySQL, "", "_tmbs_main"),
+		row(engine.FamilyMySQL, "other", "_tmbs_elsewhere"),
+		row(engine.FamilyPostgres, "", "_tmbs_unconfigured"),
+	}, map[durableTarget]bool{mysqlMain: true})
+	if len(got) != 1 || len(got[mysqlMain]) != 1 || got[mysqlMain][0].Name != "_tmbs_main" {
+		t.Fatalf("grouped = %+v; want only the capture on a configured target", got)
 	}
 }
 
@@ -129,12 +128,14 @@ func TestReapPendingDurablesProbesOnlyPendingNames(t *testing.T) {
 		recorded bool
 	}{{"_tmbs_stranded", false}, {"_tmbs_gone", false}, {"_tmbs_recorded", true}} {
 		pc := store.PendingCreate{Kind: store.PendingDurable, Engine: engine.FamilyMySQL, Name: p.name}
-		if err := st.RecordPendingCreate(ctx, pc); err != nil {
+		end, err := st.BeginPendingCreate(ctx, pc)
+		if err != nil {
 			t.Fatal(err)
 		}
+		end()
 		pending = append(pending, store.PendingCreateRow{PendingCreate: pc, Recorded: p.recorded})
 	}
-	reapPendingDurables(ctx, be, st, 0, pending)
+	reapPendingDurables(ctx, be, st, 0, pending, time.Now().Add(store.PendingCreateLease+time.Minute))
 	if !slices.Equal(ns.drops, []string{"_tmbs_stranded"}) {
 		t.Errorf("dropped %v; want only the stranded capture (a recorded one is tracked, the unrelated one never pending)", ns.drops)
 	}
@@ -147,5 +148,45 @@ func TestReapPendingDurablesProbesOnlyPendingNames(t *testing.T) {
 	}
 	if len(left) != 0 {
 		t.Errorf("pending captures left %+v; every settled one must be cleared", left)
+	}
+}
+
+func TestReapPendingDurablesLeavesACaptureInFlight(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	fake := newFakeNS()
+	fake.data["_tmbs_young"] = map[string]string{"a": "1"}
+	fake.data["_tmbs_held"] = map[string]string{"a": "1"}
+	ns := &probingNS{fakeNS: fake}
+	be := &branchEngine{drv: ns, engine: "mysql"}
+	begin := func(name string) (store.PendingCreateRow, func()) {
+		pc := store.PendingCreate{Kind: store.PendingDurable, Engine: engine.FamilyMySQL, Name: name}
+		end, err := st.BeginPendingCreate(ctx, pc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc.CreatedAt = time.Now().UnixMilli()
+		return store.PendingCreateRow{PendingCreate: pc}, end
+	}
+	young, endYoung := begin("_tmbs_young")
+	endYoung()
+	held, endHeld := begin("_tmbs_held")
+	defer endHeld()
+
+	reapPendingDurables(ctx, be, st, 0, []store.PendingCreateRow{young}, time.Now())
+	reapPendingDurables(ctx, be, st, 0, []store.PendingCreateRow{held}, time.Now().Add(store.PendingCreateLease+time.Minute))
+	if len(ns.drops) != 0 {
+		t.Errorf("dropped %v; a capture younger than the lease or whose creator holds its lock is still running", ns.drops)
+	}
+	left, err := st.ListPendingCreates(ctx, store.PendingDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 2 {
+		t.Errorf("pending captures left %+v; both in-flight captures must stay pending", left)
 	}
 }

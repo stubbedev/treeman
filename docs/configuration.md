@@ -166,7 +166,13 @@ their path resolves inside the worktree. A `test_clones.name_template`
 must contain `{n}` exactly once. The `main_worktree.databases[]` overlay
 may bind bare names (`app_dev`), since the main checkout is a single
 worktree. Teardown drops exactly the names it owns: the source database,
-plus the databases whose names match the test-clone pattern.
+plus every test clone recorded for it. Each clone name is recorded in the
+store before the clone is created, so a clone count that later shrinks
+still has its higher-numbered clones dropped, and teardown never lists
+the server's databases. Worktrees prepared before treeman recorded clone
+names have their live clones recorded by one `treeman doctor --fix
+--legacy-sweep` run; their next prepare records only the clones it
+creates.
 
 `{db:<index>}` is for a step that migrates more than one engine at once
 (Laravel runs MySQL and MongoDB migrations in one `php artisan migrate`).

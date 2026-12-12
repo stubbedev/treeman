@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/db/ident"
-	"github.com/stubbedev/treeman/internal/db/restorestage"
 )
 
 type clonePlan struct {
@@ -248,9 +246,12 @@ func (d *Driver) restoreFromPlan(ctx context.Context, plan clonePlan, template, 
 		return fmt.Errorf("restore %s into %s: %w", template, target, err)
 	}
 	if !created {
-		stage := restorestage.New(time.Now())
+		stage, release, serr := d.openStage(ctx)
+		if serr != nil {
+			return fmt.Errorf("restore %s into %s: %w", template, target, serr)
+		}
 		defer func() {
-			if serr := d.drops.start(func(ctx context.Context) { d.dropRestoreStage(ctx, stage) }); serr != nil {
+			if serr := release(); serr != nil {
 				err = errors.Join(err, fmt.Errorf("restore %s into %s: drop %s: %w", template, target, stage.Retired, serr))
 			}
 		}()

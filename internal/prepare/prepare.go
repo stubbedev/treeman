@@ -1179,6 +1179,7 @@ func prepareMySQL(
 		return Outcome{}, err
 	}
 	drv.SetPhysicalCloneMinBytes(d.PhysicalCloneMinBytes)
+	drv.RecordStagesIn(st.RestoreStageLedger(engine.FamilyMySQL))
 	defer func() { _ = drv.Close() }()
 	targetHost, targetPort := drv.Endpoint()
 	tplCtx = tplCtx.WithTargetServer(template.Server{Host: targetHost, Port: targetPort})
@@ -1441,7 +1442,7 @@ func cacheHitGeneric(
 			"template":    rec.TemplateName,
 			"fingerprint": key.Fingerprint(),
 		})
-	clones, err := resolveCloneNames(d.TestClones, tplCtx, worktreePath)
+	clones, err := ownCloneNames(ctx, st, d, sourceDB, tplCtx, worktreePath)
 	if err != nil {
 		return Outcome{}, false, buildFlight{}, err
 	}
@@ -1828,12 +1829,12 @@ func recordSnapshot(
 	return nil
 }
 
-func writeAheadTemplate(ctx context.Context, st *store.Store, d config.DatabaseConfig, template string) error {
+func writeAheadTemplate(ctx context.Context, st *store.Store, d config.DatabaseConfig, template string) (end func(), err error) {
 	fam, ok := engine.Canonical(d.Engine)
 	if !ok {
-		return fmt.Errorf("write ahead the %s template %s: unknown engine", d.Engine, template)
+		return nil, fmt.Errorf("write ahead the %s template %s: unknown engine", d.Engine, template)
 	}
-	return st.RecordPendingCreate(ctx, store.PendingCreate{
+	return st.BeginPendingCreate(ctx, store.PendingCreate{
 		Kind: store.PendingTemplate, Engine: fam, Connection: d.Connection, Name: template,
 	})
 }
@@ -2088,7 +2089,7 @@ func tryIncrementalBuild(
 		return Outcome{}, false, err
 	}
 
-	clones, err := resolveCloneNames(d.TestClones, tplCtx, worktreePath)
+	clones, err := ownCloneNames(ctx, st, d, source, tplCtx, worktreePath)
 	if err != nil {
 		return Outcome{}, false, err
 	}
@@ -2431,9 +2432,11 @@ func seedDumpOnlyTemplate(
 			return nil
 		}
 	}
-	if err := writeAheadTemplate(ctx, st, d, dumpTpl); err != nil {
+	end, err := writeAheadTemplate(ctx, st, d, dumpTpl)
+	if err != nil {
 		return err
 	}
+	defer end()
 	start := time.Now()
 	if err := snapshotCreate(ctx, sourceDB, dumpTpl); err != nil {
 		_ = st.WriteEvent(ctx, store.LevelWarn, store.EvtPrepareDumpOnlyFallback,
@@ -2471,7 +2474,7 @@ func snapshotRecordFanout(
 	ledger *store.AppliedLedger,
 	ops incrementalOps,
 ) ([]string, map[string]string, error) {
-	clones, err := resolveCloneNames(d.TestClones, tplCtx, worktreePath)
+	clones, err := ownCloneNames(ctx, st, d, source, tplCtx, worktreePath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2517,9 +2520,11 @@ func buildTemplateAndClones(
 			return err
 		}
 	}
-	if err := writeAheadTemplate(ctx, st, d, templateName); err != nil {
+	end, err := writeAheadTemplate(ctx, st, d, templateName)
+	if err != nil {
 		return err
 	}
+	defer end()
 	snapStart := time.Now()
 	if merge {
 		wave := cloneWave{
@@ -4693,7 +4698,7 @@ func teardownSlugsVia(
 				continue
 			}
 			drop := func(ctx context.Context, t string) (int, error) {
-				return dropOwned(ctx, conn, fam, t, d.TestClones, tplCtx)
+				return dropOwned(ctx, conn, st, fam, d.Connection, t)
 			}
 			if err := teardownGeneric(ctx, string(fam), target, sl, repoID, worktreeID, st, drop); err != nil {
 				slog.Warn("batch teardown", "slug", sl, "engine", d.Engine, "err", err)
@@ -4751,7 +4756,7 @@ func teardownOne(
 	defer func() { _ = conn.Close() }()
 	return teardownGeneric(ctx, string(fam), target, sl, repoID, worktreeID, st,
 		func(ctx context.Context, t string) (int, error) {
-			return dropOwned(ctx, conn, fam, t, d.TestClones, tplCtx)
+			return dropOwned(ctx, conn, st, fam, d.Connection, t)
 		})
 }
 

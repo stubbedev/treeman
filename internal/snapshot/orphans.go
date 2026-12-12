@@ -8,6 +8,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
@@ -29,12 +30,14 @@ type Orphan struct {
 }
 
 type OrphanAudit struct {
-	Orphans []Orphan
-	Settled []store.PendingCreate
+	Orphans  []Orphan
+	Settled  []store.PendingCreate
+	InFlight []store.PendingCreate
 }
 
 type pendingTemplates interface {
 	ListPendingCreates(ctx context.Context, kind store.PendingKind) ([]store.PendingCreateRow, error)
+	PendingCreateInFlight(r store.PendingCreateRow, now time.Time) (bool, error)
 }
 
 func sortedConnKeys[V any](m map[connKey]V) []connKey {
@@ -43,7 +46,7 @@ func sortedConnKeys[V any](m map[connKey]V) []connKey {
 	})
 }
 
-func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates) (OrphanAudit, error) {
+func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates, now time.Time) (OrphanAudit, error) {
 	rows, err := st.ListPendingCreates(ctx, store.PendingTemplate)
 	if err != nil {
 		return OrphanAudit{}, err
@@ -56,6 +59,14 @@ func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates) (
 			continue
 		}
 		if !engineconn.Configured(cfg, r.Engine, r.Connection) {
+			continue
+		}
+		inFlight, err := st.PendingCreateInFlight(r, now)
+		if err != nil {
+			return audit, err
+		}
+		if inFlight {
+			audit.InFlight = append(audit.InFlight, r.PendingCreate)
 			continue
 		}
 		k := connKey{r.Engine, r.Connection}
@@ -143,12 +154,17 @@ var legacyFamilies = []engine.Family{
 
 type templateNames interface {
 	ListAllTemplateNames(ctx context.Context) (map[string]bool, error)
+	ListPendingCreates(ctx context.Context, kind store.PendingKind) ([]store.PendingCreateRow, error)
 }
 
 func FindLegacyOrphans(ctx context.Context, cfg *config.Config, st templateNames) (OrphanAudit, error) {
 	known, err := st.ListAllTemplateNames(ctx)
 	if err != nil {
 		return OrphanAudit{}, fmt.Errorf("list snapshot rows: %w", err)
+	}
+	pending, err := st.ListPendingCreates(ctx, store.PendingTemplate)
+	if err != nil {
+		return OrphanAudit{}, err
 	}
 	var audit OrphanAudit
 	for _, fam := range legacyFamilies {
@@ -159,7 +175,7 @@ func FindLegacyOrphans(ctx context.Context, cfg *config.Config, st templateNames
 		if err != nil {
 			return audit, fmt.Errorf("connect %s: %w", fam, err)
 		}
-		orphans, err := listLegacyOrphans(ctx, conn, fam, known)
+		orphans, err := listLegacyOrphans(ctx, conn, fam, withPending(known, pending, fam))
 		_ = conn.Close()
 		if err != nil {
 			return audit, fmt.Errorf("list %s templates: %w", fam, err)
@@ -167,6 +183,16 @@ func FindLegacyOrphans(ctx context.Context, cfg *config.Config, st templateNames
 		audit.Orphans = append(audit.Orphans, orphans...)
 	}
 	return audit, nil
+}
+
+func withPending(known map[string]bool, pending []store.PendingCreateRow, fam engine.Family) map[string]bool {
+	out := maps.Clone(known)
+	for _, p := range pending {
+		if p.Engine == fam && p.Connection == "" {
+			out[p.Name] = true
+		}
+	}
+	return out
 }
 
 func listLegacyOrphans(ctx context.Context, conn engineconn.Conn, fam engine.Family, known map[string]bool) ([]Orphan, error) {

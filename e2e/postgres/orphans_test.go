@@ -50,13 +50,16 @@ func TestOrphanTemplateDetection(t *testing.T) {
 		mustExecPG(t, fmt.Sprintf("CREATE DATABASE %q", name))
 		t.Cleanup(func() { mustExecPG(t, fmt.Sprintf("DROP DATABASE IF EXISTS %q", name)) })
 	}
-	if err := env.Store.RecordPendingCreate(env.Ctx, store.PendingCreate{
+	end, err := env.Store.BeginPendingCreate(env.Ctx, store.PendingCreate{
 		Kind: store.PendingTemplate, Engine: engine.FamilyPostgres, Name: pending,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	end()
+	afterLease := time.Now().Add(store.PendingCreateLease + time.Minute)
 
-	audit, err := snapshot.FindOrphans(env.Ctx, cfg, env.Store)
+	audit, err := snapshot.FindOrphans(env.Ctx, cfg, env.Store, afterLease)
 	if err != nil {
 		t.Fatalf("FindOrphans: %v", err)
 	}
@@ -68,7 +71,8 @@ func TestOrphanTemplateDetection(t *testing.T) {
 	if len(errs) > 0 || dropped != 1 {
 		t.Fatalf("DropOrphans: dropped=%d errs=%v", dropped, errs)
 	}
-	if again, err := snapshot.FindOrphans(env.Ctx, cfg, env.Store); err != nil || len(again.Orphans) != 0 || len(again.Settled) != 0 {
+	again, err := snapshot.FindOrphans(env.Ctx, cfg, env.Store, afterLease)
+	if err != nil || len(again.Orphans) != 0 || len(again.Settled) != 0 {
 		t.Fatalf("after reclaiming, FindOrphans = %+v, %v; want nothing pending", again, err)
 	}
 

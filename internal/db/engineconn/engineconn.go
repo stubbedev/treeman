@@ -23,6 +23,7 @@ import (
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	dbpostgres "github.com/stubbedev/treeman/internal/db/postgres"
 	dbredis "github.com/stubbedev/treeman/internal/db/redis"
+	"github.com/stubbedev/treeman/internal/db/restorestage"
 	dbs3 "github.com/stubbedev/treeman/internal/db/s3"
 	"github.com/stubbedev/treeman/internal/engine"
 )
@@ -119,6 +120,12 @@ func (c mysqlConn) ExistingNames(ctx context.Context, names []string) ([]string,
 func (c mysqlConn) ClaimSpare(ctx context.Context, template, spare, target string) error {
 	return c.d.ClaimSpare(ctx, template, spare, target)
 }
+
+type StageRecorder interface {
+	RecordStagesIn(ledger restorestage.Ledger)
+}
+
+func (c mysqlConn) RecordStagesIn(ledger restorestage.Ledger) { c.d.RecordStagesIn(ledger) }
 
 type mysqlConn struct{ d *dbmysql.Driver }
 

@@ -36,7 +36,7 @@ func DoctorCmd() *cli.Command {
 			&cli.BoolFlag{Name: "yes", Usage: "with --fix: answer yes to fix-time confirms (e.g. the config scaffold)"},
 			&cli.BoolFlag{
 				Name:  "legacy-sweep",
-				Usage: "with --fix: also list every template and durable namespace on each engine once to drop the orphans created before treeman recorded pending creates (reads the whole server; never runs otherwise)",
+				Usage: "with --fix: also list every template, durable, mysql restore-stage and test-clone namespace on each engine once to drop the leftovers created before treeman recorded pending creates and record the test clones of existing worktrees (reads the whole server; never runs otherwise)",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {

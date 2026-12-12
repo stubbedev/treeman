@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -445,6 +447,10 @@ func TestStagedFanoutRestoreParallel(t *testing.T) {
 		t.Fatalf("clone count = %d, want %d (clones=%v)", len(o.Clones), nClones, o.Clones)
 	}
 	t.Logf("source=%s template=%s clones=%v", o.SourceDB, o.TemplateName, o.Clones)
+	recorded, err := env.Store.ListTestClones(env.Ctx, store.CloneOwner{Engine: engine.FamilyMySQL, Source: o.SourceDB})
+	if want := slices.Sorted(slices.Values(o.Clones)); err != nil || !slices.Equal(recorded, want) {
+		t.Fatalf("recorded test clones of %s = %v, %v; want every clone prepare created %v", o.SourceDB, recorded, err, want)
+	}
 
 	// Config has a ContainerRef + all-InnoDB schema → the physical path
 	// is the one under test. Confirm it actually engaged for the build.

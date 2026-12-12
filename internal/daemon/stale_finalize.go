@@ -7,6 +7,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
+	"github.com/stubbedev/treeman/internal/progress"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/wtlock"
@@ -23,13 +24,7 @@ import (
 // (#209). It is paused while a restore waits for a daemon-wide clone
 // slot (#199): eight concurrent creates queue behind each other's
 // restores, and that wait is progress, not a wedge.
-//
-// 15 minutes sits just above the largest realistic single step we've
-// measured (largest production schema with seed data: ~12 min) so a
-// legitimate slow build is never aborted, while a silent stall (the
-// issue-#9 / ES-meltdown class) stops pinning a slot within ~15 min +
-// one watchdog interval.
-const finalizeTimeout = 15 * time.Minute
+const finalizeTimeout = progress.StallTimeout
 
 // watchdogInterval bounds detection latency. A finalize that wedges
 // at minute 25 (5min under the cap) is detected within 2 minutes —

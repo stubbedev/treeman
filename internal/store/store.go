@@ -52,7 +52,8 @@ func DefaultDBPath() (string, error) {
 
 // Store wraps the *sql.DB plus a few prepared-stmt helpers.
 type Store struct {
-	DB *sql.DB
+	DB   *sql.DB
+	path string
 
 	// Event batching state. When StartEventBatcher has been called
 	// (typically by the daemon), WriteEvent enqueues rows instead of
@@ -148,7 +149,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{DB: db}, nil
+	return &Store{DB: db, path: path}, nil
 }
 
 const busyTimeout = 5 * time.Second

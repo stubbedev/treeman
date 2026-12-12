@@ -151,7 +151,7 @@ func recoverTestClone(
 	if err != nil {
 		return "", err
 	}
-	dropped, err := dropOwned(ctx, conn, fam, name, d.TestClones, tplCtx)
+	dropped, err := dropOwned(ctx, conn, st, fam, d.Connection, name)
 	if err != nil {
 		return name, err
 	}
@@ -197,6 +197,7 @@ func recoverBranchScoped(
 	eng, closeEng, cerr := connectBranchEngine(
 		ctx,
 		cfg,
+		st,
 		d.Engine,
 		d.Connection,
 		others,

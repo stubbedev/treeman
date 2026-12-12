@@ -35,9 +35,11 @@ func TestATemplateIsWrittenAheadAndRecordedOnItsConnection(t *testing.T) {
 	st := openPendingStore(t)
 	d := config.DatabaseConfig{Engine: "mariadb", Connection: "replica"}
 	key := snapshot.New("mysql", "8", "replica", "", "", "", nil)
-	if err := writeAheadTemplate(ctx, st, d, key.TemplateName()); err != nil {
+	end, err := writeAheadTemplate(ctx, st, d, key.TemplateName())
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer end()
 	if rows := pendingOf(t, st, store.PendingTemplate); len(rows) != 1 || rows[0].Engine != "mysql" || rows[0].Connection != "replica" {
 		t.Fatalf("pending templates = %+v; want the create written ahead under the canonical engine and its connection", rows)
 	}

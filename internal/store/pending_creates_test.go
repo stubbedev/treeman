@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/stubbedev/treeman/internal/db/restorestage"
 	"github.com/stubbedev/treeman/internal/engine"
 )
 
@@ -21,6 +23,52 @@ func pendingNames(t *testing.T, st *Store, kind PendingKind) map[string]bool {
 	return out
 }
 
+func beginEnded(t *testing.T, st *Store, p PendingCreate) {
+	t.Helper()
+	end, err := st.BeginPendingCreate(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end()
+}
+
+func TestAPendingCreateIsInFlightWhileYoungOrHeld(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	p := PendingCreate{Kind: PendingTemplate, Engine: engine.FamilyMySQL, Connection: "replica", Name: "_tm_cccccccccccccccc"}
+	end, err := st.BeginPendingCreate(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.ListPendingCreates(ctx, PendingTemplate)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending templates = %+v, %v; want the one begun", rows, err)
+	}
+	row := rows[0]
+	afterLease := time.UnixMilli(row.CreatedAt).Add(PendingCreateLease + time.Minute)
+	for _, c := range []struct {
+		what string
+		now  time.Time
+		want bool
+	}{
+		{"younger than the lease", time.UnixMilli(row.CreatedAt), true},
+		{"past the lease, its creator holding the lock", afterLease, true},
+	} {
+		if got, err := st.PendingCreateInFlight(row, c.now); err != nil || got != c.want {
+			t.Errorf("%s: in flight = %v, %v; want %v", c.what, got, err, c.want)
+		}
+	}
+	end()
+	if got, err := st.PendingCreateInFlight(row, afterLease); err != nil || got {
+		t.Errorf("past the lease, its creator gone: in flight = %v, %v; want false", got, err)
+	}
+	other := row
+	other.Name = "_tm_dddddddddddddddd"
+	if got, err := st.PendingCreateInFlight(other, afterLease); err != nil || got {
+		t.Errorf("a create whose lock file was never made: in flight = %v, %v; want false", got, err)
+	}
+}
+
 func TestRecordingATemplateClearsItsPendingCreate(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -29,9 +77,7 @@ func TestRecordingATemplateClearsItsPendingCreate(t *testing.T) {
 		{Kind: PendingTemplate, Engine: engine.FamilyMySQL, Connection: "replica", Name: "_tm_aaaaaaaaaaaaaaaa"},
 		{Kind: PendingTemplate, Engine: engine.FamilyMySQL, Connection: "", Name: "_tm_bbbbbbbbbbbbbbbb"},
 	} {
-		if err := st.RecordPendingCreate(ctx, p); err != nil {
-			t.Fatal(err)
-		}
+		beginEnded(t, st, p)
 	}
 	if err := st.RecordSnapshot(ctx, SnapshotRecord{
 		Fingerprint: "fp-a", Engine: "mysql", SourceDB: "app", TemplateName: "_tm_aaaaaaaaaaaaaaaa",
@@ -54,9 +100,7 @@ func TestRecordingADurableClearsItsPendingCreate(t *testing.T) {
 	ctx := context.Background()
 	st, repoID, wtID := openTestStoreWithWt(t)
 	for _, name := range []string{"_tmbs_aaaaaaaaaaaaaaaa", "_tmbs_bbbbbbbbbbbbbbbb"} {
-		if err := st.RecordPendingCreate(ctx, PendingCreate{Kind: PendingDurable, Engine: engine.FamilyMySQL, Name: name}); err != nil {
-			t.Fatal(err)
-		}
+		beginEnded(t, st, PendingCreate{Kind: PendingDurable, Engine: engine.FamilyMySQL, Name: name})
 	}
 	if err := st.RecordBranchDurable(ctx, BranchDurableRow{
 		RepoID: repoID, WorktreeID: wtID, Engine: "mysql", DBKey: "app", Branch: "dev", DurableName: "_tmbs_aaaaaaaaaaaaaaaa",
@@ -86,8 +130,9 @@ func TestPendingCreateQueriesUseAnIndex(t *testing.T) {
 			t.Errorf("listing pending %s creates scans or sorts:\n%s", kind, plan)
 		}
 		want := map[PendingKind]string{
-			PendingTemplate: "idx_snapshots_template_name",
-			PendingDurable:  "idx_branch_durables_engine_name",
+			PendingTemplate:     "idx_snapshots_template_name",
+			PendingDurable:      "idx_branch_durables_engine_name",
+			PendingRestoreStage: "PRIMARY KEY",
 		}[kind]
 		if !strings.Contains(plan, want) {
 			t.Errorf("listing pending %s creates must probe %s:\n%s", kind, want, plan)
@@ -101,5 +146,35 @@ func TestPendingCreateQueriesUseAnIndex(t *testing.T) {
 	plan = explain(t, st, `SELECT durable_name FROM branch_durables WHERE engine = ?`, "mysql")
 	if !strings.Contains(plan, "idx_branch_durables_engine_name") {
 		t.Errorf("ListAllDurableNamesByEngine must be served by idx_branch_durables_engine_name:\n%s", plan)
+	}
+}
+
+func TestARestoreStageStaysPendingUntilItIsDropped(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	ledger := st.RestoreStageLedger(engine.FamilyMySQL)
+	kept, dropped := restorestage.New(time.Now()), restorestage.New(time.Now())
+	settleKept, err := ledger(ctx, kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleDropped, err := ledger(ctx, dropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingNames(t, st, PendingRestoreStage); len(got) != 2 {
+		t.Fatalf("pending stages = %v; want both written ahead", got)
+	}
+	settleKept(ctx, false)
+	settleDropped(ctx, true)
+	rows, err := st.ListPendingCreates(ctx, PendingRestoreStage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Name != kept.Base() || rows[0].Engine != engine.FamilyMySQL || rows[0].Recorded {
+		t.Fatalf("pending stages = %+v; want only the stage whose drop failed", rows)
+	}
+	if held, err := st.PendingCreateInFlight(rows[0], time.Now().Add(PendingCreateLease+time.Minute)); err != nil || held {
+		t.Errorf("a settled stage's lock is still held: %v, %v", held, err)
 	}
 }

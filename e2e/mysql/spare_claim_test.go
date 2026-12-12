@@ -28,6 +28,7 @@ func setUpClaimTemplate(t *testing.T, ctx context.Context) *dbmysql.Driver {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordStages(t, drv)
 	spares := []string{snapshot.SpareName(claimTpl, 1), snapshot.SpareName(claimTpl, 2)}
 	t.Cleanup(func() {
 		for _, n := range append([]string{claimSrc, claimTpl, claimTarget, claimRival}, spares...) {

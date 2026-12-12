@@ -82,7 +82,7 @@ func ReapBranchDurablesMany(ctx context.Context, cfg *config.Config, st *store.S
 		}
 		// Reap only touches hash-derived durable namespaces, which never
 		// collide with a sibling's prefix — no sibling filter needed.
-		eng, closeEng, err := connectBranchEngine(ctx, cfg, d.Engine, d.Connection, nil, d.PhysicalCloneMinBytes)
+		eng, closeEng, err := connectBranchEngine(ctx, cfg, st, d.Engine, d.Connection, nil, d.PhysicalCloneMinBytes)
 		if err != nil {
 			slog.Warn("reap durables: connect engine", "engine", d.Engine, "err", err)
 			closeEng()
@@ -245,7 +245,7 @@ func dropTrackedDurables(
 	engines := slices.Sorted(maps.Keys(byEngine))
 	for _, eng := range engines {
 		// Drops go by exact recorded name, so no sibling filter is needed.
-		be, closeEng, cerr := connectBranchEngine(ctx, cfg, eng, "", nil, nil)
+		be, closeEng, cerr := connectBranchEngine(ctx, cfg, st, eng, "", nil, nil)
 		if cerr != nil {
 			slog.Warn("drop tracked durables: connect engine", "engine", eng, "reason", reason, "err", cerr)
 			closeEng()
@@ -371,8 +371,6 @@ func listDurableCandidates(ctx context.Context, drv nsDriver, marker string) ([]
 	return names, true, err
 }
 
-const UntrackedGrace = 10 * time.Minute
-
 type durableTarget struct{ engine, connection string }
 
 func branchScopedTargets(cfg *config.Config) map[durableTarget]bool {
@@ -403,33 +401,48 @@ func ReapUntrackedDurables(ctx context.Context, cfg *config.Config, st *store.St
 			repoID, 0, "", 0, map[string]string{"error": err.Error()})
 		return
 	}
-	groups := duePendingDurables(pending, branchScopedTargets(cfg), now.Add(-UntrackedGrace).UnixMilli())
+	groups := pendingByTarget(pending, branchScopedTargets(cfg))
 	for _, t := range sortedTargets(groups) {
-		be, closeEng, err := connectBranchEngine(ctx, cfg, t.engine, t.connection, nil, nil)
+		be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection, nil, nil)
 		if err != nil {
 			slog.Warn("reap untracked durables: connect engine", "engine", t.engine, "connection", t.connection, "err", err)
 		}
 		if be != nil {
-			reapPendingDurables(ctx, be, st, repoID, groups[t])
+			reapPendingDurables(ctx, be, st, repoID, groups[t], now)
 		}
 		closeEng()
 	}
 }
 
-func duePendingDurables(pending []store.PendingCreateRow, targets map[durableTarget]bool, cutoff int64) map[durableTarget][]store.PendingCreateRow {
+func pendingByTarget(pending []store.PendingCreateRow, targets map[durableTarget]bool) map[durableTarget][]store.PendingCreateRow {
 	groups := map[durableTarget][]store.PendingCreateRow{}
 	for _, p := range pending {
 		t := durableTarget{string(p.Engine), p.Connection}
-		if targets[t] && p.CreatedAt <= cutoff {
+		if targets[t] {
 			groups[t] = append(groups[t], p)
 		}
 	}
 	return groups
 }
 
-func reapPendingDurables(ctx context.Context, be *branchEngine, st *store.Store, repoID int64, pending []store.PendingCreateRow) {
+func reapPendingDurables(
+	ctx context.Context,
+	be *branchEngine,
+	st *store.Store,
+	repoID int64,
+	pending []store.PendingCreateRow,
+	now time.Time,
+) {
 	for _, p := range pending {
 		if !p.Recorded {
+			inFlight, err := st.PendingCreateInFlight(p, now)
+			if err != nil {
+				slog.Warn("reap untracked durables: probe the capture's lock", "engine", be.engine, "durable", p.Name, "err", err)
+				continue
+			}
+			if inFlight {
+				continue
+			}
 			exists, err := be.drv.Exists(ctx, p.Name)
 			if err != nil {
 				slog.Warn("reap untracked durables: probe", "engine", be.engine, "durable", p.Name, "err", err)
@@ -498,7 +511,7 @@ func sweepLegacyEngine(
 	t durableTarget,
 	inFlight map[string]bool,
 ) ([]string, error) {
-	be, closeEng, err := connectBranchEngine(ctx, cfg, t.engine, t.connection, nil, nil)
+	be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection, nil, nil)
 	defer closeEng()
 	if err != nil {
 		return nil, err

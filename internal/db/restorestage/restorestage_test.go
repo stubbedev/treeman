@@ -53,10 +53,15 @@ func TestStaleReapsOnlyOldStages(t *testing.T) {
 	}
 }
 
-func TestIsRetiredRecognisesOnlyTheRetiredHalf(t *testing.T) {
+func TestParseRoundTripsOnlyAStageBase(t *testing.T) {
 	s := New(time.Unix(1_800_000_000, 0))
-	if !IsRetired(s.Retired) || IsRetired(s.Incoming) || IsRetired("_tmrs_app_o") {
-		t.Fatalf("IsRetired(%q, %q, _tmrs_app_o) = %v, %v, %v; want true, false, false",
-			s.Retired, s.Incoming, IsRetired(s.Retired), IsRetired(s.Incoming), IsRetired("_tmrs_app_o"))
+	got, err := Parse(s.Base())
+	if err != nil || got != s {
+		t.Fatalf("Parse(%q) = %+v, %v; want %+v", s.Base(), got, err, s)
+	}
+	for _, bad := range []string{"", "_tmrs_app", s.Incoming, "app_test_1"} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("Parse(%q) accepted a name that is not a stage base", bad)
+		}
 	}
 }

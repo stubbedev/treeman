@@ -21,6 +21,7 @@ import (
 	"github.com/stubbedev/treeman/internal/db/dumpload"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
+	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/migrations/runner"
 	"github.com/stubbedev/treeman/internal/runid"
 	"github.com/stubbedev/treeman/internal/slug"
@@ -259,6 +260,7 @@ func populateTemplate(ctx context.Context, a ephemeralArgs, srv ephemeral.Server
 	if err != nil {
 		return fmt.Errorf("connect to the template server %s: %w", srv.Container, err)
 	}
+	drv.RecordStagesIn(a.st.RestoreStageLedger(engine.FamilyMySQL))
 	defer func() { _ = drv.Close() }()
 	source, clones, err := ephemeralNames(a)
 	if err != nil {

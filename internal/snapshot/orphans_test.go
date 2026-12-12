@@ -2,9 +2,13 @@ package snapshot
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -139,5 +143,86 @@ func TestLegacyOrphansFoldSparesOntoUnknownTemplates(t *testing.T) {
 	want := []Orphan{{Family: engine.FamilyMySQL, Name: orphan, Spares: []string{SpareName(orphan, 20)}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("legacy orphans = %+v, want %+v", got, want)
+	}
+}
+
+func TestLegacySweepNeverListsAPendingTemplate(t *testing.T) {
+	const pending, onReplica = "_tm_aaaaaaaaaaaaaaaa", "_tm_bbbbbbbbbbbbbbbb"
+	conn := namespaceConn{listed: []string{pending, SpareName(pending, 1), onReplica}}
+	known := withPending(map[string]bool{}, []store.PendingCreateRow{
+		{PendingCreate: store.PendingCreate{Kind: store.PendingTemplate, Engine: engine.FamilyMySQL, Name: pending}},
+		{PendingCreate: store.PendingCreate{Kind: store.PendingTemplate, Engine: engine.FamilyPostgres, Name: onReplica}},
+		{
+			PendingCreate: store.PendingCreate{
+				Kind:       store.PendingTemplate,
+				Engine:     engine.FamilyMySQL,
+				Connection: "replica",
+				Name:       onReplica,
+			},
+		},
+	}, engine.FamilyMySQL)
+	got, err := listLegacyOrphans(context.Background(), conn, engine.FamilyMySQL, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Orphan{{Family: engine.FamilyMySQL, Name: onReplica}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("legacy orphans = %+v, want %+v (a create treeman wrote ahead on this server is FindOrphans' to judge)", got, want)
+	}
+}
+
+func TestFixLeavesATemplateWhoseCreateIsStillRunning(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	tpl := filepath.Join(t.TempDir(), "_tm_eeeeeeeeeeeeeeee.db")
+	if err := os.WriteFile(tpl, []byte("half-built"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	pc := store.PendingCreate{Kind: store.PendingTemplate, Engine: engine.FamilyFile, Name: tpl}
+	end, err := st.BeginPendingCreate(ctx, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterLease := time.Now().Add(store.PendingCreateLease + time.Minute)
+
+	fix := func(what string, now time.Time) OrphanAudit {
+		t.Helper()
+		audit, err := FindOrphans(ctx, cfg, st, now)
+		if err != nil {
+			t.Fatalf("%s: find orphans: %v", what, err)
+		}
+		if _, errs := DropOrphans(ctx, cfg, st, audit); len(errs) > 0 {
+			t.Fatalf("%s: drop orphans: %v", what, errs)
+		}
+		return audit
+	}
+	stillRunning := func(what string, audit OrphanAudit) {
+		t.Helper()
+		if len(audit.Orphans) != 0 || len(audit.InFlight) != 1 || audit.InFlight[0].Name != tpl {
+			t.Errorf("%s: audit = %+v; want the create reported in flight, not orphaned", what, audit)
+		}
+		if _, err := os.Stat(tpl); err != nil {
+			t.Errorf("%s: the template being built was dropped: %v", what, err)
+		}
+		if rows, err := st.ListPendingCreates(ctx, store.PendingTemplate); err != nil || len(rows) != 1 {
+			t.Errorf("%s: pending creates = %+v, %v; the running create must stay written ahead", what, rows, err)
+		}
+	}
+
+	stillRunning("creator holds the lock past the lease", fix("held", afterLease))
+	end()
+	stillRunning("creator gone, younger than the lease", fix("young", time.Now()))
+
+	audit := fix("stranded", afterLease)
+	if len(audit.Orphans) != 1 || audit.Orphans[0].Name != tpl {
+		t.Fatalf("audit = %+v; want the stranded create orphaned once its creator is gone and its lease ran out", audit)
+	}
+	if _, err := os.Stat(tpl); !os.IsNotExist(err) {
+		t.Errorf("the stranded template survived the fix: %v", err)
 	}
 }

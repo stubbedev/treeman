@@ -31,9 +31,9 @@ const (
 // into target from template. On every return path both private schemas
 // are handed to the driver's background drops, so the restore does not
 // wait for the DROP DATABASE of target's previous tables; Close waits
-// for them. A crashed run's leftovers, and a drop that failed, are
-// left to ReapRestoreStages, so no restore has to list the server's
-// schemas to find them.
+// for them. The stage is written ahead to the driver's ledger, so a
+// crashed run's leftovers, and a drop that failed, are reaped by exact
+// name and no restore has to list the server's schemas to find them.
 func (d *Driver) restoreViaSwap(
 	ctx context.Context,
 	template, target string,
@@ -45,9 +45,12 @@ func (d *Driver) restoreViaSwap(
 	if err := ident.ValidateMySQL(target); err != nil {
 		return err
 	}
-	stage := restorestage.New(time.Now())
+	stage, release, err := d.openStage(ctx)
+	if err != nil {
+		return fmt.Errorf("restore %s into %s: %w", template, target, err)
+	}
 	defer func() {
-		if serr := d.drops.start(func(ctx context.Context) { d.dropRestoreStage(ctx, stage) }); serr != nil {
+		if serr := release(); serr != nil {
 			err = errors.Join(err, fmt.Errorf("restore %s into %s: drop %s and %s: %w",
 				template, target, stage.Incoming, stage.Retired, serr))
 		}
@@ -220,9 +223,12 @@ func (d *Driver) ClaimSpare(ctx context.Context, template, spare, target string)
 	if err != nil {
 		return fmt.Errorf("claim spare %s into %s: %w", spare, target, err)
 	}
-	stage := restorestage.New(time.Now())
+	stage, release, err := d.openStage(ctx)
+	if err != nil {
+		return fmt.Errorf("claim spare %s into %s: %w", spare, target, err)
+	}
 	defer func() {
-		if serr := d.drops.start(func(ctx context.Context) { d.dropRestoreStage(ctx, stage) }); serr != nil {
+		if serr := release(); serr != nil {
 			err = errors.Join(err, fmt.Errorf("claim spare %s into %s: drop %s: %w", spare, target, stage.Retired, serr))
 		}
 	}()
@@ -437,38 +443,69 @@ func (d *Driver) dropSchemas(ctx context.Context, names ...string) error {
 	return errors.Join(errs...)
 }
 
-// dropRestoreStage drops both schemas of stage. It runs after the
-// restore has returned, so a failure is logged and the leftovers are
-// left to ReapRestoreStages.
-func (d *Driver) dropRestoreStage(ctx context.Context, stage restorestage.Stage) {
-	ctx, cancel := context.WithTimeout(ctx, stageDropTimeout)
-	defer cancel()
-	if err := d.dropSchemas(ctx, stage.Incoming, stage.Retired); err != nil {
-		slog.Warn("mysql: drop restore stage", "schemas", []string{stage.Incoming, stage.Retired}, "err", err)
+var errNoStageLedger = errors.New("no restore-stage ledger is wired to this mysql driver, so the stage could not be written ahead")
+
+func (d *Driver) openStage(ctx context.Context) (restorestage.Stage, func() error, error) {
+	if d.stageLedger == nil {
+		return restorestage.Stage{}, nil, errNoStageLedger
 	}
+	stage := restorestage.New(time.Now())
+	settle, err := d.stageLedger(ctx, stage)
+	if err != nil {
+		return restorestage.Stage{}, nil, fmt.Errorf("write ahead the restore stage %s: %w", stage.Base(), err)
+	}
+	release := func() error {
+		err := d.drops.start(func(ctx context.Context) { settle(ctx, d.dropRestoreStage(ctx, stage)) })
+		if err != nil {
+			settle(ctx, false)
+		}
+		return err
+	}
+	return stage, release, nil
 }
 
-func (d *Driver) ReapRestoreStages(ctx context.Context, now time.Time) ([]string, error) {
+// dropRestoreStage drops both schemas of stage and reports whether it
+// did. It runs after the restore has returned, so a failure is logged
+// and the stage stays written ahead for the reaper.
+func (d *Driver) dropRestoreStage(ctx context.Context, stage restorestage.Stage) bool {
+	ctx, cancel := context.WithTimeout(ctx, stageDropTimeout)
+	defer cancel()
+	if err := d.dropSchemas(ctx, stage.Names()...); err != nil {
+		slog.Warn("mysql: drop restore stage", "schemas", stage.Names(), "err", err)
+		return false
+	}
+	return true
+}
+
+func (d *Driver) DropRestoreStages(ctx context.Context, stages []restorestage.Stage) ([]string, error) {
+	names := make([]string, 0, 2*len(stages))
+	for _, s := range stages {
+		names = append(names, s.Names()...)
+	}
+	found, err := d.ExistingDatabases(ctx, names)
+	if err != nil {
+		return nil, fmt.Errorf("probe the restore stages: %w", err)
+	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	if err := d.dropSchemas(ctx, found...); err != nil {
+		return nil, fmt.Errorf("drop the restore stages %v: %w", found, err)
+	}
+	return found, nil
+}
+
+func (d *Driver) SweepLegacyRestoreStages(ctx context.Context, keep map[string]bool, now time.Time) ([]string, error) {
 	names, err := d.ListMatching(ctx, restorestage.Prefix)
 	if err != nil {
 		return nil, fmt.Errorf("list the restore stages: %w", err)
 	}
-	garbage := restorestage.Stale(names, now)
-	stale := make(map[string]bool, len(garbage))
-	for _, n := range garbage {
-		stale[n] = true
-	}
-	var retired []string
-	for _, n := range names {
-		if !stale[n] && restorestage.IsRetired(n) {
-			retired = append(retired, n)
+	var garbage []string
+	for _, n := range restorestage.Stale(names, now) {
+		if !keep[restorestage.BaseOf(n)] {
+			garbage = append(garbage, n)
 		}
 	}
-	swapped, err := d.namesFoundIn(ctx, "information_schema.TABLES", "TABLE_SCHEMA", retired)
-	if err != nil {
-		return nil, err
-	}
-	garbage = append(garbage, swapped...)
 	if len(garbage) == 0 {
 		return nil, nil
 	}

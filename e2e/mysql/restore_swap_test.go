@@ -5,6 +5,7 @@ package mysql_e2e
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +17,34 @@ import (
 	"github.com/stubbedev/treeman/internal/config"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/engine"
+	"github.com/stubbedev/treeman/internal/snapshot"
+	"github.com/stubbedev/treeman/internal/store"
 )
+
+func recordStages(t *testing.T, drv *dbmysql.Driver) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "treeman.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	drv.RecordStagesIn(st.RestoreStageLedger(engine.FamilyMySQL))
+	return st
+}
+
+func pendingStages(ctx context.Context, t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := st.ListPendingCreates(ctx, store.PendingRestoreStage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(rows))
+	for i, r := range rows {
+		names[i] = r.Name
+	}
+	return names
+}
 
 func TestRestoreKeepsTargetExistingWhileAClientRecreatesIt(t *testing.T) {
 	waitMySQL(t)
@@ -33,6 +61,7 @@ func TestRestoreKeepsTargetExistingWhileAClientRecreatesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = drv.Close() }()
+	st := recordStages(t, drv)
 
 	const src, tpl, target = "tm_swap_src", "tm_swap_tpl", "tm_swap_target"
 	t.Cleanup(func() {
@@ -124,9 +153,113 @@ func TestRestoreKeepsTargetExistingWhileAClientRecreatesIt(t *testing.T) {
 	if len(left) > 0 {
 		t.Fatalf("restore stages left behind after the driver drained its drops: %v", left)
 	}
+	if pending := pendingStages(ctx, t, st); len(pending) > 0 {
+		t.Fatalf("restore stages still written ahead after their drops succeeded: %v", pending)
+	}
 }
 
-func TestReapRestoreStagesDropsACrashedRunsStagesOnly(t *testing.T) {
+func strandStage(ctx context.Context, t *testing.T, admin *dbmysql.Driver, st *store.Store, settle bool) restorestage.Stage {
+	t.Helper()
+	stage := restorestage.New(time.Now())
+	release, err := st.RestoreStageLedger(engine.FamilyMySQL)(ctx, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range stage.Names() {
+		if err := admin.EnsureDB(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = admin.DropDatabase(context.Background(), n) })
+	}
+	if settle {
+		release(ctx, false)
+	} else {
+		t.Cleanup(func() { release(context.Background(), false) })
+	}
+	return stage
+}
+
+func reapStagesOn(conn config.MysqlConn) func(context.Context) ([]*dbmysql.Driver, error) {
+	return func(ctx context.Context) ([]*dbmysql.Driver, error) {
+		drv, err := dbmysql.Connect(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+		return []*dbmysql.Driver{drv}, nil
+	}
+}
+
+func TestReapRestoreStagesDropsOnlyStrandedWrittenAheadStages(t *testing.T) {
+	waitMySQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	admin, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	stranded := strandStage(ctx, t, admin, st, true)
+	running := strandStage(ctx, t, admin, st, false)
+	unrecorded := restorestage.New(time.Now().Add(-48 * time.Hour))
+	if err := admin.EnsureDB(ctx, unrecorded.Retired); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.DropDatabase(context.Background(), unrecorded.Retired) })
+
+	afterLease := time.Now().Add(store.PendingCreateLease + time.Minute)
+	dropped, err := snapshot.ReapRestoreStages(ctx, st, reapStagesOn(*buildConfig().Connections.Mysql), afterLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(dropped)
+	if want := stranded.Names(); !slices.Equal(dropped, want) {
+		t.Fatalf("reaped %v, want exactly the stranded stage's schemas %v", dropped, want)
+	}
+	for _, n := range append(running.Names(), unrecorded.Retired) {
+		if ok, err := admin.DatabaseExists(ctx, n); err != nil || !ok {
+			t.Fatalf("%s was reaped (err %v); a running restore's stage and an unrecorded schema are not the routine reaper's", n, err)
+		}
+	}
+	if pending := pendingStages(ctx, t, st); !slices.Equal(pending, []string{running.Base()}) {
+		t.Fatalf("pending stages after reaping = %v, want only the running %s", pending, running.Base())
+	}
+}
+
+func TestReapRestoreStagesCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
+	waitMySQL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	admin, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	conn := meteredConn(ctx, t, admin, "tm_stage_reaper")
+	afterLease := func() time.Time { return time.Now().Add(store.PendingCreateLease + time.Minute) }
+	assertCostDoesNotGrowWithUnrelatedSchemas(ctx, t, admin, "ReapRestoreStages", func() int64 {
+		stranded := strandStage(ctx, t, admin, st, true)
+		steps := stepsOfRun(ctx, t, admin, conn.User, func() {
+			dropped, err := snapshot.ReapRestoreStages(ctx, st, reapStagesOn(conn), afterLease())
+			if err != nil || len(dropped) != 2 {
+				t.Fatalf("ReapRestoreStages = %v, %v; want the stranded stage %s dropped", dropped, err, stranded.Base())
+			}
+		})
+		return steps
+	})
+}
+
+func TestLegacySweepDropsOnlyOldUnrecordedStages(t *testing.T) {
 	waitMySQL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -135,28 +268,21 @@ func TestReapRestoreStagesDropsACrashedRunsStagesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = drv.Close() })
-
 	now := time.Now()
-	crashed := fmt.Sprintf("_tmrs_%x_0123456789abcdef_n", now.Add(-48*time.Hour).Unix())
-	live := fmt.Sprintf("_tmrs_%x_fedcba9876543210_n", now.Unix())
-	for _, n := range []string{crashed, live} {
+	old, young, pending := restorestage.New(now.Add(-48*time.Hour)), restorestage.New(now), restorestage.New(now.Add(-48*time.Hour))
+	for _, n := range []string{old.Incoming, young.Incoming, pending.Retired} {
 		if err := drv.EnsureDB(ctx, n); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = drv.DropDatabase(context.Background(), n) })
 	}
-	dropped, err := drv.ReapRestoreStages(ctx, now)
+	dropped, err := drv.SweepLegacyRestoreStages(ctx, map[string]bool{pending.Base(): true}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(dropped, crashed) || slices.Contains(dropped, live) {
-		t.Fatalf("reaped %v, want the crashed run's stage %s and not the live %s", dropped, crashed, live)
-	}
-	if ok, err := drv.DatabaseExists(ctx, crashed); err != nil || ok {
-		t.Fatalf("crashed run's stage %s survived (err %v)", crashed, err)
-	}
-	if ok, err := drv.DatabaseExists(ctx, live); err != nil || !ok {
-		t.Fatalf("live stage %s was reaped (err %v)", live, err)
+	if !slices.Contains(dropped, old.Incoming) || slices.Contains(dropped, young.Incoming) || slices.Contains(dropped, pending.Retired) {
+		t.Fatalf("swept %v, want the old unrecorded %s and neither the young %s nor the written-ahead %s",
+			dropped, old.Incoming, young.Incoming, pending.Retired)
 	}
 }
 
@@ -197,6 +323,7 @@ func TestStagedRestoreBuildsEveryTableAndFollowsARebuiltTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = drv.Close() })
+	recordStages(t, drv)
 	const src, tpl, target = "tm_plan_src", "tm_plan_tpl", "tm_plan_target"
 	t.Cleanup(func() {
 		for _, n := range []string{src, tpl, target} {
@@ -293,11 +420,17 @@ func meteredConn(ctx context.Context, t *testing.T, admin *dbmysql.Driver, user 
 
 func stepsOf(ctx context.Context, t *testing.T, admin *dbmysql.Driver, conn config.MysqlConn, op func(*dbmysql.Driver)) int64 {
 	t.Helper()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
 	return stepsOfRun(ctx, t, admin, conn.User, func() {
 		drv, err := dbmysql.Connect(ctx, conn)
 		if err != nil {
 			t.Fatal(err)
 		}
+		drv.RecordStagesIn(st.RestoreStageLedger(engine.FamilyMySQL))
 		op(drv)
 		if err := drv.Close(); err != nil {
 			t.Fatal(err)
@@ -416,42 +549,6 @@ func TestFootprintCostDoesNotGrowWithUnrelatedSchemas(t *testing.T) {
 			}
 		})
 	})
-}
-
-func TestReapRestoreStagesDropsSwappedRetiredStagesOnly(t *testing.T) {
-	waitMySQL(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	drv, err := dbmysql.Connect(ctx, *buildConfig().Connections.Mysql)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = drv.Close() })
-	now := time.Now()
-	swapped := restorestage.New(now)
-	inFlight := restorestage.New(now)
-	for _, n := range []string{swapped.Retired, inFlight.Incoming, inFlight.Retired} {
-		if err := drv.EnsureDB(ctx, n); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = drv.DropDatabase(context.Background(), n) })
-	}
-	if _, err := drv.DB.ExecContext(ctx, "CREATE TABLE "+swapped.Retired+".old (id INT PRIMARY KEY)"); err != nil {
-		t.Fatal(err)
-	}
-
-	dropped, err := drv.ReapRestoreStages(ctx, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(dropped, swapped.Retired) {
-		t.Fatalf("a retired stage holding swapped-out tables must be reaped at once, dropped %v", dropped)
-	}
-	for _, n := range []string{inFlight.Incoming, inFlight.Retired} {
-		if ok, err := drv.DatabaseExists(ctx, n); err != nil || !ok {
-			t.Fatalf("stage %s of a restore that may still be in flight was reaped (err %v)", n, err)
-		}
-	}
 }
 
 func TestFootprintCountsTheSchemasTreemanOwns(t *testing.T) {

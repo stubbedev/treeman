@@ -2,17 +2,26 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"log/slog"
+	"path/filepath"
+	"time"
 
+	"github.com/stubbedev/treeman/internal/db/restorestage"
 	"github.com/stubbedev/treeman/internal/engine"
+	"github.com/stubbedev/treeman/internal/flock"
+	"github.com/stubbedev/treeman/internal/progress"
 )
 
 type PendingKind string
 
 const (
-	PendingTemplate PendingKind = "template"
-	PendingDurable  PendingKind = "durable"
+	PendingTemplate     PendingKind = "template"
+	PendingDurable      PendingKind = "durable"
+	PendingRestoreStage PendingKind = "restore_stage"
 )
 
 type PendingCreate struct {
@@ -32,15 +41,57 @@ type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func (s *Store) RecordPendingCreate(ctx context.Context, p PendingCreate) error {
+const PendingCreateLease = progress.StallTimeout
+
+func (s *Store) BeginPendingCreate(ctx context.Context, p PendingCreate) (end func(), err error) {
+	release, err := flock.WaitRemovable(ctx, s.pendingLockPath(p))
+	if err != nil {
+		return nil, fmt.Errorf("lock the pending %s %s %s create: %w", p.Engine, p.Kind, p.Name, err)
+	}
 	if _, err := s.DB.ExecContext(ctx, `
 		INSERT INTO pending_creates(kind, engine, connection, name, created_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(kind, engine, connection, name) DO UPDATE SET created_at = excluded.created_at`,
 		p.Kind, p.Engine, p.Connection, p.Name, nowMillis()); err != nil {
-		return fmt.Errorf("record the pending %s %s %s create: %w", p.Engine, p.Kind, p.Name, err)
+		release()
+		return nil, fmt.Errorf("record the pending %s %s %s create: %w", p.Engine, p.Kind, p.Name, err)
 	}
-	return nil
+	return release, nil
+}
+
+func (s *Store) PendingCreateInFlight(r PendingCreateRow, now time.Time) (bool, error) {
+	if now.Sub(time.UnixMilli(r.CreatedAt)) < PendingCreateLease {
+		return true, nil
+	}
+	held, err := flock.Held(s.pendingLockPath(r.PendingCreate))
+	if err != nil {
+		return false, fmt.Errorf("probe the lock of the pending %s %s %s create: %w", r.Engine, r.Kind, r.Name, err)
+	}
+	return held, nil
+}
+
+func (s *Store) RestoreStageLedger(fam engine.Family) restorestage.Ledger {
+	return func(ctx context.Context, stage restorestage.Stage) (restorestage.Settle, error) {
+		p := PendingCreate{Kind: PendingRestoreStage, Engine: fam, Name: stage.Base()}
+		end, err := s.BeginPendingCreate(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, dropped bool) {
+			defer end()
+			if !dropped {
+				return
+			}
+			if err := s.ClearPendingCreate(ctx, p); err != nil {
+				slog.Warn("restore stage dropped, its pending record stays for the reaper", "stage", p.Name, "err", err)
+			}
+		}, nil
+	}
+}
+
+func (s *Store) pendingLockPath(p PendingCreate) string {
+	sum := sha256.Sum256([]byte(string(p.Kind) + "\x00" + string(p.Engine) + "\x00" + p.Connection + "\x00" + p.Name))
+	return filepath.Join(filepath.Dir(s.path), "locks", "pending-"+hex.EncodeToString(sum[:8])+".lock")
 }
 
 func (s *Store) ClearPendingCreate(ctx context.Context, p PendingCreate) error {
@@ -68,6 +119,11 @@ var listPendingSQL = map[PendingKind]string{
 		       EXISTS(SELECT 1 FROM branch_durables b WHERE b.engine = p.engine AND b.durable_name = p.name)
 		FROM pending_creates p
 		WHERE p.kind = 'durable'
+		ORDER BY p.engine, p.connection, p.name`,
+	PendingRestoreStage: `
+		SELECT p.engine, p.connection, p.name, p.created_at, 0
+		FROM pending_creates p
+		WHERE p.kind = 'restore_stage'
 		ORDER BY p.engine, p.connection, p.name`,
 }
 

@@ -27,8 +27,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/stubbedev/treeman/internal/flock"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -44,13 +44,6 @@ const (
 	// template datadir, keyed by its path.
 	EphemeralTemplate = "ephemeral-template"
 )
-
-// pollInterval is how often a blocked Acquire retries.
-var pollInterval = 200 * time.Millisecond
-
-// errBusy is what the platform tryLock returns when another holder has
-// the lock.
-var errBusy = errors.New("lock busy")
 
 // ErrDaemonRunning is returned by AcquireDaemon when another treemand
 // already serves the store.
@@ -78,13 +71,6 @@ func Path(kind, wtPath string) (string, error) {
 	return filepath.Join(dir, kind+"-"+hex.EncodeToString(sum[:8])+".lock"), nil
 }
 
-func openLockFile(p string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return nil, err
-	}
-	return os.OpenFile(p, os.O_RDWR|os.O_CREATE, 0o644)
-}
-
 // AcquireDaemon takes the store-wide daemon lock without waiting and
 // records the caller's pid in it. It fails with ErrDaemonRunning while
 // another process holds it. The returned func releases the lock.
@@ -94,11 +80,11 @@ func AcquireDaemon() (func(), error) {
 		return nil, err
 	}
 	p := filepath.Join(dir, "treemand.lock")
-	f, err := openLockFile(p)
+	f, err := flock.Open(p)
 	if err != nil {
-		return nil, fmt.Errorf("open daemon lock %s: %w", p, err)
+		return nil, err
 	}
-	release, ok, err := lockOpenFile(f, p)
+	release, ok, err := flock.Try(f, p)
 	if err != nil {
 		_ = f.Close()
 		return nil, err
@@ -122,34 +108,12 @@ func AcquireDaemon() (func(), error) {
 	return release, nil
 }
 
-func lockOpenFile(f *os.File, p string) (release func(), ok bool, err error) {
-	err = tryLock(f)
-	if err == nil {
-		return func() {
-			_ = unlock(f)
-			_ = f.Close()
-		}, true, nil
-	}
-	if errors.Is(err, errBusy) {
-		return nil, false, nil
-	}
-	return nil, false, fmt.Errorf("lock %s: %w", p, err)
-}
-
 func TryAcquire(kind, wtPath string) (release func(), ok bool, err error) {
 	p, err := Path(kind, wtPath)
 	if err != nil {
 		return nil, false, err
 	}
-	f, err := openLockFile(p)
-	if err != nil {
-		return nil, false, err
-	}
-	release, ok, err = lockOpenFile(f, p)
-	if !ok {
-		_ = f.Close()
-	}
-	return release, ok, err
+	return flock.TryPath(p)
 }
 
 // Acquire takes the exclusive (kind, wtPath) lock, blocking until it is
@@ -164,29 +128,5 @@ func Acquire(ctx context.Context, kind, wtPath string, onWait func()) (func(), e
 	if err != nil {
 		return nil, err
 	}
-	f, err := openLockFile(p)
-	if err != nil {
-		return nil, err
-	}
-	waited := false
-	for {
-		release, ok, err := lockOpenFile(f, p)
-		if err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		if ok {
-			return release, nil
-		}
-		if !waited && onWait != nil {
-			onWait()
-		}
-		waited = true
-		select {
-		case <-ctx.Done():
-			_ = f.Close()
-			return nil, ctx.Err()
-		case <-time.After(pollInterval):
-		}
-	}
+	return flock.Wait(ctx, p, onWait)
 }

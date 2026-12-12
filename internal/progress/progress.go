@@ -6,7 +6,17 @@
 // installs the reporter with With.
 package progress
 
-import "context"
+import (
+	"context"
+	"time"
+)
+
+// StallTimeout is how long watched work may go without reporting
+// progress before its watcher treats it as wedged. 15 minutes sits just
+// above the largest realistic single step measured (largest production
+// schema with seed data: ~12 min), so a legitimate slow build is never
+// aborted, while a silent stall stops pinning resources within ~15 min.
+const StallTimeout = 15 * time.Minute
 
 type reporterKey struct{}
 

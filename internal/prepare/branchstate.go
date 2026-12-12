@@ -555,12 +555,13 @@ func siblingKeep(siblings []string) func(string) bool {
 func connectBranchEngine(
 	ctx context.Context,
 	cfg *config.Config,
+	st *store.Store,
 	eng string,
 	connection string,
 	siblings []string,
 	minPhysicalCloneBytes *int64,
 ) (*branchEngine, func(), error) {
-	be, closeEng, err := dialBranchEngine(ctx, cfg, eng, connection, siblings, minPhysicalCloneBytes)
+	be, closeEng, err := dialBranchEngine(ctx, cfg, st, eng, connection, siblings, minPhysicalCloneBytes)
 	if be != nil {
 		be.connection = connection
 	}
@@ -571,6 +572,7 @@ func connectBranchEngine(
 func dialBranchEngine(
 	ctx context.Context,
 	cfg *config.Config,
+	st *store.Store,
 	eng string,
 	connection string,
 	siblings []string,
@@ -593,6 +595,7 @@ func dialBranchEngine(
 			return nil, func() {}, err
 		}
 		drv.SetPhysicalCloneMinBytes(minPhysicalCloneBytes)
+		drv.RecordStagesIn(st.RestoreStageLedger(engine.FamilyMySQL))
 		return &branchEngine{drv: mysqlNS{drv}, scope: scope, engine: label}, func() { _ = drv.Close() }, nil
 	case "postgres":
 		pc, rerr := cfg.Connections.ResolvePostgres(connection)
@@ -1585,11 +1588,13 @@ func captureTracked(
 	if !ok {
 		return fmt.Errorf("capture %s into %s: unknown engine %q", row.DBKey, row.DurableName, eng.engine)
 	}
-	if err := st.RecordPendingCreate(ctx, store.PendingCreate{
+	end, err := st.BeginPendingCreate(ctx, store.PendingCreate{
 		Kind: store.PendingDurable, Engine: fam, Connection: eng.connection, Name: row.DurableName,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	defer end()
 	if err := capture(ctx, eng.drv, row.DBKey, row.DurableName); err != nil {
 		return err
 	}
@@ -1655,6 +1660,7 @@ func teardownBranchScoped(
 	eng, closeEng, cerr := connectBranchEngine(
 		ctx,
 		cfg,
+		st,
 		d.Engine,
 		d.Connection,
 		others,
@@ -1766,6 +1772,7 @@ func resetBranchScoped(
 		eng, closeEng, cerr := connectBranchEngine(
 			ctx,
 			cfg,
+			st,
 			d.Engine,
 			d.Connection,
 			others,
@@ -1885,6 +1892,7 @@ func SaveBranchScoped(
 		eng, closeEng, cerr := connectBranchEngine(
 			ctx,
 			cfg,
+			st,
 			d.Engine,
 			d.Connection,
 			others,
@@ -2025,7 +2033,7 @@ func BranchScopedStatus(
 		// Status only probes hash-derived durable namespaces (and reads the
 		// marker), never enumerates or drops the active prefix — so no
 		// sibling filter is needed.
-		eng, closeEng, cerr := connectBranchEngine(ctx, cfg, d.Engine, d.Connection, nil, d.PhysicalCloneMinBytes)
+		eng, closeEng, cerr := connectBranchEngine(ctx, cfg, st, d.Engine, d.Connection, nil, d.PhysicalCloneMinBytes)
 		if cerr != nil {
 			return nil, cerr
 		}

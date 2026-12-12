@@ -2,6 +2,7 @@ package prepare
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
+	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 )
 
@@ -16,10 +18,12 @@ import (
 // with prefix listing and exact drops.
 type serverConn struct {
 	countingConn
-	live map[string]bool
+	live   map[string]bool
+	listed *int
 }
 
 func (c serverConn) ListMatching(_ context.Context, prefix string) ([]string, error) {
+	*c.listed++
 	var out []string
 	for n := range c.live {
 		if strings.HasPrefix(n, prefix) {
@@ -40,7 +44,7 @@ func newServer(names ...string) serverConn {
 	for _, n := range names {
 		live[n] = true
 	}
-	return serverConn{dropped: &[]string{}, live: live}
+	return serverConn{countingConn: countingConn{dropped: &[]string{}}, live: live, listed: new(int)}
 }
 
 func (c serverConn) remaining() []string {
@@ -52,46 +56,84 @@ func (c serverConn) remaining() []string {
 	return out
 }
 
-// The main-worktree overlay binds bare names (kontainer_testing). A
-// prefix drop of that name used to take every linked worktree's
-// kontainer_testing_<slug> source and clones with it.
-func TestDropOwnedBareMainNameSparesSiblings(t *testing.T) {
+func TestDropOwnedDropsTheRecordedClonesByExactName(t *testing.T) {
+	ctx := context.Background()
+	st := openPendingStore(t)
 	srv := newServer(
-		"app_testing", "app_testing_test_1", "app_testing_test_2",
-		"app_testing_kon_1_abcdef01", "app_testing_kon_1_abcdef01_test_1",
-		"app_testing_backup",
+		"app_kon_1", "app_kon_1_test_1", "app_kon_1_test_2", "app_kon_1_test_9",
+		"app_kon_1_test_x", "app_kon_12", "app_kon_12_test_1",
 	)
-	clones := &config.TestClonesSpec{NameTemplate: "app_testing_test_{n}"}
-	tplCtx := template.FromSlug(slug.ForMain("/repo", "main"))
+	d := config.DatabaseConfig{Engine: "mysql", TestClones: &config.TestClonesSpec{
+		NameTemplate: "app_{slug}_test_{n}", Clones: config.ClonesSetting{Fixed: 2},
+	}}
+	tplCtx := template.FromSlug(slug.Slug{Value: "kon_1"})
+	if _, err := ownCloneNames(ctx, st, d, "app_kon_1", tplCtx, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	owner := store.CloneOwner{Engine: engine.FamilyMySQL, Source: "app_kon_1"}
+	if err := st.RecordTestClones(ctx, owner, []string{"app_kon_1_test_9"}); err != nil {
+		t.Fatal(err)
+	}
 
-	n, err := dropOwned(context.Background(), srv, engine.FamilyMySQL, "app_testing", clones, tplCtx)
+	n, err := dropOwned(ctx, srv, st, engine.FamilyMySQL, "", "app_kon_1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 {
-		t.Errorf("dropped %d, want 3 (source + 2 clones)", n)
+	if n != 4 {
+		t.Errorf("dropped %d, want 4 (source + the 3 clones ever recorded)", n)
 	}
-	want := []string{"app_testing_backup", "app_testing_kon_1_abcdef01", "app_testing_kon_1_abcdef01_test_1"}
-	if got := srv.remaining(); !slices.Equal(got, want) {
-		t.Errorf("remaining = %v, want %v", got, want)
+	if want := []string{"app_kon_12", "app_kon_12_test_1", "app_kon_1_test_x"}; !slices.Equal(srv.remaining(), want) {
+		t.Errorf("remaining = %v, want %v (only recorded names are dropped)", srv.remaining(), want)
+	}
+	if *srv.listed != 0 {
+		t.Errorf("teardown listed the server %d times; it must drop recorded names without listing", *srv.listed)
+	}
+	if left, err := st.ListTestClones(ctx, owner); err != nil || len(left) != 0 {
+		t.Errorf("recorded clones after teardown = %v, %v; every dropped clone must be forgotten", left, err)
 	}
 }
 
-func TestDropOwnedWorktreeDropsItsCloneFamily(t *testing.T) {
-	sl := slug.Slug{Value: "kon_1_abcdef01"}
-	tplCtx := template.FromSlug(sl)
-	srv := newServer(
-		"app_kon_1_abcdef01", "app_kon_1_abcdef01_test_1", "app_kon_1_abcdef01_test_12",
-		"app_kon_1_abcdef01_test_x", "app_kon_12_abcdef02",
-	)
-	clones := &config.TestClonesSpec{NameTemplate: "app_{slug}_test_{n}"}
+type failingDropConn struct {
+	serverConn
+	fail string
+}
 
-	if _, err := dropOwned(context.Background(), srv, engine.FamilyPostgres, "app_kon_1_abcdef01", clones, tplCtx); err != nil {
+func (c failingDropConn) DropDatabase(ctx context.Context, n string) error {
+	if n == c.fail {
+		return errors.New("lock wait timeout")
+	}
+	return c.serverConn.DropDatabase(ctx, n)
+}
+
+func TestDropOwnedKeepsAFailedCloneRecorded(t *testing.T) {
+	ctx := context.Background()
+	st := openPendingStore(t)
+	owner := store.CloneOwner{Engine: engine.FamilyPostgres, Connection: "replica", Source: "app"}
+	if err := st.RecordTestClones(ctx, owner, []string{"app_test_1", "app_test_2"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"app_kon_12_abcdef02", "app_kon_1_abcdef01_test_x"}
-	if got := srv.remaining(); !slices.Equal(got, want) {
-		t.Errorf("remaining = %v, want %v", got, want)
+	conn := failingDropConn{serverConn: newServer("app", "app_test_1", "app_test_2"), fail: "app_test_2"}
+	if _, err := dropOwned(ctx, conn, st, engine.FamilyPostgres, "replica", "app"); err == nil {
+		t.Fatal("a failed clone drop must surface")
+	}
+	if left, err := st.ListTestClones(ctx, owner); err != nil || !slices.Equal(left, []string{"app_test_2"}) {
+		t.Errorf("recorded clones = %v, %v; want the clone whose drop failed kept for the next teardown", left, err)
+	}
+}
+
+func TestLegacyCloneNamesMatchOnlyTheClonePattern(t *testing.T) {
+	srv := newServer(
+		"app_testing", "app_testing_test_1", "app_testing_test_12",
+		"app_testing_test_x", "app_testing_kon_1_abcdef01_test_1",
+	)
+	tplCtx := template.FromSlug(slug.ForMain("/repo", "main"))
+	got, err := legacyCloneNames(context.Background(), srv, "app_testing",
+		&config.TestClonesSpec{NameTemplate: "app_testing_test_{n}"}, tplCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"app_testing_test_1", "app_testing_test_12"}; !slices.Equal(got, want) {
+		t.Errorf("legacy clones = %v, want %v", got, want)
 	}
 }
 

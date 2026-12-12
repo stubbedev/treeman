@@ -43,8 +43,10 @@ func TestFreshDBHasExpectedSchema(t *testing.T) {
 		"hook_runs",
 		"pending_creates",
 		"repos",
+		"snapshot_connection_backfill",
 		"snapshots",
 		"template_db_built",
+		"test_clones",
 		"worktree_ports",
 		"worktrees",
 	}

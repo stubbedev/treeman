@@ -17,6 +17,7 @@ import (
 	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
+	"github.com/stubbedev/treeman/internal/engine"
 )
 
 const stageRoot = "/var/lib/mysql-files/_tm_stage"
@@ -65,7 +66,9 @@ func TestConcurrentStagedRestoresFromSeparateDrivers(t *testing.T) {
 			Dump:         config.DumpList{{Path: "stage.sql"}},
 		}},
 	}
-	o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "mysql", false)
+	env := harness.NewEnv(t, wt)
+	o := harness.AssertOutcome(t, env.RunPrepare(t, cfg), "mysql", false)
+	ledger := env.Store.RestoreStageLedger(engine.FamilyMySQL)
 
 	ctx := context.Background()
 	var wg sync.WaitGroup
@@ -84,6 +87,7 @@ func TestConcurrentStagedRestoresFromSeparateDrivers(t *testing.T) {
 				return
 			}
 			defer func() { _ = driver.Close() }()
+			driver.RecordStagesIn(ledger)
 			var inner sync.WaitGroup
 			for c := range clonesPerDriver {
 				inner.Add(1)

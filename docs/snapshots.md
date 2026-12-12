@@ -22,8 +22,10 @@ are read once per template and prepare; each clone then runs its
 rows. A clone that does not exist yet is built in place. One that does
 has its tables moved into a private `_tmrs_…_o` schema in one
 `RENAME TABLE` first, so the database never stops existing; that schema
-is dropped in the background, and any left behind holding tables is
-dropped by the next restore or daemon start. `treeman doctor` reports
+is dropped in the background. Each restore writes its stage ahead to
+the store, so a stage a crashed restore or a failed drop leaves behind
+is dropped by exact name at the next daemon start or GC sweep (see
+[crash leftovers](#crash-leftovers)). `treeman doctor` reports
 the template, durable and restore-stage schemas on each MySQL server,
 with their table count and size on disk.
 
@@ -61,23 +63,37 @@ or durable. A record that outlives its create names exactly what a
 crash may have stranded, so nothing has to list the engine's databases
 to find it:
 
-- `treeman doctor` probes each pending template by its exact name (and
-  its `_spare1`..`_spare16` slots) and reports the ones that exist as
-  ORPHAN templates; `treeman doctor --fix` drops them and clears the
-  records. Spares are always probed by exact slot name, never by
-  prefix, whether they are counted, reaped or evicted.
-- The daemon drops a durable whose capture has stayed pending for 10
-  minutes and clears the record (`branch:reap`, reason
+- A create is still running, never stranded, while its record is
+  younger than 15 minutes (the stall timeout a build's lease runs on)
+  or while the process that started it still holds its lock in the
+  store's `locks/` directory. The lock dies with that process, so a
+  build that runs longer than 15 minutes stays protected and a crashed
+  one is released the moment it dies.
+- `treeman doctor` probes each pending template that is not still
+  running by its exact name (and its `_spare1`..`_spare16` slots) and
+  reports the ones that exist as ORPHAN templates; `treeman doctor
+  --fix` drops them and clears the records. Spares are always probed by
+  exact slot name, never by prefix, whether they are counted, reaped or
+  evicted.
+- The daemon drops a durable whose capture is pending but no longer
+  running and clears the record (`branch:reap`, reason
   `orphan_untracked`).
+- The daemon drops the schemas of a MySQL restore stage whose restore
+  is no longer running and whose background drop never finished,
+  probing each configured server by the stage's exact names, at start
+  and on every GC sweep.
 
-Templates and durables stranded before treeman wrote these records have
-no record to look up. `treeman doctor --fix --legacy-sweep` (MCP:
-`doctor fix=true legacy_sweep=true`) finds them by listing every
-`_tm_` / `tm_` / `_tm:` template and `_tmbs_` / `tmbs_` / `tmbs-`
-durable namespace on each configured engine once, then drops the ones
-no snapshot row, durable row or pending create names (`branch:reap`,
-reason `legacy_untracked`). That listing reads every database on the
+Templates, durables and restore stages stranded before treeman wrote
+these records have no record to look up. `treeman doctor --fix
+--legacy-sweep` (MCP: `doctor fix=true legacy_sweep=true`) finds them by
+listing every `_tm_` / `tm_` / `_tm:` template, `_tmbs_` / `tmbs_` /
+`tmbs-` durable and `_tmrs_` MySQL restore-stage namespace on each
+configured engine once, then drops the ones no snapshot row, durable
+row or pending create names (`branch:reap`, reason `legacy_untracked`;
+a restore stage only once it is a day old). That listing reads every database on the
 server, so it runs only when you ask for it; no routine path does it.
+A pending create is left to the exact-name probe above, so the sweep
+never drops a build that is still running.
 
 ## Frameworks
 

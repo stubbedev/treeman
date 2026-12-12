@@ -29,6 +29,7 @@ import (
 	"github.com/stubbedev/treeman/internal/db/containerip"
 	"github.com/stubbedev/treeman/internal/db/ident"
 	"github.com/stubbedev/treeman/internal/db/reachability"
+	"github.com/stubbedev/treeman/internal/db/restorestage"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 )
 
@@ -76,6 +77,12 @@ type Driver struct {
 	// off the restore's critical path. Close drains it before closing
 	// DB. See background_drops.go.
 	drops *backgroundDrops
+
+	stageLedger restorestage.Ledger
+}
+
+func (d *Driver) RecordStagesIn(ledger restorestage.Ledger) {
+	d.stageLedger = ledger
 }
 
 // GateBackgroundDrops makes every background stage drop wait for gate

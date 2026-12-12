@@ -46,7 +46,7 @@ func spareEngineFromConn(engineName string, conn engineconn.Conn) *spareEngine {
 // spareEngineFor dials `engineName` fresh and resolves its spare
 // capabilities — the path used by the detached replenisher. (nil, err)
 // when unconfigured or incapable.
-func spareEngineFor(ctx context.Context, cfg *config.Config, engineName string) (*spareEngine, error) {
+func spareEngineFor(ctx context.Context, cfg *config.Config, st *store.Store, engineName string) (*spareEngine, error) {
 	fam, ok := engine.Canonical(engineName)
 	if !ok {
 		return nil, fmt.Errorf("prewarm: unsupported engine %q", engineName)
@@ -59,6 +59,9 @@ func spareEngineFor(ctx context.Context, cfg *config.Config, engineName string) 
 	}
 	if err != nil {
 		return nil, fmt.Errorf("prewarm: connect %s: %w", fam, err)
+	}
+	if r, ok := conn.(engineconn.StageRecorder); ok {
+		r.RecordStagesIn(st.RestoreStageLedger(fam))
 	}
 	se := spareEngineFromConn(string(fam), conn)
 	if se == nil {
@@ -200,7 +203,7 @@ func spawnPrewarm(
 		unpin := snapshot.Pin(fingerprint)
 		defer unpin()
 
-		se, err := spareEngineFor(ctx, cfg, engineName)
+		se, err := spareEngineFor(ctx, cfg, st, engineName)
 		if err != nil {
 			slog.Warn("prewarm resolve engine", "engine", engineName, "template", templateName, "err", err)
 			return

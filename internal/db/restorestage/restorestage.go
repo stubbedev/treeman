@@ -4,8 +4,10 @@
 package restorestage
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,9 +19,10 @@ import (
 // template namespace the orphan probe audits.
 const Prefix = "_tmrs_"
 
-// MaxAge is how old a stage must be before a restore reaps it as the
-// leftover of a crashed run. A live restore finishes within minutes, so
-// a day leaves no room for reaping one that is still running.
+// MaxAge is how old a stage nothing wrote ahead must be before the
+// legacy sweep drops it as the leftover of a crashed run. A live
+// restore finishes within minutes, so a day leaves no room for dropping
+// one that is still running.
 const MaxAge = 24 * time.Hour
 
 var stageName = regexp.MustCompile(`^_tmrs_([0-9a-f]{1,15})_[0-9a-f]{16}_[no]$`)
@@ -34,8 +37,33 @@ type Stage struct{ Incoming, Retired string }
 func New(now time.Time) Stage {
 	var id [8]byte
 	_, _ = rand.Read(id[:])
-	base := Prefix + strconv.FormatInt(now.Unix(), 16) + "_" + hex.EncodeToString(id[:])
-	return Stage{Incoming: base + "_n", Retired: base + "_o"}
+	return fromBase(Prefix + strconv.FormatInt(now.Unix(), 16) + "_" + hex.EncodeToString(id[:]))
+}
+
+func fromBase(base string) Stage {
+	return Stage{Incoming: base + incomingSuffix, Retired: base + retiredSuffix}
+}
+
+const incomingSuffix, retiredSuffix = "_n", "_o"
+
+func (s Stage) Base() string {
+	return strings.TrimSuffix(s.Incoming, incomingSuffix)
+}
+
+func (s Stage) Names() []string {
+	return []string{s.Incoming, s.Retired}
+}
+
+func Parse(base string) (Stage, error) {
+	s := fromBase(base)
+	if !Is(s.Incoming) {
+		return Stage{}, fmt.Errorf("%q is not a restore stage", base)
+	}
+	return s, nil
+}
+
+func BaseOf(name string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(name, incomingSuffix), retiredSuffix)
 }
 
 // Is reports whether name is a restore stage name.
@@ -43,9 +71,9 @@ func Is(name string) bool {
 	return stageName.MatchString(name)
 }
 
-func IsRetired(name string) bool {
-	return Is(name) && strings.HasSuffix(name, "_o")
-}
+type Settle func(ctx context.Context, dropped bool)
+
+type Ledger func(ctx context.Context, s Stage) (Settle, error)
 
 // Stale returns the names among names that are restore stages created
 // more than MaxAge before now. Names that merely share the prefix are
