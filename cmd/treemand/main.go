@@ -208,6 +208,8 @@ func run(dcfg config.DaemonConfig) error {
 	// time.
 	daemon.SweepOrphanWorktreePorts(ctx, st)
 
+	daemon.BackfillSnapshotConnections(ctx, st)
+
 	// Enroll opt-in main worktrees BEFORE listing active worktrees so
 	// the boot resume below spawns watchers against the repo root for
 	// every repo where `main_worktree.enabled: true`. Idempotent —
