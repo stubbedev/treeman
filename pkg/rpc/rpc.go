@@ -94,9 +94,24 @@ func SocketPath() (string, error) {
 		"set XDG_RUNTIME_DIR to a shorter directory, or "+SocketEnv+" to a shorter path")
 }
 
+type SocketPathTooLongError struct {
+	Err error
+	Fix string
+}
+
+func (e *SocketPathTooLongError) Error() string {
+	return e.Err.Error() + "; " + e.Remedy()
+}
+
+func (e *SocketPathTooLongError) Unwrap() error { return e.Err }
+
+func (e *SocketPathTooLongError) Remedy() string {
+	return fmt.Sprintf("%s (at most %d bytes)", e.Fix, sunpath.Max)
+}
+
 func checkedSocketPath(path, fix string) (string, error) {
 	if err := sunpath.Check(path); err != nil {
-		return "", fmt.Errorf("%w; %s (at most %d bytes)", err, fix, sunpath.Max)
+		return "", &SocketPathTooLongError{Err: err, Fix: fix}
 	}
 	return path, nil
 }

@@ -179,6 +179,9 @@ func checkDaemon(ctx context.Context, cmds Commands) Result {
 			Hint: "restart it with: " + cmds.DaemonRestart,
 		}
 	}
+	if tooLong, ok := errors.AsType[*rpc.SocketPathTooLongError](err); ok {
+		return Result{Name: daemonCheck, Status: StatusFail, Detail: tooLong.Err.Error(), Hint: tooLong.Remedy()}
+	}
 	if err != nil && !errors.Is(err, rpc.ErrDaemonUnreachable) {
 		return Result{Name: daemonCheck, Status: StatusFail, Detail: "status request failed: " + err.Error()}
 	}
