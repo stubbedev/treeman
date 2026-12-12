@@ -1,6 +1,13 @@
 package snapshot
 
-import "testing"
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"github.com/stubbedev/treeman/internal/engine"
+	"github.com/stubbedev/treeman/internal/store"
+)
 
 // TestNameScopedTemplatePattern pins the orphan probe's name matcher:
 // only treeman-derived template shapes match (current, legacy, spare
@@ -61,14 +68,76 @@ func TestESTemplatePrefixPattern(t *testing.T) {
 	}
 }
 
-func TestSpareNamePattern(t *testing.T) {
-	m := spareNamePattern.FindStringSubmatch("_tm_0123456789abcdef_spare3")
-	if m == nil || m[1] != "_tm_0123456789abcdef" {
-		t.Errorf("spare name should match with template capture; got %v", m)
-	}
-	for _, n := range []string{"_tm_0123456789abcdef", "app_spare1", "_tm_0123456789abcdef_w1"} {
-		if spareNamePattern.MatchString(n) {
-			t.Errorf("%q should not match spare pattern", n)
+type namespaceConn struct {
+	countingDropConn
+	live   map[string]bool
+	listed []string
+	probes *int
+}
+
+func (c namespaceConn) Exists(_ context.Context, n string) (bool, error) { return c.live[n], nil }
+
+func (c namespaceConn) ExistingNames(_ context.Context, names []string) ([]string, error) {
+	*c.probes++
+	var out []string
+	for _, n := range names {
+		if c.live[n] {
+			out = append(out, n)
 		}
+	}
+	return out, nil
+}
+
+func (c namespaceConn) ListMatching(context.Context, string) ([]string, error) { return c.listed, nil }
+
+func TestAuditPendingProbesOnlyThePendingNames(t *testing.T) {
+	const live, gone, spareOnly = "_tm_aaaaaaaaaaaaaaaa", "_tm_bbbbbbbbbbbbbbbb", "_tm_cccccccccccccccc"
+	probes := 0
+	conn := namespaceConn{
+		live: map[string]bool{
+			live: true, SpareName(live, 2): true,
+			SpareName(spareOnly, 1): true,
+			"_tm_dddddddddddddddd":  true,
+		},
+		probes: &probes,
+	}
+	k := connKey{engine.FamilyMySQL, ""}
+	var pending []store.PendingCreate
+	for _, n := range []string{live, gone, spareOnly} {
+		pending = append(pending, store.PendingCreate{Kind: store.PendingTemplate, Engine: k.fam, Name: n})
+	}
+	var audit OrphanAudit
+	if err := auditPending(context.Background(), conn, k, pending, &audit); err != nil {
+		t.Fatal(err)
+	}
+	want := []Orphan{
+		{Family: k.fam, Name: live, Spares: []string{SpareName(live, 2)}},
+		{Family: k.fam, Name: spareOnly, Spares: []string{SpareName(spareOnly, 1)}},
+	}
+	if !reflect.DeepEqual(audit.Orphans, want) {
+		t.Errorf("orphans = %+v, want %+v (an unpending namespace is never looked at)", audit.Orphans, want)
+	}
+	if len(audit.Settled) != 1 || audit.Settled[0].Name != gone {
+		t.Errorf("settled = %+v, want the create that left nothing behind", audit.Settled)
+	}
+	if probes != 1+len(pending) {
+		t.Errorf("probed %d times, want one batch for the templates and one per template for its spares", probes)
+	}
+}
+
+func TestLegacyOrphansFoldSparesOntoUnknownTemplates(t *testing.T) {
+	const known, orphan = "_tm_aaaaaaaaaaaaaaaa", "_tm_bbbbbbbbbbbbbbbb"
+	conn := namespaceConn{listed: []string{
+		known, SpareName(known, 1),
+		SpareName(orphan, 20), orphan,
+		"_tm_user_database",
+	}}
+	got, err := listLegacyOrphans(context.Background(), conn, engine.FamilyMySQL, map[string]bool{known: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Orphan{{Family: engine.FamilyMySQL, Name: orphan, Spares: []string{SpareName(orphan, 20)}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("legacy orphans = %+v, want %+v", got, want)
 	}
 }

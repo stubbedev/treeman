@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,6 +39,16 @@ func (c countingDropConn) DropMatching(_ context.Context, n string) (int, error)
 
 func (c countingDropConn) ListMatching(context.Context, string) ([]string, error) {
 	return nil, nil
+}
+
+func (c countingDropConn) ExistingNames(_ context.Context, names []string) ([]string, error) {
+	var out []string
+	for _, n := range names {
+		if strings.HasSuffix(n, PrewarmSuffix+"1") {
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }
 func (c countingDropConn) SizeKB(context.Context, string) (int64, error) { return 0, nil }
 
@@ -77,7 +88,7 @@ func TestEvictCandidatesOneDialPerFamily(t *testing.T) {
 	if got := dials.Load(); got != 1 {
 		t.Errorf("dials = %d, want 1 (one conn for the whole mysql batch)", got)
 	}
-	// Every template + its spare family drops: 2 entries per candidate.
+	// Every template + its one existing spare drops: 2 entries per candidate.
 	if len(*dropped) != 2*n {
 		t.Errorf("drops = %d, want %d", len(*dropped), 2*n)
 	}
@@ -130,7 +141,7 @@ func TestEvictCandidatesSkipsPinned(t *testing.T) {
 	}, repoID, store.EvtSnapshotsEvictCap, "test", testEvictMsg)
 
 	for _, name := range *dropped {
-		if name == "_tm_p" || name == "_tm_p"+PrewarmSuffix {
+		if name == "_tm_p" || strings.HasPrefix(name, "_tm_p"+PrewarmSuffix) {
 			t.Errorf("pinned template %q was dropped", name)
 		}
 	}

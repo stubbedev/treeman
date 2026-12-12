@@ -77,9 +77,10 @@ const (
 // branchEngine bundles a connected adapter with its scope so the
 // orchestrator can resolve active + durable namespace names.
 type branchEngine struct {
-	drv    nsDriver
-	scope  bsScope
-	engine string
+	drv        nsDriver
+	scope      bsScope
+	engine     string
+	connection string
 }
 
 // durable derives the treeman-managed namespace that holds `branch`'s
@@ -551,9 +552,23 @@ func siblingKeep(siblings []string) func(string) bool {
 // BUT log a warning so a typo'd engine name doesn't disappear
 // without a trace. Same observability principle as TeardownDatabases'
 // unknown-engine arm.
-//
-//nolint:cyclop // per-family dial dispatch; extracting each arm just relocates the branches
 func connectBranchEngine(
+	ctx context.Context,
+	cfg *config.Config,
+	eng string,
+	connection string,
+	siblings []string,
+	minPhysicalCloneBytes *int64,
+) (*branchEngine, func(), error) {
+	be, closeEng, err := dialBranchEngine(ctx, cfg, eng, connection, siblings, minPhysicalCloneBytes)
+	if be != nil {
+		be.connection = connection
+	}
+	return be, closeEng, err
+}
+
+//nolint:cyclop // per-family dial dispatch; extracting each arm just relocates the branches
+func dialBranchEngine(
 	ctx context.Context,
 	cfg *config.Config,
 	eng string,
@@ -1109,11 +1124,23 @@ func (a branchScopedArgs) resumeDurableVerified(ctx context.Context, active, bra
 	a.event(ctx, store.EvtBranchVerifyWarn,
 		fmt.Sprintf("durable %s for branch %q verified EMPTY (%s) — dropping it and falling back to parent seeding", dur, branch, why),
 		map[string]string{"durable": dur, "branch": branch})
-	_ = a.eng.drv.DropDurable(ctx, dur)
-	if err := a.st.DeleteBranchDurable(ctx, a.repoID, dur); err != nil {
-		return false, fmt.Errorf("forget dropped durable %q: %w", dur, err)
+	if err := a.dropTrackedDurable(ctx, dur, branch); err != nil {
+		return false, err
 	}
 	return false, nil
+}
+
+func (a branchScopedArgs) dropTrackedDurable(ctx context.Context, dur, branch string) error {
+	if err := a.eng.drv.DropDurable(ctx, dur); err != nil {
+		a.warn(ctx, store.EvtBranchVerifyWarn,
+			fmt.Sprintf("drop durable %s for branch %q failed (%v); its tracking row stays so the reapers retry it", dur, branch, err),
+			map[string]string{"durable": dur, "branch": branch, "error": err.Error()})
+		return nil
+	}
+	if err := a.st.DeleteBranchDurable(ctx, a.repoID, dur); err != nil {
+		return fmt.Errorf("forget dropped durable %q: %w", dur, err)
+	}
+	return nil
 }
 
 // seedParentVerified copies the parent branch's live namespace into
@@ -1478,9 +1505,8 @@ func (a branchScopedArgs) reseedPastDurable(ctx context.Context, active, branch 
 	if err := a.migrate(ctx, active); err != nil {
 		return false, "", err
 	}
-	_ = a.eng.drv.DropDurable(ctx, dur)
-	if err := a.st.DeleteBranchDurable(ctx, a.repoID, dur); err != nil {
-		return false, "", fmt.Errorf("forget dropped durable %q: %w", dur, err)
+	if err := a.dropTrackedDurable(ctx, dur, branch); err != nil {
+		return false, "", err
 	}
 	a.event(ctx, store.EvtBranchVerifyWarn,
 		fmt.Sprintf("dropped durable %s for branch %q: it failed to migrate, %s migrated cleanly after %s", dur, branch, active, seeded),
@@ -1538,22 +1564,36 @@ func (a branchScopedArgs) writeEvent(ctx context.Context, level, typ, msg string
 // the durable still exists, and the legacy forward-hash reaper still covers
 // branches deleted while their worktree is live.
 func (a branchScopedArgs) captureDurable(ctx context.Context, active, branch string) error {
-	dur := a.eng.durable(active, branch)
-	if err := captureVerified(ctx, a.eng.drv, active, dur); err != nil {
-		return err
-	}
-	return recordDurable(ctx, a.st, store.BranchDurableRow{
+	return captureTracked(ctx, a.eng, a.st, store.BranchDurableRow{
 		RepoID:      a.repoID,
 		WorktreeID:  a.worktreeID,
 		Engine:      a.eng.engine,
 		DBKey:       active,
 		Branch:      branch,
-		DurableName: dur,
-	})
+		DurableName: a.eng.durable(active, branch),
+	}, captureVerified)
 }
 
-func recordDurable(ctx context.Context, st *store.Store, row store.BranchDurableRow) error {
-	if err := st.RecordBranchDurable(ctx, row); err != nil {
+func captureTracked(
+	ctx context.Context,
+	eng *branchEngine,
+	st *store.Store,
+	row store.BranchDurableRow,
+	capture func(ctx context.Context, drv nsDriver, active, durable string) error,
+) error {
+	fam, ok := engine.Canonical(eng.engine)
+	if !ok {
+		return fmt.Errorf("capture %s into %s: unknown engine %q", row.DBKey, row.DurableName, eng.engine)
+	}
+	if err := st.RecordPendingCreate(ctx, store.PendingCreate{
+		Kind: store.PendingDurable, Engine: fam, Connection: eng.connection, Name: row.DurableName,
+	}); err != nil {
+		return err
+	}
+	if err := capture(ctx, eng.drv, row.DBKey, row.DurableName); err != nil {
+		return err
+	}
+	if err := st.RecordBranchDurable(ctx, row, eng.connection); err != nil {
 		return fmt.Errorf("record durable %q of branch %q: %w", row.DurableName, row.Branch, err)
 	}
 	return nil
@@ -1574,18 +1614,14 @@ func captureBranchScopedOnTeardown(ctx context.Context, eng *branchEngine, st *s
 	if err != nil || !exists {
 		return err
 	}
-	dur := eng.durable(active, branch)
-	if err := captureVerified(ctx, eng.drv, active, dur); err != nil {
-		return err
-	}
-	return recordDurable(ctx, st, store.BranchDurableRow{
+	return captureTracked(ctx, eng, st, store.BranchDurableRow{
 		RepoID:      repoID,
 		WorktreeID:  worktreeID,
 		Engine:      eng.engine,
 		DBKey:       active,
 		Branch:      branch,
-		DurableName: dur,
-	})
+		DurableName: eng.durable(active, branch),
+	}, captureVerified)
 }
 
 // teardownBranchScoped handles `wt delete` for one branch_scoped
@@ -1774,7 +1810,9 @@ func resetActiveNamespace(ctx context.Context, eng *branchEngine, st *store.Stor
 	}
 	if has && branch != "" {
 		dur := eng.durable(active, branch)
-		_ = eng.drv.DropDurable(ctx, dur)
+		if err := eng.drv.DropDurable(ctx, dur); err != nil {
+			return fmt.Errorf("drop the durable %s of branch %q: %w", dur, branch, err)
+		}
 		if err := st.DeleteBranchDurable(ctx, repoID, dur); err != nil {
 			return fmt.Errorf("forget dropped durable %q: %w", dur, err)
 		}
@@ -1916,16 +1954,18 @@ func saveActiveNamespace(
 			return out, nil
 		}
 	}
-	if err := captureRetrying(ctx, eng.drv, active, dur); err != nil {
-		return out, fmt.Errorf("capture %s into durable copy for %q: %w", active, branch, err)
-	}
-	if err := recordDurable(ctx, st, store.BranchDurableRow{
+	if err := captureTracked(ctx, eng, st, store.BranchDurableRow{
 		RepoID:      repoID,
 		WorktreeID:  worktreeID,
 		Engine:      eng.engine,
 		DBKey:       active,
 		Branch:      branch,
 		DurableName: dur,
+	}, func(ctx context.Context, drv nsDriver, active, durable string) error {
+		if err := captureRetrying(ctx, drv, active, durable); err != nil {
+			return fmt.Errorf("capture %s into durable copy for %q: %w", active, branch, err)
+		}
+		return nil
 	}); err != nil {
 		return out, err
 	}

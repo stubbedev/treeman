@@ -1,0 +1,322 @@
+package doctor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/initgen"
+	"github.com/stubbedev/treeman/internal/migrations/framework"
+	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/schema"
+	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/wtreg"
+	"github.com/stubbedev/treeman/pkg/rpc"
+)
+
+type Status string
+
+const (
+	StatusOK   Status = "ok"
+	StatusWarn Status = "warn"
+	StatusFail Status = "fail"
+	StatusSkip Status = "skip"
+)
+
+type Result struct {
+	Name   string `json:"name"`
+	Status Status `json:"status"`
+	Detail string `json:"detail"`
+	Hint   string `json:"hint,omitempty"`
+}
+
+type Commands struct {
+	Rerun            string
+	Fix              string
+	DaemonStart      string
+	DaemonRestart    string
+	Init             string
+	SchemaInstall    string
+	FrameworksDetect string
+	Confirm          string
+}
+
+const (
+	daemonCheck     = "daemon"
+	repoCheck       = "repo"
+	configCheck     = "config"
+	schemaCheck     = "schema"
+	frameworkCheck  = "framework"
+	hooksCheck      = "hooks"
+	registryCheck   = "registry"
+	teardownsCheck  = "teardowns"
+	snapshotsCheck  = "snapshots"
+	enginesCheck    = "engines"
+	legacySweepName = "legacy-sweep"
+	fixFailedPrefix = "fix failed: "
+)
+
+func Run(ctx context.Context, repoRoot string, repoErr error, cmds Commands) []Result {
+	results := []Result{checkDaemon(ctx, cmds)}
+	if repoErr != nil {
+		return append(results, Result{Name: repoCheck, Status: StatusSkip, Detail: "repo-scoped checks skipped: " + repoErr.Error()})
+	}
+	return append(results,
+		checkConfig(repoRoot, cmds),
+		checkSchema(repoRoot, cmds),
+		checkFrameworks(repoRoot, cmds),
+		checkHooks(repoRoot),
+		checkRegistry(ctx, repoRoot),
+		checkTeardowns(ctx, repoRoot),
+		checkSnapshots(ctx, repoRoot, cmds),
+		checkEngines(ctx, repoRoot),
+	)
+}
+
+type FixOptions struct {
+	Confirm     func(prompt string) bool
+	LegacySweep bool
+}
+
+type fixer func(ctx context.Context, repoRoot string, cmds Commands, confirm func(prompt string) bool) (Result, error)
+
+var fixers = map[string]fixer{
+	daemonCheck:    fixDaemon,
+	configCheck:    fixConfig,
+	schemaCheck:    fixSchema,
+	registryCheck:  fixRegistry,
+	snapshotsCheck: fixSnapshots,
+}
+
+func Fixable(name string) bool {
+	_, ok := fixers[name]
+	return ok
+}
+
+func Fix(ctx context.Context, repoRoot string, results []Result, cmds Commands, opts FixOptions) []Result {
+	out := make([]Result, len(results), len(results)+1)
+	for i, r := range results {
+		out[i] = r
+		fix, ok := fixers[r.Name]
+		if !ok || r.Status == StatusOK || r.Status == StatusSkip {
+			continue
+		}
+		fixed, err := fix(ctx, repoRoot, cmds, opts.Confirm)
+		if err != nil {
+			out[i].Hint = fixFailedPrefix + err.Error()
+			continue
+		}
+		out[i] = fixed
+	}
+	if opts.LegacySweep {
+		out = append(out, legacySweep(ctx, repoRoot))
+	}
+	return out
+}
+
+func fixDaemon(ctx context.Context, _ string, cmds Commands, _ func(string) bool) (Result, error) {
+	if err := wt.EnsureDaemon(ctx); err != nil {
+		return Result{}, fmt.Errorf("%w (restart with: %s)", err, cmds.DaemonRestart)
+	}
+	return checkDaemon(ctx, cmds), nil
+}
+
+func fixConfig(_ context.Context, repoRoot string, cmds Commands, confirm func(string) bool) (Result, error) {
+	path := filepath.Join(repoRoot, ".treeman.yaml")
+	if !confirm("scaffold " + path + "?") {
+		return Result{}, fmt.Errorf("scaffold %s: not confirmed (confirm with %s)", path, cmds.Confirm)
+	}
+	if _, _, _, err := initgen.WriteYAML(repoRoot, false); err != nil {
+		return Result{}, fmt.Errorf("scaffold %s: %w", path, err)
+	}
+	return checkConfig(repoRoot, cmds), nil
+}
+
+func fixSchema(_ context.Context, repoRoot string, cmds Commands, _ func(string) bool) (Result, error) {
+	if _, _, err := schema.Install(repoRoot, schema.TargetRepo); err != nil {
+		return Result{}, fmt.Errorf("install the schema into %s: %w", repoRoot, err)
+	}
+	return checkSchema(repoRoot, cmds), nil
+}
+
+func fixRegistry(ctx context.Context, repoRoot string, _ Commands, _ func(string) bool) (Result, error) {
+	st, err := openStore(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	_, err = wtreg.Repair(ctx, st, repoRoot, branchDetector(ctx))
+	_ = st.Close()
+	if err != nil {
+		return Result{}, fmt.Errorf("repair the registry of %s: %w", repoRoot, err)
+	}
+	return checkRegistry(ctx, repoRoot), nil
+}
+
+func fixSnapshots(ctx context.Context, repoRoot string, cmds Commands, _ func(string) bool) (Result, error) {
+	if err := dropOrphanTemplates(ctx, repoRoot); err != nil {
+		return Result{}, err
+	}
+	return checkSnapshots(ctx, repoRoot, cmds), nil
+}
+
+func branchDetector(ctx context.Context) func(string) string {
+	return func(worktree string) string { return gitenv.DetectBranch(ctx, worktree) }
+}
+
+func checkDaemon(ctx context.Context, cmds Commands) Result {
+	resp, err := rpc.Call(ctx, rpc.Request{Method: rpc.MethodStatus})
+	if pme, ok := errors.AsType[*rpc.ProtocolMismatchError](err); ok {
+		return Result{
+			Name:   daemonCheck,
+			Status: StatusWarn,
+			Detail: fmt.Sprintf("version mismatch (daemon v%s protocol v%d, cli expects protocol v%d)",
+				resp.DaemonVersion, pme.DaemonProtocol, rpc.ProtocolVersion),
+			Hint: "restart it with: " + cmds.DaemonRestart,
+		}
+	}
+	if err != nil && !errors.Is(err, rpc.ErrDaemonUnreachable) {
+		return Result{Name: daemonCheck, Status: StatusFail, Detail: "status request failed: " + err.Error()}
+	}
+	if err != nil {
+		return Result{Name: daemonCheck, Status: StatusWarn, Detail: daemonUnreachableDetail(), Hint: "start it with: " + cmds.DaemonStart}
+	}
+	if resp.Kind == rpc.KindError {
+		return Result{Name: daemonCheck, Status: StatusFail, Detail: resp.Message}
+	}
+	return Result{
+		Name:   daemonCheck,
+		Status: StatusOK,
+		Detail: fmt.Sprintf("treemand %s pid=%d watchers=%d", resp.DaemonVersion, resp.Pid, resp.WatcherCount),
+	}
+}
+
+func daemonUnreachableDetail() string {
+	sock, err := rpc.SocketPath()
+	if err != nil {
+		return "not reachable (socket path unresolved: " + err.Error() + ")"
+	}
+	detail := "not reachable: socket " + sock
+	if _, err := os.Stat(sock); err != nil {
+		detail += " not found"
+	} else {
+		detail += " exists but no daemon answers"
+	}
+	if override := os.Getenv(rpc.SocketEnv); override != "" {
+		detail += " (" + rpc.SocketEnv + "=" + override + ")"
+	}
+	return detail
+}
+
+func checkConfig(repoRoot string, cmds Commands) Result {
+	p := filepath.Join(repoRoot, ".treeman.yaml")
+	if _, err := os.Stat(p); err != nil {
+		return Result{Name: configCheck, Status: StatusWarn, Detail: ".treeman.yaml not found in " + repoRoot, Hint: "scaffold one with: " + cmds.Init}
+	}
+	cfg, err := resolve.LoadResolved(repoRoot)
+	if err != nil {
+		return Result{Name: configCheck, Status: StatusFail, Detail: err.Error()}
+	}
+	return Result{Name: configCheck, Status: StatusOK, Detail: fmt.Sprintf("loaded %s (%d databases)", p, len(cfg.Databases))}
+}
+
+func checkSchema(repoRoot string, cmds Commands) Result {
+	modelineDetail := ""
+	if ref := schema.ReadModeline(repoRoot); ref != "" {
+		ok, detail := schema.ProbeRef(repoRoot, ref)
+		if ok {
+			return Result{Name: schemaCheck, Status: StatusOK, Detail: "modeline → " + detail}
+		}
+		modelineDetail = detail
+	}
+	if gp, err := schema.GlobalPath(); err == nil {
+		if _, err := os.Stat(gp); err == nil {
+			return Result{Name: schemaCheck, Status: StatusOK, Detail: "global install → " + gp}
+		}
+	}
+	repoPath := filepath.Join(repoRoot, "schemas", "treeman.schema.json")
+	if _, err := os.Stat(repoPath); err == nil {
+		return Result{Name: schemaCheck, Status: StatusOK, Detail: "repo file → " + repoPath}
+	}
+	if modelineDetail != "" {
+		return Result{Name: schemaCheck, Status: StatusWarn, Detail: "modeline unresolved: " + modelineDetail, Hint: "regenerate with: " + cmds.SchemaInstall}
+	}
+	return Result{Name: schemaCheck, Status: StatusWarn, Detail: "no schema installed", Hint: "install for editor autocompletion: " + cmds.SchemaInstall}
+}
+
+func checkFrameworks(repoRoot string, cmds Commands) Result {
+	cfg, err := resolve.LoadResolved(repoRoot)
+	if err != nil {
+		return Result{Name: frameworkCheck, Status: StatusFail, Detail: "load config of " + repoRoot + ": " + err.Error()}
+	}
+	detected := framework.RegistryFor(&cfg).DetectAll(repoRoot)
+	if len(detected) == 0 {
+		return Result{
+			Name:   frameworkCheck,
+			Status: StatusWarn,
+			Detail: "no migration framework detected",
+			Hint:   "supported frameworks: laravel, rails, django, golang-migrate, goose, sqlx-cli, ... (see " + cmds.FrameworksDetect + ")",
+		}
+	}
+	names := make([]string, 0, len(detected))
+	for _, s := range detected {
+		names = append(names, s.Name)
+	}
+	return Result{Name: frameworkCheck, Status: StatusOK, Detail: strings.Join(names, ", ")}
+}
+
+func checkRegistry(ctx context.Context, repoRoot string) Result {
+	st, err := openStore(ctx)
+	if err != nil {
+		return Result{Name: registryCheck, Status: StatusFail, Detail: err.Error()}
+	}
+	defer func() { _ = st.Close() }()
+	drift, registered, err := wtreg.DetectDrift(ctx, st, repoRoot, branchDetector(ctx))
+	if err != nil {
+		return Result{Name: registryCheck, Status: StatusFail, Detail: err.Error()}
+	}
+	if drift.InSync() {
+		return Result{Name: registryCheck, Status: StatusOK, Detail: fmt.Sprintf("%d worktree(s) synced with git", registered)}
+	}
+	return Result{Name: registryCheck, Status: StatusWarn, Detail: drift.Summary(), Hint: wtreg.DriftHint}
+}
+
+func checkTeardowns(ctx context.Context, repoRoot string) Result {
+	st, err := openStore(ctx)
+	if err != nil {
+		return Result{Name: teardownsCheck, Status: StatusFail, Detail: err.Error()}
+	}
+	defer func() { _ = st.Close() }()
+	return teardowns(ctx, st, repoRoot)
+}
+
+func teardowns(ctx context.Context, st *store.Store, repoRoot string) Result {
+	repoID, err := st.LookupRepoID(ctx, repoRoot)
+	if err != nil {
+		return Result{Name: teardownsCheck, Status: StatusFail, Detail: fmt.Sprintf("look up repo %s: %v", repoRoot, err)}
+	}
+	if repoID == 0 {
+		return Result{Name: teardownsCheck, Status: StatusSkip, Detail: "repo not enrolled"}
+	}
+	pending, err := st.ListPendingTeardowns(ctx, repoID)
+	if err != nil {
+		return Result{Name: teardownsCheck, Status: StatusFail, Detail: fmt.Sprintf("list the pending teardowns of %s: %v", repoRoot, err)}
+	}
+	if len(pending) == 0 {
+		return Result{Name: teardownsCheck, Status: StatusOK, Detail: "no failed database teardowns pending"}
+	}
+	lines := make([]string, 0, len(pending))
+	for _, p := range pending {
+		lines = append(lines, fmt.Sprintf("%s (%s)", p.Path, p.Error))
+	}
+	return Result{
+		Name:   teardownsCheck,
+		Status: StatusWarn,
+		Detail: fmt.Sprintf("%d deleted worktree(s) still hold databases: %s", len(pending), strings.Join(lines, "; ")),
+		Hint:   "the daemon retries these every snapshots.gc_interval_minutes; fix the error shown so the retry can succeed",
+	}
+}

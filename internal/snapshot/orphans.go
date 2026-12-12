@@ -1,36 +1,131 @@
 package snapshot
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
-	"sort"
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
 	"github.com/stubbedev/treeman/internal/engine"
+	"github.com/stubbedev/treeman/internal/store"
 )
 
 // Orphan is one engine-side template namespace no snapshots row
-// references. It can never be cache-hit, restored from, or collected
-// by the row-driven GC sweeps — a crash between the engine-side
-// SnapshotCreate and the SQLite RecordSnapshot strands it forever, so
-// the doctor probe surfaces them and DropOrphans reclaims the space.
+// references, with the spares found next to it. It can never be
+// cache-hit, restored from, or collected by the row-driven GC sweeps,
+// so the doctor probe surfaces it and DropOrphans reclaims the space.
 type Orphan struct {
-	Family engine.Family
+	Family     engine.Family
+	Connection string
 	// Name is the orphaned template namespace: a database name for
-	// name-scoped engines, an index-name prefix for ES.
-	Name string
+	// name-scoped engines, an index or key prefix for ES and Redis.
+	Name   string
+	Spares []string
+}
+
+type OrphanAudit struct {
+	Orphans []Orphan
+	Settled []store.PendingCreate
+}
+
+type pendingTemplates interface {
+	ListPendingCreates(ctx context.Context, kind store.PendingKind) ([]store.PendingCreateRow, error)
+}
+
+func sortedConnKeys[V any](m map[connKey]V) []connKey {
+	return slices.SortedFunc(maps.Keys(m), func(a, b connKey) int {
+		return cmp.Or(cmp.Compare(a.fam, b.fam), cmp.Compare(a.name, b.name))
+	})
+}
+
+func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates) (OrphanAudit, error) {
+	rows, err := st.ListPendingCreates(ctx, store.PendingTemplate)
+	if err != nil {
+		return OrphanAudit{}, err
+	}
+	var audit OrphanAudit
+	groups := map[connKey][]store.PendingCreate{}
+	for _, r := range rows {
+		if r.Recorded {
+			audit.Settled = append(audit.Settled, r.PendingCreate)
+			continue
+		}
+		if !engineconn.Configured(cfg, r.Engine, r.Connection) {
+			continue
+		}
+		k := connKey{r.Engine, r.Connection}
+		groups[k] = append(groups[k], r.PendingCreate)
+	}
+	for _, k := range sortedConnKeys(groups) {
+		conn, _, err := engineconn.Connect(ctx, cfg, k.fam, k.name)
+		if err != nil {
+			return audit, fmt.Errorf("connect %s %q to probe its pending templates: %w", k.fam, k.name, err)
+		}
+		err = auditPending(ctx, conn, k, groups[k], &audit)
+		_ = conn.Close()
+		if err != nil {
+			return audit, err
+		}
+	}
+	return audit, nil
+}
+
+func auditPending(ctx context.Context, conn engineconn.Conn, k connKey, pending []store.PendingCreate, audit *OrphanAudit) error {
+	names := make([]string, len(pending))
+	for i, p := range pending {
+		names[i] = p.Name
+	}
+	live, err := existing(ctx, conn, names)
+	if err != nil {
+		return fmt.Errorf("probe the pending %s templates %v: %w", k.fam, names, err)
+	}
+	for _, p := range pending {
+		spares, err := ExistingSpares(ctx, conn, k.fam, p.Name, 1)
+		if err != nil {
+			return err
+		}
+		if !live[p.Name] && len(spares) == 0 {
+			audit.Settled = append(audit.Settled, p)
+			continue
+		}
+		audit.Orphans = append(audit.Orphans, Orphan{Family: k.fam, Connection: k.name, Name: p.Name, Spares: spares})
+	}
+	return nil
+}
+
+func existing(ctx context.Context, conn engineconn.Conn, names []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(names))
+	if prober, ok := conn.(engineconn.NameProber); ok {
+		found, err := prober.ExistingNames(ctx, names)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range found {
+			out[n] = true
+		}
+		return out, nil
+	}
+	for _, n := range names {
+		ok, err := conn.Exists(ctx, n)
+		if err != nil {
+			return nil, fmt.Errorf("probe %s: %w", n, err)
+		}
+		out[n] = ok
+	}
+	return out, nil
 }
 
 // nameScopedTemplate matches the database names treeman derives for
 // cached templates on name-scoped engines: the current `_tm_<hex16>`
 // form, the legacy `_tm_tmpl_<engine>_<hex16>` form, and either's
 // pre-warmed `_spare<n>` family members. Capture group 1 is the base
-// template name (spare suffix stripped).
-var nameScopedTemplate = regexp.MustCompile(`^(_tm_(?:tmpl_[a-z]+_)?[0-9a-f]{16})(?:_spare[0-9]+)?$`)
+// template name, group 2 the spare suffix.
+var nameScopedTemplate = regexp.MustCompile(`^(_tm_(?:tmpl_[a-z]+_)?[0-9a-f]{16})(_spare[0-9]+)?$`)
 
 // esTemplatePrefix matches index names under an ES template prefix
 // (`tm_<hex16>_<index>`); capture group 1 is the row-recorded prefix.
@@ -38,181 +133,173 @@ var esTemplatePrefix = regexp.MustCompile(`^(tm_[0-9a-f]{16}_)`)
 
 // redisTemplatePrefix matches key prefixes under a Redis snapshot
 // template (`_tm:<hex16>:…`); capture group 1 is the row-recorded
-// prefix. Redis templates are key prefixes in DB 0, not named
-// namespaces.
+// prefix.
 var redisTemplatePrefix = regexp.MustCompile(`^(_tm:[0-9a-f]{16}:)`)
 
-// orphanFamilies is the probe's engine coverage. Redis is included:
-// its templates are key prefixes, but engineconn's ListMatching for
-// Redis now runs one bounded SCAN MATCH sweep per probe, so stranded
-// `_tm:` prefixes are findable (and DropSnapshot-able) without a
-// manual FLUSHDB.
-var orphanFamilies = []engine.Family{
+var legacyFamilies = []engine.Family{
 	engine.FamilyMySQL, engine.FamilyPostgres, engine.FamilyMongo, engine.FamilyES,
 	engine.FamilyRedis,
 }
 
-// templateNameSource is the store subset FindOrphans needs.
-type templateNameSource interface {
+type templateNames interface {
 	ListAllTemplateNames(ctx context.Context) (map[string]bool, error)
 }
 
-// FindOrphans lists engine-side template namespaces with no snapshots
-// row, for every configured engine. Only names matching treeman's own
-// derived template shapes are considered — user databases can never be
-// flagged, no matter what they're called. Engines that are configured
-// but unreachable contribute an error (not silence) so the caller can
-// distinguish "clean" from "couldn't look".
-func FindOrphans(ctx context.Context, cfg *config.Config, st templateNameSource) ([]Orphan, error) {
+func FindLegacyOrphans(ctx context.Context, cfg *config.Config, st templateNames) (OrphanAudit, error) {
 	known, err := st.ListAllTemplateNames(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list snapshot rows: %w", err)
+		return OrphanAudit{}, fmt.Errorf("list snapshot rows: %w", err)
 	}
-	var out []Orphan
-	for _, fam := range orphanFamilies {
-		// The orphan audit enumerates the SINGULAR connection per family
-		// ("" — named blocks have no enumerable namespace prefix for
-		// most engines and are audited through recorded snapshot rows).
+	var audit OrphanAudit
+	for _, fam := range legacyFamilies {
 		if !engineconn.Configured(cfg, fam, "") {
 			continue
 		}
-		conn, _, cerr := engineconn.Connect(ctx, cfg, fam, "")
-		if cerr != nil {
-			return out, fmt.Errorf("connect %s: %w", fam, cerr)
+		conn, _, err := engineconn.Connect(ctx, cfg, fam, "")
+		if err != nil {
+			return audit, fmt.Errorf("connect %s: %w", fam, err)
 		}
-		names, lerr := listTemplates(ctx, conn, fam)
+		orphans, err := listLegacyOrphans(ctx, conn, fam, known)
 		_ = conn.Close()
-		if lerr != nil {
-			return out, fmt.Errorf("list %s templates: %w", fam, lerr)
+		if err != nil {
+			return audit, fmt.Errorf("list %s templates: %w", fam, err)
 		}
-		for _, name := range names {
-			if !known[name] {
-				out = append(out, Orphan{Family: fam, Name: name})
-			}
-		}
+		audit.Orphans = append(audit.Orphans, orphans...)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Family != out[j].Family {
-			return out[i].Family < out[j].Family
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out, nil
+	return audit, nil
 }
 
-// listTemplates returns the engine's template namespaces in the same
-// form the snapshots rows record them: base database names (spares
-// folded into their template) for name-scoped engines, index-name
-// prefixes for ES, key prefixes for Redis. Results are deduped.
-func listTemplates(ctx context.Context, conn engineconn.Conn, fam engine.Family) ([]string, error) {
+func listLegacyOrphans(ctx context.Context, conn engineconn.Conn, fam engine.Family, known map[string]bool) ([]Orphan, error) {
 	prefix, re := "_tm_", nameScopedTemplate
 	switch fam {
 	case engine.FamilyES:
 		prefix, re = "tm_", esTemplatePrefix
 	case engine.FamilyRedis:
 		prefix, re = "_tm:", redisTemplatePrefix
-	case engine.FamilyFile:
-		// File templates are siblings of their rendered source files in
-		// per-repo directories; there is no single namespace prefix to
-		// enumerate, so the orphan audit doesn't see them. Template
-		// cleanup for the file family goes through GC + PurgeRepo, which
-		// act on recorded snapshot rows.
-		return nil, nil
-	case engine.FamilyMySQL, engine.FamilyPostgres, engine.FamilyMongo, engine.FamilyS3:
-		// name-scoped default already set
+	case engine.FamilyMySQL, engine.FamilyPostgres, engine.FamilyMongo, engine.FamilyS3, engine.FamilyFile:
 	}
 	names, err := conn.ListMatching(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	var out []string
+	byBase := map[string]*Orphan{}
+	var order []string
 	for _, n := range names {
 		m := re.FindStringSubmatch(n)
-		if m == nil || seen[m[1]] {
+		if m == nil || known[m[1]] {
 			continue
 		}
-		seen[m[1]] = true
-		out = append(out, m[1])
+		o, seen := byBase[m[1]]
+		if !seen {
+			o = &Orphan{Family: fam, Name: m[1]}
+			byBase[m[1]] = o
+			order = append(order, m[1])
+		}
+		if len(m) > 2 && m[2] != "" {
+			o.Spares = append(o.Spares, n)
+		}
+	}
+	slices.Sort(order)
+	out := make([]Orphan, 0, len(order))
+	for _, base := range order {
+		out = append(out, *byBase[base])
 	}
 	return out, nil
 }
 
-// spareNamePattern matches one pre-warmed spare database name;
-// capture group 1 is the owning template.
-var spareNamePattern = regexp.MustCompile(`^(_tm_(?:tmpl_[a-z]+_)?[0-9a-f]{16})_spare[0-9]+$`)
-
-// SpareCounts returns the number of pre-warmed spare databases per
-// template name, as they exist engine-side right now, across every
-// configured prewarm-capable engine. Feeds the doctor's snapshots
-// probe and the `snapshots list` SPARES column — the only surfaces
-// that make the otherwise-anonymous pool observable.
-func SpareCounts(ctx context.Context, cfg *config.Config) (map[string]int, error) {
-	out := map[string]int{}
-	for _, name := range slices.Sorted(maps.Keys(config.PrewarmCapableEngines)) {
-		fam := engine.Family(name)
-		if !engineconn.Configured(cfg, fam, "") {
-			continue
-		}
-		if err := countSpares(ctx, cfg, fam, out); err != nil {
-			return nil, fmt.Errorf("count the %s spares: %w", fam, err)
-		}
-	}
-	return out, nil
+type pendingClearer interface {
+	ClearPendingCreate(ctx context.Context, p store.PendingCreate) error
 }
 
-func countSpares(ctx context.Context, cfg *config.Config, fam engine.Family, out map[string]int) error {
-	conn, _, err := engineconn.Connect(ctx, cfg, fam, "")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-	names, err := conn.ListMatching(ctx, "_tm_")
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		if m := spareNamePattern.FindStringSubmatch(name); m != nil {
-			out[m[1]]++
-		}
-	}
-	return nil
-}
-
-// DropOrphans reclaims the given orphans: each template is dropped
-// along with its pre-warmed `_spare` family (DropMatching covers both
-// the exact name-scoped DB and ES's prefix-indexed family). Continues
-// past per-orphan failures and returns them joined so one wedged drop
-// doesn't strand the rest.
-func DropOrphans(ctx context.Context, cfg *config.Config, orphans []Orphan) (dropped int, errs []error) {
-	// Orphans are discovered against the singular connections only, so
-	// every drop here dials the singular block ("").
-	conns := map[engine.Family]engineconn.Conn{}
+func DropOrphans(ctx context.Context, cfg *config.Config, st pendingClearer, audit OrphanAudit) (dropped int, errs []error) {
+	conns := map[connKey]engineconn.Conn{}
 	defer func() {
 		for _, c := range conns {
 			_ = c.Close()
 		}
 	}()
-	for _, o := range orphans {
-		conn, ok := conns[o.Family]
+	for _, o := range audit.Orphans {
+		k := connKey{o.Family, o.Connection}
+		conn, ok := conns[k]
 		if !ok {
-			c, configured, cerr := engineconn.Connect(ctx, cfg, o.Family, "")
-			if !configured || cerr != nil {
-				errs = append(errs, fmt.Errorf("connect %s: configured=%v err=%w", o.Family, configured, cerr))
+			c, configured, err := engineconn.Connect(ctx, cfg, o.Family, o.Connection)
+			if !configured || err != nil {
+				errs = append(errs, fmt.Errorf("connect %s %q: configured=%v err=%w", o.Family, o.Connection, configured, err))
 				continue
 			}
-			conns[o.Family] = c
+			conns[k] = c
 			conn = c
 		}
 		if err := conn.DropSnapshot(ctx, o.Name); err != nil {
 			errs = append(errs, fmt.Errorf("drop %s %s: %w", o.Family, o.Name, err))
 			continue
 		}
-		if _, err := conn.DropMatching(ctx, o.Name+PrewarmSuffix); err != nil {
-			errs = append(errs, fmt.Errorf("drop %s spare family %s%s*: %w", o.Family, o.Name, PrewarmSuffix, err))
+		if err := dropNames(ctx, conn, o.Family, o.Spares); err != nil {
+			errs = append(errs, fmt.Errorf("drop the spares of %s %s: %w", o.Family, o.Name, err))
+			continue
+		}
+		if err := st.ClearPendingCreate(ctx, store.PendingCreate{
+			Kind: store.PendingTemplate, Engine: o.Family, Connection: o.Connection, Name: o.Name,
+		}); err != nil {
+			errs = append(errs, err)
 			continue
 		}
 		dropped++
 	}
+	for _, p := range audit.Settled {
+		if err := st.ClearPendingCreate(ctx, p); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return dropped, errs
+}
+
+func SpareCounts(ctx context.Context, cfg *config.Config, templates []store.SnapshotEvictionCandidate) (map[string]int, error) {
+	groups := map[connKey][]string{}
+	for _, t := range templates {
+		fam, ok := engine.Canonical(t.Engine)
+		if !ok || !config.PrewarmCapableEngines[string(fam)] {
+			continue
+		}
+		k := connKey{fam, t.Connection}
+		groups[k] = append(groups[k], t.TemplateName)
+	}
+	out := map[string]int{}
+	for _, k := range sortedConnKeys(groups) {
+		if err := countSpares(ctx, cfg, k, groups[k], out); err != nil {
+			return nil, fmt.Errorf("count the %s %q spares: %w", k.fam, k.name, err)
+		}
+	}
+	return out, nil
+}
+
+func countSpares(ctx context.Context, cfg *config.Config, k connKey, templates []string, out map[string]int) error {
+	conn, configured, err := engineconn.Connect(ctx, cfg, k.fam, k.name)
+	if !configured {
+		return errors.New("connection not configured")
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	prober, ok := conn.(engineconn.NameProber)
+	if !ok {
+		return fmt.Errorf("%s: the connection cannot probe spares by name", k.fam)
+	}
+	owner := map[string]string{}
+	names := make([]string, 0, len(templates)*int(config.MaxPrewarm))
+	for _, t := range templates {
+		for _, n := range spareNames(t, 1) {
+			owner[n] = t
+			names = append(names, n)
+		}
+	}
+	found, err := prober.ExistingNames(ctx, names)
+	if err != nil {
+		return err
+	}
+	for _, n := range found {
+		out[owner[n]]++
+	}
+	return nil
 }

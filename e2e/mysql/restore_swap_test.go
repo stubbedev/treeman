@@ -293,16 +293,23 @@ func meteredConn(ctx context.Context, t *testing.T, admin *dbmysql.Driver, user 
 
 func stepsOf(ctx context.Context, t *testing.T, admin *dbmysql.Driver, conn config.MysqlConn, op func(*dbmysql.Driver)) int64 {
 	t.Helper()
-	start := steppedRowsBy(ctx, t, admin, conn.User)
-	drv, err := dbmysql.Connect(ctx, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	op(drv)
-	if err := drv.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return steppedRowsBy(ctx, t, admin, conn.User) - start
+	return stepsOfRun(ctx, t, admin, conn.User, func() {
+		drv, err := dbmysql.Connect(ctx, conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op(drv)
+		if err := drv.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func stepsOfRun(ctx context.Context, t *testing.T, admin *dbmysql.Driver, user string, op func()) int64 {
+	t.Helper()
+	start := steppedRowsBy(ctx, t, admin, user)
+	op()
+	return steppedRowsBy(ctx, t, admin, user) - start
 }
 
 func addUnrelatedBatch(ctx context.Context, t *testing.T, admin *dbmysql.Driver, batch int) {
@@ -322,19 +329,34 @@ const (
 	unrelatedTables, unrelatedSchemas                                 = unrelatedTableSchemas * unrelatedTablesEach, unrelatedTableSchemas + unrelatedEmptySchemas
 )
 
+type costMeasure struct {
+	what    string
+	measure func() int64
+}
+
 func assertCostDoesNotGrowWithUnrelatedSchemas(ctx context.Context, t *testing.T, admin *dbmysql.Driver, what string, measure func() int64) {
 	t.Helper()
+	assertCostsDoNotGrowWithUnrelatedSchemas(ctx, t, admin, costMeasure{what, measure})
+}
+
+func assertCostsDoNotGrowWithUnrelatedSchemas(ctx context.Context, t *testing.T, admin *dbmysql.Driver, measures ...costMeasure) {
+	t.Helper()
 	addUnrelatedBatch(ctx, t, admin, 0)
-	measure()
-	before := measure()
+	before := make([]int64, len(measures))
+	for i, m := range measures {
+		m.measure()
+		before[i] = m.measure()
+	}
 	addUnrelatedBatch(ctx, t, admin, 1)
-	after := measure()
-	t.Logf("%s stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d",
-		what, after, 2*unrelatedSchemas, 2*unrelatedTables, before, unrelatedSchemas, unrelatedTables)
-	if after-before >= min(unrelatedTables, unrelatedSchemas)/2 {
-		t.Fatalf("%s stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d; "+
-			"its work must not grow with the schemas or tables it does not touch",
-			what, after, 2*unrelatedSchemas, 2*unrelatedTables, before, unrelatedSchemas, unrelatedTables)
+	for i, m := range measures {
+		after := m.measure()
+		t.Logf("%s stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d",
+			m.what, after, 2*unrelatedSchemas, 2*unrelatedTables, before[i], unrelatedSchemas, unrelatedTables)
+		if after-before[i] >= min(unrelatedTables, unrelatedSchemas)/2 {
+			t.Errorf("%s stepped through %d rows with %d unrelated schemas and %d tables on the server, %d with %d and %d; "+
+				"its work must not grow with the schemas or tables it does not touch",
+				m.what, after, 2*unrelatedSchemas, 2*unrelatedTables, before[i], unrelatedSchemas, unrelatedTables)
+		}
 	}
 }
 

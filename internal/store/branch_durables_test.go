@@ -20,7 +20,7 @@ func TestBranchDurablesRoundTrip(t *testing.T) {
 		{RepoID: repoID, WorktreeID: wtID, Engine: "mysql", DBKey: "kontainer_x", Branch: "feature/y", DurableName: "_tmbs_bbb"},
 	}
 	for _, r := range rows {
-		if err := st.RecordBranchDurable(ctx, r); err != nil {
+		if err := st.RecordBranchDurable(ctx, r, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,7 +44,7 @@ func TestBranchDurablesRoundTrip(t *testing.T) {
 	if err := st.RecordBranchDurable(ctx, BranchDurableRow{
 		RepoID: repoID, WorktreeID: wtID, Engine: "elasticsearch",
 		DBKey: "kho_z", Branch: "feature/renamed", DurableName: "tmbs_aaa_",
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = st.ListBranchDurables(ctx, repoID)
@@ -74,7 +74,7 @@ func TestBranchDurablesEngineCanonicalised(t *testing.T) {
 	if err := st.RecordBranchDurable(ctx, BranchDurableRow{
 		RepoID: repoID, WorktreeID: wtID, Engine: "mariadb",
 		DBKey: "kontainer_x", Branch: "develop", DurableName: "_tmbs_ccc",
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := st.ListBranchDurables(ctx, repoID)
@@ -92,7 +92,7 @@ func TestListBranchDurablesUnusedSince(t *testing.T) {
 		{Branch: "touched", DurableName: "_tmbs_touched"},
 	} {
 		r.RepoID, r.WorktreeID, r.Engine, r.DBKey = repoID, wtID, "mysql", "app_a"
-		if err := st.RecordBranchDurable(ctx, r); err != nil {
+		if err := st.RecordBranchDurable(ctx, r, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

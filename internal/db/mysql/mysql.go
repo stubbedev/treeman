@@ -322,6 +322,45 @@ func (d *Driver) ListMatching(ctx context.Context, prefix string) ([]string, err
 	return out, rows.Err()
 }
 
+func (d *Driver) ExistingDatabases(ctx context.Context, names []string) ([]string, error) {
+	return d.namesFoundIn(ctx, "information_schema.SCHEMATA", "SCHEMA_NAME", names)
+}
+
+func (d *Driver) namesFoundIn(ctx context.Context, view, column string, names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	query, args := exactNameProbes(view, column, names)
+	rows, err := d.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("probe %s.%s for %v: %w", view, column, names, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, fmt.Errorf("probe %s.%s for %v: %w", view, column, names, err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("probe %s.%s for %v: %w", view, column, names, err)
+	}
+	return out, nil
+}
+
+func exactNameProbes(view, column string, names []string) (string, []any) {
+	probe := "SELECT ? FROM DUAL WHERE EXISTS(SELECT 1 FROM " + view + " WHERE " + column + " = ?)"
+	branches := make([]string, len(names))
+	args := make([]any, 0, 2*len(names))
+	for i, n := range names {
+		branches[i] = probe
+		args = append(args, n, n)
+	}
+	return strings.Join(branches, " UNION ALL "), args
+}
+
 // DatabaseExists returns true iff `name` is present in
 // information_schema.SCHEMATA. Cheaper than ListMatching for an
 // exact-name lookup.

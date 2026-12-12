@@ -23,7 +23,7 @@ func TestSnapshotsCheckFailsOnAnUnreadableSnapshotTable(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, "DROP TABLE snapshots"); err != nil {
 		t.Fatal(err)
 	}
-	got := checkSnapshots(ctx, &config.Config{}, st, "/tmp/repo", Commands{Rerun: "doctor", Fix: "doctor --fix"})
+	got := snapshotsOf(ctx, &config.Config{}, st, "/tmp/repo", Commands{Rerun: "doctor", Fix: "doctor --fix"})
 	if got.Status != StatusFail || !strings.Contains(got.Detail, "/tmp/repo") {
 		t.Fatalf("an unreadable snapshot table must fail the check naming the repo, not report a zero total; got %+v", got)
 	}

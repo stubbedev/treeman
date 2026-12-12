@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -23,7 +22,6 @@ import (
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	wtpkg "github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/internal/wtreg"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -45,7 +43,7 @@ func registerReadTools(srv *mcpsdk.Server) {
 func registerCoreReadTools(srv *mcpsdk.Server) {
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "doctor",
-		Description: "Run treeman health checks — daemon, .treeman.yaml load, JSON schema install, framework detection, registry/git drift. Call this first whenever something is wrong. Returns ok|warn|fail|skip per check + a remediation hint. Pass fix=true to auto-remediate the fixable checks (schema reinstall, registry repair) and re-probe.",
+		Description: "Run every `treeman doctor` health check — daemon, config load, JSON schema install, framework detection, create hooks, registry/git drift, pending teardowns, snapshot cache, engine reachability. Call this first whenever something is wrong. Returns ok|warn|fail|skip per check + a remediation hint. Pass fix=true to auto-remediate the fixable checks (daemon start, config scaffold with yes=true, schema install, registry repair, orphan template drop) and re-probe.",
 		Annotations: writeAnno("Run treeman doctor", false, true, true),
 	}, doctorTool)
 
@@ -199,174 +197,38 @@ func registerPlanningReadTools(srv *mcpsdk.Server) {
 
 type (
 	doctorIn struct {
-		Fix bool `json:"fix,omitempty" jsonschema:"auto-apply remediations for the fixable checks (schema → schema_install, registry → registry_repair), then re-probe so the returned status reflects the post-fix state"`
+		Fix         bool `json:"fix,omitempty" jsonschema:"auto-apply remediations for the fixable checks (daemon → start, config → scaffold when yes=true, schema → install, registry → repair, snapshots → drop orphan templates), then re-probe so the returned status reflects the post-fix state"`
+		Yes         bool `json:"yes,omitempty" jsonschema:"with fix: answer yes to fix-time confirms (the config scaffold)"`
+		LegacySweep bool `json:"legacy_sweep,omitempty" jsonschema:"with fix: also list every template and durable namespace on each engine once to drop the orphans created before treeman recorded pending creates (reads the whole server; never runs otherwise)"`
 	}
 	doctorOut struct {
-		Results []doctorResult `json:"results"`
-		Fixed   bool           `json:"fixed,omitempty"`
+		Results []doctor.Result `json:"results"`
+		Fixed   bool            `json:"fixed,omitempty"`
 	}
 )
 
-type doctorResult = doctor.Result
+var doctorCommands = doctor.Commands{
+	Rerun:            "doctor",
+	Fix:              "doctor fix=true",
+	DaemonStart:      "daemon_control action=start (or action=install to auto-launch)",
+	DaemonRestart:    "daemon_control action=stop, then action=start",
+	Init:             "init_repo",
+	SchemaInstall:    "schema_install target=repo|global|url",
+	FrameworksDetect: "fw_detect",
+	Confirm:          "yes=true",
+}
 
 func doctorTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in doctorIn) (*mcpsdk.CallToolResult, doctorOut, error) {
-	results := runDoctorChecks(ctx)
-	if in.Fix {
-		results = applyDoctorFixes(ctx, results)
-		return nil, doctorOut{Results: results, Fixed: true}, nil
+	repoRoot, repoErr := resolveRepo(ctx, "")
+	results := doctor.Run(ctx, repoRoot, repoErr, doctorCommands)
+	if !in.Fix {
+		return nil, doctorOut{Results: results}, nil
 	}
-	return nil, doctorOut{Results: results}, nil
-}
-
-// applyDoctorFixes remediates the auto-fixable warn/fail checks (schema
-// → reinstall, registry → repair) and re-probes each so the returned
-// status reflects the post-fix state. Mirrors the CLI's `doctor --fix`.
-func applyDoctorFixes(ctx context.Context, results []doctorResult) []doctorResult {
-	repoRoot, _ := resolveRepo(ctx, "")
-	if repoRoot == "" {
-		return results
-	}
-	for i, r := range results {
-		if r.Status == "ok" || r.Status == "skip" {
-			continue
-		}
-		switch r.Name {
-		case "schema":
-			if _, _, err := schema.Install(repoRoot, schema.TargetRepo); err != nil {
-				results[i].Hint = fmt.Sprintf("fix failed: %v", err)
-				continue
-			}
-			results[i] = checkSchema(repoRoot)
-		case "registry":
-			st, err := openStore(ctx)
-			if err != nil {
-				results[i].Hint = fmt.Sprintf("fix failed: %v", err)
-				continue
-			}
-			_, err = wtreg.Repair(ctx, st, repoRoot, detectBranch)
-			_ = st.Close()
-			if err != nil {
-				results[i].Hint = fmt.Sprintf("fix failed: %v", err)
-				continue
-			}
-			results[i] = checkRegistry(ctx, repoRoot)
-		case "snapshots":
-			if err := doctor.FixSnapshots(ctx, repoRoot); err != nil {
-				results[i].Hint = fmt.Sprintf("fix failed: %v", err)
-				continue
-			}
-			results[i] = checkSnapshots(ctx, repoRoot)
-		}
-	}
-	return results
-}
-
-func runDoctorChecks(ctx context.Context) []doctorResult {
-	repoRoot, _ := resolveRepo(ctx, "")
-	out := []doctorResult{checkDaemon(ctx)}
-	if repoRoot == "" {
-		return append(out, doctorResult{Name: "repo", Status: "skip", Detail: "not inside a git repo — repo-scoped checks skipped"})
-	}
-	out = append(out,
-		checkConfig(repoRoot),
-		checkSchema(repoRoot),
-		checkFrameworks(repoRoot),
-		checkRegistry(ctx, repoRoot),
-		checkSnapshots(ctx, repoRoot),
-	)
-	return out
-}
-
-func checkSnapshots(ctx context.Context, repoRoot string) doctorResult {
-	return doctor.CheckSnapshots(ctx, repoRoot, doctor.Commands{Rerun: "doctor", Fix: "doctor fix=true"})
-}
-
-func checkDaemon(ctx context.Context) doctorResult {
-	resp, err := rpc.Call(ctx, rpc.Request{Method: rpc.MethodStatus})
-	if errors.Is(err, rpc.ErrDaemonUnreachable) {
-		return doctorResult{Name: "daemon", Status: "warn", Detail: "not reachable", Hint: "treeman daemon start"}
-	}
-	if err != nil {
-		return doctorResult{Name: "daemon", Status: "fail", Detail: "status request failed: " + err.Error()}
-	}
-	if resp.Kind == rpc.KindError {
-		return doctorResult{Name: "daemon", Status: "fail", Detail: resp.Message}
-	}
-	return doctorResult{
-		Name:   "daemon",
-		Status: "ok",
-		Detail: fmt.Sprintf("treemand %s pid=%d watchers=%d", resp.DaemonVersion, resp.Pid, resp.WatcherCount),
-	}
-}
-
-func checkConfig(repoRoot string) doctorResult {
-	p := filepath.Join(repoRoot, ".treeman.yaml")
-	if _, err := os.Stat(p); err != nil {
-		return doctorResult{Name: "config", Status: "warn", Detail: ".treeman.yaml not found in " + repoRoot, Hint: "treeman init"}
-	}
-	cfg, err := resolve.LoadResolved(repoRoot)
-	if err != nil {
-		return doctorResult{Name: "config", Status: "fail", Detail: err.Error()}
-	}
-	return doctorResult{Name: "config", Status: "ok", Detail: fmt.Sprintf("loaded %s (%d databases)", p, len(cfg.Databases))}
-}
-
-func checkSchema(repoRoot string) doctorResult {
-	ref := schema.ReadModeline(repoRoot)
-	modelineDetail := ""
-	if ref != "" {
-		ok, detail := schema.ProbeRef(repoRoot, ref)
-		if ok {
-			return doctorResult{Name: "schema", Status: "ok", Detail: "modeline → " + detail}
-		}
-		modelineDetail = detail
-	}
-
-	if gp, err := schema.GlobalPath(); err == nil {
-		if _, err := os.Stat(gp); err == nil {
-			return doctorResult{Name: "schema", Status: "ok", Detail: "global install → " + gp}
-		}
-	}
-	repoPath := filepath.Join(repoRoot, "schemas", "treeman.schema.json")
-	if _, err := os.Stat(repoPath); err == nil {
-		return doctorResult{Name: "schema", Status: "ok", Detail: "repo file → " + repoPath}
-	}
-	if modelineDetail != "" {
-		return doctorResult{Name: "schema", Status: "warn", Detail: "modeline unresolved: " + modelineDetail, Hint: "schema_install"}
-	}
-	return doctorResult{Name: "schema", Status: "warn", Detail: "no schema installed", Hint: "schema_install"}
-}
-
-func checkFrameworks(repoRoot string) doctorResult {
-	cfg, err := resolve.LoadResolved(repoRoot)
-	if err != nil {
-		return doctorResult{Name: "framework", Status: "fail", Detail: "load config of " + repoRoot + ": " + err.Error()}
-	}
-	detected := framework.RegistryFor(&cfg).DetectAll(repoRoot)
-	if len(detected) == 0 {
-		return doctorResult{Name: "framework", Status: "warn", Detail: "no migration framework detected"}
-	}
-	names := make([]string, 0, len(detected))
-	for _, s := range detected {
-		names = append(names, s.Name)
-	}
-	return doctorResult{Name: "framework", Status: "ok", Detail: strings.Join(names, ", ")}
-}
-
-func checkRegistry(ctx context.Context, repoRoot string) doctorResult {
-	st, err := openStore(ctx)
-	if err != nil {
-		return doctorResult{Name: "registry", Status: "fail", Detail: err.Error()}
-	}
-	defer func() { _ = st.Close() }()
-	drift, registered, err := wtreg.DetectDrift(ctx, st, repoRoot, detectBranch)
-	if err != nil {
-		return doctorResult{Name: "registry", Status: "fail", Detail: err.Error()}
-	}
-	if drift.InSync() {
-		return doctorResult{Name: "registry", Status: "ok", Detail: fmt.Sprintf("%d worktree(s) synced with git", registered)}
-	}
-	return doctorResult{Name: "registry", Status: "warn", Detail: drift.Summary(), Hint: wtreg.DriftHint}
+	results = doctor.Fix(ctx, repoRoot, results, doctorCommands, doctor.FixOptions{
+		Confirm:     func(string) bool { return in.Yes },
+		LegacySweep: in.LegacySweep,
+	})
+	return nil, doctorOut{Results: results, Fixed: true}, nil
 }
 
 // ─── config_get / validate / schema ───────────────────────────────
@@ -1107,7 +969,7 @@ func collectRepoSnapshots(ctx context.Context, repo string, limit int) (snapshot
 	if len(cands) > limit {
 		cands = cands[:limit]
 	}
-	spares, sparesErr := spareCounts(ctx, repoRoot)
+	spares, sparesErr := spareCounts(ctx, repoRoot, cands)
 	rows := make([]snapshotsListRow, 0, len(cands))
 	for _, c := range cands {
 		rows = append(rows, snapshotsListRow{
@@ -1125,12 +987,12 @@ func collectRepoSnapshots(ctx context.Context, repo string, limit int) (snapshot
 	return out, nil
 }
 
-func spareCounts(ctx context.Context, repoRoot string) (map[string]int, error) {
+func spareCounts(ctx context.Context, repoRoot string, templates []store.SnapshotEvictionCandidate) (map[string]int, error) {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("load config of %s to count spares: %w", repoRoot, err)
 	}
-	counts, err := snapshot.SpareCounts(ctx, &cfg)
+	counts, err := snapshot.SpareCounts(ctx, &cfg, templates)
 	if err != nil {
 		return nil, fmt.Errorf("count pre-warmed spares of %s: %w", repoRoot, err)
 	}

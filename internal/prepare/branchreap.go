@@ -1,15 +1,14 @@
 package prepare
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -318,9 +317,9 @@ func isBSHash(s string) bool {
 }
 
 // untrackedMarker is the name prefix branchEngine.durable emits for each
-// engine the untracked-durable reconcile covers. Redis is absent: its
-// durables are key prefixes inside one keyspace, and enumerating them means
-// a full SCAN of the live keyspace every sweep.
+// engine the legacy untracked-durable sweep lists. Redis is absent: its
+// durables are key prefixes inside one keyspace, and enumerating them
+// means a full SCAN of the live keyspace.
 var untrackedMarker = map[string]string{
 	"mysql":         "_tmbs_",
 	"postgres":      "_tmbs_",
@@ -372,187 +371,169 @@ func listDurableCandidates(ctx context.Context, drv nsDriver, marker string) ([]
 	return names, true, err
 }
 
-// UntrackedGraceDefault is how long a durable must have been seen untracked
-// before the reconcile drops it.
-const UntrackedGraceDefault = 10 * time.Minute
+const UntrackedGrace = 10 * time.Minute
 
-// UntrackedSeen remembers when each untracked durable was first observed,
-// so ReapUntrackedDurables only drops one that stayed untracked across
-// sweeps at least `Grace` apart. That closes the window between a Capture
-// writing a durable and RecordBranchDurable tracking it — captures run
-// outside a finalize too (in-worktree checkout, teardown, `db save`), so
-// the in-flight-finalize gate alone can't cover them. The zero value is
-// usable; Grace 0 means UntrackedGraceDefault.
-type UntrackedSeen struct {
-	Grace time.Duration
-	// Now is the clock; nil means time.Now. Tests pin it.
-	Now func() time.Time
+type durableTarget struct{ engine, connection string }
 
-	mu    sync.Mutex
-	first map[string]time.Time
-}
-
-// observe records the durables seen untracked for one engine this sweep
-// and returns those first seen at least Grace ago. A durable no longer in
-// the untracked set (tracked since, or gone) is forgotten, so its clock
-// restarts if it ever turns up untracked again.
-func (u *UntrackedSeen) observe(eng string, untracked map[string]struct{}) []string {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	now := time.Now()
-	if u.Now != nil {
-		now = u.Now()
-	}
-	grace := u.Grace
-	if grace <= 0 {
-		grace = UntrackedGraceDefault
-	}
-	if u.first == nil {
-		u.first = map[string]time.Time{}
-	}
-	keyPrefix := eng + "\x00"
-	for k := range u.first {
-		if name, ok := strings.CutPrefix(k, keyPrefix); ok {
-			if _, still := untracked[name]; !still {
-				delete(u.first, k)
-			}
-		}
-	}
-	var due []string
-	for name := range untracked {
-		k := keyPrefix + name
-		first, seen := u.first[k]
-		if !seen {
-			u.first[k] = now
-			continue
-		}
-		if now.Sub(first) >= grace {
-			due = append(due, name)
-		}
-	}
-	sort.Strings(due)
-	return due
-}
-
-// ReapUntrackedDurables drops branch_scoped durables that NO repo's
-// branch_durables row references, for every engine the repo configures
-// branch_scoped (mysql, postgres, mongodb, s3, elasticsearch). It is the
-// catch-all the two registry-driven reapers structurally can't be: both
-// ReapBranchDurables and ReapOrphanDurables key off the branch_durables
-// table, so a durable with no row at all is invisible to them. Untracked
-// durables come from captures before the branch_durables table existed
-// (migration 0012), a Capture that wrote the durable but died before
-// RecordBranchDurable, or a DropDurable that failed after the row was
-// deleted. Left unbounded they accumulate forever — on ES as shards until
-// the single-node dev cluster can't recover on restart (the 2625-index
-// meltdown).
-//
-// Safe by construction: only names that are exactly a durable spelling
-// (marker + 16-hex hash) are candidates, and the namespace a live
-// worktree connects to never has that shape; the keep-set is built across
-// ALL repos so a shared server never has one repo's sweep drop another's
-// durable; a durable must stay untracked for `seen.Grace` across sweeps
-// before it is dropped (see UntrackedSeen); and on any registry- or
-// list-read error the engine is skipped rather than risk dropping on an
-// incomplete keep-set.
-func ReapUntrackedDurables(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64, seen *UntrackedSeen) {
-	type target struct{ engine, connection string }
-	var targets []target
-	done := map[target]bool{}
+func branchScopedTargets(cfg *config.Config) map[durableTarget]bool {
+	targets := map[durableTarget]bool{}
 	for _, d := range cfg.Databases {
 		if !d.BranchScoped {
 			continue
 		}
-		_, eng, ok := branchScopeFor(d.Engine)
-		if !ok {
-			continue
-		}
-		if _, covered := untrackedMarker[eng]; !covered {
-			continue
-		}
-		t := target{eng, d.Connection}
-		if !done[t] {
-			done[t] = true
-			targets = append(targets, t)
+		if _, eng, ok := branchScopeFor(d.Engine); ok {
+			targets[durableTarget{eng, d.Connection}] = true
 		}
 	}
-	for _, t := range targets {
-		reapUntrackedEngine(ctx, cfg, st, repoID, seen, t.engine, t.connection)
+	return targets
+}
+
+func sortedTargets[V any](m map[durableTarget]V) []durableTarget {
+	return slices.SortedFunc(maps.Keys(m), func(a, b durableTarget) int {
+		return cmp.Or(cmp.Compare(a.engine, b.engine), cmp.Compare(a.connection, b.connection))
+	})
+}
+
+func ReapUntrackedDurables(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64, now time.Time) {
+	pending, err := st.ListPendingCreates(ctx, store.PendingDurable)
+	if err != nil {
+		slog.Warn("reap untracked durables: list pending captures", "err", err)
+		_ = st.WriteEvent(ctx, store.LevelWarn, store.EvtBranchReap,
+			fmt.Sprintf("skipped the untracked-durable sweep: reading the pending captures failed: %v", err),
+			repoID, 0, "", 0, map[string]string{"error": err.Error()})
+		return
+	}
+	groups := duePendingDurables(pending, branchScopedTargets(cfg), now.Add(-UntrackedGrace).UnixMilli())
+	for _, t := range sortedTargets(groups) {
+		be, closeEng, err := connectBranchEngine(ctx, cfg, t.engine, t.connection, nil, nil)
+		if err != nil {
+			slog.Warn("reap untracked durables: connect engine", "engine", t.engine, "connection", t.connection, "err", err)
+		}
+		if be != nil {
+			reapPendingDurables(ctx, be, st, repoID, groups[t])
+		}
+		closeEng()
 	}
 }
 
-func reapUntrackedEngine(
+func duePendingDurables(pending []store.PendingCreateRow, targets map[durableTarget]bool, cutoff int64) map[durableTarget][]store.PendingCreateRow {
+	groups := map[durableTarget][]store.PendingCreateRow{}
+	for _, p := range pending {
+		t := durableTarget{string(p.Engine), p.Connection}
+		if targets[t] && p.CreatedAt <= cutoff {
+			groups[t] = append(groups[t], p)
+		}
+	}
+	return groups
+}
+
+func reapPendingDurables(ctx context.Context, be *branchEngine, st *store.Store, repoID int64, pending []store.PendingCreateRow) {
+	for _, p := range pending {
+		if !p.Recorded {
+			exists, err := be.drv.Exists(ctx, p.Name)
+			if err != nil {
+				slog.Warn("reap untracked durables: probe", "engine", be.engine, "durable", p.Name, "err", err)
+				continue
+			}
+			if exists {
+				if err := dropUntrackedDurable(ctx, be, st, repoID, p.Name, "orphan_untracked"); err != nil {
+					slog.Warn("reap untracked durables: drop", "engine", be.engine, "durable", p.Name, "err", err)
+					continue
+				}
+			}
+		}
+		if err := st.ClearPendingCreate(ctx, p.PendingCreate); err != nil {
+			slog.Warn("reap untracked durables: clear the pending capture", "engine", be.engine, "durable", p.Name, "err", err)
+		}
+	}
+}
+
+func dropUntrackedDurable(ctx context.Context, be *branchEngine, st *store.Store, repoID int64, durable, reason string) error {
+	if err := be.drv.DropDurable(ctx, durable); err != nil {
+		return fmt.Errorf("drop the untracked %s durable %s: %w", be.engine, durable, err)
+	}
+	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtBranchReap,
+		fmt.Sprintf("%s: dropped untracked durable %q (no branch_durables row in any repo)", be.engine, durable),
+		repoID, 0, "", 0, map[string]string{
+			"engine":  be.engine,
+			"durable": durable,
+			"reason":  reason,
+		})
+	return nil
+}
+
+func SweepLegacyUntrackedDurables(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64) ([]string, error) {
+	pending, err := st.ListPendingCreates(ctx, store.PendingDurable)
+	if err != nil {
+		return nil, err
+	}
+	inFlight := map[durableTarget]map[string]bool{}
+	for _, p := range pending {
+		t := durableTarget{string(p.Engine), p.Connection}
+		if inFlight[t] == nil {
+			inFlight[t] = map[string]bool{}
+		}
+		inFlight[t][p.Name] = true
+	}
+	var dropped []string
+	var errs []error
+	for _, t := range sortedTargets(branchScopedTargets(cfg)) {
+		if _, listable := untrackedMarker[t.engine]; !listable {
+			continue
+		}
+		names, err := sweepLegacyEngine(ctx, cfg, st, repoID, t, inFlight[t])
+		dropped = append(dropped, names...)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("sweep the %s %q durables: %w", t.engine, t.connection, err))
+		}
+	}
+	return dropped, errors.Join(errs...)
+}
+
+func sweepLegacyEngine(
 	ctx context.Context,
 	cfg *config.Config,
 	st *store.Store,
 	repoID int64,
-	seen *UntrackedSeen,
-	eng, connection string,
-) {
-	be, closeEng, err := connectBranchEngine(ctx, cfg, eng, connection, nil, nil)
-	if err != nil {
-		slog.Warn("reap untracked durables: connect engine", "engine", eng, "err", err)
-		closeEng()
-		return
-	}
+	t durableTarget,
+	inFlight map[string]bool,
+) ([]string, error) {
+	be, closeEng, err := connectBranchEngine(ctx, cfg, t.engine, t.connection, nil, nil)
 	defer closeEng()
+	if err != nil {
+		return nil, err
+	}
 	if be == nil {
-		return
+		return nil, nil
 	}
-
-	keep, err := st.ListAllDurableNamesByEngine(ctx, eng)
+	keep, err := st.ListAllDurableNamesByEngine(ctx, t.engine)
 	if err != nil {
-		slog.Warn("reap untracked durables: list registry", "engine", eng, "err", err)
-		_ = st.WriteEvent(ctx, store.LevelWarn, store.EvtBranchReap,
-			fmt.Sprintf("%s: skipped the untracked-durable sweep: reading the durable registry failed: %v", eng, err),
-			repoID, 0, "", 0, map[string]string{"engine": eng, "error": err.Error()})
-		return
+		return nil, fmt.Errorf("read the durable registry: %w", err)
 	}
-	names, ok, err := listDurableCandidates(ctx, be.drv, untrackedMarker[eng])
-	if !ok {
-		return
-	}
+	names, _, err := listDurableCandidates(ctx, be.drv, untrackedMarker[t.engine])
 	if err != nil {
-		slog.Warn("reap untracked durables: list", "engine", eng, "err", err)
-		return
+		return nil, err
 	}
-
-	untracked := map[string]struct{}{}
+	untracked := map[string]bool{}
 	for _, n := range names {
-		fam, ok := durableFamily(eng, n)
-		if !ok {
+		fam, ok := durableFamily(t.engine, n)
+		if !ok || inFlight[fam] {
 			continue
 		}
-		if _, referenced := keep[fam]; referenced {
-			continue
+		if _, referenced := keep[fam]; !referenced {
+			untracked[fam] = true
 		}
-		untracked[fam] = struct{}{}
 	}
-	for _, fam := range seen.observe(eng, untracked) {
-		dropped := "1"
-		if esa, isES := be.drv.(esNS); isES {
-			idx, derr := esa.d.DropMatching(ctx, fam)
-			if derr != nil {
-				slog.Warn("reap untracked durables: drop", "engine", eng, "durable", fam, "err", derr)
-				continue
-			}
-			if len(idx) == 0 {
-				continue
-			}
-			dropped = strconv.Itoa(len(idx))
-		} else if derr := be.drv.DropDurable(ctx, fam); derr != nil {
-			slog.Warn("reap untracked durables: drop", "engine", eng, "durable", fam, "err", derr)
+	var dropped []string
+	var errs []error
+	for _, fam := range slices.Sorted(maps.Keys(untracked)) {
+		if err := dropUntrackedDurable(ctx, be, st, repoID, fam, "legacy_untracked"); err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtBranchReap,
-			fmt.Sprintf("%s: dropped untracked durable %q (no branch_durables row in any repo)", eng, fam),
-			repoID, 0, "", 0, map[string]string{
-				"engine":  eng,
-				"durable": fam,
-				"dropped": dropped,
-				"reason":  "orphan_untracked",
-			})
+		dropped = append(dropped, fam)
 	}
+	return dropped, errors.Join(errs...)
 }
 
 // localBranchSet returns the repo's local branch names as a set. ok=false on a

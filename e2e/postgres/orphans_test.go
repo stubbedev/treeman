@@ -11,14 +11,18 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/e2e/harness"
+	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/snapshot"
+	"github.com/stubbedev/treeman/internal/store"
 )
 
 // TestOrphanTemplateDetection covers the doctor's snapshots probe
-// end-to-end: an engine-side `_tm_*` database with no snapshots row
-// (crash between SnapshotCreate and RecordSnapshot) is detected as an
-// orphan — together with its spare family — and DropOrphans reclaims
-// it, while the LIVE template (row present) is never flagged.
+// end-to-end: a template whose create was written ahead but never
+// recorded (crash between SnapshotCreate and RecordSnapshot) is found by
+// its exact name together with its spare, and DropOrphans reclaims it;
+// an orphan with no pending record (made before pending creates
+// existed) is invisible to that probe and found only by the opt-in
+// legacy sweep; the LIVE template (row present) is never flagged.
 func TestOrphanTemplateDetection(t *testing.T) {
 	harness.SkipIfNoDocker(t)
 	composeDir := harness.MustAbs(".")
@@ -38,33 +42,47 @@ func TestOrphanTemplateDetection(t *testing.T) {
 	cfg := buildConfig()
 	env := harness.NewEnv(t, wt)
 
-	// Build a LIVE template (engine DB + SQLite row).
 	outs := env.RunPrepare(t, cfg)
 	o1 := harness.AssertOutcome(t, outs, "postgres", false)
 
-	// Fake a crash leftover: engine-side template + a spare, no row.
-	const orphan = "_tm_deadbeefdeadbeef"
-	mustExecPG(t, fmt.Sprintf("CREATE DATABASE %q", orphan))
-	mustExecPG(t, fmt.Sprintf("CREATE DATABASE %q", orphan+"_spare1"))
-	t.Cleanup(func() {
-		mustExecPG(t, fmt.Sprintf("DROP DATABASE IF EXISTS %q", orphan))
-		mustExecPG(t, fmt.Sprintf("DROP DATABASE IF EXISTS %q", orphan+"_spare1"))
-	})
+	const pending, legacy = "_tm_deadbeefdeadbeef", "_tm_feedfacefeedface"
+	for _, name := range []string{pending, pending + "_spare1", legacy, legacy + "_spare1"} {
+		mustExecPG(t, fmt.Sprintf("CREATE DATABASE %q", name))
+		t.Cleanup(func() { mustExecPG(t, fmt.Sprintf("DROP DATABASE IF EXISTS %q", name)) })
+	}
+	if err := env.Store.RecordPendingCreate(env.Ctx, store.PendingCreate{
+		Kind: store.PendingTemplate, Engine: engine.FamilyPostgres, Name: pending,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	orphans, err := snapshot.FindOrphans(env.Ctx, cfg, env.Store)
+	audit, err := snapshot.FindOrphans(env.Ctx, cfg, env.Store)
 	if err != nil {
 		t.Fatalf("FindOrphans: %v", err)
 	}
-	if len(orphans) != 1 || orphans[0].Name != orphan {
-		t.Fatalf("orphans = %+v, want exactly [%s] (live template %s must NOT be flagged)",
-			orphans, orphan, o1.TemplateName)
+	if len(audit.Orphans) != 1 || audit.Orphans[0].Name != pending {
+		t.Fatalf("orphans = %+v, want exactly [%s] (live template %s and the unrecorded legacy %s must NOT be flagged)",
+			audit.Orphans, pending, o1.TemplateName, legacy)
 	}
-
-	dropped, errs := snapshot.DropOrphans(env.Ctx, cfg, orphans)
+	dropped, errs := snapshot.DropOrphans(env.Ctx, cfg, env.Store, audit)
 	if len(errs) > 0 || dropped != 1 {
 		t.Fatalf("DropOrphans: dropped=%d errs=%v", dropped, errs)
 	}
-	for _, name := range []string{orphan, orphan + "_spare1"} {
+	if again, err := snapshot.FindOrphans(env.Ctx, cfg, env.Store); err != nil || len(again.Orphans) != 0 || len(again.Settled) != 0 {
+		t.Fatalf("after reclaiming, FindOrphans = %+v, %v; want nothing pending", again, err)
+	}
+
+	legacyAudit, err := snapshot.FindLegacyOrphans(env.Ctx, cfg, env.Store)
+	if err != nil {
+		t.Fatalf("FindLegacyOrphans: %v", err)
+	}
+	if len(legacyAudit.Orphans) != 1 || legacyAudit.Orphans[0].Name != legacy {
+		t.Fatalf("legacy orphans = %+v, want exactly [%s]", legacyAudit.Orphans, legacy)
+	}
+	if dropped, errs := snapshot.DropOrphans(env.Ctx, cfg, env.Store, legacyAudit); len(errs) > 0 || dropped != 1 {
+		t.Fatalf("DropOrphans(legacy): dropped=%d errs=%v", dropped, errs)
+	}
+	for _, name := range []string{pending, pending + "_spare1", legacy, legacy + "_spare1"} {
 		if pgDBExists(t, "127.0.0.1:15432", name) {
 			t.Errorf("%s survived DropOrphans", name)
 		}

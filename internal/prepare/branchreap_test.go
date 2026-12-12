@@ -1,9 +1,13 @@
 package prepare
 
 import (
+	"context"
+	"path/filepath"
 	"slices"
 	"testing"
-	"time"
+
+	"github.com/stubbedev/treeman/internal/engine"
+	"github.com/stubbedev/treeman/internal/store"
 )
 
 // TestESDurablePrefix pins the orphan-reconcile classifier: it must recognise a
@@ -71,38 +75,77 @@ func TestDurableFamily(t *testing.T) {
 	}
 }
 
-// TestUntrackedSeenGrace pins the race guard: an untracked durable is only
-// due once it has stayed untracked for the grace window across sweeps, and
-// a durable that becomes tracked (or disappears) restarts its clock.
-func TestUntrackedSeenGrace(t *testing.T) {
-	now := time.Unix(1_000_000, 0)
-	u := &UntrackedSeen{Grace: 10 * time.Minute, Now: func() time.Time { return now }}
-	set := func(names ...string) map[string]struct{} {
-		m := map[string]struct{}{}
-		for _, n := range names {
-			m[n] = struct{}{}
-		}
-		return m
+func TestDuePendingDurablesWaitOutTheGraceOnConfiguredTargets(t *testing.T) {
+	const cutoff = 1_000
+	row := func(eng engine.Family, conn, name string, at int64) store.PendingCreateRow {
+		return store.PendingCreateRow{PendingCreate: store.PendingCreate{
+			Kind: store.PendingDurable, Engine: eng, Connection: conn, Name: name, CreatedAt: at,
+		}}
 	}
+	mysqlMain := durableTarget{"mysql", ""}
+	got := duePendingDurables([]store.PendingCreateRow{
+		row(engine.FamilyMySQL, "", "_tmbs_old", cutoff),
+		row(engine.FamilyMySQL, "", "_tmbs_inflight", cutoff+1),
+		row(engine.FamilyMySQL, "other", "_tmbs_elsewhere", 0),
+		row(engine.FamilyPostgres, "", "_tmbs_unconfigured", 0),
+	}, map[durableTarget]bool{mysqlMain: true}, cutoff)
+	if len(got) != 1 || len(got[mysqlMain]) != 1 || got[mysqlMain][0].Name != "_tmbs_old" {
+		t.Fatalf("due = %+v; want only the capture older than the grace on a configured target", got)
+	}
+}
 
-	if due := u.observe("mysql", set("a", "b")); len(due) != 0 {
-		t.Fatalf("first sighting must never be due, got %v", due)
+type probingNS struct {
+	*fakeNS
+	probes int
+	drops  []string
+}
+
+func (p *probingNS) Exists(ctx context.Context, ns string) (bool, error) {
+	p.probes++
+	return p.fakeNS.Exists(ctx, ns)
+}
+
+func (p *probingNS) DropDurable(_ context.Context, durable string) error {
+	p.drops = append(p.drops, durable)
+	return nil
+}
+
+func TestReapPendingDurablesProbesOnlyPendingNames(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	now = now.Add(5 * time.Minute)
-	if due := u.observe("mysql", set("a", "b")); len(due) != 0 {
-		t.Fatalf("inside grace must not be due, got %v", due)
+	t.Cleanup(func() { _ = st.Close() })
+	fake := newFakeNS()
+	fake.data["_tmbs_stranded"] = map[string]string{"a": "1"}
+	fake.data["_tmbs_recorded"] = map[string]string{"a": "1"}
+	fake.data["_tmbs_unrelated"] = map[string]string{"a": "1"}
+	ns := &probingNS{fakeNS: fake}
+	be := &branchEngine{drv: ns, engine: "mysql"}
+	var pending []store.PendingCreateRow
+	for _, p := range []struct {
+		name     string
+		recorded bool
+	}{{"_tmbs_stranded", false}, {"_tmbs_gone", false}, {"_tmbs_recorded", true}} {
+		pc := store.PendingCreate{Kind: store.PendingDurable, Engine: engine.FamilyMySQL, Name: p.name}
+		if err := st.RecordPendingCreate(ctx, pc); err != nil {
+			t.Fatal(err)
+		}
+		pending = append(pending, store.PendingCreateRow{PendingCreate: pc, Recorded: p.recorded})
 	}
-	// "b" got tracked in between → forgotten.
-	now = now.Add(5 * time.Minute)
-	if due := u.observe("mysql", set("a")); !slices.Equal(due, []string{"a"}) {
-		t.Fatalf("due = %v, want [a]", due)
+	reapPendingDurables(ctx, be, st, 0, pending)
+	if !slices.Equal(ns.drops, []string{"_tmbs_stranded"}) {
+		t.Errorf("dropped %v; want only the stranded capture (a recorded one is tracked, the unrelated one never pending)", ns.drops)
 	}
-	// "b" untracked again restarts its clock.
-	if due := u.observe("mysql", set("a", "b")); !slices.Equal(due, []string{"a"}) {
-		t.Fatalf("due = %v, want [a] (b's clock restarted)", due)
+	if ns.probes != 2 {
+		t.Errorf("probed %d names; want one probe per unrecorded pending capture", ns.probes)
 	}
-	// Engines are independent: the same name on another engine is new.
-	if due := u.observe("mongodb", set("a")); len(due) != 0 {
-		t.Fatalf("other engine's first sighting must not be due, got %v", due)
+	left, err := st.ListPendingCreates(ctx, store.PendingDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Errorf("pending captures left %+v; every settled one must be cleared", left)
 	}
 }

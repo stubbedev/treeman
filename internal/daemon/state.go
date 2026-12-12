@@ -112,11 +112,6 @@ type State struct {
 	reapQueuesMu sync.Mutex
 	reapQueues   map[string]chan string
 
-	// untrackedSeen carries the first-seen clock for untracked durables
-	// across auto-fetch sweeps (see prepare.UntrackedSeen). Zero value is
-	// ready to use.
-	untrackedSeen prepare.UntrackedSeen
-
 	// ConfigReloader watches `.treeman.yaml` + layered config files
 	// and restarts per-repo watchers when they change. Initialised by
 	// `treemand` main; nil in unit tests that exercise dispatch

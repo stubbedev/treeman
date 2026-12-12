@@ -85,9 +85,12 @@ type replenishConn struct {
 	engineconn.Conn
 	mu         sync.Mutex
 	probeErr   map[string]error
+	spareErr   error
+	spares     map[string]bool
 	createErr  map[string]error
 	created    []string
 	createSeen []string
+	dropped    []string
 }
 
 func (c *replenishConn) Exists(_ context.Context, name string) (bool, error) {
@@ -95,6 +98,19 @@ func (c *replenishConn) Exists(_ context.Context, name string) (bool, error) {
 		return false, err
 	}
 	return name == "tpl", nil
+}
+
+func (c *replenishConn) ExistingNames(_ context.Context, names []string) ([]string, error) {
+	if c.spareErr != nil {
+		return nil, c.spareErr
+	}
+	var out []string
+	for _, n := range names {
+		if c.spares[n] {
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }
 
 func (c *replenishConn) CreateSnapshot(ctx context.Context, _, name string) error {
@@ -111,25 +127,38 @@ func (c *replenishConn) CreateSnapshot(ctx context.Context, _, name string) erro
 	return nil
 }
 
-func (c *replenishConn) ListMatching(context.Context, string) ([]string, error) { return nil, nil }
+func (c *replenishConn) DropSnapshot(_ context.Context, name string) error {
+	c.dropped = append(c.dropped, name)
+	return nil
+}
 
-func TestReplenishSparesSkipsOnlyWhatItCannotProbeAndKeepsGoingPastAFailedRestore(t *testing.T) {
+func TestReplenishSparesFillsMissingSlotsReapsExtrasAndKeepsGoingPastAFailedRestore(t *testing.T) {
 	ctx := context.Background()
-	probeFail := snapshot.SpareName("tpl", 2)
+	present := snapshot.SpareName("tpl", 2)
 	restoreFail := snapshot.SpareName("tpl", 1)
+	extra := snapshot.SpareName("tpl", 6)
 	conn := &replenishConn{
-		probeErr:  map[string]error{probeFail: errors.New("probe down")},
+		spares:    map[string]bool{present: true, extra: true},
 		createErr: map[string]error{restoreFail: errors.New("disk full")},
 	}
 	se := &spareEngine{engine: "postgres", conn: conn, creator: conn}
 	got := replenishSpares(ctx, se, "tpl", 4)
 	if got != 2 {
-		t.Fatalf("created %d spares (%v), want 2: slot 1 fails, slot 2 is unprobeable, slots 3 and 4 succeed", got, conn.created)
+		t.Fatalf("created %d spares (%v), want 2: slot 1 fails, slot 2 exists, slots 3 and 4 succeed", got, conn.created)
 	}
 	for _, name := range conn.createSeen {
-		if name == probeFail {
-			t.Errorf("restored %s although its existence could not be probed", name)
+		if name == present {
+			t.Errorf("restored %s although it already exists", name)
 		}
+	}
+	if len(conn.dropped) != 1 || conn.dropped[0] != extra {
+		t.Errorf("reaped %v; want only the slot beyond the pool, %s", conn.dropped, extra)
+	}
+
+	blind := &replenishConn{spareErr: errors.New("probe down")}
+	if got := replenishSpares(ctx, &spareEngine{engine: "postgres", conn: blind, creator: blind}, "tpl", 2); got != 0 ||
+		len(blind.createSeen) != 0 {
+		t.Fatalf("spares that could not be probed still got %d restores (%v)", got, blind.createSeen)
 	}
 
 	dead := &replenishConn{probeErr: map[string]error{"tpl": errors.New("template probe down")}}

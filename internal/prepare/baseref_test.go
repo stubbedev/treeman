@@ -411,7 +411,7 @@ func TestResolveBaseBranchPrefersNearestForkPoint(t *testing.T) {
 	for _, b := range []string{"develop", "feature/x-sub"} {
 		if err := st.RecordBranchDurable(ctx, store.BranchDurableRow{
 			RepoID: repoID, Engine: "mysql", DBKey: "app", Branch: b, DurableName: "_tmbs_" + b,
-		}); err != nil {
+		}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

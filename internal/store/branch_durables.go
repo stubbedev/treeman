@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 
 	"github.com/stubbedev/treeman/internal/engine"
 )
@@ -29,7 +30,7 @@ type BranchDurableRow struct {
 // `DurableName`. Engine is canonicalised on write to match the snapshots-table
 // convention so downstream readers see the canonical Family label regardless
 // of which alias the config used. Called after every successful Capture.
-func (s *Store) RecordBranchDurable(ctx context.Context, r BranchDurableRow) error {
+func (s *Store) RecordBranchDurable(ctx context.Context, r BranchDurableRow, connection string) error {
 	if fam, ok := engine.Canonical(r.Engine); ok {
 		r.Engine = string(fam)
 	}
@@ -42,7 +43,12 @@ func (s *Store) RecordBranchDurable(ctx context.Context, r BranchDurableRow) err
 	if r.WorktreeID > 0 {
 		wtID = r.WorktreeID
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin recording the %s durable %s: %w", r.Engine, r.DurableName, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO branch_durables(repo_id, worktree_id, engine, db_key, branch,
 		                            durable_name, created_at, last_used_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -53,8 +59,18 @@ func (s *Store) RecordBranchDurable(ctx context.Context, r BranchDurableRow) err
 			branch       = excluded.branch,
 			last_used_at = excluded.last_used_at`,
 		r.RepoID, wtID, r.Engine, r.DBKey, r.Branch,
-		r.DurableName, r.CreatedAt, r.LastUsedAt)
-	return err
+		r.DurableName, r.CreatedAt, r.LastUsedAt); err != nil {
+		return fmt.Errorf("record the %s durable %s: %w", r.Engine, r.DurableName, err)
+	}
+	if err := clearPending(ctx, tx, PendingCreate{
+		Kind: PendingDurable, Engine: engine.Family(r.Engine), Connection: connection, Name: r.DurableName,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit the %s durable %s: %w", r.Engine, r.DurableName, err)
+	}
+	return nil
 }
 
 // DeleteBranchDurable removes the tracking row for one durable, by name.

@@ -41,6 +41,7 @@ func TestFreshDBHasExpectedSchema(t *testing.T) {
 		"file_hashes",
 		"hook_log_chunks",
 		"hook_runs",
+		"pending_creates",
 		"repos",
 		"snapshots",
 		"template_db_built",
@@ -55,6 +56,7 @@ func TestFreshDBHasExpectedSchema(t *testing.T) {
 	wantIndexes := []string{
 		"idx_active_branch_db_repo",
 		"idx_branch_durables_branch",
+		"idx_branch_durables_engine_name",
 		"idx_branch_durables_repo_lru",
 		"idx_config_generations_repo",
 		"idx_events_repo_recent",
@@ -69,6 +71,7 @@ func TestFreshDBHasExpectedSchema(t *testing.T) {
 		"idx_snapshots_lru",
 		"idx_snapshots_migrations",
 		"idx_snapshots_repo_lru",
+		"idx_snapshots_template_name",
 		"idx_worktree_ports_one_per_port",
 		"idx_worktree_ports_one_per_slot",
 		"idx_worktree_ports_repo",

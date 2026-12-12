@@ -8,35 +8,13 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
+	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-type Status string
-
-const (
-	StatusOK   Status = "ok"
-	StatusWarn Status = "warn"
-	StatusFail Status = "fail"
-	StatusSkip Status = "skip"
-)
-
-type Result struct {
-	Name   string `json:"name"`
-	Status Status `json:"status"`
-	Detail string `json:"detail"`
-	Hint   string `json:"hint,omitempty"`
-}
-
-type Commands struct {
-	Rerun string
-	Fix   string
-}
-
-const snapshotsCheck = "snapshots"
-
-func CheckSnapshots(ctx context.Context, repoRoot string, cmds Commands) Result {
+func checkSnapshots(ctx context.Context, repoRoot string, cmds Commands) Result {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
 		return Result{Name: snapshotsCheck, Status: StatusSkip, Detail: "config not loadable: " + err.Error()}
@@ -49,16 +27,16 @@ func CheckSnapshots(ctx context.Context, repoRoot string, cmds Commands) Result 
 		return Result{Name: snapshotsCheck, Status: StatusFail, Detail: err.Error()}
 	}
 	defer func() { _ = st.Close() }()
-	return checkSnapshots(ctx, &cfg, st, repoRoot, cmds)
+	return snapshotsOf(ctx, &cfg, st, repoRoot, cmds)
 }
 
-func checkSnapshots(ctx context.Context, cfg *config.Config, st *store.Store, repoRoot string, cmds Commands) Result {
-	rowCount, totalBytes, err := snapshotTotals(ctx, st, repoRoot)
+func snapshotsOf(ctx context.Context, cfg *config.Config, st *store.Store, repoRoot string, cmds Commands) Result {
+	templates, totalBytes, err := snapshotTotals(ctx, st, repoRoot)
 	if err != nil {
 		return Result{Name: snapshotsCheck, Status: StatusFail, Detail: err.Error()}
 	}
 	detail := fmt.Sprintf("%d cached template(s) (cap %d), %.1f MiB recorded across repos",
-		rowCount, cfg.Snapshots.CapPerRepo, float64(totalBytes)/(1<<20))
+		len(templates), cfg.Snapshots.CapPerRepo, float64(totalBytes)/(1<<20))
 	warn := func(what string, err error) Result {
 		return Result{Name: snapshotsCheck, Status: StatusWarn, Detail: detail + "; " + what + ": " + err.Error()}
 	}
@@ -69,7 +47,7 @@ func checkSnapshots(ctx context.Context, cfg *config.Config, st *store.Store, re
 	if err != nil {
 		return warn("measure the engine-side footprint", err)
 	}
-	counts, err := snapshot.SpareCounts(ctx, cfg)
+	counts, err := snapshot.SpareCounts(ctx, cfg, templates)
 	if err != nil {
 		return warn("count pre-warmed spares", err)
 	}
@@ -80,7 +58,7 @@ func checkSnapshots(ctx context.Context, cfg *config.Config, st *store.Store, re
 		}
 		detail += fmt.Sprintf(", %d pre-warmed spare(s) across %d template(s)", total, len(counts))
 	}
-	orphans, err := snapshot.FindOrphans(ctx, cfg, st)
+	audit, err := snapshot.FindOrphans(ctx, cfg, st)
 	if err != nil {
 		return Result{
 			Name:   snapshotsCheck,
@@ -98,12 +76,8 @@ func checkSnapshots(ctx context.Context, cfg *config.Config, st *store.Store, re
 		return warn("measure the mysql data dictionary", err)
 	}
 	var warnings, hints []string
-	if len(orphans) > 0 {
-		names := make([]string, 0, len(orphans))
-		for _, o := range orphans {
-			names = append(names, fmt.Sprintf("%s:%s", o.Family, o.Name))
-		}
-		warnings = append(warnings, fmt.Sprintf("%d ORPHAN template(s) holding disk: %s", len(orphans), strings.Join(names, ", ")))
+	if len(audit.Orphans) > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d ORPHAN template(s) holding disk: %s", len(audit.Orphans), orphanList(audit.Orphans)))
 		hints = append(hints, "reclaim with: "+cmds.Fix)
 	}
 	if len(strained) > 0 {
@@ -122,7 +96,19 @@ func checkSnapshots(ctx context.Context, cfg *config.Config, st *store.Store, re
 	return Result{Name: snapshotsCheck, Status: StatusOK, Detail: detail}
 }
 
-func FixSnapshots(ctx context.Context, repoRoot string) error {
+func orphanList(orphans []snapshot.Orphan) string {
+	names := make([]string, 0, len(orphans))
+	for _, o := range orphans {
+		name := fmt.Sprintf("%s:%s", o.Family, o.Name)
+		if len(o.Spares) > 0 {
+			name += fmt.Sprintf(" (+%d spare(s))", len(o.Spares))
+		}
+		names = append(names, name)
+	}
+	return strings.Join(names, ", ")
+}
+
+func dropOrphanTemplates(ctx context.Context, repoRoot string) error {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
 		return fmt.Errorf("load the config of %s: %w", repoRoot, err)
@@ -131,12 +117,12 @@ func FixSnapshots(ctx context.Context, repoRoot string) error {
 	if err != nil {
 		return err
 	}
-	orphans, err := snapshot.FindOrphans(ctx, &cfg, st)
-	_ = st.Close()
+	defer func() { _ = st.Close() }()
+	audit, err := snapshot.FindOrphans(ctx, &cfg, st)
 	if err != nil {
 		return fmt.Errorf("find the orphan templates of %s: %w", repoRoot, err)
 	}
-	if _, errs := snapshot.DropOrphans(ctx, &cfg, orphans); len(errs) > 0 {
+	if _, errs := snapshot.DropOrphans(ctx, &cfg, st, audit); len(errs) > 0 {
 		return fmt.Errorf("drop the orphan templates of %s: %w", repoRoot, errors.Join(errs...))
 	}
 	return nil
@@ -154,21 +140,55 @@ func openStore(ctx context.Context) (*store.Store, error) {
 	return st, nil
 }
 
-func snapshotTotals(ctx context.Context, st *store.Store, repoRoot string) (rowCount int, totalBytes int64, err error) {
+func snapshotTotals(ctx context.Context, st *store.Store, repoRoot string) ([]store.SnapshotEvictionCandidate, int64, error) {
 	repoID, err := st.LookupRepoID(ctx, repoRoot)
 	if err != nil {
-		return 0, 0, fmt.Errorf("look up repo %s: %w", repoRoot, err)
+		return nil, 0, fmt.Errorf("look up repo %s: %w", repoRoot, err)
 	}
+	var templates []store.SnapshotEvictionCandidate
 	if repoID != 0 {
-		rows, err := st.ListSnapshotsForRepo(ctx, repoID)
-		if err != nil {
-			return 0, 0, fmt.Errorf("list the cached templates of %s: %w", repoRoot, err)
+		if templates, err = st.ListSnapshotsForRepo(ctx, repoID); err != nil {
+			return nil, 0, fmt.Errorf("list the cached templates of %s: %w", repoRoot, err)
 		}
-		rowCount = len(rows)
 	}
-	totalBytes, err = st.SumSnapshotBytes(ctx)
+	totalBytes, err := st.SumSnapshotBytes(ctx)
 	if err != nil {
-		return 0, 0, fmt.Errorf("sum the cached template sizes: %w", err)
+		return nil, 0, fmt.Errorf("sum the cached template sizes: %w", err)
 	}
-	return rowCount, totalBytes, nil
+	return templates, totalBytes, nil
+}
+
+func legacySweep(ctx context.Context, repoRoot string) Result {
+	if repoRoot == "" {
+		return Result{Name: legacySweepName, Status: StatusSkip, Detail: "not inside a git repo"}
+	}
+	cfg, err := resolve.LoadResolved(repoRoot)
+	if err != nil {
+		return Result{Name: legacySweepName, Status: StatusFail, Detail: "load the config of " + repoRoot + ": " + err.Error()}
+	}
+	st, err := openStore(ctx)
+	if err != nil {
+		return Result{Name: legacySweepName, Status: StatusFail, Detail: err.Error()}
+	}
+	defer func() { _ = st.Close() }()
+	repoID, err := st.LookupRepoID(ctx, repoRoot)
+	if err != nil {
+		return Result{Name: legacySweepName, Status: StatusFail, Detail: fmt.Sprintf("look up repo %s: %v", repoRoot, err)}
+	}
+	var errs []error
+	audit, err := snapshot.FindLegacyOrphans(ctx, &cfg, st)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("list the template namespaces: %w", err))
+	}
+	templates, dropErrs := snapshot.DropOrphans(ctx, &cfg, st, audit)
+	errs = append(errs, dropErrs...)
+	durables, err := prepare.SweepLegacyUntrackedDurables(ctx, &cfg, st, repoID)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	detail := fmt.Sprintf("dropped %d orphan template(s) and %d untracked durable(s) that predate pending-create records", templates, len(durables))
+	if len(errs) > 0 {
+		return Result{Name: legacySweepName, Status: StatusFail, Detail: detail + "; " + errors.Join(errs...).Error()}
+	}
+	return Result{Name: legacySweepName, Status: StatusOK, Detail: detail}
 }

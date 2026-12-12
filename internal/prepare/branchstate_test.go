@@ -328,7 +328,7 @@ func TestBranchScopedSeedsFromBaseDurable(t *testing.T) {
 	if err := f.st.RecordBranchDurable(ctx, store.BranchDurableRow{
 		RepoID: f.repoID, WorktreeID: f.worktreeID, Engine: "mysql",
 		DBKey: f.active, Branch: "develop", DurableName: devDur,
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -413,7 +413,7 @@ func TestBranchScopedSeedsFromDeletedWorktreeDurable(t *testing.T) {
 	if err := f.st.RecordBranchDurable(ctx, store.BranchDurableRow{
 		RepoID: f.repoID, WorktreeID: sibID, Engine: "mysql",
 		DBKey: sibActive, Branch: "develop", DurableName: sibDur,
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.MarkWorktreeDeleted(ctx, sibID); err != nil {

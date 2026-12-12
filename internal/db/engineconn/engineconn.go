@@ -75,6 +75,10 @@ type SpareClaimer interface {
 	ClaimSpare(ctx context.Context, template, spare, target string) error
 }
 
+type NameProber interface {
+	ExistingNames(ctx context.Context, names []string) ([]string, error)
+}
+
 // DatabaseDropper is the capability of dropping exactly one named
 // database, never a prefix family. The name-scoped server engines
 // (MySQL, Postgres, Mongo) implement it; worktree teardown drops the
@@ -102,6 +106,14 @@ func (c postgresConn) ClaimSpare(ctx context.Context, _, spare, target string) e
 
 func (c mysqlConn) CreateSnapshot(ctx context.Context, template, target string) error {
 	return c.d.SnapshotRestore(ctx, template, target)
+}
+
+func (c postgresConn) ExistingNames(ctx context.Context, names []string) ([]string, error) {
+	return c.d.ExistingDatabases(ctx, names)
+}
+
+func (c mysqlConn) ExistingNames(ctx context.Context, names []string) ([]string, error) {
+	return c.d.ExistingDatabases(ctx, names)
 }
 
 func (c mysqlConn) ClaimSpare(ctx context.Context, template, spare, target string) error {

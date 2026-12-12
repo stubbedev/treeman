@@ -1,4 +1,4 @@
-package cmd
+package doctor
 
 import (
 	"encoding/json"
@@ -28,20 +28,20 @@ import (
 // The contract is documented, but nothing enforced it, so a repo could
 // carry the unguarded hook for weeks. This turns it into a warn at
 // config-load time.
-func checkHooks(repoRoot string) doctorResult {
+func checkHooks(repoRoot string) Result {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
-		return doctorResult{Name: "hooks", Status: "skip", Detail: "config not loadable: " + err.Error()}
+		return Result{Name: hooksCheck, Status: StatusSkip, Detail: "config not loadable: " + err.Error()}
 	}
 	before := hooks.CreateBeforeEngines.Actions(&cfg.Hooks)
 	if len(before) == 0 {
-		return doctorResult{Name: "hooks", Status: "skip", Detail: fmt.Sprintf("no %s hooks", hooks.CreateBeforeEngines)}
+		return Result{Name: hooksCheck, Status: StatusSkip, Detail: fmt.Sprintf("no %s hooks", hooks.CreateBeforeEngines)}
 	}
 	bootScripts := repoBootScripts(repoRoot)
 	if len(bootScripts) == 0 {
-		return doctorResult{
-			Name:   "hooks",
-			Status: "ok",
+		return Result{
+			Name:   hooksCheck,
+			Status: StatusOK,
 			Detail: fmt.Sprintf(
 				"%d %s action(s); no framework boot scripts in the repo's manifests",
 				len(before),
@@ -59,15 +59,15 @@ func checkHooks(repoRoot string) doctorResult {
 		}
 	}
 	if len(risky) == 0 {
-		return doctorResult{
-			Name:   "hooks",
-			Status: "ok",
+		return Result{
+			Name:   hooksCheck,
+			Status: StatusOK,
 			Detail: fmt.Sprintf("%d %s action(s); no unguarded dependency install", len(before), hooks.CreateBeforeEngines),
 		}
 	}
-	return doctorResult{
-		Name:   "hooks",
-		Status: "warn",
+	return Result{
+		Name:   hooksCheck,
+		Status: StatusWarn,
 		Detail: fmt.Sprintf(
 			"%s installs dependencies with framework boot scripts armed, but the engine databases do not exist in that phase: %s",
 			hooks.CreateBeforeEngines,

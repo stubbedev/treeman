@@ -1199,7 +1199,7 @@ func prepareMySQL(
 		return runBranchScopedAt(ctx, version, branchScopedArgs{
 			cfg: cfg, d: d, dbIdx: dbIdx, tplCtx: tplCtx, worktreePath: worktreePath,
 			st: st, repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv,
-			eng: &branchEngine{drv: mysqlNS{drv}, scope: scopeName, engine: "mysql"},
+			eng: &branchEngine{drv: mysqlNS{drv}, scope: scopeName, engine: "mysql", connection: d.Connection},
 			loadDump: func(ctx context.Context, active string, dump dumpFile) error {
 				_, e := dumpload.LoadMySQL(ctx, drv.DB, mysqlConn, active, dump.Path)
 				return e
@@ -1802,14 +1802,16 @@ func recordSnapshot(
 	ctx context.Context,
 	st *store.Store,
 	key snapshot.Key,
-	engine, version, source, template string,
+	d config.DatabaseConfig,
+	version, source, template string,
 	inputs map[string]store.InputVector,
 	ledger *store.AppliedLedger,
 	repoID int64,
 ) error {
 	err := st.RecordSnapshot(ctx, store.SnapshotRecord{
 		Fingerprint:    key.Fingerprint(),
-		Engine:         engine,
+		Engine:         d.Engine,
+		Connection:     d.Connection,
 		EngineVersion:  version,
 		SourceDB:       source,
 		TemplateName:   template,
@@ -1821,9 +1823,19 @@ func recordSnapshot(
 		RepoID:         repoID,
 	})
 	if err != nil {
-		return fmt.Errorf("record %s snapshot %s of %s: %w", engine, template, source, err)
+		return fmt.Errorf("record %s snapshot %s of %s: %w", d.Engine, template, source, err)
 	}
 	return nil
+}
+
+func writeAheadTemplate(ctx context.Context, st *store.Store, d config.DatabaseConfig, template string) error {
+	fam, ok := engine.Canonical(d.Engine)
+	if !ok {
+		return fmt.Errorf("write ahead the %s template %s: unknown engine", d.Engine, template)
+	}
+	return st.RecordPendingCreate(ctx, store.PendingCreate{
+		Kind: store.PendingTemplate, Engine: fam, Connection: d.Connection, Name: template,
+	})
 }
 
 // spawnEvict fires LRU snapshot eviction for a repo in the background,
@@ -2419,6 +2431,9 @@ func seedDumpOnlyTemplate(
 			return nil
 		}
 	}
+	if err := writeAheadTemplate(ctx, st, d, dumpTpl); err != nil {
+		return err
+	}
 	start := time.Now()
 	if err := snapshotCreate(ctx, sourceDB, dumpTpl); err != nil {
 		_ = st.WriteEvent(ctx, store.LevelWarn, store.EvtPrepareDumpOnlyFallback,
@@ -2430,7 +2445,7 @@ func seedDumpOnlyTemplate(
 		return nil
 	}
 	emitPhaseDone(ctx, st, repoID, worktreeID, d.Engine, sourceDB, "dumponly-snapshot", start)
-	return recordSnapshot(ctx, st, dumpKey, d.Engine, version, sourceDB, dumpTpl, nil, nil, repoID)
+	return recordSnapshot(ctx, st, dumpKey, d, version, sourceDB, dumpTpl, nil, nil, repoID)
 }
 
 // snapshotRecordFanout is the shared tail of every template build:
@@ -2488,7 +2503,7 @@ func buildTemplateAndClones(
 		if ops.cloneStrategy != nil {
 			emitCloneStrategy(ctx, st, repoID, worktreeID, d.Engine, source, templateName, ops.cloneStrategy())
 		}
-		if err := recordSnapshot(ctx, st, key, d.Engine, version, source, templateName, inputs, ledger, repoID); err != nil {
+		if err := recordSnapshot(ctx, st, key, d, version, source, templateName, inputs, ledger, repoID); err != nil {
 			return err
 		}
 		spawnEvict(cfg, st, repoID)
@@ -2501,6 +2516,9 @@ func buildTemplateAndClones(
 		if merge, err = ops.mergeFanout(ctx, source); err != nil {
 			return err
 		}
+	}
+	if err := writeAheadTemplate(ctx, st, d, templateName); err != nil {
+		return err
 	}
 	snapStart := time.Now()
 	if merge {

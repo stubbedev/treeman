@@ -464,7 +464,7 @@ func (d *Driver) ReapRestoreStages(ctx context.Context, now time.Time) ([]string
 			retired = append(retired, n)
 		}
 	}
-	swapped, err := d.schemasHoldingTables(ctx, retired)
+	swapped, err := d.namesFoundIn(ctx, "information_schema.TABLES", "TABLE_SCHEMA", retired)
 	if err != nil {
 		return nil, err
 	}
@@ -476,39 +476,4 @@ func (d *Driver) ReapRestoreStages(ctx context.Context, now time.Time) ([]string
 		return nil, fmt.Errorf("drop the restore stages %v: %w", garbage, err)
 	}
 	return garbage, nil
-}
-
-func (d *Driver) schemasHoldingTables(ctx context.Context, schemas []string) ([]string, error) {
-	if len(schemas) == 0 {
-		return nil, nil
-	}
-	query, args := holdingTablesQuery(schemas)
-	rows, err := d.DB.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("check which of %v hold tables: %w", schemas, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, fmt.Errorf("check which of %v hold tables: %w", schemas, err)
-		}
-		out = append(out, n)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("check which of %v hold tables: %w", schemas, err)
-	}
-	return out, nil
-}
-
-func holdingTablesQuery(schemas []string) (string, []any) {
-	const probe = "SELECT ? FROM DUAL WHERE EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?)"
-	branches := make([]string, len(schemas))
-	args := make([]any, 0, 2*len(schemas))
-	for i, n := range schemas {
-		branches[i] = probe
-		args = append(args, n, n)
-	}
-	return strings.Join(branches, " UNION ALL "), args
 }

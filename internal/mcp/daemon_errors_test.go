@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stubbedev/treeman/internal/doctor"
 	"github.com/stubbedev/treeman/internal/sunpath"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
@@ -19,8 +20,9 @@ func TestDaemonProbesReportNonDialFailuresInsteadOfNotRunning(t *testing.T) {
 	if got := collectDaemonState(ctx); got.Status != "error" || !strings.Contains(got.Error, "sun_path") {
 		t.Errorf("daemon state = %+v; want status error carrying the sun_path error", got)
 	}
-	if got := checkDaemon(ctx); got.Status != "fail" || !strings.Contains(got.Detail, "sun_path") {
-		t.Errorf("doctor daemon check = %+v; want fail with the sun_path error", got)
+	if _, out, err := doctorTool(ctx, nil, doctorIn{}); err != nil || out.Results[0].Name != "daemon" ||
+		out.Results[0].Status != doctor.StatusFail || !strings.Contains(out.Results[0].Detail, "sun_path") {
+		t.Errorf("doctor = %+v, %v; want the daemon check first, failing with the sun_path error", out, err)
 	}
 	resp := submitMCPPlan(ctx, rpc.Plan(true, rpc.One(rpc.Task{Type: rpc.TaskWorktreeRegister, RepoPath: t.TempDir()})))
 	if resp.Kind != rpc.KindError || !strings.Contains(resp.Message, "sun_path") {

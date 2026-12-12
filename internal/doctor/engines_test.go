@@ -1,4 +1,4 @@
-package cmd
+package doctor
 
 import (
 	"testing"
@@ -7,7 +7,7 @@ import (
 )
 
 func TestWorseStatus(t *testing.T) {
-	cases := []struct{ a, b, want string }{
+	cases := []struct{ a, b, want Status }{
 		{"ok", "ok", "ok"},
 		{"ok", "warn", "warn"},
 		{"warn", "ok", "warn"},

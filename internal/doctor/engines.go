@@ -1,4 +1,4 @@
-package cmd
+package doctor
 
 import (
 	"context"
@@ -26,17 +26,17 @@ const crashLoopUptime = 60 * time.Second
 // blind to a crash-looping mongod (RestartCount=536, dying every ~29s)
 // while every other check reported ok — see issue #16. Aggregated into
 // one result: worst per-engine outcome wins.
-func checkEngines(ctx context.Context, repoRoot string) doctorResult {
+func checkEngines(ctx context.Context, repoRoot string) Result {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
-		return doctorResult{Name: "engines", Status: "skip", Detail: "config not loadable: " + err.Error()}
+		return Result{Name: enginesCheck, Status: StatusSkip, Detail: "config not loadable: " + err.Error()}
 	}
 	probes := engineProbes(&cfg)
 	if len(probes) == 0 {
-		return doctorResult{Name: "engines", Status: "skip", Detail: "no engine connections configured"}
+		return Result{Name: enginesCheck, Status: StatusSkip, Detail: "no engine connections configured"}
 	}
 
-	worst := "ok"
+	worst := StatusOK
 	lines := make([]string, 0, len(probes))
 	var hints []string
 	for _, p := range probes {
@@ -47,8 +47,8 @@ func checkEngines(ctx context.Context, repoRoot string) doctorResult {
 			hints = append(hints, hint)
 		}
 	}
-	return doctorResult{
-		Name:   "engines",
+	return Result{
+		Name:   enginesCheck,
 		Status: worst,
 		Detail: strings.Join(lines, "; "),
 		Hint:   strings.Join(hints, " "),
@@ -99,28 +99,28 @@ func engineProbes(cfg *config.Config) []engineProbe {
 // probeOneEngine returns (status, detail-line, hint) for one engine.
 // Container liveness takes priority (a dead/crash-looping container is
 // the actionable root cause); TCP reachability is the fallback signal.
-func probeOneEngine(ctx context.Context, p engineProbe) (status, line, hint string) {
+func probeOneEngine(ctx context.Context, p engineProbe) (status Status, line, hint string) {
 	h, herr := containerip.ContainerHealth(ctx, containerip.FromRef(p.ref, 0))
 	if herr == nil && h.Found {
 		if !h.Running {
-			return "fail", p.name + ": container not running",
+			return StatusFail, p.name + ": container not running",
 				"start the " + p.name + " container (`docker start`) or check `docker logs`"
 		}
 		if h.RestartCount > 0 && h.Uptime > 0 && h.Uptime < crashLoopUptime {
-			return "warn", fmt.Sprintf("%s: crash-looping (restarts=%d, up %s)", p.name, h.RestartCount, h.Uptime.Round(time.Second)),
+			return StatusWarn, fmt.Sprintf("%s: crash-looping (restarts=%d, up %s)", p.name, h.RestartCount, h.Uptime.Round(time.Second)),
 				p.name + " keeps restarting — inspect `docker logs` for OOM/segfault before creating worktrees"
 		}
 	}
 
 	if perr := probeReach(ctx, p); perr != nil {
-		return "fail", fmt.Sprintf("%s: unreachable (%v)", p.name, perr), ""
+		return StatusFail, fmt.Sprintf("%s: unreachable (%v)", p.name, perr), ""
 	}
 
 	detail := p.name + ": reachable"
 	if herr == nil && h.Found && h.Running {
 		detail = fmt.Sprintf("%s: up %s, restarts=%d", p.name, h.Uptime.Round(time.Second), h.RestartCount)
 	}
-	return "ok", detail, ""
+	return StatusOK, detail, ""
 }
 
 func probeReach(ctx context.Context, p engineProbe) error {
@@ -135,8 +135,8 @@ func probeReach(ctx context.Context, p engineProbe) error {
 
 // worseStatus returns the more-severe of two doctor statuses along the
 // ok < warn < fail ordering (skip never appears here).
-func worseStatus(a, b string) string {
-	rank := map[string]int{"ok": 0, "warn": 1, "fail": 2}
+func worseStatus(a, b Status) Status {
+	rank := map[Status]int{StatusOK: 0, StatusWarn: 1, StatusFail: 2}
 	if rank[b] > rank[a] {
 		return b
 	}

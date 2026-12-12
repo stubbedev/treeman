@@ -204,7 +204,12 @@ func (s *Store) RecordSnapshot(ctx context.Context, r SnapshotRecord) error {
 	if r.RepoID > 0 {
 		repoID = r.RepoID
 	}
-	_, err = s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin recording the %s snapshot %s: %w", r.Engine, r.TemplateName, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO snapshots(fingerprint, engine, engine_version, source_db,
 		                      template_name, migrations_hash, dump_hash,
 		                      lockfile_hashes_json, inputs_json, ledger_json,
@@ -226,8 +231,18 @@ func (s *Store) RecordSnapshot(ctx context.Context, r SnapshotRecord) error {
 		    connection           = excluded.connection`,
 		r.Fingerprint, r.Engine, r.EngineVersion, r.SourceDB,
 		r.TemplateName, r.MigrationsHash, r.DumpHash, string(lockJSON), string(inputsJSON), ledgerJSON,
-		r.SizeBytes, r.CreatedAt, r.LastUsedAt, r.UseCount, repoID, r.Connection)
-	return err
+		r.SizeBytes, r.CreatedAt, r.LastUsedAt, r.UseCount, repoID, r.Connection); err != nil {
+		return fmt.Errorf("record the %s snapshot %s: %w", r.Engine, r.TemplateName, err)
+	}
+	if err := clearPending(ctx, tx, PendingCreate{
+		Kind: PendingTemplate, Engine: engine.Family(r.Engine), Connection: r.Connection, Name: r.TemplateName,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit the %s snapshot %s: %w", r.Engine, r.TemplateName, err)
+	}
+	return nil
 }
 
 // CommandsHashKey is the well-known LockfileHashes map key that

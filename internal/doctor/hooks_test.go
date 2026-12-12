@@ -1,4 +1,4 @@
-package cmd
+package doctor
 
 import (
 	"os"
@@ -18,7 +18,7 @@ func TestCheckHooksBootScriptGuard(t *testing.T) {
 		name     string
 		composer string
 		hook     string
-		want     string
+		want     Status
 	}{
 		{"unguarded install warns", composerBoots, "composer install --no-interaction", "warn"},
 		{"no-scripts is fine", composerBoots, "composer install --no-scripts", "ok"},

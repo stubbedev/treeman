@@ -52,6 +52,33 @@ Eviction also runs inline right after a new template is recorded (the
 `cap_per_repo` check), so disk stays bounded without waiting for the
 sweep. See the full event list in [events.md](events.md).
 
+### Crash leftovers
+
+Before treeman creates a template or captures a branch_scoped durable,
+it writes the name it is about to create into the SQLite store, and it
+clears that record in the same transaction that records the template
+or durable. A record that outlives its create names exactly what a
+crash may have stranded, so nothing has to list the engine's databases
+to find it:
+
+- `treeman doctor` probes each pending template by its exact name (and
+  its `_spare1`..`_spare16` slots) and reports the ones that exist as
+  ORPHAN templates; `treeman doctor --fix` drops them and clears the
+  records. Spares are always probed by exact slot name, never by
+  prefix, whether they are counted, reaped or evicted.
+- The daemon drops a durable whose capture has stayed pending for 10
+  minutes and clears the record (`branch:reap`, reason
+  `orphan_untracked`).
+
+Templates and durables stranded before treeman wrote these records have
+no record to look up. `treeman doctor --fix --legacy-sweep` (MCP:
+`doctor fix=true legacy_sweep=true`) finds them by listing every
+`_tm_` / `tm_` / `_tm:` template and `_tmbs_` / `tmbs_` / `tmbs-`
+durable namespace on each configured engine once, then drops the ones
+no snapshot row, durable row or pending create names (`branch:reap`,
+reason `legacy_untracked`). That listing reads every database on the
+server, so it runs only when you ask for it; no routine path does it.
+
 ## Frameworks
 
 `treeman frameworks detect` lists every framework treeman recognises in the

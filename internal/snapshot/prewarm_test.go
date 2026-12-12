@@ -1,34 +1,21 @@
 package snapshot
 
-import "testing"
+import (
+	"testing"
 
-// TestSpareNameSlotRoundTrip guards the naming contract shared by the
-// prepare-side claim/replenish loops and the GC's spare-family reap.
-func TestSpareNameSlotRoundTrip(t *testing.T) {
-	const tpl = "tm_abc123"
-	for _, slot := range []int{1, 2, 16} {
-		name := SpareName(tpl, slot)
-		got, ok := SpareSlot(name, tpl)
-		if !ok || got != slot {
-			t.Errorf("SpareSlot(SpareName(%d)) = %d, %v", slot, got, ok)
-		}
+	"github.com/stubbedev/treeman/internal/config"
+)
+
+func TestSpareNamesCoverEverySlotFromTheFirstAsked(t *testing.T) {
+	const tpl = "_tm_0123456789abcdef"
+	all := spareNames(tpl, 1)
+	if len(all) != int(config.MaxPrewarm) || all[0] != SpareName(tpl, 1) || all[len(all)-1] != SpareName(tpl, int(config.MaxPrewarm)) {
+		t.Fatalf("spareNames(1) = %v; want slots 1..%d", all, config.MaxPrewarm)
 	}
-}
-
-func TestSpareSlotRejectsNonSpares(t *testing.T) {
-	const tpl = "tm_abc123"
-	for _, name := range []string{
-		tpl,                   // the template itself
-		tpl + "_spare",        // missing slot index
-		tpl + "_sparex",       // non-numeric slot
-		tpl + "_spare0",       // slots are 1-based
-		tpl + "_spare-1",      // negative
-		"other" + "_spare1",   // different template
-		tpl + "_w1",           // test-clone fanout name
-		SpareName("other", 1), // spare of another template
-	} {
-		if slot, ok := SpareSlot(name, tpl); ok {
-			t.Errorf("SpareSlot(%q) = %d, true; want false", name, slot)
-		}
+	if beyond := spareNames(tpl, 3); len(beyond) != int(config.MaxPrewarm)-2 || beyond[0] != SpareName(tpl, 3) {
+		t.Fatalf("spareNames(3) = %v; want slots 3..%d", beyond, config.MaxPrewarm)
+	}
+	if none := spareNames(tpl, config.MaxPrewarm+1); len(none) != 0 {
+		t.Fatalf("spareNames past the maximum = %v; want none", none)
 	}
 }

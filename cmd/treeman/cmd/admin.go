@@ -242,7 +242,7 @@ func SnapshotsCmd() *cli.Command {
 					// unreachable engine just blanks the column.
 					spares := map[string]int{}
 					if cfg, lerr := resolve.LoadResolved(repoRoot); lerr == nil {
-						if sc, serr := snapshot.SpareCounts(ctx, &cfg); serr == nil {
+						if sc, serr := snapshot.SpareCounts(ctx, &cfg, cands); serr == nil {
 							spares = sc
 						}
 					}

@@ -234,6 +234,20 @@ func replenishSpares(ctx context.Context, se *spareEngine, templateName string, 
 	if !alive {
 		return 0
 	}
+	fam, ok := engine.Canonical(se.engine)
+	if !ok {
+		slog.Warn("prewarm: unsupported engine", "engine", se.engine, "template", templateName)
+		return 0
+	}
+	existing, err := snapshot.ExistingSpares(ctx, se.conn, fam, templateName, 1)
+	if err != nil {
+		slog.Warn("prewarm probe spares", "engine", se.engine, "template", templateName, "err", err)
+		return 0
+	}
+	present := make(map[string]bool, len(existing))
+	for _, name := range existing {
+		present[name] = true
+	}
 
 	created := atomic.Int64{}
 	// Missing slots are restored concurrently: each restore is a full
@@ -242,17 +256,11 @@ func replenishSpares(ctx context.Context, se *spareEngine, templateName string, 
 	// avoid). Slot names are distinct so restores can't collide; the
 	// cap keeps us from piling copy load onto the server beyond a
 	// small multiple of what a create burst needs.
-	restoreLimit := int(min(n, 4))
 	var g errgroup.Group
-	g.SetLimit(restoreLimit)
+	g.SetLimit(int(min(n, 4)))
 	for slot := 1; slot <= int(n); slot++ {
 		name := snapshot.SpareName(templateName, slot)
-		exists, err := se.conn.Exists(ctx, name)
-		if err != nil {
-			slog.Warn("prewarm probe spare", "spare", name, "template", templateName, "err", err)
-			continue
-		}
-		if exists {
+		if present[name] {
 			continue
 		}
 		g.Go(func() error {
@@ -266,19 +274,8 @@ func replenishSpares(ctx context.Context, se *spareEngine, templateName string, 
 	}
 	_ = g.Wait()
 
-	// Reap slots beyond n so shrinking `prewarm` in config actually
-	// shrinks the pool instead of leaving zombie spares around until
-	// template eviction.
-	names, err := se.conn.ListMatching(ctx, templateName+snapshot.PrewarmSuffix)
-	if err != nil {
-		slog.Warn("prewarm list spares to reap", "template", templateName, "err", err)
-	}
-	for _, name := range names {
-		if slot, ok := snapshot.SpareSlot(name, templateName); ok && slot > int(n) {
-			if err := se.conn.DropSnapshot(ctx, name); err != nil {
-				slog.Warn("prewarm reap extra slot", "spare", name, "err", err)
-			}
-		}
+	if err := snapshot.DropSpares(ctx, se.conn, fam, templateName, n+1); err != nil {
+		slog.Warn("prewarm reap slots beyond the pool", "template", templateName, "pool", n, "err", err)
 	}
 	return int(created.Load())
 }

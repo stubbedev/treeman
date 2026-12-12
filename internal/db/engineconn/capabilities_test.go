@@ -32,6 +32,9 @@ func TestPrewarmCapableEnginesMatchCapabilities(t *testing.T) {
 		if _, ok := conn.(SpareClaimer); !ok {
 			t.Errorf("family %q: conn lacks SpareClaimer but config admits prewarm", fam)
 		}
+		if _, ok := conn.(NameProber); !ok {
+			t.Errorf("family %q: conn lacks NameProber, so its spares cannot be probed by exact name", fam)
+		}
 	}
 	// And the converse: engines NOT in the allowlist must not sneak in.
 	for _, eng := range engine.Known {

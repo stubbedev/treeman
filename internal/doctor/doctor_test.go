@@ -1,0 +1,117 @@
+package doctor
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stubbedev/treeman/pkg/rpc"
+)
+
+var testCommands = Commands{
+	Rerun:            "rerun-cmd",
+	Fix:              "fix-cmd",
+	DaemonStart:      "daemon-start-cmd",
+	DaemonRestart:    "daemon-restart-cmd",
+	Init:             "init-cmd",
+	SchemaInstall:    "schema-install-cmd",
+	FrameworksDetect: "frameworks-detect-cmd",
+	Confirm:          "confirm-flag",
+}
+
+func isolate(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("TREEMAN_DB_PATH", filepath.Join(dir, "treeman.db"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
+	t.Setenv(rpc.SocketEnv, filepath.Join(dir, "no-daemon.sock"))
+	repo := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func names(results []Result) []string {
+	out := make([]string, 0, len(results))
+	for _, r := range results {
+		out = append(out, r.Name)
+	}
+	return out
+}
+
+func TestRunCoversEveryCheckInARepo(t *testing.T) {
+	repo := isolate(t)
+	got := names(Run(context.Background(), repo, nil, testCommands))
+	want := []string{
+		daemonCheck, configCheck, schemaCheck, frameworkCheck, hooksCheck,
+		registryCheck, teardownsCheck, snapshotsCheck, enginesCheck,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("doctor ran %v, want every check %v", got, want)
+	}
+}
+
+func TestRunOutsideARepoSkipsNamingWhy(t *testing.T) {
+	isolate(t)
+	results := Run(context.Background(), "", errors.New("no git repo at /nowhere"), testCommands)
+	if got := names(results); !slices.Equal(got, []string{daemonCheck, repoCheck}) {
+		t.Fatalf("doctor ran %v outside a repo, want the daemon check and the repo skip", got)
+	}
+	if r := results[1]; r.Status != StatusSkip || !strings.Contains(r.Detail, "/nowhere") {
+		t.Fatalf("repo skip = %+v; want it to carry why the repo was not found", r)
+	}
+}
+
+func TestRemediationTextComesFromCommands(t *testing.T) {
+	repo := isolate(t)
+	results := Run(context.Background(), repo, nil, testCommands)
+	hints := map[string]string{}
+	for _, r := range results {
+		hints[r.Name] = r.Hint
+	}
+	for check, cmd := range map[string]string{
+		daemonCheck:    testCommands.DaemonStart,
+		configCheck:    testCommands.Init,
+		schemaCheck:    testCommands.SchemaInstall,
+		frameworkCheck: testCommands.FrameworksDetect,
+	} {
+		if !strings.Contains(hints[check], cmd) {
+			t.Errorf("%s hint = %q; want the front end's command %q", check, hints[check], cmd)
+		}
+	}
+}
+
+func TestFixDispatchesOnlyFixableChecks(t *testing.T) {
+	repo := isolate(t)
+	in := []Result{
+		{Name: configCheck, Status: StatusWarn, Detail: "missing"},
+		{Name: hooksCheck, Status: StatusWarn, Detail: "unguarded"},
+		{Name: schemaCheck, Status: StatusOK, Detail: "fine"},
+	}
+	asked := ""
+	out := Fix(context.Background(), repo, in, testCommands, FixOptions{Confirm: func(prompt string) bool {
+		asked = prompt
+		return false
+	}})
+	if !strings.Contains(asked, filepath.Join(repo, ".treeman.yaml")) {
+		t.Errorf("config fix asked %q; want consent naming the file it scaffolds", asked)
+	}
+	if !strings.HasPrefix(out[0].Hint, fixFailedPrefix) || !strings.Contains(out[0].Hint, testCommands.Confirm) {
+		t.Errorf("declined config fix = %+v; want a fix-failed hint naming %q", out[0], testCommands.Confirm)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".treeman.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a declined config fix must not scaffold, stat err = %v", err)
+	}
+	if len(out) != len(in) || out[1] != in[1] || out[2] != in[2] {
+		t.Errorf("Fix touched a check without a fixer or one that passed: %+v", out[1:])
+	}
+	if Fixable(hooksCheck) || !Fixable(snapshotsCheck) {
+		t.Error("Fixable must report exactly the checks Fix dispatches")
+	}
+}

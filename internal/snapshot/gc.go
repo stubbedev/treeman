@@ -238,12 +238,8 @@ func (p *dropPool) drop(ctx context.Context, c store.SnapshotEvictionCandidate) 
 	if err := conn.DropSnapshot(ctx, c.TemplateName); err != nil {
 		return err
 	}
-	// Reap the template's pre-warmed spare family too — spares are
-	// anonymous engine-side copies with no SQLite row of their own, so
-	// nothing else would ever collect them once the template is gone.
-	// Prefix-reap is a no-op for engines/templates without spares.
-	if _, err := conn.DropMatching(ctx, c.TemplateName+PrewarmSuffix); err != nil {
-		return fmt.Errorf("drop spare family %s%s*: %w", c.TemplateName, PrewarmSuffix, err)
+	if err := DropSpares(ctx, conn, fam, c.TemplateName, 1); err != nil {
+		return fmt.Errorf("drop the spares of %s: %w", c.TemplateName, err)
 	}
 	if fam == engine.FamilyMySQL {
 		return ephemeral.RemoveTemplate(c.Fingerprint)
