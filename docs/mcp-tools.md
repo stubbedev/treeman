@@ -25,11 +25,11 @@ through the `tools` gateway (`action=list` / `action=enable`).
 | `config_diff` |  | Preview the effect of a proposed config body — returns added/removed/changed dotted paths. |
 | `config_get` |  | Read a config. |
 | `config_history` |  | List stored generations of a config — every config_set/config_write/config_unset/config_delete/main-enable snapshots the prior content into SQLite (newest-first). |
-| `config_locate` |  | List where every config treeman reads lives — the user-global config (~/. |
+| `config_locate` |  | List where every config treeman reads lives — the user-global config (~/.config/treeman/config.yaml), the repo .treeman.yaml, and the repo-local .treeman.local.yaml — with exists + bytes per file. |
 | `config_restore` |  | Restore a stored generation of a config (see config_history) back onto disk. |
-| `config_schema` |  | Get the JSON Schema for treeman config (reflected from config. |
-| `config_set` |  | Patch one config field by dotted path (e. |
-| `config_unset` |  | Delete one key (or sequence element) from a config by dotted path (e. |
+| `config_schema` |  | Get the JSON Schema for treeman config (reflected from config.Config). |
+| `config_set` |  | Patch one config field by dotted path (e.g. 'daemon.gc_interval', 'databases[0].engine'). |
+| `config_unset` |  | Delete one key (or sequence element) from a config by dotted path (e.g. 'daemon.gc_interval', 'databases[0]'). |
 | `config_validate` |  | Confirm a config still parses + validates. |
 | `config_write` |  | Overwrite a config with a full body. |
 
@@ -37,7 +37,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `connection_probe` |  | Dry-test a connection string against an engine without writing it to . |
+| `connection_probe` |  | Dry-test a connection string against an engine without writing it to .treeman.yaml. |
 
 ## daemon
 
@@ -68,7 +68,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 | Tool | Core | Summary |
 |------|------|---------|
 | `engine_logs` |  | Tail the container logs for one configured engine — `docker logs --tail N --since S` (or podman/nerdctl/finch per the connection block's container_engine). |
-| `engine_status` |  | Probe every engine in . |
+| `engine_status` |  | Probe every engine in .treeman.yaml — reachable? version? per-DB summary. |
 
 ## es
 
@@ -93,7 +93,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `init_repo` |  | Scaffold a fresh . |
+| `init_repo` |  | Scaffold a fresh .treeman.yaml — auto-detects migration framework + JS package manager and emits matching databases/hooks. |
 
 ## inputs
 
@@ -154,7 +154,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `schema_install` |  | Generate the . |
+| `schema_install` |  | Generate the .treeman.yaml JSON Schema and wire the yaml-language-server modeline so editors get autocomplete + inline validation. |
 
 ## slug
 
@@ -189,7 +189,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `worktree_create` | ✓ | Create a new git worktree under . |
+| `worktree_create` | ✓ | Create a new git worktree under .worktrees/<branch> + dispatch setup hooks + prepare via the daemon. |
 | `worktree_delete` |  | Tear down a worktree end-to-end: teardown hooks → drop DBs/redis prefixes/ES indices → remove the git worktree dir. |
 | `worktree_finalize` |  | Re-run a worktree's setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). |
 | `worktree_list` | ✓ | List active worktrees (slug, branch, path) from the registry. |

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -100,8 +101,18 @@ func categoryOf(name string) string {
 // firstSentence trims a tool description to its first sentence for the
 // catalog listing (the full schema only loads once the tool is enabled).
 func firstSentence(desc string) string {
-	if i := strings.IndexByte(desc, '.'); i > 0 {
-		return desc[:i+1]
+	depth := 0
+	for i := range len(desc) {
+		switch desc[i] {
+		case '(':
+			depth++
+		case ')':
+			depth = max(depth-1, 0)
+		case '.':
+			if depth == 0 && (i+1 == len(desc) || unicode.IsSpace(rune(desc[i+1]))) {
+				return desc[:i+1]
+			}
+		}
 	}
 	return desc
 }
