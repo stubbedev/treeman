@@ -147,7 +147,11 @@ func recoverTestClone(
 		return "", nil
 	}
 	defer func() { _ = conn.Close() }()
-	name, err := teardownTarget(ctx, cfg, st, worktreeID, d, fam, tplCtx)
+	wtPath, err := st.WorktreePathByID(ctx, worktreeID)
+	if err != nil {
+		return "", fmt.Errorf("look up the path of worktree %d: %w", worktreeID, err)
+	}
+	name, err := teardownTarget(cfg, wtPath, d, fam, tplCtx)
 	if err != nil {
 		return "", err
 	}

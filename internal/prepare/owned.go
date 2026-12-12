@@ -10,6 +10,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
+	dbfile "github.com/stubbedev/treeman/internal/db/filedb"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/slug"
@@ -20,13 +21,12 @@ import (
 // teardownTarget renders the namespace a worktree owns for d: the
 // database name (name_template) for name-scoped engines, the key /
 // index / bucket prefix (key_prefix) for prefix-scoped ones, and the
-// absolute file path for the file family. An empty result is an
-// error: dropping "" would reach every namespace on the server.
+// absolute file path for the file family, resolved against
+// worktreePath like prepare resolves it. An empty result is an error:
+// dropping "" would reach every namespace on the server.
 func teardownTarget(
-	ctx context.Context,
 	cfg *config.Config,
-	st *store.Store,
-	worktreeID int64,
+	worktreePath string,
 	d config.DatabaseConfig,
 	fam engine.Family,
 	tplCtx template.Context,
@@ -44,7 +44,7 @@ func teardownTarget(
 		return "", fmt.Errorf("%s: %s %q renders empty; refusing to drop every namespace", fam, field, tmpl)
 	}
 	if fam == engine.FamilyFile {
-		return fileTeardownTarget(ctx, cfg, st, worktreeID, d.Connection, target)
+		return dbfile.SourcePathFor(cfg, d.Connection, worktreePath, target)
 	}
 	return target, nil
 }
@@ -281,7 +281,7 @@ func adoptDatabaseClones(
 	var errs []error
 	seen := map[string]bool{}
 	for _, tplCtx := range contexts {
-		target, err := teardownTarget(ctx, cfg, st, 0, d, fam, tplCtx)
+		target, err := teardownTarget(cfg, "", d, fam, tplCtx)
 		if err != nil {
 			errs = append(errs, err)
 			continue

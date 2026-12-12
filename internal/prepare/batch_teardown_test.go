@@ -2,7 +2,9 @@ package prepare
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -70,7 +72,10 @@ func TestTeardownSlugsConnReuse(t *testing.T) {
 	repoID, _ := st.EnsureRepo(context.Background(), "/repo", "repo")
 
 	slugs := []string{"app_alpha", "app_beta", "app_gamma"}
-	purged := teardownSlugsVia(context.Background(), cfg, slugs, repoID, 0, st, fakeConnect)
+	purged, err := teardownSlugsVia(context.Background(), cfg, slugs, repoID, 0, st, fakeConnect)
+	if err != nil {
+		t.Fatalf("batch teardown: %v", err)
+	}
 
 	if purged != len(slugs) {
 		t.Errorf("purged = %d, want %d", purged, len(slugs))
@@ -122,11 +127,86 @@ func TestTeardownSlugsConnReuseFailureIsolation(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	purged := teardownSlugsVia(context.Background(), cfg, []string{"app_a", "app_b"}, 1, 0, st, fakeConnect)
+	purged, err := teardownSlugsVia(context.Background(), cfg, []string{"app_a", "app_b"}, 1, 0, st, fakeConnect)
+	if err != nil {
+		t.Fatalf("batch teardown with unconfigured redis: %v", err)
+	}
 	if purged != 2 {
 		t.Errorf("unconfigured redis must be skipped, not fail: purged = %d, want 2", purged)
 	}
 	if len(*dropped) != 2 {
 		t.Errorf("drops = %d, want 2", len(*dropped))
+	}
+}
+
+func TestTeardownSlugsConnReuseReportsFailingSlugAndEngine(t *testing.T) {
+	cfg := &config.Config{
+		Databases:   []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "app_{slug}"}},
+		Connections: config.ConnectionsConfig{Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 3306}},
+	}
+	server := newServer("app_a", "app_b", "app_c")
+	fakeConnect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+		return failingDropConn{serverConn: server, fail: "app_b"}, true, nil
+	}
+
+	purged, err := teardownSlugsVia(t.Context(), cfg, []string{"a", "b", "c"}, 1, 0, openPendingStore(t), fakeConnect)
+	if purged != 2 {
+		t.Errorf("purged = %d, want 2 (a and c; b fails)", purged)
+	}
+	if err == nil {
+		t.Fatal("batch teardown with a failing drop on slug b returned no error")
+	}
+	for _, want := range []string{"teardown slug b", "mysql database", "lock wait timeout"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	for _, ok := range []string{"teardown slug a", "teardown slug c"} {
+		if strings.Contains(err.Error(), ok) {
+			t.Errorf("error %q blames %s, which tore down cleanly", err, ok)
+		}
+	}
+}
+
+func TestTeardownSlugsConnReuseDialsADownEngineOnce(t *testing.T) {
+	cfg := &config.Config{
+		Databases: []config.DatabaseConfig{
+			{Engine: "mysql", NameTemplate: "app_{slug}"},
+			{Engine: "postgres", NameTemplate: "app_{slug}"},
+		},
+		Connections: config.ConnectionsConfig{
+			Mysql:    &config.MysqlConn{Host: "127.0.0.1", Port: 3306},
+			Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 5432},
+		},
+	}
+	errDown := errors.New("connection refused")
+	dials := map[engine.Family]int{}
+	server := newServer("app_a", "app_b", "app_c")
+	fakeConnect := func(_ context.Context, _ *config.Config, fam engine.Family, _ string) (engineconn.Conn, bool, error) {
+		dials[fam]++
+		if fam == engine.FamilyMySQL {
+			return nil, true, errDown
+		}
+		return server, true, nil
+	}
+
+	slugs := []string{"a", "b", "c"}
+	purged, err := teardownSlugsVia(t.Context(), cfg, slugs, 1, 0, openPendingStore(t), fakeConnect)
+	if purged != 0 {
+		t.Errorf("purged = %d, want 0 (mysql is down for every slug)", purged)
+	}
+	if dials[engine.FamilyMySQL] != 1 || dials[engine.FamilyPostgres] != 1 {
+		t.Errorf("dials = %v, want one per engine family even with mysql down", dials)
+	}
+	if !errors.Is(err, errDown) {
+		t.Fatalf("error %v does not wrap the failed connect", err)
+	}
+	for _, sl := range slugs {
+		if want := "teardown slug " + sl + ": mysql database: connect: connection refused"; !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not report %q", err, want)
+		}
+	}
+	if left := server.remaining(); len(left) != 0 {
+		t.Errorf("postgres remaining = %v, want every slug dropped despite mysql being down", left)
 	}
 }

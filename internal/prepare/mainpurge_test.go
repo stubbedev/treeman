@@ -2,6 +2,9 @@ package prepare
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -16,7 +19,8 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T) {
+func mainPurgeRepo(t *testing.T, branches ...string) string {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -25,8 +29,28 @@ func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T
 	gitRun(t, repo, "config", "user.email", "t@t")
 	gitRun(t, repo, "config", "user.name", "t")
 	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
-	gitRun(t, repo, "branch", "feature")
-	gitRun(t, repo, "branch", "release")
+	for _, b := range branches {
+		gitRun(t, repo, "branch", b)
+	}
+	return repo
+}
+
+func mainPurgeStore(t *testing.T, repo string) (*store.Store, int64) {
+	t.Helper()
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	repoID, err := st.EnsureRepo(t.Context(), repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, repoID
+}
+
+func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T) {
+	repo := mainPurgeRepo(t, "feature", "release")
 
 	cfg := config.Config{
 		Databases: []config.DatabaseConfig{
@@ -57,15 +81,7 @@ func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T
 		return servers[fam], true, nil
 	}
 
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	repoID, err := st.EnsureRepo(t.Context(), repo, "repo")
-	if err != nil {
-		t.Fatal(err)
-	}
+	st, repoID := mainPurgeStore(t, repo)
 
 	purged, err := purgeMainDatabasesVia(t.Context(), cfg, repo, repoID, st, fakeConnect)
 	if purged != 2 {
@@ -104,5 +120,33 @@ func TestPurgeMainDatabasesReportsBranchListingFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "list the local branches of "+notARepo) {
 		t.Errorf("error %q does not report the failed branch listing of %s", err, notARepo)
+	}
+}
+
+func TestPurgeMainDatabasesRemovesFileDatabasesUnderRepoRoot(t *testing.T) {
+	repo := mainPurgeRepo(t, "feature")
+	cfg := config.Config{Databases: []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: "app_{slug}.db"}}}
+	branches := []string{"main", "feature"}
+	files := make([]string, 0, len(branches))
+	for _, b := range branches {
+		f := filepath.Join(repo, "app_"+slug.ForMain(repo, b).Value+".db")
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	st, repoID := mainPurgeStore(t, repo)
+
+	purged, err := PurgeMainDatabases(t.Context(), cfg, repo, repoID, st)
+	if err != nil {
+		t.Fatalf("purge sqlite databases without base_dir: %v", err)
+	}
+	if purged != 2 {
+		t.Errorf("purged = %d, want 2 (main and feature)", purged)
+	}
+	for _, f := range files {
+		if _, err := os.Stat(f); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s survived the purge (stat err %v)", f, err)
+		}
 	}
 }

@@ -229,7 +229,7 @@ func TestAdoptLegacyTestClonesRecordsTheMainWorktreesPerBranchClones(t *testing.
 
 func TestTeardownTargetRefusesEmptyName(t *testing.T) {
 	d := config.DatabaseConfig{Engine: "elasticsearch", NameTemplate: "unused_{slug}"}
-	_, err := teardownTarget(context.Background(), &config.Config{}, nil, 0, d, engine.FamilyES,
+	_, err := teardownTarget(&config.Config{}, "", d, engine.FamilyES,
 		template.FromSlug(slug.Slug{Value: "s_00000000"}))
 	if err == nil || !strings.Contains(err.Error(), "renders empty") {
 		t.Fatalf("empty key_prefix must be refused, got %v", err)

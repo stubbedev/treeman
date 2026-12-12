@@ -2,7 +2,6 @@ package prepare
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -36,18 +35,14 @@ func purgeMainDatabasesVia(
 	}
 	config.ApplyMainWorktreeOverlay(&cfg)
 
-	b := newBatchTeardown(&cfg, repoID, 0, st, connect)
-	defer b.close()
-
-	purged := 0
-	var errs []error
-	for _, branch := range slices.Sorted(maps.Keys(branches)) {
+	sorted := slices.Sorted(maps.Keys(branches))
+	targets := make([]batchSlug, 0, len(sorted))
+	for _, branch := range sorted {
 		sl := slug.ForMain(repoRoot, branch).Value
-		if err := b.slug(ctx, sl); err != nil {
-			errs = append(errs, fmt.Errorf("purge main databases of %s branch %s (slug %s): %w", repoRoot, branch, sl, err))
-			continue
-		}
-		purged++
+		targets = append(targets, batchSlug{
+			slug: sl,
+			desc: fmt.Sprintf("purge main databases of %s branch %s (slug %s)", repoRoot, branch, sl),
+		})
 	}
-	return purged, errors.Join(errs...)
+	return newBatchTeardown(&cfg, repoID, 0, repoRoot, st, connect).run(ctx, targets)
 }

@@ -16,7 +16,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -4560,12 +4559,16 @@ func TeardownDatabases(
 			return err
 		}
 	}
+	wtPath, err := st.WorktreePathByID(ctx, worktreeID)
+	if err != nil {
+		return fmt.Errorf("teardown slug %s: look up the path of worktree %d: %w", sl, worktreeID, err)
+	}
 
 	errs := make([]error, len(cfg.Databases))
 	var wg sync.WaitGroup
 	for i, d := range cfg.Databases {
 		wg.Go(func() {
-			err := teardownOne(ctx, cfg, d, tplCtx, sl, repoID, worktreeID, st)
+			err := teardownOne(ctx, cfg, d, tplCtx, sl, repoID, worktreeID, wtPath, st)
 			if err == nil {
 				return
 			}
@@ -4575,7 +4578,7 @@ func TeardownDatabases(
 		})
 	}
 	wg.Wait()
-	err := errors.Join(errs...)
+	err = errors.Join(errs...)
 	if worktreeID <= 0 {
 		return err
 	}
@@ -4600,16 +4603,23 @@ func recordTeardownOutcome(ctx context.Context, st *store.Store, worktreeID int6
 	return nil
 }
 
-// connPool holds one live connection per (engine family, connection
+// connPool holds one connect outcome per (engine family, connection
 // name) for batch teardowns: dialing per database means N x engines
 // full connect + ping + container-resolve handshakes, which dominates
-// a main-wt purge over long branch history (#88). Named blocks dial
-// separately from the singular default (#44).
-type connPool map[teardownConnKey]engineconn.Conn
+// a main-wt purge over long branch history (#88). A failed connect is
+// kept too, so an engine that is down is dialled once per batch and
+// every later database on it fails with that same error (#271). Named
+// blocks dial separately from the singular default (#44).
+type connPool map[teardownConnKey]pooledConn
 
 type teardownConnKey struct {
 	fam  engine.Family
 	name string
+}
+
+type pooledConn struct {
+	conn engineconn.Conn
+	err  error
 }
 
 func (p connPool) get(
@@ -4621,19 +4631,22 @@ func (p connPool) get(
 ) (engineconn.Conn, error) {
 	key := teardownConnKey{fam, name}
 	if c, ok := p[key]; ok {
-		return c, nil
+		return c.conn, c.err
 	}
 	conn, _, err := connect(ctx, cfg, fam, name)
 	if err != nil {
+		p[key] = pooledConn{err: err}
 		return nil, err
 	}
-	p[key] = conn
+	p[key] = pooledConn{conn: conn}
 	return conn, nil
 }
 
 func (p connPool) closeAll() {
 	for _, c := range p {
-		_ = c.Close()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
 	}
 }
 
@@ -4641,16 +4654,16 @@ func (p connPool) closeAll() {
 // configured databases, reusing ONE connection per engine family
 // across the whole batch: #configured engines connects total instead
 // of len(slugs) x #engines. Event shapes match the single-slug
-// TeardownDatabases path; per-slug errors are warned + skipped (a bad
-// branch must not strand the rest) and the returned count is how many
-// slugs tore down without any family-level error.
+// TeardownDatabases path. A failing slug does not strand the rest: the
+// count is how many slugs tore down cleanly, and the error joins every
+// failure, each naming its slug and engine.
 func TeardownSlugsConnReuse(
 	ctx context.Context,
 	cfg *config.Config,
 	slugs []string,
 	repoID, worktreeID int64,
 	st *store.Store,
-) int {
+) (int, error) {
 	return teardownSlugsVia(ctx, cfg, slugs, repoID, worktreeID, st, engineconn.Connect)
 }
 
@@ -4664,19 +4677,16 @@ func teardownSlugsVia(
 	repoID, worktreeID int64,
 	st *store.Store,
 	connect connectFunc,
-) int {
-	b := newBatchTeardown(cfg, repoID, worktreeID, st, connect)
-	defer b.close()
-
-	purged := 0
-	for _, sl := range slugs {
-		if err := b.slug(ctx, sl); err != nil {
-			slog.Warn("batch teardown", "slug", sl, "err", err)
-			continue
-		}
-		purged++
+) (int, error) {
+	wtPath, err := st.WorktreePathByID(ctx, worktreeID)
+	if err != nil {
+		return 0, fmt.Errorf("teardown slugs: look up the path of worktree %d: %w", worktreeID, err)
 	}
-	return purged
+	targets := make([]batchSlug, 0, len(slugs))
+	for _, sl := range slugs {
+		targets = append(targets, batchSlug{slug: sl, desc: "teardown slug " + sl})
+	}
+	return newBatchTeardown(cfg, repoID, worktreeID, wtPath, st, connect).run(ctx, targets)
 }
 
 type connectFunc func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error)
@@ -4684,16 +4694,33 @@ type connectFunc func(context.Context, *config.Config, engine.Family, string) (e
 type batchTeardown struct {
 	cfg                *config.Config
 	repoID, worktreeID int64
+	wtPath             string
 	st                 *store.Store
 	connect            connectFunc
 	pool               connPool
 }
 
-func newBatchTeardown(cfg *config.Config, repoID, worktreeID int64, st *store.Store, connect connectFunc) *batchTeardown {
-	return &batchTeardown{cfg: cfg, repoID: repoID, worktreeID: worktreeID, st: st, connect: connect, pool: connPool{}}
+type batchSlug struct {
+	slug, desc string
 }
 
-func (b *batchTeardown) close() { b.pool.closeAll() }
+func newBatchTeardown(cfg *config.Config, repoID, worktreeID int64, wtPath string, st *store.Store, connect connectFunc) *batchTeardown {
+	return &batchTeardown{cfg: cfg, repoID: repoID, worktreeID: worktreeID, wtPath: wtPath, st: st, connect: connect, pool: connPool{}}
+}
+
+func (b *batchTeardown) run(ctx context.Context, targets []batchSlug) (int, error) {
+	defer b.pool.closeAll()
+	purged := 0
+	var errs []error
+	for _, t := range targets {
+		if err := b.slug(ctx, t.slug); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", t.desc, err))
+			continue
+		}
+		purged++
+	}
+	return purged, errors.Join(errs...)
+}
 
 func (b *batchTeardown) slug(ctx context.Context, sl string) error {
 	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket})
@@ -4714,7 +4741,7 @@ func (b *batchTeardown) database(ctx context.Context, d config.DatabaseConfig, s
 	if !ok || !engineconn.Configured(b.cfg, fam, d.Connection) {
 		return nil
 	}
-	target, err := teardownTarget(ctx, b.cfg, b.st, b.worktreeID, d, fam, tplCtx)
+	target, err := teardownTarget(b.cfg, b.wtPath, d, fam, tplCtx)
 	if err != nil {
 		return err
 	}
@@ -4735,6 +4762,7 @@ func teardownOne(
 	tplCtx template.Context,
 	sl string,
 	repoID, worktreeID int64,
+	wtPath string,
 	st *store.Store,
 ) error {
 	// branch_scoped databases tear down through the engine-agnostic
@@ -4761,7 +4789,7 @@ func teardownOne(
 	if !engineconn.Configured(cfg, fam, d.Connection) {
 		return nil
 	}
-	target, err := teardownTarget(ctx, cfg, st, worktreeID, d, fam, tplCtx)
+	target, err := teardownTarget(cfg, wtPath, d, fam, tplCtx)
 	if err != nil {
 		return err
 	}
@@ -4774,25 +4802,6 @@ func teardownOne(
 		func(ctx context.Context, t string) (int, error) {
 			return dropOwned(ctx, conn, st, fam, d.Connection, t)
 		})
-}
-
-// fileTeardownTarget resolves a rendered file-family name_template
-// onto the family's base directory (worktree root or
-// connections.sqlite.base_dir — including per-connection base dirs),
-// using the worktree row's path: teardown runs before the row goes
-// away.
-func fileTeardownTarget(
-	ctx context.Context,
-	cfg *config.Config,
-	st *store.Store,
-	worktreeID int64,
-	connName, rendered string,
-) (string, error) {
-	wtPath, err := st.WorktreePathByID(ctx, worktreeID)
-	if err != nil {
-		return "", err
-	}
-	return dbfile.SourcePathFor(cfg, connName, wtPath, rendered)
 }
 
 // teardownGeneric drops the already-rendered per-worktree `target`
