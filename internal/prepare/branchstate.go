@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -2016,8 +2017,15 @@ func BranchScopedStatus(
 	worktreeID int64,
 	st *store.Store,
 ) ([]BranchScopedDB, error) {
-	branches := localBranches(ctx, repoRoot)
 	out := []BranchScopedDB{}
+	if !slices.ContainsFunc(cfg.Databases, func(d config.DatabaseConfig) bool { return d.BranchScoped }) {
+		return out, nil
+	}
+	heads, err := gitcmd.LocalBranches(ctx, repoRoot)
+	if err != nil {
+		return nil, fmt.Errorf("inspect the branch-scoped databases of %s: %w", repoRoot, err)
+	}
+	branches := slices.Sorted(maps.Keys(heads))
 	for _, d := range cfg.Databases {
 		if !d.BranchScoped {
 			continue
@@ -2064,21 +2072,4 @@ func BranchScopedStatus(
 		})
 	}
 	return out, nil
-}
-
-// localBranches lists the repo's local branch names. Best-effort: an
-// error (not a git repo, git missing) yields an empty list so status
-// degrades to "no resumable branches" rather than failing.
-func localBranches(ctx context.Context, repoRoot string) []string {
-	out, err := gitcmd.Output(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
-	if err != nil {
-		return nil
-	}
-	var branches []string
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		if b := strings.TrimSpace(line); b != "" {
-			branches = append(branches, b)
-		}
-	}
-	return branches
 }

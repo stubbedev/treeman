@@ -518,9 +518,9 @@ func collectRepoBranches(ctx context.Context, repo string, limit int) (branchesL
 	if err != nil {
 		return branchesListOut{}, err
 	}
-	local, err := gitcmd.String(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	local, err := gitcmd.LocalBranches(ctx, repoRoot)
 	if err != nil {
-		return branchesListOut{}, fmt.Errorf("list local branches: %w", err)
+		return branchesListOut{}, err
 	}
 	remote, err := gitcmd.String(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin")
 	if err != nil {
@@ -535,11 +535,7 @@ func collectRepoBranches(ctx context.Context, repo string, limit int) (branchesL
 	}
 
 	entries := map[string]*branchesListEntry{}
-	for b := range strings.SplitSeq(local, "\n") {
-		b = strings.TrimSpace(b)
-		if b == "" {
-			continue
-		}
+	for b := range local {
 		entries[b] = &branchesListEntry{Name: b, HasLocal: true}
 	}
 	for b := range strings.SplitSeq(remote, "\n") {

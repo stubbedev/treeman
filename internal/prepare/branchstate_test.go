@@ -1046,3 +1046,16 @@ func TestCaptureSkipSurvivesNoopPrepare(t *testing.T) {
 		t.Fatalf("noop must keep the clean mirror: captureCalls %d → %d", c0, f.fake.captureCalls)
 	}
 }
+
+func TestBranchScopedStatusReportsBranchListingFailure(t *testing.T) {
+	notARepo := t.TempDir()
+	cfg := &config.Config{Databases: []config.DatabaseConfig{{Engine: "postgres", BranchScoped: true}}}
+
+	got, err := BranchScopedStatus(t.Context(), cfg, notARepo, slug.Slug{}, 0, nil)
+	if err == nil {
+		t.Fatalf("BranchScopedStatus outside a git repo = %+v, want the git error", got)
+	}
+	if !strings.Contains(err.Error(), "list the local branches of "+notARepo) {
+		t.Errorf("error %q does not report the failed branch listing of %s", err, notARepo)
+	}
+}

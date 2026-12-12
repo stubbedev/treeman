@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -307,6 +308,13 @@ func requestConfigReload(ctx context.Context, repoRoot string) error {
 // across every local branch (+ HEAD). Best-effort per branch. Returns the
 // count purged.
 func purgeMainDatabases(ctx context.Context, repoRoot string, cfg *config.Config) (int, error) {
+	branches, err := gitcmd.LocalBranches(ctx, repoRoot)
+	if err != nil {
+		return 0, fmt.Errorf("purge main databases of %s: %w", repoRoot, err)
+	}
+	if cur := detectBranch(repoRoot); cur != "" {
+		branches[cur] = struct{}{}
+	}
 	st, err := openStore(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("open store: %w", err)
@@ -318,14 +326,8 @@ func purgeMainDatabases(ctx context.Context, repoRoot string, cfg *config.Config
 	}
 	config.ApplyMainWorktreeOverlay(cfg)
 
-	branches := localBranches(ctx, repoRoot)
-	if cur := detectBranch(repoRoot); cur != "" {
-		if !slices.Contains(branches, cur) {
-			branches = append(branches, cur)
-		}
-	}
 	var purged int
-	for _, branch := range branches {
+	for _, branch := range slices.Sorted(maps.Keys(branches)) {
 		sl := slug.ForMain(repoRoot, branch)
 		if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, 0, st); err != nil {
 			continue
@@ -333,20 +335,6 @@ func purgeMainDatabases(ctx context.Context, repoRoot string, cfg *config.Config
 		purged++
 	}
 	return purged, nil
-}
-
-func localBranches(ctx context.Context, repoRoot string) []string {
-	out, err := gitcmd.String(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
-	if err != nil {
-		return nil
-	}
-	var branches []string
-	for line := range strings.SplitSeq(out, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			branches = append(branches, line)
-		}
-	}
-	return branches
 }
 
 // ─── status_overview ───────────────────────────────────────────────

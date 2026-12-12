@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stubbedev/treeman/internal/config"
 )
 
 // TestDaemonControl_InvalidAction — the action validator rejects unknown
@@ -75,5 +77,17 @@ func TestWorktreeFinalize_UnknownIdentifier(t *testing.T) {
 func TestNotifyTest_NoneRejected(t *testing.T) {
 	if _, _, err := notifyTestTool(context.Background(), nil, notifyTestIn{Backend: "none"}); err == nil {
 		t.Fatalf("expected error for backend=none")
+	}
+}
+
+func TestPurgeMainDatabasesReportsBranchListingFailure(t *testing.T) {
+	notARepo := t.TempDir()
+
+	n, err := purgeMainDatabases(t.Context(), notARepo, &config.Config{})
+	if err == nil {
+		t.Fatalf("purge outside a git repo purged %d, want the git error", n)
+	}
+	if !strings.Contains(err.Error(), "list the local branches of "+notARepo) {
+		t.Errorf("error %q does not report the failed branch listing of %s", err, notARepo)
 	}
 }
