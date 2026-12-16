@@ -2,8 +2,11 @@ package hooks
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/stubbedev/treeman/internal/procgroup"
@@ -11,17 +14,25 @@ import (
 	"github.com/stubbedev/treeman/pkg/safego"
 )
 
-const logGrowthPoll = 15 * time.Second
+const (
+	logGrowthPoll = 15 * time.Second
+	StopGrace     = 10 * time.Second
+)
 
-// waitGroups blocks until every spawned group exits, recording each
-// exit code on groups and calling afterExit with its index. While the
-// groups run, output appended to any group's log counts as progress on
-// ctx, as does each group's exit, so a long but visibly working hook
-// is never mistaken for a stalled one.
-func waitGroups(ctx context.Context, procs []*procgroup.Group, groups []GroupOutcome, afterExit func(idx int)) {
+func waitGroups(ctx context.Context, procs []*procgroup.Group, groups []GroupOutcome, afterExit func(idx int)) error {
 	stop := reportWhileLogsGrow(ctx, groups)
 	defer stop()
+	var stopErr error
+	stopped := false
 	for idx, g := range procs {
+		if !stopped {
+			select {
+			case <-g.Done():
+			case <-ctx.Done():
+				stopped = true
+				stopErr = stopRunning(procs[idx:], groups[idx:])
+			}
+		}
 		code, err := g.Wait()
 		if err != nil {
 			slog.Warn("hook group ended abnormally", "cmd", groups[idx].Command, "err", err)
@@ -30,6 +41,30 @@ func waitGroups(ctx context.Context, procs []*procgroup.Group, groups []GroupOut
 		afterExit(idx)
 		progress.Report(ctx)
 	}
+	if !stopped {
+		return nil
+	}
+	return errors.Join(fmt.Errorf("hooks stopped: %w", context.Cause(ctx)), stopErr)
+}
+
+func stopRunning(procs []*procgroup.Group, groups []GroupOutcome) error {
+	errs := make([]error, len(procs))
+	var wg sync.WaitGroup
+	for i, g := range procs {
+		select {
+		case <-g.Done():
+			continue
+		default:
+		}
+		groups[i].Cancelled = true
+		wg.Go(func() {
+			if err := g.Stop(context.Background(), StopGrace); err != nil {
+				errs[i] = fmt.Errorf("stop hook group `%s`: %w", groups[i].Command, err)
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func reportWhileLogsGrow(ctx context.Context, groups []GroupOutcome) (stop func()) {

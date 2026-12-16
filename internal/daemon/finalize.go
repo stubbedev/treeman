@@ -31,6 +31,8 @@ import (
 
 func nowMillis() int64 { return time.Now().UnixMilli() }
 
+const preemptWait = hooks.StopGrace + 20*time.Second
+
 // withRetryHint surfaces the recovery path on a terminal create:error so a
 // `failed` worktree isn't a dead end (#18): RecoverStaleWorktree already
 // reset the namespaces, so `treeman worktree finalize` cold-rebuilds
@@ -629,7 +631,10 @@ func runFinalizeSetupPipeline(
 	if err := runTriggerActions(ctx, st, hooks.CreateBeforeEngines,
 		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
 		isMain, repoID, wtID, inheritedEnv); err != nil {
-		return false, beforeEnginesFailure(err)
+		if ctx.Err() == nil {
+			return false, beforeEnginesFailure(err)
+		}
+		return haltedDuringHooks(ctx, st, "prepare", repoID, wtID, err)
 	}
 	if stop, err := stopBefore(ctx, st, "prepare", repoID, wtID, nil); stop {
 		return err == nil, err
@@ -653,7 +658,7 @@ func runFinalizeSetupPipeline(
 	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines,
 		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
 		isMain, repoID, wtID, inheritedEnv); err != nil {
-		return false, err
+		return haltedDuringHooks(ctx, st, "after-setup", repoID, wtID, err)
 	}
 	for _, trigger := range afterSetup {
 		if err := runTriggerActions(ctx, st, trigger,
@@ -709,15 +714,12 @@ func beginFinalize(ctx context.Context, st *State, wtRoot string, claimed bool) 
 // row after teardown completes, then blocks until the finalize
 // goroutine has actually exited (its phase boundaries observe ctx.Err()
 // and bail) before the teardown reads state and starts dropping things.
-// The wait is generous because setup hooks can be slow (npm install,
-// composer install) and the cancel only takes effect at the next phase
-// boundary.
 func preemptFinalize(ctx context.Context, st *State, wtRoot string) {
 	if !st.CancelFinalize(wtRoot) {
 		return
 	}
 	slog.Info("teardown: cancelled in-flight finalize", "wt", wtRoot)
-	if err := st.WaitFinalizeCleared(ctx, wtRoot, 5*time.Minute); err != nil {
+	if err := st.WaitFinalizeCleared(ctx, wtRoot, preemptWait); err != nil {
 		slog.Warn("teardown: finalize did not clear in time, proceeding anyway",
 			"wt", wtRoot, "err", err)
 	}
@@ -833,6 +835,14 @@ func stopBefore(ctx context.Context, st *State, phase string, repoID, wtID int64
 	_ = st.Store.WriteEvent(ctx, store.LevelWarn, store.EvtWorktreeCreateCancel,
 		"finalize aborted before "+phase, repoID, wtID, "", 0, payload)
 	return true, nil
+}
+
+func haltedDuringHooks(ctx context.Context, st *State, next string, repoID, wtID int64, hookErr error) (done bool, err error) {
+	stop, err := stopBefore(ctx, st, next, repoID, wtID, hookErr)
+	if !stop {
+		return false, hookErr
+	}
+	return err == nil, err
 }
 
 // preempted reports whether ctx was cancelled by a teardown preempt.
@@ -1047,7 +1057,10 @@ func FinalizeWorktreeForWatch(
 	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines,
 		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
 		id.IsMain, repoID, wtID, inheritedEnv); err != nil {
-		return fmt.Errorf("post-hooks (watch-trigger): %w", err)
+		if _, err := haltedDuringHooks(ctx, st, "completion", repoID, wtID, err); err != nil {
+			return fmt.Errorf("post-hooks (watch-trigger): %w", err)
+		}
+		return nil
 	}
 	summary.Emit(ctx, st.Store, repoID, wtID, watchRePrepareCompleteMessage)
 	return nil

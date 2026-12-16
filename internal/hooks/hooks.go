@@ -47,6 +47,7 @@ type GroupOutcome struct {
 	ContinueOnError bool
 	StdoutTail      string
 	StderrTail      string
+	Cancelled       bool
 	// LogBody is the full captured merged stdout+stderr for the group,
 	// kept verbatim (ANSI escapes preserved). Populated by the
 	// wait=true path so `PersistOutcome` can stream it into the
@@ -98,48 +99,17 @@ func RunHooksOrphan(
 	inheritedEnv map[string]string,
 	wait bool,
 ) (RunOutcome, error) {
-	out := RunOutcome{}
 	if len(entries) == 0 {
-		return out, nil
+		return RunOutcome{}, nil
 	}
 	if logDir == "" {
-		return out, errors.New("RunHooksOrphan: empty logDir")
+		return RunOutcome{}, fmt.Errorf("%s: run orphan hooks of %s: empty log dir", trigger, worktreePath)
 	}
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return out, fmt.Errorf("create %s: %w", logDir, err)
-	}
-	env, err := buildEnv(ctx, inheritedEnv, repoRoot, repoRoot, worktreePath, slug, isMain)
-	if err != nil {
-		return out, err
-	}
-	out.Groups = make([]GroupOutcome, 0, len(entries))
-	procs := make([]*procgroup.Group, 0, len(entries))
-	for i, entry := range entries {
-		if len(entry.Run) == 0 {
-			continue
-		}
-		logPath := trigger.LogPath(logDir, i)
-		// Default cwd is the repo root, not the (deleted) worktree.
-		cmdStr, err := renderAction(ctx, entry, repoRoot)
-		if err != nil {
-			return out, err
-		}
-		g, err := spawnDetached(cmdStr, repoRoot, logPath, env, wait)
-		if err != nil {
-			return out, err
-		}
-		procs = append(procs, g)
-		out.Groups = append(out.Groups, GroupOutcome{
-			Command:         cmdStr,
-			PID:             g.PID(),
-			LogPath:         logPath,
-			ContinueOnError: entry.ContinueOnError,
-		})
-	}
-	if wait {
-		waitGroups(ctx, procs, out.Groups, func(int) {})
-	}
-	return out, nil
+	return launch{
+		trigger: trigger, entries: entries, cwd: repoRoot, logDir: logDir,
+		repoRoot: repoRoot, worktreePath: worktreePath, slug: slug, isMain: isMain,
+		inheritedEnv: inheritedEnv, wait: wait,
+	}.run(ctx)
 }
 
 // RunHooks spawns one detached setsid driver per group, in parallel.
@@ -149,7 +119,8 @@ func RunHooksOrphan(
 // dispatch), returns as soon as every group is spawned — groups
 // continue running under the new session and are reaped by a
 // detached goroutine. When `wait` is true, blocks until every
-// group exits, so the caller can rely on the phase being complete
+// group exits, stopping the groups still running once ctx ends,
+// so the caller can rely on the phase being complete
 // before invoking work that depends on it (e.g. `prepare.Run`
 // reading vendor/ that a setup `composer install` populated).
 // Groups still run in parallel under either flag; `wait` only
@@ -163,30 +134,55 @@ func RunHooks(
 	inheritedEnv map[string]string,
 	wait bool,
 ) (RunOutcome, error) {
-	out := RunOutcome{}
 	if len(entries) == 0 {
-		return out, nil
+		return RunOutcome{}, nil
 	}
-	logDir := WorktreeLogDir(worktreePath)
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return out, fmt.Errorf("create %s: %w", logDir, err)
+	return launch{
+		trigger: trigger, entries: entries, cwd: worktreePath, logDir: WorktreeLogDir(worktreePath),
+		repoRoot: repoRoot, worktreePath: worktreePath, slug: slug, isMain: isMain,
+		inheritedEnv: inheritedEnv, wait: wait,
+	}.run(ctx)
+}
+
+type launch struct {
+	trigger                      Trigger
+	entries                      []config.Action
+	cwd, logDir                  string
+	repoRoot, worktreePath, slug string
+	isMain                       bool
+	inheritedEnv                 map[string]string
+	wait                         bool
+}
+
+func (l launch) run(ctx context.Context) (RunOutcome, error) {
+	out, err := l.spawnAndWait(ctx)
+	if err != nil {
+		return out, fmt.Errorf("%s: %w", l.trigger, err)
 	}
-	env, err := buildEnv(ctx, inheritedEnv, worktreePath, repoRoot, worktreePath, slug, isMain)
+	return out, nil
+}
+
+func (l launch) spawnAndWait(ctx context.Context) (RunOutcome, error) {
+	out := RunOutcome{}
+	if err := os.MkdirAll(l.logDir, 0o755); err != nil {
+		return out, fmt.Errorf("create %s: %w", l.logDir, err)
+	}
+	env, err := buildEnv(ctx, l.inheritedEnv, l.cwd, l.repoRoot, l.worktreePath, l.slug, l.isMain)
 	if err != nil {
 		return out, err
 	}
-	out.Groups = make([]GroupOutcome, 0, len(entries))
-	procs := make([]*procgroup.Group, 0, len(entries))
-	for i, entry := range entries {
+	out.Groups = make([]GroupOutcome, 0, len(l.entries))
+	procs := make([]*procgroup.Group, 0, len(l.entries))
+	for i, entry := range l.entries {
 		if len(entry.Run) == 0 {
 			continue
 		}
-		logPath := trigger.LogPath(logDir, i)
-		cmdStr, err := renderAction(ctx, entry, worktreePath)
+		logPath := l.trigger.LogPath(l.logDir, i)
+		cmdStr, err := renderAction(ctx, entry, l.cwd)
 		if err != nil {
 			return out, err
 		}
-		g, err := spawnDetached(cmdStr, worktreePath, logPath, env, wait)
+		g, err := spawnDetached(cmdStr, l.cwd, logPath, env, l.wait)
 		if err != nil {
 			return out, err
 		}
@@ -198,18 +194,15 @@ func RunHooks(
 			ContinueOnError: entry.ContinueOnError,
 		})
 	}
-	if wait {
-		waitGroups(ctx, procs, out.Groups, func(idx int) {
-			if out.Groups[idx].LogPath == "" {
-				return
-			}
-			out.Groups[idx].LogBody = readFileBytes(out.Groups[idx].LogPath)
-			if out.Groups[idx].ExitCode != 0 {
-				out.Groups[idx].StderrTail = lastBytes(out.Groups[idx].LogBody, 4096)
-			}
-		})
+	if !l.wait {
+		return out, nil
 	}
-	return out, nil
+	return out, waitGroups(ctx, procs, out.Groups, func(idx int) {
+		out.Groups[idx].LogBody = readFileBytes(out.Groups[idx].LogPath)
+		if out.Groups[idx].ExitCode != 0 {
+			out.Groups[idx].StderrTail = lastBytes(out.Groups[idx].LogBody, 4096)
+		}
+	})
 }
 
 // FirstFailureError returns a descriptive error for the first group in

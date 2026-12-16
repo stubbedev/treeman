@@ -37,11 +37,13 @@ func PersistOutcome(
 	if st == nil || wtID == 0 || len(out.Groups) == 0 {
 		return nil
 	}
+	ctx = context.WithoutCancel(ctx)
 
 	runIDs := make([]int64, len(out.Groups))
 	var persistErrs []error
 	failed := 0
 	nonFatal := 0
+	var cancelled []int
 	maxExit := 0
 	for i, g := range out.Groups {
 		// Every group's merged stdout+stderr is written to a log
@@ -58,6 +60,9 @@ func PersistOutcome(
 			persistErrs = append(persistErrs, err)
 		}
 		runIDs[i] = runID
+		if g.Cancelled {
+			cancelled = append(cancelled, i)
+		}
 		if g.ExitCode != 0 {
 			failed++
 			if g.ContinueOnError {
@@ -99,6 +104,10 @@ func PersistOutcome(
 		if level == store.LevelInfo {
 			level = store.LevelWarn
 		}
+	}
+	if len(cancelled) > 0 {
+		payload["cancelled_groups"] = cancelled
+		msg += fmt.Sprintf(" cancelled=%d", len(cancelled))
 	}
 	if nonFatal > 0 {
 		payload["non_fatal"] = nonFatal

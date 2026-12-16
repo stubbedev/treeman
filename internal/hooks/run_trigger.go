@@ -2,7 +2,6 @@ package hooks
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -26,7 +25,7 @@ func RunTrigger(
 	out, err := RunHooks(ctx, trigger, actions, repoRoot, worktreePath, slug, isMain, inheritedEnv, true)
 	runIDs := PersistOutcome(ctx, st, repoID, wtID, trigger, started, time.Now().UnixMilli(), out)
 	if err != nil {
-		return out, runIDs, fmt.Errorf("%s: %w", trigger, err)
+		return out, runIDs, err
 	}
 	return out, runIDs, FirstFailureError(trigger, out, runIDs)
 }
