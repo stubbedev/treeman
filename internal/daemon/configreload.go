@@ -11,6 +11,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -219,6 +220,7 @@ func (cr *ConfigReloader) scheduleReload(dir string) {
 // many-worktree setup take the sum instead of the max.
 func (cr *ConfigReloader) ReloadAll(ctx context.Context) {
 	resolve.InvalidateConfigCache()
+	cr.reloadGlobal()
 	paths, err := cr.st.Store.ListRepoPaths(ctx)
 	if err != nil {
 		slog.Warn("config reload: list repos failed", "err", err)
@@ -232,15 +234,19 @@ func (cr *ConfigReloader) ReloadAll(ctx context.Context) {
 			return nil
 		})
 	}
-	// Re-read the global `notifications:` block so toggling it on/off
-	// (or changing the bucket list / backend) in
-	// `~/.config/treeman/config.yaml` takes effect live, without a
-	// daemon restart. Lives here (not reloadOne) because notifications
-	// are global-only and ReloadAll is the global-config seam.
-	RegisterNotifier(cr.st)
 	_ = cr.st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtConfigReload,
 		"config reload restarted watchers (all repos)", 0, 0, "", 0,
 		map[string]string{"scope": "all"})
+}
+
+func (cr *ConfigReloader) reloadGlobal() {
+	gcfg, err := config.LoadGlobal()
+	if err != nil {
+		slog.Warn("config reload: load global config failed, keeping daemon.lifecycle_slots and notifications unchanged", "err", err)
+		return
+	}
+	cr.st.lifecycleSlots.resize(gcfg.Daemon.LifecycleSlots)
+	RegisterNotifier(cr.st, gcfg.Notifications)
 }
 
 // ReloadRepo invalidates the resolved-config cache and reloads the

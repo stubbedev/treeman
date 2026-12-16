@@ -91,8 +91,7 @@ func TestNotifierLiveReload(t *testing.T) {
 	}
 
 	// Start disabled: boot registration installs no hook.
-	writeGlobalConfig(t, cfgDir, "notifications:\n  enabled: false\n")
-	RegisterNotifier(st)
+	RegisterNotifier(st, config.NotificationsConfig{})
 	if err := st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateEnd, "", repoID, wtID, "", 0, nil); err != nil {
 		t.Fatalf("write event: %v", err)
 	}
@@ -133,9 +132,7 @@ func TestNotifierBackendNoneMutes(t *testing.T) {
 	senderFor = func(string) notify.Sender { return fake }
 	t.Cleanup(func() { senderFor = prev })
 
-	cfgDir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfgDir)
-	writeGlobalConfig(t, cfgDir, "notifications:\n  enabled: true\n  backend: none\n  events: [stable]\n")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	st := newTestState(t)
 	ctx := context.Background()
@@ -148,7 +145,7 @@ func TestNotifierBackendNoneMutes(t *testing.T) {
 		t.Fatalf("ensure worktree: %v", err)
 	}
 
-	RegisterNotifier(st)
+	RegisterNotifier(st, config.NotificationsConfig{Enabled: true, Backend: "none", Events: []string{"stable"}})
 	if err := st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateEnd, "", repoID, wtID, "", 0, nil); err != nil {
 		t.Fatalf("write event: %v", err)
 	}

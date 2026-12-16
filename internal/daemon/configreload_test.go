@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -91,5 +92,39 @@ func TestLockRepoDifferentReposParallelise(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("muB blocked behind muA — per-repo mutexes are not independent")
+	}
+}
+
+func TestReloadAllResizesLifecycleSlots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("TREEMAN_CONFIG", "")
+	ctx := context.Background()
+	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	st := NewState(ctx, s, config.DefaultLifecycleSlots)
+	cr, err := NewConfigReloader(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	globalPath, ok := config.GlobalConfigPath()
+	if !ok {
+		t.Fatal("no global config path")
+	}
+	if err := os.MkdirAll(filepath.Dir(globalPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalPath, []byte("daemon:\n  lifecycle_slots: 5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cr.ReloadAll(ctx)
+
+	if got := st.lifecycleSlots.capacity(); got != 5 {
+		t.Errorf("lifecycle slots after reload = %d, want 5", got)
 	}
 }

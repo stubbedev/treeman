@@ -79,13 +79,13 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slogLevel(gcfg.Daemon.LogLevel)}))
 	slog.SetDefault(logger)
 
-	if err := run(gcfg.Daemon); err != nil {
+	if err := run(gcfg.Daemon, gcfg.Notifications); err != nil {
 		slog.Error("treemand exited", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(dcfg config.DaemonConfig) error {
+func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -149,7 +149,7 @@ func run(dcfg config.DaemonConfig) error {
 	// ConfigReloader.ReloadAll re-registers it on every global-config
 	// reload (fsnotify edit, SIGHUP, or config_reload RPC), so changes
 	// take effect live without a restart.
-	daemon.RegisterNotifier(st)
+	daemon.RegisterNotifier(st, nc)
 
 	// Config reloader. Subscribes to the global config dir
 	// `~/.config/treeman/` immediately; per-repo dirs are added below

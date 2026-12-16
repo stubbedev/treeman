@@ -104,7 +104,7 @@ type State struct {
 
 	// lifecycleSlots caps the finalizes and teardowns running at once
 	// across every repo (#223).
-	lifecycleSlots lifecycleSlots
+	lifecycleSlots *lifecycleSlots
 
 	// reapQueuesMu guards reapQueues. Each repo gets a single worker
 	// goroutine draining a buffered channel of trash paths — bursty

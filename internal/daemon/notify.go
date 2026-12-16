@@ -20,21 +20,15 @@ const notifyHookID = "desktop-notify"
 // on the host; production always uses notify.NewSender.
 var senderFor = notify.NewSender
 
-// RegisterNotifier wires desktop notifications into the event stream.
-// Reads the global `notifications:` config; if the feature is disabled
+// RegisterNotifier wires desktop notifications into the event stream
+// from the global `notifications:` config; if the feature is disabled
 // or no backend is available, it unregisters any prior hook and returns
 // without installing one (so a reload that turns the feature off stops
 // notifications immediately).
 //
 // Called at daemon boot and again on every global config reload, so the
 // captured config + sender always reflect the current YAML.
-func RegisterNotifier(st *State) {
-	gcfg, err := config.LoadGlobal()
-	if err != nil {
-		slog.Warn("notifications: load global config failed, leaving notifier unchanged", "err", err)
-		return
-	}
-	nc := gcfg.Notifications
+func RegisterNotifier(st *State, nc config.NotificationsConfig) {
 	// `enabled: false` or `backend: none` both mean "don't notify" — the
 	// latter is a deliberate per-host mute that keeps the rest of the
 	// shared config intact, so neither warns.
