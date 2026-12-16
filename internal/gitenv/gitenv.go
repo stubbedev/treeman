@@ -20,6 +20,8 @@ import (
 	"github.com/stubbedev/treeman/internal/gitcmd"
 )
 
+var ErrNoMainRoot = errors.New("no main repo found (no git-common-dir / .git / .treeman.yaml in any ancestor)")
+
 // MainRoot returns the main-repo working directory, even when
 // `start` is inside a linked worktree. Resolution order:
 //
@@ -30,7 +32,7 @@ import (
 //  3. Walk up looking for `.treeman.yaml` (works for treeman-aware
 //     repos that aren't git repos — rare).
 //
-// Returns "" + error when none of these find a root.
+// Returns "" + ErrNoMainRoot when none of these find a root.
 func MainRoot(ctx context.Context, start string) (string, error) {
 	if abs, err := filepath.Abs(start); err == nil {
 		start = abs
@@ -65,7 +67,7 @@ func MainRoot(ctx context.Context, start string) (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", errors.New("no main repo found (no git-common-dir / .git / .treeman.yaml in any ancestor)")
+			return "", fmt.Errorf("resolve the main repo of %s: %w", start, ErrNoMainRoot)
 		}
 		dir = parent
 	}

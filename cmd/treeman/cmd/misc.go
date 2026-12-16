@@ -1453,8 +1453,11 @@ func SlugCmd() *cli.Command {
 // keeps slug.For.
 func slugForPath(ctx context.Context, path, branch string) (slug.Slug, slug.RedisDBRange, error) {
 	repoRoot, err := gitenv.MainRoot(ctx, path)
-	if err != nil {
+	if errors.Is(err, gitenv.ErrNoMainRoot) {
 		return slug.For(path, branch), slug.DefaultRedisDBRange(), nil
+	}
+	if err != nil {
+		return slug.Slug{}, slug.RedisDBRange{}, err
 	}
 	isMain := fspath.Canonical(repoRoot) == fspath.Canonical(path)
 	isLinked := !isMain && gitenv.IsLinkedWorktree(path)

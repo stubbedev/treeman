@@ -457,7 +457,6 @@ func worktreeListTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktre
 	// Worktrees mid-teardown are excluded — same contract as the CLI's
 	// `worktree list`, so an agent never acts on a path that's about to
 	// disappear.
-	//nolint:gosec // WorktreeNotTearingDown is a compile-time constant fragment
 	q := `SELECT w.id, r.path, w.path, w.slug, COALESCE(w.branch,''), w.created_at
 		FROM worktrees w JOIN repos r ON r.id = w.repo_id
 		WHERE w.deleted_at IS NULL AND ` + store.WorktreeNotTearingDown
@@ -901,8 +900,11 @@ func slugComputeTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in slugComp
 
 func redisDBRangeOf(ctx context.Context, wt string) (slug.RedisDBRange, error) {
 	repoRoot, err := gitenv.MainRoot(ctx, wt)
-	if err != nil {
+	if errors.Is(err, gitenv.ErrNoMainRoot) {
 		return slug.DefaultRedisDBRange(), nil
+	}
+	if err != nil {
+		return slug.RedisDBRange{}, err
 	}
 	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, wt)
 	if err != nil {
