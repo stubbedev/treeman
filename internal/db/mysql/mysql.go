@@ -305,10 +305,17 @@ func (d *Driver) DropMatching(ctx context.Context, prefix string) ([]string, err
 const dropPoolLimit = 16
 
 // DropDatabases drops exactly the named databases through the
-// DropMatching pool, each admitted by admit, and returns the ones it
-// dropped.
+// DropMatching pool and returns the ones it dropped. Dropping a table
+// takes metadata locks on every table a foreign key links it to, in any
+// schema, so concurrent drops of linked schemas deadlock: schemas linked
+// by a foreign key drop one after another under one admission, and only
+// unlinked groups drop in parallel.
 func (d *Driver) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
-	return adapter.DropEach(ctx, names, dropPoolLimit, admit, d.DropDatabase)
+	links, err := d.crossSchemaLinks(ctx, names)
+	if err != nil {
+		return nil, err
+	}
+	return adapter.DropGroups(ctx, linkedGroups(names, links), dropPoolLimit, admit, d.DropDatabase)
 }
 
 // ListMatching returns every database whose name starts with prefix.

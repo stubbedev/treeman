@@ -13,23 +13,25 @@ import (
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 )
 
-func createLinkedSchemas(ctx context.Context, t *testing.T, admin *dbmysql.Driver, names []string) {
+func createLinkedSchemas(ctx context.Context, t *testing.T, admin *dbmysql.Driver, chains [][]string) {
 	t.Helper()
-	createSchemas(ctx, t, admin, names...)
-	for i, n := range names {
-		stmts := []string{
-			"CREATE TABLE `" + n + "`.parent (id INT PRIMARY KEY) ENGINE=InnoDB",
-			"CREATE TABLE `" + n + "`.child (id INT PRIMARY KEY, parent_id INT, " +
-				"FOREIGN KEY (parent_id) REFERENCES `" + n + "`.parent (id)) ENGINE=InnoDB",
-		}
-		if i > 0 {
-			prev := names[i-1]
-			stmts = append(stmts, "CREATE TABLE `"+prev+"`.next_link (id INT PRIMARY KEY, parent_id INT, "+
-				"FOREIGN KEY (parent_id) REFERENCES `"+n+"`.parent (id)) ENGINE=InnoDB")
-		}
-		for _, s := range stmts {
-			if _, err := admin.DB.ExecContext(ctx, s); err != nil {
-				t.Fatalf("%s: %v", s, err)
+	for _, chain := range chains {
+		createSchemas(ctx, t, admin, chain...)
+		for i, n := range chain {
+			stmts := []string{
+				"CREATE TABLE `" + n + "`.parent (id INT PRIMARY KEY) ENGINE=InnoDB",
+				"CREATE TABLE `" + n + "`.child (id INT PRIMARY KEY, parent_id INT, " +
+					"FOREIGN KEY (parent_id) REFERENCES `" + n + "`.parent (id)) ENGINE=InnoDB",
+			}
+			if i > 0 {
+				prev := chain[i-1]
+				stmts = append(stmts, "CREATE TABLE `"+prev+"`.next_link (id INT PRIMARY KEY, parent_id INT, "+
+					"FOREIGN KEY (parent_id) REFERENCES `"+n+"`.parent (id)) ENGINE=InnoDB")
+			}
+			for _, s := range stmts {
+				if _, err := admin.DB.ExecContext(ctx, s); err != nil {
+					t.Fatalf("%s: %v", s, err)
+				}
 			}
 		}
 	}
@@ -73,7 +75,7 @@ func (g *barrierGate) peakSeen() int {
 	return g.peak
 }
 
-func TestDropDatabasesDropsForeignKeyLinkedSchemasConcurrently(t *testing.T) {
+func TestDropDatabasesDropsLinkedSchemasTogetherAndUnlinkedOnesConcurrently(t *testing.T) {
 	waitMySQL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -83,13 +85,18 @@ func TestDropDatabasesDropsForeignKeyLinkedSchemasConcurrently(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = admin.Close() })
 
-	names := make([]string, 9)
-	for i := range names {
-		names[i] = fmt.Sprintf("tm_fk_drop_%d", i)
+	chains := make([][]string, 3)
+	var names []string
+	for c := range chains {
+		for i := range 3 {
+			n := fmt.Sprintf("tm_fk_drop_%d_%d", c, i)
+			chains[c] = append(chains[c], n)
+			names = append(names, n)
+		}
 	}
-	createLinkedSchemas(ctx, t, admin, names)
+	createLinkedSchemas(ctx, t, admin, chains)
 
-	gate := newBarrierGate(len(names))
+	gate := newBarrierGate(len(chains))
 	admitCtx, cancelAdmit := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelAdmit()
 	dropped, err := admin.DropDatabases(admitCtx, names, gate.admit)
@@ -99,8 +106,8 @@ func TestDropDatabasesDropsForeignKeyLinkedSchemasConcurrently(t *testing.T) {
 	if !slices.Equal(dropped, names) {
 		t.Errorf("dropped = %v, want every schema %v", dropped, names)
 	}
-	if p := gate.peakSeen(); p != len(names) {
-		t.Errorf("peak concurrent drops = %d, want all %d at once", p, len(names))
+	if p := gate.peakSeen(); p != len(chains) {
+		t.Errorf("peak concurrent drops = %d, want one per linked chain, %d at once", p, len(chains))
 	}
 	for _, n := range names {
 		if schemaExists(ctx, t, admin, n) {

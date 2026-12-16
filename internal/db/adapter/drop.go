@@ -31,32 +31,61 @@ func DropEach(
 	admit Gate,
 	drop func(context.Context, string) error,
 ) ([]string, error) {
-	errs := make([]error, len(names))
-	var g errgroup.Group
-	g.SetLimit(max(1, min(limit, len(names))))
+	groups := make([][]string, len(names))
 	for i, n := range names {
+		groups[i] = []string{n}
+	}
+	return DropGroups(ctx, groups, limit, admit, drop)
+}
+
+// DropGroups drops every group's names one after another under one
+// admission, at most limit groups at a time, for databases that cannot
+// be dropped concurrently with each other. A failed name does not stop
+// the others: it returns the names it dropped, in group order, and the
+// joined errors of the rest, each naming its database.
+func DropGroups(
+	ctx context.Context,
+	groups [][]string,
+	limit int,
+	admit Gate,
+	drop func(context.Context, string) error,
+) ([]string, error) {
+	errs := make([][]error, len(groups))
+	var g errgroup.Group
+	g.SetLimit(max(1, min(limit, len(groups))))
+	for i, group := range groups {
 		g.Go(func() error {
-			if err := dropAdmitted(ctx, n, admit, drop); err != nil {
-				errs[i] = fmt.Errorf("drop %s: %w", n, err)
-			}
+			errs[i] = dropGroupAdmitted(ctx, group, admit, drop)
 			return nil
 		})
 	}
 	_ = g.Wait()
-	dropped := make([]string, 0, len(names))
-	for i, n := range names {
-		if errs[i] == nil {
+	var dropped []string
+	var failed []error
+	for i, group := range groups {
+		for j, n := range group {
+			if errs[i][j] != nil {
+				failed = append(failed, fmt.Errorf("drop %s: %w", n, errs[i][j]))
+				continue
+			}
 			dropped = append(dropped, n)
 		}
 	}
-	return dropped, errors.Join(errs...)
+	return dropped, errors.Join(failed...)
 }
 
-func dropAdmitted(ctx context.Context, name string, admit Gate, drop func(context.Context, string) error) error {
+func dropGroupAdmitted(ctx context.Context, group []string, admit Gate, drop func(context.Context, string) error) []error {
+	errs := make([]error, len(group))
 	release, err := admit(ctx)
 	if err != nil {
-		return err
+		for j := range errs {
+			errs[j] = err
+		}
+		return errs
 	}
 	defer release()
-	return drop(ctx, name)
+	for j, n := range group {
+		errs[j] = drop(ctx, n)
+	}
+	return errs
 }
