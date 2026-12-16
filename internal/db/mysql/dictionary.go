@@ -137,7 +137,12 @@ func replayStored(ctx context.Context, conn *sql.Conn, qschema string, def store
 		return fmt.Errorf("set sql_mode for %s %s: %w", def.kind, def.name, err)
 	}
 	if def.charset != "" {
-		if _, err := conn.ExecContext(ctx, "SET SESSION character_set_client = ?, collation_connection = ?", def.charset, def.collation); err != nil {
+		if _, err := conn.ExecContext(
+			ctx,
+			"SET SESSION character_set_client = ?, collation_connection = ?",
+			def.charset,
+			def.collation,
+		); err != nil {
 			return fmt.Errorf("set charset %s/%s for %s %s: %w", def.charset, def.collation, def.kind, def.name, err)
 		}
 	}

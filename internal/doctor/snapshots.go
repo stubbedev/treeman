@@ -128,13 +128,19 @@ func orphanList(orphans []snapshot.Orphan) string {
 func templateDatadirSummary(a snapshot.TemplateDatadirAudit) string {
 	var parts []string
 	if len(a.Unrecorded) > 0 {
-		parts = append(parts, fmt.Sprintf("%d mysql template datadir(s) without a record: %s", len(a.Unrecorded), strings.Join(a.Unrecorded, ", ")))
+		parts = append(
+			parts,
+			fmt.Sprintf("%d mysql template datadir(s) without a record: %s", len(a.Unrecorded), strings.Join(a.Unrecorded, ", ")),
+		)
 	}
 	if len(a.Abandoned) > 0 {
 		parts = append(parts, fmt.Sprintf("%d abandoned mysql template build(s): %s", len(a.Abandoned), strings.Join(a.Abandoned, ", ")))
 	}
 	if len(a.Dangling) > 0 {
-		parts = append(parts, fmt.Sprintf("%d mysql template record(s) without a datadir: %s", len(a.Dangling), strings.Join(a.Dangling, ", ")))
+		parts = append(
+			parts,
+			fmt.Sprintf("%d mysql template record(s) without a datadir: %s", len(a.Dangling), strings.Join(a.Dangling, ", ")),
+		)
 	}
 	if len(a.StalePending) > 0 {
 		parts = append(parts, fmt.Sprintf("%d stale mysql template build record(s)", len(a.StalePending)))

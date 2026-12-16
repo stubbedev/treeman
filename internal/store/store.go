@@ -78,7 +78,7 @@ type Store struct {
 	// flushMu serialises flushes, so FlushEvents returning means every
 	// row enqueued before the call is committed — including a batch the
 	// flusher goroutine had already taken but not yet committed.
-	flushMu sync.Mutex
+	flushMu       sync.Mutex
 	eventsWritten atomic.Uint64
 
 	// Background work started through Go: Close waits on bgWG, so no

@@ -241,7 +241,13 @@ func DropOrphans(ctx context.Context, cfg *config.Config, st pendingClearer, aud
 	return dropOrphans(ctx, cfg, engineconn.Connect, st, audit)
 }
 
-func dropOrphans(ctx context.Context, cfg *config.Config, connect connectFunc, st pendingClearer, audit OrphanAudit) (dropped int, errs []error) {
+func dropOrphans(
+	ctx context.Context,
+	cfg *config.Config,
+	connect connectFunc,
+	st pendingClearer,
+	audit OrphanAudit,
+) (dropped int, errs []error) {
 	conns := map[connKey]engineconn.Conn{}
 	defer func() {
 		for _, c := range conns {
@@ -288,7 +294,12 @@ func SpareCounts(ctx context.Context, cfg *config.Config, templates []store.Snap
 	return spareCounts(ctx, cfg, engineconn.Connect, templates)
 }
 
-func spareCounts(ctx context.Context, cfg *config.Config, connect connectFunc, templates []store.SnapshotEvictionCandidate) (map[string]int, error) {
+func spareCounts(
+	ctx context.Context,
+	cfg *config.Config,
+	connect connectFunc,
+	templates []store.SnapshotEvictionCandidate,
+) (map[string]int, error) {
 	groups := map[connKey][]string{}
 	for _, t := range templates {
 		fam, ok := engine.Canonical(t.Engine)

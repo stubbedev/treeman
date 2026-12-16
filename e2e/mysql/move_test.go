@@ -54,8 +54,11 @@ func TestMoveDatabaseCarriesTablesAndDictionaryObjects(t *testing.T) {
 	db := openMySQL(t, "127.0.0.1:13306", to)
 	defer db.Close()
 	var stale int
-	if err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'stale'", to).Scan(&stale); err != nil || stale != 0 {
+	if err := db.QueryRowContext(
+		ctx,
+		"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'stale'",
+		to,
+	).Scan(&stale); err != nil || stale != 0 {
 		t.Fatalf("the previous durable's table survived the move: n=%d err=%v", stale, err)
 	}
 	if _, err := db.ExecContext(ctx, "INSERT INTO child VALUES (2, 1)"); err != nil {
@@ -74,8 +77,11 @@ func TestMoveDatabaseCarriesTablesAndDictionaryObjects(t *testing.T) {
 		t.Fatalf("routine in the moved schema: n=%d err=%v", routines, err)
 	}
 	var status string
-	if err := db.QueryRowContext(ctx,
-		"SELECT STATUS FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ? AND EVENT_NAME = 'e'", to).Scan(&status); err != nil || status != "DISABLED" {
+	if err := db.QueryRowContext(
+		ctx,
+		"SELECT STATUS FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ? AND EVENT_NAME = 'e'",
+		to,
+	).Scan(&status); err != nil || status != "DISABLED" {
 		t.Fatalf("event in the moved schema: status=%q err=%v, want DISABLED", status, err)
 	}
 }

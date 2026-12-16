@@ -101,7 +101,13 @@ func (s *Store) ListMysqlTemplatesOfRepo(ctx context.Context, repoID int64) ([]M
 }
 
 func (s *Store) ListMysqlTemplatesBeyond(ctx context.Context, repoID int64, keep uint32) ([]MysqlTemplate, error) {
-	return s.queryMysqlTemplates(ctx, fmt.Sprintf("the mysql template datadirs of repo %d beyond the %d most recently used", repoID, keep), mysqlTemplatesBeyondSQL, repoID, keep)
+	return s.queryMysqlTemplates(
+		ctx,
+		fmt.Sprintf("the mysql template datadirs of repo %d beyond the %d most recently used", repoID, keep),
+		mysqlTemplatesBeyondSQL,
+		repoID,
+		keep,
+	)
 }
 
 func (s *Store) ListUnownedMysqlTemplates(ctx context.Context) ([]MysqlTemplate, error) {
@@ -109,7 +115,12 @@ func (s *Store) ListUnownedMysqlTemplates(ctx context.Context) ([]MysqlTemplate,
 }
 
 func (s *Store) ListMysqlTemplatesOlderThan(ctx context.Context, cutoffMillis int64) ([]MysqlTemplate, error) {
-	return s.queryMysqlTemplates(ctx, fmt.Sprintf("the mysql template datadirs unused since %d", cutoffMillis), mysqlTemplatesOlderThanSQL, cutoffMillis)
+	return s.queryMysqlTemplates(
+		ctx,
+		fmt.Sprintf("the mysql template datadirs unused since %d", cutoffMillis),
+		mysqlTemplatesOlderThanSQL,
+		cutoffMillis,
+	)
 }
 
 func (s *Store) MysqlTemplateFingerprints(ctx context.Context) (map[string]bool, error) {
