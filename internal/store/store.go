@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"modernc.org/sqlite"
@@ -58,8 +59,10 @@ type Store struct {
 	// Event batching state. When StartEventBatcher has been called
 	// (typically by the daemon), WriteEvent enqueues rows instead of
 	// firing one INSERT per call. The flusher goroutine commits the
-	// buffer every batchFlushInterval or when it hits
-	// batchFlushThreshold rows, whichever comes first.
+	// buffer batchFlushInterval after the first row lands in an empty
+	// buffer, or when it hits batchFlushThreshold rows, whichever comes
+	// first. An empty buffer arms no timer, so an idle daemon never
+	// wakes for it.
 	//
 	// CLI invocations don't call StartEventBatcher and continue to
 	// write synchronously — short-lived processes don't benefit from
@@ -67,6 +70,7 @@ type Store struct {
 	batchMu     sync.Mutex
 	batchBuf    []pendingEvent
 	batchSignal chan struct{}
+	batchArm    chan struct{}
 	batchCtx    context.Context
 	batchCancel context.CancelFunc
 	batchDone   chan struct{}
@@ -75,6 +79,7 @@ type Store struct {
 	// row enqueued before the call is committed — including a batch the
 	// flusher goroutine had already taken but not yet committed.
 	flushMu sync.Mutex
+	eventsWritten atomic.Uint64
 
 	// Background work started through Go: Close waits on bgWG, so no
 	// goroutine is still using the store (or its SQLite files) once
@@ -363,6 +368,7 @@ func (s *Store) StartEventBatcher(ctx context.Context) {
 	s.batchCtx = bctx
 	s.batchCancel = cancel
 	s.batchSignal = make(chan struct{}, 1)
+	s.batchArm = make(chan struct{}, 1)
 	s.batchDone = make(chan struct{})
 	s.batchActive = true
 	s.batchMu.Unlock()
@@ -396,12 +402,14 @@ func (s *Store) StopEventBatcher() {
 }
 
 // eventBatchLoop runs in its own goroutine when batching is active.
-// Flushes either when batchSignal fires (threshold hit) or every
-// batchFlushInterval.
+// Flushes either when batchSignal fires (threshold hit) or
+// batchFlushInterval after batchArm reports a row landing in an empty
+// buffer.
 func (s *Store) eventBatchLoop() {
 	defer close(s.batchDone)
-	ticker := time.NewTicker(batchFlushInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(batchFlushInterval)
+	timer.Stop()
+	defer timer.Stop()
 	for {
 		select {
 		case <-s.batchCtx.Done():
@@ -412,7 +420,9 @@ func (s *Store) eventBatchLoop() {
 			s.flushEvents(ctx)
 			cancel()
 			return
-		case <-ticker.C:
+		case <-s.batchArm:
+			timer.Reset(batchFlushInterval)
+		case <-timer.C:
 			s.flushEvents(s.batchCtx)
 		case <-s.batchSignal:
 			s.flushEvents(s.batchCtx)
@@ -462,9 +472,21 @@ func (s *Store) flushEvents(ctx context.Context) {
 		s.flushEventsFallback(ctx, batch)
 		return
 	}
+	s.eventsWritten.Add(uint64(len(committed)))
 	for _, ev := range committed {
 		s.fireEventHooks(ev)
 	}
+}
+
+func notify(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Store) EventsWritten() uint64 {
+	return s.eventsWritten.Load()
 }
 
 // insertEvent inserts one events row and returns its id.
@@ -506,6 +528,7 @@ func (s *Store) flushEventsFallback(ctx context.Context, batch []pendingEvent) {
 			slog.Warn("event row insert failed", "err", err, "type", e.eventType)
 			continue
 		}
+		s.eventsWritten.Add(1)
 		s.fireEventHooks(pendingEventToEvent(id, e))
 	}
 	if failed > 0 {
@@ -1423,14 +1446,15 @@ func (s *Store) WriteEvent(ctx context.Context,
 
 	s.batchMu.Lock()
 	if s.batchActive {
+		first := len(s.batchBuf) == 0
 		s.batchBuf = append(s.batchBuf, row)
-		shouldSignal := len(s.batchBuf) >= batchFlushThreshold
+		full := len(s.batchBuf) >= batchFlushThreshold
 		s.batchMu.Unlock()
-		if shouldSignal {
-			select {
-			case s.batchSignal <- struct{}{}:
-			default:
-			}
+		if first {
+			notify(s.batchArm)
+		}
+		if full {
+			notify(s.batchSignal)
 		}
 		return nil
 	}
@@ -1440,6 +1464,7 @@ func (s *Store) WriteEvent(ctx context.Context,
 	if err != nil {
 		return err
 	}
+	s.eventsWritten.Add(1)
 	s.fireEventHooks(pendingEventToEvent(id, row))
 	return nil
 }

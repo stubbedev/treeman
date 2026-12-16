@@ -146,6 +146,8 @@ type State struct {
 	// run when it CHANGES — an unchanged ref set can't have orphaned
 	// a durable since the last sweep.
 	syncRefsDigest map[string]string
+
+	watchdogWake chan struct{}
 }
 
 // RefsDigestChanged records `digest` as the repo's current ref state
@@ -242,6 +244,7 @@ func NewState(bg context.Context, s *store.Store, lifecycleSlots uint) *State {
 		syncLastFetch:     map[string]time.Time{},
 		syncLastSkip:      map[string]string{},
 		syncRefsDigest:    map[string]string{},
+		watchdogWake:      make(chan struct{}, 1),
 	}
 }
 

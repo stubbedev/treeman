@@ -115,6 +115,7 @@ func recordFinalizeFailure(ctx context.Context, st *State, cfg *config.Config, f
 	if retry, ok := createRetryFor(f.err, triggerAttempt(ctx)); ok {
 		retry.AddTo(payload)
 		msg = f.err.Error() + "\n" + retryHint(retry)
+		defer st.wakeWatchdog()
 	}
 	_ = st.Store.WriteEvent(termCtx, store.LevelError, store.EvtWorktreeCreateError, msg,
 		f.repoID, f.wtID, f.phase.EventPhase(), 0, payload)
@@ -261,6 +262,7 @@ func finalizeWorktree(
 	}
 	summary := &hooks.Summary{}
 	lease = st.leaseFinalize(context.WithValue(ctx, hookSummaryKey{}, summary), wtRoot)
+	st.wakeWatchdog()
 	defer lease.end()
 	ctx = lease.ctx
 
@@ -971,6 +973,7 @@ func FinalizeWorktreeForWatch(
 	}
 	summary := &hooks.Summary{}
 	lease = st.leaseFinalize(context.WithValue(ctx, hookSummaryKey{}, summary), wtRoot)
+	st.wakeWatchdog()
 	defer lease.end()
 	ctx = lease.ctx
 

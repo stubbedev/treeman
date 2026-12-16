@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/stubbedev/treeman/internal/store"
 )
 
 // walCheckpointInterval is the cadence at which WALCheckpointLoop
@@ -15,7 +17,8 @@ import (
 const walCheckpointInterval = 5 * time.Minute
 
 // WALCheckpointLoop runs `PRAGMA wal_checkpoint(TRUNCATE)` on a
-// fixed cadence until ctx cancels. Required because modernc.org/
+// fixed cadence until ctx cancels, skipping a tick when no event was
+// written since the last checkpoint. Required because modernc.org/
 // sqlite's automatic passive checkpoints only fire at ~1000 WAL
 // pages with synchronous=NORMAL, which on a daemon that writes
 // constantly but rarely reaches that threshold can leave a stale
@@ -29,14 +32,25 @@ func WALCheckpointLoop(ctx context.Context, st *State) {
 	t := time.NewTicker(walCheckpointInterval)
 	defer t.Stop()
 	slog.Info("wal_checkpoint_loop started", "interval", walCheckpointInterval)
+	var checkpointed uint64
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := st.Store.CheckpointWAL(ctx); err != nil {
-				slog.Warn("wal_checkpoint failed", "err", err)
-			}
+			checkpointed = checkpointIfWritten(ctx, st.Store, checkpointed)
 		}
 	}
+}
+
+func checkpointIfWritten(ctx context.Context, s *store.Store, checkpointed uint64) uint64 {
+	written := s.EventsWritten()
+	if written == checkpointed {
+		return checkpointed
+	}
+	if err := s.CheckpointWAL(ctx); err != nil {
+		slog.Warn("wal_checkpoint failed", "err", err)
+		return checkpointed
+	}
+	return written
 }

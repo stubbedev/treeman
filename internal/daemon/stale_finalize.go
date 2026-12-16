@@ -65,8 +65,8 @@ func SweepStalePreparing(ctx context.Context, st *State) {
 	sweepStaleFinalizes(ctx, st, bootSweep)
 }
 
-func sweepOrphanedFinalizes(ctx context.Context, st *State) {
-	sweepStaleFinalizes(ctx, st, liveSweep)
+func sweepOrphanedFinalizes(ctx context.Context, st *State) (running bool) {
+	return sweepStaleFinalizes(ctx, st, liveSweep)
 }
 
 type staleSweep struct {
@@ -103,11 +103,11 @@ func (s staleSweep) covers(last store.Event) bool {
 		(s.includeQueued && last.EventType == store.EvtWorktreeCreateQueued)
 }
 
-func sweepStaleFinalizes(ctx context.Context, st *State, sweep staleSweep) {
+func sweepStaleFinalizes(ctx context.Context, st *State, sweep staleSweep) (running bool) {
 	wts, err := st.Store.ListActiveWorktreeRows(ctx)
 	if err != nil {
 		slog.Warn(sweep.label+": list worktrees", "err", err)
-		return
+		return true
 	}
 	ids := make([]int64, len(wts))
 	for i := range wts {
@@ -116,41 +116,43 @@ func sweepStaleFinalizes(ctx context.Context, st *State, sweep staleSweep) {
 	latest, err := st.Store.LatestEventPerWorktree(ctx, ids, finalizeEventTypes)
 	if err != nil {
 		slog.Warn(sweep.label+": query events", "err", err)
-		return
+		return true
 	}
 	for _, row := range wts {
 		if last, ok := latest[row.ID]; ok && sweep.covers(last) {
-			failUnownedFinalize(ctx, st, sweep, row)
+			running = failUnownedFinalize(ctx, st, sweep, row) || running
 		}
 	}
+	return running
 }
 
-func failUnownedFinalize(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow) {
+func failUnownedFinalize(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow) (owned bool) {
 	release, free, err := wtlock.TryAcquire(wtlock.Finalize, row.Path)
 	if err != nil {
 		slog.Warn(sweep.label+": probe the finalize lock", "wt", row.Path, "err", err)
-		return
+		return true
 	}
 	if !free {
-		return
+		return true
 	}
 	defer release()
 	st.Store.FlushEvents(ctx)
 	latest, err := st.Store.LatestEventPerWorktree(ctx, []int64{row.ID}, finalizeEventTypes)
 	if err != nil {
 		slog.Warn(sweep.label+": re-read the finalize under its lock", "wt", row.Path, "err", err)
-		return
+		return true
 	}
 	start := latest[row.ID]
 	if !sweep.covers(start) {
-		return
+		return false
 	}
 	reached, err := st.Store.LatestEventPerWorktree(ctx, []int64{row.ID}, store.FinalizeProgressEventTypes)
 	if err != nil {
 		slog.Warn(sweep.label+": query how far the finalize got", "wt", row.Path, "err", err)
-		return
+		return true
 	}
 	failStaleFinalize(ctx, st, sweep, row, start, reached[row.ID])
+	return false
 }
 
 // failStaleFinalize records the interrupted finalize of row,
@@ -244,7 +246,30 @@ func interruptedPhase(t trigger, start, reached store.Event) store.FinalizePhase
 //
 // The same tick re-runs creates that failed for a transient cause once
 // their back-off elapsed (see sweepCreateRetries).
+//
+// The loop ticks only while it has something to watch: a finalize in
+// flight, one run by another process, or a failed create waiting for
+// its re-run. Otherwise it sleeps until wakeWatchdog, so an idle daemon
+// never wakes for it.
 func FinalizeWatchdogLoop(ctx context.Context, st *State) {
+	for {
+		watchWhileBusy(ctx, st)
+		select {
+		case <-ctx.Done():
+			return
+		case <-st.watchdogWake:
+		}
+	}
+}
+
+func (st *State) wakeWatchdog() {
+	select {
+	case st.watchdogWake <- struct{}{}:
+	default:
+	}
+}
+
+func watchWhileBusy(ctx context.Context, st *State) {
 	ticker := time.NewTicker(watchdogInterval)
 	defer ticker.Stop()
 	for {
@@ -252,11 +277,18 @@ func FinalizeWatchdogLoop(ctx context.Context, st *State) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			sweepExpiredFinalizes(ctx, st)
-			sweepOrphanedFinalizes(ctx, st)
-			sweepCreateRetries(ctx, st)
+		}
+		if !sweepWatched(ctx, st) {
+			return
 		}
 	}
+}
+
+func sweepWatched(ctx context.Context, st *State) (busy bool) {
+	sweepExpiredFinalizes(ctx, st)
+	foreign := sweepOrphanedFinalizes(ctx, st)
+	pending := sweepCreateRetries(ctx, st)
+	return foreign || pending || len(st.SnapshotInFlightFinalizes()) > 0
 }
 
 func sweepExpiredFinalizes(ctx context.Context, st *State) {

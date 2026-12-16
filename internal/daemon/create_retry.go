@@ -121,15 +121,16 @@ func retryDue(p store.PendingCreateRetry, now time.Time) bool {
 // a teardown) runs on the worktree. A worktree with a finalize or
 // teardown in flight is left alone; the re-run claims the finalize slot
 // like any other, so a teardown preempts it as usual.
-func sweepCreateRetries(ctx context.Context, st *State) {
-	pending, err := st.Store.PendingCreateRetries(ctx)
+func sweepCreateRetries(ctx context.Context, st *State) (pending bool) {
+	retries, err := st.Store.PendingCreateRetries(ctx)
 	if err != nil {
 		slog.Warn("create-retry sweep: list failed creates", "err", err)
-		return
+		return true
 	}
-	for _, p := range dueCreateRetries(pending, time.Now(), st.createRetryBlocked) {
+	for _, p := range dueCreateRetries(retries, time.Now(), st.createRetryBlocked) {
 		launchCreateRetry(st, p)
 	}
+	return len(retries) > 0
 }
 
 // dueCreateRetries keeps the pending retries whose back-off elapsed at
