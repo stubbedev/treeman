@@ -834,8 +834,10 @@ func stopBefore(ctx context.Context, st *State, phase string, repoID, wtID int64
 	if interrupted != nil {
 		payload = map[string]string{"interrupted_error": interrupted.Error()}
 	}
-	_ = st.Store.WriteEvent(ctx, store.LevelWarn, store.EvtWorktreeCreateCancel,
-		"finalize aborted before "+phase, repoID, wtID, "", 0, payload)
+	if err := st.Store.WriteEvent(context.WithoutCancel(ctx), store.LevelWarn, store.EvtWorktreeCreateCancel,
+		"finalize aborted before "+phase, repoID, wtID, "", 0, payload); err != nil {
+		slog.Warn("record the preempted finalize", "wt_id", wtID, "phase", phase, "err", err)
+	}
 	return true, nil
 }
 
