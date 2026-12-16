@@ -15,13 +15,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/procgroup"
 	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/pkg/safego"
 )
@@ -113,7 +113,7 @@ func RunHooksOrphan(
 		return out, err
 	}
 	out.Groups = make([]GroupOutcome, 0, len(entries))
-	cmds := make([]*exec.Cmd, 0, len(entries))
+	procs := make([]*procgroup.Group, 0, len(entries))
 	for i, entry := range entries {
 		if len(entry.Run) == 0 {
 			continue
@@ -124,20 +124,20 @@ func RunHooksOrphan(
 		if err != nil {
 			return out, err
 		}
-		c, err := spawnDetached(cmdStr, repoRoot, logPath, env, wait)
+		g, err := spawnDetached(cmdStr, repoRoot, logPath, env, wait)
 		if err != nil {
 			return out, err
 		}
-		cmds = append(cmds, c)
+		procs = append(procs, g)
 		out.Groups = append(out.Groups, GroupOutcome{
 			Command:         cmdStr,
-			PID:             c.Process.Pid,
+			PID:             g.PID(),
 			LogPath:         logPath,
 			ContinueOnError: entry.ContinueOnError,
 		})
 	}
 	if wait {
-		waitGroups(ctx, cmds, out.Groups, func(int) {})
+		waitGroups(ctx, procs, out.Groups, func(int) {})
 	}
 	return out, nil
 }
@@ -176,7 +176,7 @@ func RunHooks(
 		return out, err
 	}
 	out.Groups = make([]GroupOutcome, 0, len(entries))
-	cmds := make([]*exec.Cmd, 0, len(entries))
+	procs := make([]*procgroup.Group, 0, len(entries))
 	for i, entry := range entries {
 		if len(entry.Run) == 0 {
 			continue
@@ -186,20 +186,20 @@ func RunHooks(
 		if err != nil {
 			return out, err
 		}
-		c, err := spawnDetached(cmdStr, worktreePath, logPath, env, wait)
+		g, err := spawnDetached(cmdStr, worktreePath, logPath, env, wait)
 		if err != nil {
 			return out, err
 		}
-		cmds = append(cmds, c)
+		procs = append(procs, g)
 		out.Groups = append(out.Groups, GroupOutcome{
 			Command:         cmdStr,
-			PID:             c.Process.Pid,
+			PID:             g.PID(),
 			LogPath:         logPath,
 			ContinueOnError: entry.ContinueOnError,
 		})
 	}
 	if wait {
-		waitGroups(ctx, cmds, out.Groups, func(idx int) {
+		waitGroups(ctx, procs, out.Groups, func(idx int) {
 			if out.Groups[idx].LogPath == "" {
 				return
 			}
@@ -334,55 +334,29 @@ func shellSingleQuote(s string) string {
 	return b.String()
 }
 
-// spawnDetached forks a `setsid /bin/sh -c <cmd>` child in cwd with
-// exactly env (see buildEnv) and stdout+stderr redirected to logPath.
-// Returns the *exec.Cmd so the caller can either reap it inline
-// (`Wait()` on the wait=true path) or fire-and-forget via a detached
-// goroutine.
-func spawnDetached(cmdStr, cwd, logPath string, env []string, wait bool) (*exec.Cmd, error) {
+func spawnDetached(cmdStr, cwd, logPath string, env []string, wait bool) (*procgroup.Group, error) {
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("open hook log %s: %w", logPath, err)
 	}
 	defer func() { _ = logFile.Close() }()
-
-	// Platform shell + detach attr live in shell_{unix,other}.go —
-	// windows has no /bin/sh and no Setsid, so building the command
-	// there fails up front with a clear message instead of a scattered
-	// syscall type error (#89).
-	c, err := shellCommand(cmdStr)
+	g, err := procgroup.Start(procgroup.Spec{Shell: cmdStr, Dir: cwd, Env: env, Stdout: logFile, Stderr: logFile})
 	if err != nil {
-		return nil, err
-	}
-	c.Dir = cwd
-	c.Env = env
-	c.Stdout = logFile
-	c.Stderr = logFile
-	c.Stdin = nil
-
-	if err := c.Start(); err != nil {
-		return nil, fmt.Errorf("setsid spawn `%s`: %w", cmdStr, err)
+		return nil, fmt.Errorf("run hook: %w", err)
 	}
 	if !wait {
-		// Caller doesn't want to block on completion. Reap the child
-		// asynchronously so zombies don't pile up against this
-		// daemon process. Log non-zero exits at WARN so a background
-		// hook that's silently failing on every fire has a trail.
 		safego.Go("hook:reap", "", func() {
-			err := c.Wait()
-			if err == nil {
+			code, err := g.Wait()
+			if err != nil {
+				slog.Warn("background hook ended abnormally", "cmd", cmdStr, "err", err)
 				return
 			}
-			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-				slog.Warn("background hook non-zero exit",
-					"cmd", cmdStr, "exit_code", exitErr.ExitCode())
-				return
+			if code != 0 {
+				slog.Warn("background hook non-zero exit", "cmd", cmdStr, "exit_code", code)
 			}
-			slog.Warn("background hook wait failed",
-				"cmd", cmdStr, "err", err)
 		})
 	}
-	return c, nil
+	return g, nil
 }
 
 // buildEnv assembles the env shipped to every hook subprocess of one

@@ -2,12 +2,11 @@ package hooks
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"os"
-	"os/exec"
 	"time"
 
+	"github.com/stubbedev/treeman/internal/procgroup"
 	"github.com/stubbedev/treeman/internal/progress"
 	"github.com/stubbedev/treeman/pkg/safego"
 )
@@ -19,24 +18,18 @@ const logGrowthPoll = 15 * time.Second
 // groups run, output appended to any group's log counts as progress on
 // ctx, as does each group's exit, so a long but visibly working hook
 // is never mistaken for a stalled one.
-func waitGroups(ctx context.Context, cmds []*exec.Cmd, groups []GroupOutcome, afterExit func(idx int)) {
+func waitGroups(ctx context.Context, procs []*procgroup.Group, groups []GroupOutcome, afterExit func(idx int)) {
 	stop := reportWhileLogsGrow(ctx, groups)
 	defer stop()
-	for idx, c := range cmds {
-		groups[idx].ExitCode = exitCodeOf(c.Wait())
+	for idx, g := range procs {
+		code, err := g.Wait()
+		if err != nil {
+			slog.Warn("hook group ended abnormally", "cmd", groups[idx].Command, "err", err)
+		}
+		groups[idx].ExitCode = code
 		afterExit(idx)
 		progress.Report(ctx)
 	}
-}
-
-func exitCodeOf(err error) int {
-	if err == nil {
-		return 0
-	}
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return exitErr.ExitCode()
-	}
-	return -1
 }
 
 func reportWhileLogsGrow(ctx context.Context, groups []GroupOutcome) (stop func()) {

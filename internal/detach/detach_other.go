@@ -3,11 +3,12 @@
 package detach
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
 )
 
 func NewSession(*exec.Cmd) error {
-	return fmt.Errorf("starting a process in its own session is not supported on %s", runtime.GOOS)
+	return fmt.Errorf("start a process in its own session on %s: %w", runtime.GOOS, errors.ErrUnsupported)
 }
