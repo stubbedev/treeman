@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -42,6 +43,24 @@ func (s *Store) SetBranchMigrated(ctx context.Context, worktreeID int64, dbKey, 
 			updated_at  = excluded.updated_at`,
 		worktreeID, dbKey, branch, fingerprint, time.Now().UnixMilli())
 	return err
+}
+
+func (s *Store) ActiveMigratedFP(ctx context.Context, repoID int64, dbKey string) (string, bool, error) {
+	var lo, hi sql.NullString
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT MIN(m.fingerprint), MAX(m.fingerprint)
+		FROM active_branch_db a
+		JOIN branch_db_migrated m
+		  ON m.worktree_id = a.worktree_id AND m.db_key = a.db_key AND m.branch = a.branch
+		WHERE a.repo_id = ? AND a.db_key = ?`,
+		repoID, dbKey).Scan(&lo, &hi)
+	if err != nil {
+		return "", false, fmt.Errorf("read the migrated fingerprint of active %s in repo %d: %w", dbKey, repoID, err)
+	}
+	if !lo.Valid || lo.String != hi.String {
+		return "", false, nil
+	}
+	return lo.String, true, nil
 }
 
 // ClearBranchMigratedForKey drops every branch's migrated-fingerprint for

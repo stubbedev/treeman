@@ -114,3 +114,46 @@ func TestListBranchDurablesUnusedSince(t *testing.T) {
 		t.Fatalf("unused = %+v, want only _tmbs_old", got)
 	}
 }
+
+func TestBranchDurableMigratedFP(t *testing.T) {
+	ctx := context.Background()
+	st, repoID, wtID := openTestStoreWithWt(t)
+	row := BranchDurableRow{
+		RepoID: repoID, WorktreeID: wtID, Engine: "mysql",
+		DBKey: "app_a", Branch: "develop", DurableName: "_tmbs_fp", MigratedFP: "fp-A",
+	}
+	if err := st.RecordBranchDurable(ctx, row, ""); err != nil {
+		t.Fatal(err)
+	}
+	if fp, ok, err := st.BranchDurableMigratedFP(ctx, repoID, "_tmbs_fp"); err != nil || !ok || fp != "fp-A" {
+		t.Fatalf("migrated fp = %q ok=%t err=%v, want fp-A", fp, ok, err)
+	}
+	got, err := st.ListBranchDurables(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].MigratedFP != "fp-A" {
+		t.Fatalf("listed rows = %+v, want one with MigratedFP fp-A", got)
+	}
+
+	row.MigratedFP = ""
+	if err := st.RecordBranchDurable(ctx, row, ""); err != nil {
+		t.Fatal(err)
+	}
+	if fp, ok, err := st.BranchDurableMigratedFP(ctx, repoID, "_tmbs_fp"); err != nil || ok {
+		t.Fatalf("recapture without a fingerprint: got %q ok=%t err=%v, want unknown", fp, ok, err)
+	}
+	var isNull bool
+	if err := st.DB.QueryRowContext(ctx,
+		`SELECT migrated_fp IS NULL FROM branch_durables WHERE repo_id = ? AND durable_name = ?`,
+		repoID, "_tmbs_fp").Scan(&isNull); err != nil {
+		t.Fatal(err)
+	}
+	if !isNull {
+		t.Fatal("an unknown fingerprint must be stored as NULL")
+	}
+
+	if fp, ok, err := st.BranchDurableMigratedFP(ctx, repoID, "_tmbs_untracked"); err != nil || ok {
+		t.Fatalf("untracked durable: got %q ok=%t err=%v, want unknown", fp, ok, err)
+	}
+}

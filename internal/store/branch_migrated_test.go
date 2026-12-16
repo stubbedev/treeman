@@ -61,3 +61,33 @@ func TestBranchMigratedRoundTrip(t *testing.T) {
 		t.Error("ForWorktree should clear every db_key")
 	}
 }
+
+func TestActiveMigratedFP(t *testing.T) {
+	ctx := context.Background()
+	st, repoID, wtID := openTestStoreWithWt(t)
+
+	if _, ok, err := st.ActiveMigratedFP(ctx, repoID, "app_a"); err != nil || ok {
+		t.Fatalf("no owner: ok=%t err=%v, want unknown", ok, err)
+	}
+	if err := st.SetActiveBranch(ctx, repoID, wtID, "app_a", "develop", "mysql"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.ActiveMigratedFP(ctx, repoID, "app_a"); err != nil || ok {
+		t.Fatalf("owner never migrated: ok=%t err=%v, want unknown", ok, err)
+	}
+	if err := st.SetBranchMigrated(ctx, wtID, "app_a", "feature", "fp-other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.ActiveMigratedFP(ctx, repoID, "app_a"); err != nil || ok {
+		t.Fatalf("only another branch migrated: ok=%t err=%v, want unknown", ok, err)
+	}
+	if err := st.SetBranchMigrated(ctx, wtID, "app_a", "develop", "fp-A"); err != nil {
+		t.Fatal(err)
+	}
+	if fp, ok, err := st.ActiveMigratedFP(ctx, repoID, "app_a"); err != nil || !ok || fp != "fp-A" {
+		t.Fatalf("got %q ok=%t err=%v, want fp-A", fp, ok, err)
+	}
+	if _, ok, err := st.ActiveMigratedFP(ctx, repoID+1, "app_a"); err != nil || ok {
+		t.Fatalf("other repo: ok=%t err=%v, want unknown", ok, err)
+	}
+}

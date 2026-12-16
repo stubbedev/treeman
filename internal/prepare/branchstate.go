@@ -844,40 +844,70 @@ func runBranchScoped(ctx context.Context, a branchScopedArgs) (Outcome, error) {
 // Returns (builtEmpty, decision). Extracted verbatim from
 // runBranchScoped's `case !exists` block.
 func (a branchScopedArgs) seedFresh(ctx context.Context, active, branch string) (bool, string, error) {
-	return a.seedFreshFrom(ctx, active, branch, true)
+	builtEmpty, src, err := a.seedFreshFrom(ctx, active, branch, true)
+	if err != nil {
+		return false, "", err
+	}
+	if err := a.inheritMigrated(ctx, active, branch, src); err != nil {
+		return false, "", err
+	}
+	return builtEmpty, seedDecision(src.how), nil
 }
+
+func seedDecision(how string) string { return "seed:" + how }
 
 // seedFreshFrom is seedFresh with the durable-resume source optional:
 // useDurable=false skips this branch's own durable copy and seeds from
 // the parent / base snapshot / dump / empty chain only.
-func (a branchScopedArgs) seedFreshFrom(ctx context.Context, active, branch string, useDurable bool) (bool, string, error) {
-	filled, how, ferr := a.fill(ctx, active, branch, useDurable)
+func (a branchScopedArgs) seedFreshFrom(ctx context.Context, active, branch string, useDurable bool) (bool, fillSource, error) {
+	src, filled, ferr := a.fill(ctx, active, branch, useDurable)
 	if ferr != nil {
-		return false, "", ferr
+		return false, fillSource{}, ferr
 	}
-	builtEmpty := false
-	if !filled {
-		if err := a.eng.drv.Empty(ctx, active); err != nil {
-			return false, "", fmt.Errorf("empty active %s: %w", active, err)
-		}
-		builtEmpty = true
-		dumps, derr := dumpsReady(a.d.Dump, a.worktreePath)
-		if derr != nil {
-			return false, "", derr
-		}
-		if len(dumps) > 0 && a.loadDump != nil {
-			for _, dr := range dumps {
-				if err := a.loadDump(ctx, active, dr); err != nil {
-					return false, "", fmt.Errorf("load dump %s: %w", dr.Path, err)
-				}
-				progress.Report(ctx)
-			}
-			how = "dump"
-		} else {
-			how = "empty"
-		}
+	if filled {
+		return false, src, nil
 	}
-	return builtEmpty, "seed:" + how, nil
+	if err := a.eng.drv.Empty(ctx, active); err != nil {
+		return false, fillSource{}, fmt.Errorf("empty active %s: %w", active, err)
+	}
+	dumps, derr := dumpsReady(a.d.Dump, a.worktreePath)
+	if derr != nil {
+		return false, fillSource{}, derr
+	}
+	if len(dumps) == 0 || a.loadDump == nil {
+		return true, fillSource{how: "empty"}, nil
+	}
+	for _, dr := range dumps {
+		if err := a.loadDump(ctx, active, dr); err != nil {
+			return false, fillSource{}, fmt.Errorf("load dump %s: %w", dr.Path, err)
+		}
+		progress.Report(ctx)
+	}
+	return true, fillSource{how: "dump"}, nil
+}
+
+type fillSource struct {
+	how        string
+	migratedFP string
+}
+
+func (a branchScopedArgs) inheritMigrated(ctx context.Context, active, branch string, src fillSource) error {
+	if src.migratedFP == "" {
+		return nil
+	}
+	if err := a.st.SetBranchMigrated(ctx, a.worktreeID, active, branch, src.migratedFP); err != nil {
+		return fmt.Errorf("record the migrated fingerprint %s of %s (branch %q) inherited from its %s source: %w",
+			src.migratedFP, active, branch, src.how, err)
+	}
+	return nil
+}
+
+func (a branchScopedArgs) liveSource(ctx context.Context, how, ns string) (fillSource, error) {
+	fp, _, err := a.st.ActiveMigratedFP(ctx, a.repoID, ns)
+	if err != nil {
+		return fillSource{}, err
+	}
+	return fillSource{how: how, migratedFP: fp}, nil
 }
 
 // adoptExisting handles the `!hasOld` arm of runBranchScoped: the active
@@ -932,7 +962,7 @@ func (a branchScopedArgs) swapBranch(ctx context.Context, active, old, branch st
 	if err := a.st.SetActiveBranch(ctx, a.repoID, a.worktreeID, active, branch, a.eng.engine); err != nil {
 		return "", fmt.Errorf("record active-branch marker (pre-fill): %w", err)
 	}
-	filled, how, ferr := a.fill(ctx, active, branch, true)
+	src, filled, ferr := a.fill(ctx, active, branch, true)
 	if ferr != nil {
 		return "", ferr
 	}
@@ -940,9 +970,12 @@ func (a branchScopedArgs) swapBranch(ctx context.Context, active, old, branch st
 		// No durable copy and no resolvable parent: the data we just
 		// captured (old branch's state) IS the branch point for a
 		// new branch forked off old. Leave it in place.
-		how = "branch-point"
+		return "swap:branch-point", nil
 	}
-	return "swap:" + how, nil
+	if err := a.inheritMigrated(ctx, active, branch, src); err != nil {
+		return "", err
+	}
+	return "swap:" + src.how, nil
 }
 
 // migrateNeeded reports whether the branch_scoped migrate step must run.
@@ -1034,30 +1067,38 @@ func (a branchScopedArgs) recordClean(ctx context.Context, active, branch, decis
 // durable copy (resume) → the base branch's live namespace (seed from the
 // upstream checkout) → the base branch's freshest durable SNAPSHOT (seed
 // from a parked base, e.g. `develop` that lives only as a ref) → the main
-// worktree's live namespace (parent-main; branch-agnostic last resort). Returns
-// (filled, how) — filled=false means no source was available and the
-// caller decides the fallback (empty). useDurable=false skips the resume
-// source (see reseedPastDurable).
-func (a branchScopedArgs) fill(ctx context.Context, active, branch string, useDurable bool) (bool, string, error) {
+// worktree's live namespace (parent-main; branch-agnostic last resort).
+// filled=false means no source was available and the caller decides the
+// fallback (empty). useDurable=false skips the resume source (see
+// reseedPastDurable).
+func (a branchScopedArgs) fill(ctx context.Context, active, branch string, useDurable bool) (fillSource, bool, error) {
 	if useDurable {
 		resumed, err := a.resumeDurableVerified(ctx, active, branch)
 		if err != nil {
-			return false, "", err
+			return fillSource{}, false, err
 		}
 		if resumed {
-			return true, "resume", nil
+			fp, _, err := a.st.BranchDurableMigratedFP(ctx, a.repoID, a.eng.durable(active, branch))
+			if err != nil {
+				return fillSource{}, false, err
+			}
+			return fillSource{how: "resume", migratedFP: fp}, true, nil
 		}
 	}
 	parent, ok, err := a.parentDB(ctx, branch)
 	if err != nil {
-		return false, "", err
+		return fillSource{}, false, err
 	}
 	if ok && parent != "" && parent != active {
 		if pe, _ := a.eng.drv.Exists(ctx, parent); pe {
-			if err := a.seedParentVerified(ctx, parent, active); err != nil {
-				return false, "", err
+			src, err := a.liveSource(ctx, "parent", parent)
+			if err != nil {
+				return fillSource{}, false, err
 			}
-			return true, "parent", nil
+			if err := a.seedParentVerified(ctx, parent, active); err != nil {
+				return fillSource{}, false, err
+			}
+			return src, true, nil
 		}
 	}
 	// The base branch's live DB is unavailable — its worktree was torn
@@ -1067,33 +1108,37 @@ func (a branchScopedArgs) fill(ctx context.Context, active, branch string, useDu
 	// migrate then applies only the new branch's own added migrations on
 	// top (incremental), so a branch off develop still inherits develop's
 	// data without a dump.
-	snap, base, ok, err := a.baseBranchDurable(ctx, branch)
+	snap, ok, err := a.baseBranchDurable(ctx, branch)
 	if err != nil {
-		return false, "", err
+		return fillSource{}, false, err
 	}
 	if ok {
-		if err := a.eng.drv.Restore(ctx, snap, active); err != nil {
-			return false, "", fmt.Errorf("seed %q from base branch %q durable snapshot %q: %w",
-				active, base, snap, err)
+		if err := a.eng.drv.Restore(ctx, snap.DurableName, active); err != nil {
+			return fillSource{}, false, fmt.Errorf("seed %q from base branch %q durable snapshot %q: %w",
+				active, snap.Branch, snap.DurableName, err)
 		}
-		if err := a.st.TouchBranchDurable(ctx, a.repoID, snap); err != nil {
-			return false, "", fmt.Errorf("record use of durable %q: %w", snap, err)
+		if err := a.st.TouchBranchDurable(ctx, a.repoID, snap.DurableName); err != nil {
+			return fillSource{}, false, fmt.Errorf("record use of durable %q: %w", snap.DurableName, err)
 		}
-		return true, "parent-snapshot", nil
+		return fillSource{how: "parent-snapshot", migratedFP: snap.MigratedFP}, true, nil
 	}
 	// Last resort: the main worktree's live DB. It holds whatever branch
 	// the repo root is on, so it ranks below the base's own snapshot.
 	if mainDB, ok, err := a.mainFallbackDB(ctx, branch); err != nil {
-		return false, "", err
+		return fillSource{}, false, err
 	} else if ok && mainDB != "" && mainDB != active {
 		if pe, _ := a.eng.drv.Exists(ctx, mainDB); pe {
-			if err := a.seedParentVerified(ctx, mainDB, active); err != nil {
-				return false, "", err
+			src, err := a.liveSource(ctx, "parent-main", mainDB)
+			if err != nil {
+				return fillSource{}, false, err
 			}
-			return true, "parent-main", nil
+			if err := a.seedParentVerified(ctx, mainDB, active); err != nil {
+				return fillSource{}, false, err
+			}
+			return src, true, nil
 		}
 	}
-	return false, "", nil
+	return fillSource{}, false, nil
 }
 
 // resumeDurableVerified restores `branch`'s durable copy into `active`
@@ -1252,19 +1297,19 @@ func (a branchScopedArgs) baseBranchName(ctx context.Context, branch string) (st
 // worktree (and the main overlay), the durable name that branch would carry
 // — `durable(active, base)` — so durables of sibling databases that merely
 // share a name prefix (e.g. the test DB) are never matched. Among existing
-// candidates it picks the most-recently-used. Returns ("", "", false) when
-// no base branch resolves or no snapshot exists.
-func (a branchScopedArgs) baseBranchDurable(ctx context.Context, branch string) (string, string, bool, error) {
+// candidates it picks the most-recently-used. Not found when no base
+// branch resolves or no snapshot exists.
+func (a branchScopedArgs) baseBranchDurable(ctx context.Context, branch string) (store.BranchDurableRow, bool, error) {
 	base, err := a.baseBranchName(ctx, branch)
 	if err != nil {
-		return "", "", false, err
+		return store.BranchDurableRow{}, false, err
 	}
 	if base == "" || base == branch {
-		return "", "", false, nil
+		return store.BranchDurableRow{}, false, nil
 	}
 	rows, err := a.st.ListWorktreesForRepo(ctx, a.repoID)
 	if err != nil {
-		return "", "", false, fmt.Errorf("list the worktrees of repo %d: %w", a.repoID, err)
+		return store.BranchDurableRow{}, false, fmt.Errorf("list the worktrees of repo %d: %w", a.repoID, err)
 	}
 	mainCfg := *a.cfg
 	config.ApplyMainWorktreeOverlay(&mainCfg)
@@ -1285,13 +1330,14 @@ func (a branchScopedArgs) baseBranchDurable(ctx context.Context, branch string) 
 		candidates[a.eng.durable(act, base)] = struct{}{}
 	}
 	if len(candidates) == 0 {
-		return "", "", false, nil
+		return store.BranchDurableRow{}, false, nil
 	}
 	durs, err := a.st.ListBranchDurables(ctx, a.repoID)
 	if err != nil {
-		return "", "", false, fmt.Errorf("list the durable copies of repo %d: %w", a.repoID, err)
+		return store.BranchDurableRow{}, false, fmt.Errorf("list the durable copies of repo %d: %w", a.repoID, err)
 	}
-	best, bestUsed := "", int64(-1)
+	var best store.BranchDurableRow
+	found := false
 	for _, d := range durs {
 		if d.Engine != a.eng.engine || d.Branch != base {
 			continue
@@ -1299,18 +1345,15 @@ func (a branchScopedArgs) baseBranchDurable(ctx context.Context, branch string) 
 		if _, ok := candidates[d.DurableName]; !ok {
 			continue
 		}
-		if d.LastUsedAt <= bestUsed {
+		if found && d.LastUsedAt <= best.LastUsedAt {
 			continue
 		}
 		if ex, _ := a.eng.drv.Exists(ctx, d.DurableName); !ex {
 			continue
 		}
-		best, bestUsed = d.DurableName, d.LastUsedAt
+		best, found = d, true
 	}
-	if best == "" {
-		return "", "", false, nil
-	}
-	return best, base, true, nil
+	return best, found, nil
 }
 
 // parentSourceKeep returns a predicate excluding keys/indices that belong
@@ -1502,10 +1545,11 @@ func (a branchScopedArgs) reseedPastDurable(ctx context.Context, active, branch 
 		map[string]string{"durable": dur, "branch": branch, "error": cause.Error()})
 	// No Drop first: every fill primitive (Restore, RestoreParent, Empty)
 	// resets its target per the nsDriver contract.
-	builtEmpty, seeded, err := a.seedFreshFrom(ctx, active, branch, false)
+	builtEmpty, src, err := a.seedFreshFrom(ctx, active, branch, false)
 	if err != nil {
 		return false, "", fmt.Errorf("%w (re-seed without durable: %w)", cause, err)
 	}
+	seeded := seedDecision(src.how)
 	if err := a.migrate(ctx, active); err != nil {
 		return false, "", err
 	}
@@ -1596,6 +1640,12 @@ func captureTracked(
 		return err
 	}
 	defer end()
+	fp, _, err := st.GetBranchMigrated(ctx, row.WorktreeID, row.DBKey, row.Branch)
+	if err != nil {
+		return fmt.Errorf("read the migrated fingerprint of %s (branch %q) before capturing it into %s: %w",
+			row.DBKey, row.Branch, row.DurableName, err)
+	}
+	row.MigratedFP = fp
 	if err := capture(ctx, eng.drv, row.DBKey, row.DurableName); err != nil {
 		return err
 	}

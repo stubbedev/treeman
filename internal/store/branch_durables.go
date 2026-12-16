@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/stubbedev/treeman/internal/engine"
@@ -24,6 +25,7 @@ type BranchDurableRow struct {
 	DurableName string
 	CreatedAt   int64
 	LastUsedAt  int64
+	MigratedFP  string
 }
 
 // RecordBranchDurable upserts the tracking row for a durable copy captured at
@@ -50,16 +52,18 @@ func (s *Store) RecordBranchDurable(ctx context.Context, r BranchDurableRow, con
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO branch_durables(repo_id, worktree_id, engine, db_key, branch,
-		                            durable_name, created_at, last_used_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		                            durable_name, created_at, last_used_at, migrated_fp)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(repo_id, durable_name) DO UPDATE SET
 			worktree_id  = excluded.worktree_id,
 			engine       = excluded.engine,
 			db_key       = excluded.db_key,
 			branch       = excluded.branch,
-			last_used_at = excluded.last_used_at`,
+			last_used_at = excluded.last_used_at,
+			migrated_fp  = excluded.migrated_fp`,
 		r.RepoID, wtID, r.Engine, r.DBKey, r.Branch,
-		r.DurableName, r.CreatedAt, r.LastUsedAt); err != nil {
+		r.DurableName, r.CreatedAt, r.LastUsedAt,
+		sql.NullString{String: r.MigratedFP, Valid: r.MigratedFP != ""}); err != nil {
 		return fmt.Errorf("record the %s durable %s: %w", r.Engine, r.DurableName, err)
 	}
 	if err := clearPending(ctx, tx, PendingCreate{
@@ -80,6 +84,21 @@ func (s *Store) DeleteBranchDurable(ctx context.Context, repoID int64, durableNa
 		`DELETE FROM branch_durables WHERE repo_id = ? AND durable_name = ?`,
 		repoID, durableName)
 	return err
+}
+
+func (s *Store) BranchDurableMigratedFP(ctx context.Context, repoID int64, durableName string) (string, bool, error) {
+	var fp sql.NullString
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT migrated_fp FROM branch_durables WHERE repo_id = ? AND durable_name = ?`,
+		repoID, durableName).Scan(&fp)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("read the migrated fingerprint of durable %s in repo %d: %w", durableName, repoID, err)
+	default:
+		return fp.String, fp.Valid, nil
+	}
 }
 
 // ListAllDurableNamesByEngine returns the set of durable_name values across
@@ -120,7 +139,7 @@ func (s *Store) ListBranchDurables(ctx context.Context, repoID int64) ([]BranchD
 	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT repo_id, COALESCE(worktree_id, 0), engine, db_key, branch,
-		       durable_name, created_at, last_used_at
+		       durable_name, created_at, last_used_at, COALESCE(migrated_fp, '')
 		FROM branch_durables WHERE repo_id = ? ORDER BY branch, durable_name`, repoID)
 	if err != nil {
 		return nil, err
@@ -147,7 +166,7 @@ func (s *Store) TouchBranchDurable(ctx context.Context, repoID int64, durableNam
 func (s *Store) ListBranchDurablesUnusedSince(ctx context.Context, repoID, cutoffMs int64) ([]BranchDurableRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT d.repo_id, COALESCE(d.worktree_id, 0), d.engine, d.db_key, d.branch,
-		       d.durable_name, d.created_at, d.last_used_at
+		       d.durable_name, d.created_at, d.last_used_at, COALESCE(d.migrated_fp, '')
 		FROM branch_durables d
 		WHERE d.repo_id = ? AND d.last_used_at < ?
 		  AND NOT EXISTS (
@@ -167,7 +186,7 @@ func scanBranchDurables(rows *sql.Rows, out []BranchDurableRow) ([]BranchDurable
 	for rows.Next() {
 		var r BranchDurableRow
 		if err := rows.Scan(&r.RepoID, &r.WorktreeID, &r.Engine, &r.DBKey,
-			&r.Branch, &r.DurableName, &r.CreatedAt, &r.LastUsedAt); err != nil {
+			&r.Branch, &r.DurableName, &r.CreatedAt, &r.LastUsedAt, &r.MigratedFP); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

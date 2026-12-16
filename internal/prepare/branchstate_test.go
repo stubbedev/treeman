@@ -1059,3 +1059,171 @@ func TestBranchScopedStatusReportsBranchListingFailure(t *testing.T) {
 		t.Errorf("error %q does not report the failed branch listing of %s", err, notARepo)
 	}
 }
+
+func (f *bsFixture) countMigrates() *int {
+	f.t.Helper()
+	n := 0
+	f.d.Migrate = &config.Step{Run: "true"}
+	f.migrateFn = func(context.Context, string) error {
+		n++
+		return nil
+	}
+	return &n
+}
+
+func (f *bsFixture) migratedParent(fp string) {
+	f.t.Helper()
+	ctx := context.Background()
+	sibID, err := f.st.EnsureWorktree(ctx, f.repoID, f.t.TempDir(), "sibslug", "develop")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.st.SetActiveBranch(ctx, f.repoID, sibID, "parentdb", "develop", "mysql"); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.st.SetBranchMigrated(ctx, sibID, "parentdb", "develop", fp); err != nil {
+		f.t.Fatal(err)
+	}
+	f.set("parentdb", map[string]string{"p": "1"})
+	f.parent = func(string) (string, bool, error) { return "parentdb", true, nil }
+}
+
+func (f *bsFixture) assertMigratedFP(branch, want string) {
+	f.t.Helper()
+	got, ok, err := f.st.GetBranchMigrated(context.Background(), f.worktreeID, f.active, branch)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if !ok || got != want {
+		f.t.Fatalf("branch_db_migrated(%s) = %q (ok=%t), want %q", branch, got, ok, want)
+	}
+}
+
+func TestSeedFromMigratedParentSkipsMigrate(t *testing.T) {
+	f := newBSFixture(t)
+	migrates := f.countMigrates()
+	f.migratedParent("fp-A")
+	f.migrateFP = "fp-A"
+
+	out := f.run("feature/x")
+	if out.Decision != "seed:parent" {
+		t.Fatalf("decision = %q, want seed:parent", out.Decision)
+	}
+	if *migrates != 0 {
+		t.Fatalf("migrate ran %d times on data seeded at the current fingerprint, want 0", *migrates)
+	}
+	f.assertMigratedFP("feature/x", "fp-A")
+}
+
+func TestSeedFromParentWithNewMigrationMigratesOnce(t *testing.T) {
+	f := newBSFixture(t)
+	migrates := f.countMigrates()
+	f.migratedParent("fp-A")
+	f.migrateFP = "fp-B"
+
+	out := f.run("feature/x")
+	if out.Decision != "seed:parent" {
+		t.Fatalf("decision = %q, want seed:parent", out.Decision)
+	}
+	if *migrates != 1 {
+		t.Fatalf("migrate ran %d times for a branch with a new migration, want 1", *migrates)
+	}
+	f.assertMigratedFP("feature/x", "fp-B")
+}
+
+func TestSeedFromUnmigratedParentMigrates(t *testing.T) {
+	f := newBSFixture(t)
+	migrates := f.countMigrates()
+	f.migrateFP = "fp-A"
+	f.set("parentdb", map[string]string{"p": "1"})
+	f.parent = func(string) (string, bool, error) { return "parentdb", true, nil }
+
+	f.run("feature/x")
+	if *migrates != 1 {
+		t.Fatalf("migrate ran %d times for a parent with no migrated fingerprint, want 1", *migrates)
+	}
+}
+
+func TestResumeInheritsDurableFingerprint(t *testing.T) {
+	for name, tc := range map[string]struct {
+		resumeFP string
+		want     int
+	}{
+		"unchanged files skip migrate": {"fp-A", 0},
+		"changed files migrate":        {"fp-B", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newBSFixture(t)
+			migrates := f.countMigrates()
+			f.migrateFP = "fp-A"
+			f.run("develop")
+			f.write(f.active, "k", "v")
+			if err := teardownActive(ctx, f.eng, f.st, f.repoID, f.worktreeID, f.active); err != nil {
+				t.Fatal(err)
+			}
+			if fp, ok, err := f.st.BranchDurableMigratedFP(ctx, f.repoID, f.durable("develop")); err != nil || !ok || fp != "fp-A" {
+				t.Fatalf("captured durable fingerprint = %q ok=%t err=%v, want fp-A", fp, ok, err)
+			}
+
+			*migrates = 0
+			f.migrateFP = tc.resumeFP
+			out := f.run("develop")
+			if out.Decision != "seed:resume" {
+				t.Fatalf("decision = %q, want seed:resume", out.Decision)
+			}
+			f.assertActive("k")
+			if *migrates != tc.want {
+				t.Fatalf("migrate ran %d times, want %d", *migrates, tc.want)
+			}
+		})
+	}
+}
+
+func TestResumeDurableWithoutFingerprintMigrates(t *testing.T) {
+	ctx := context.Background()
+	f := newBSFixture(t)
+	migrates := f.countMigrates()
+	f.migrateFP = "fp-A"
+	f.set(f.durable("develop"), map[string]string{"k": "v"})
+	if err := f.st.RecordBranchDurable(ctx, store.BranchDurableRow{
+		RepoID: f.repoID, WorktreeID: f.worktreeID, Engine: "mysql",
+		DBKey: f.active, Branch: "develop", DurableName: f.durable("develop"),
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	out := f.run("develop")
+	if out.Decision != "seed:resume" {
+		t.Fatalf("decision = %q, want seed:resume", out.Decision)
+	}
+	if *migrates != 1 {
+		t.Fatalf("migrate ran %d times on a durable without a recorded fingerprint, want 1", *migrates)
+	}
+}
+
+func TestSeedFromBaseSnapshotInheritsFingerprint(t *testing.T) {
+	ctx := context.Background()
+	f := newBSFixture(t)
+	migrates := f.countMigrates()
+	f.migrateFP = "fp-A"
+	devDur := f.durable("develop")
+	f.set(devDur, map[string]string{"dev": "1"})
+	if err := f.st.RecordBranchDurable(ctx, store.BranchDurableRow{
+		RepoID: f.repoID, WorktreeID: f.worktreeID, Engine: "mysql",
+		DBKey: f.active, Branch: "develop", DurableName: devDur, MigratedFP: "fp-A",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.parent = func(string) (string, bool, error) { return "", false, nil }
+	f.baseBranch = func(string) string { return "develop" }
+
+	out := f.run("feature/x")
+	if out.Decision != "seed:parent-snapshot" {
+		t.Fatalf("decision = %q, want seed:parent-snapshot", out.Decision)
+	}
+	if *migrates != 0 {
+		t.Fatalf("migrate ran %d times on a snapshot at the current fingerprint, want 0", *migrates)
+	}
+	f.assertMigratedFP("feature/x", "fp-A")
+}
