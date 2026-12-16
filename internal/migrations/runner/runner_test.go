@@ -27,7 +27,7 @@ func TestRunErrorsWhenRunEmpty(t *testing.T) {
 
 // TestRunErrorMentionsSeedLabelWhenSeed asserts that an empty seed
 // spec produces a "seed.run is required" error rather than a
-// "migrations.migrate.run" error — the label routes the diagnostic
+// "migrate.run" error — the label routes the diagnostic
 // to whichever YAML block actually broke.
 func TestRunErrorMentionsSeedLabelWhenSeed(t *testing.T) {
 	_, err := Run(context.Background(), FromSeed(config.Step{}), t.TempDir(), "anydb", template.Context{}, nil)

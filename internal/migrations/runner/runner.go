@@ -1,5 +1,5 @@
 // Package runner invokes a user-declared shell command (either a
-// migration runner from `migrations.migrate` or a seeder from
+// migration runner from `databases[].migrate` or a seeder from
 // `databases[].seed`) against a target database. The command and
 // env-var overrides come verbatim from YAML — no framework-based
 // dispatch lives here.
@@ -37,7 +37,7 @@ import (
 type Spec struct {
 	Run     string
 	Env     map[string]string
-	Label   string // e.g. "migrations.migrate" or "seed"
+	Label   string // e.g. "migrate", "seed" or "rollback"
 	LogPath string
 	// ExtraEnv holds already-resolved literal env vars (NOT template-
 	// rendered, unlike Env) layered onto the subprocess after the
