@@ -377,7 +377,7 @@ func finalizeWorktree(
 	// the main worktree's branch_scoped active DB is the bare,
 	// overlay-resolved name the root `.env` already targets).
 	// Ensure the declared port slots are allocated before patches/hooks
-	// render `{{ port.* }}`. The CLI allocates at `wt create` time; an
+	// render `{port_<name>}`. The CLI allocates at `wt create` time; an
 	// external `git worktree add` reaches finalize via the lifecycle
 	// watcher with no ports yet, so without this its patches/hooks would
 	// see empty port values. Allocate is idempotent — a no-op when the
