@@ -85,6 +85,13 @@ func TestWorktreeStateEvent(t *testing.T) {
 			wantState: StateQueued,
 		},
 		{
+			name:      "a checkout-only finalize reads dormant and hides an earlier prepare terminal",
+			op:        op(11, EvtWorktreeCreateDormant, LevelInfo),
+			prepare:   op(10, EvtPrepareEnd, LevelInfo),
+			wantType:  EvtWorktreeCreateDormant,
+			wantState: StateDormant,
+		},
+		{
 			name:      "no events at all reads ready",
 			wantState: StateReady,
 		},
@@ -114,6 +121,13 @@ func TestLatestWorktreeStates(t *testing.T) {
 	settled, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/settled", "settled", "b")
 	standalone, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/standalone", "standalone", "b")
 	nothing, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/nothing", "nothing", "b")
+	dormant, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/dormant", "dormant", "b")
+	dormantLogged, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/dormant-logged", "dormant-logged", "b")
+	for _, id := range []int64{inFlight, settled, standalone, nothing} {
+		if err := st.MarkWorktreeSetUp(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// A finalize whose database prepares finished but whose fan-out has not.
 	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateStart, "finalize beginning", repoID, inFlight, "", 0, nil)
@@ -124,8 +138,10 @@ func TestLatestWorktreeStates(t *testing.T) {
 	// A standalone prepare run with no lifecycle op around it.
 	_ = st.WriteEvent(ctx, LevelError, EvtPrepareError, "migrate failed", repoID, standalone, "", 0, nil)
 	_ = st.WriteEvent(ctx, LevelInfo, EvtPrepareEnd, "rerun ok", repoID, standalone, "", 0, nil)
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateStart, "finalize beginning", repoID, dormantLogged, "", 0, nil)
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateDormant, "checkout ready", repoID, dormantLogged, "", 0, nil)
 
-	states, err := st.LatestWorktreeStates(ctx, []int64{inFlight, settled, standalone, nothing})
+	states, err := st.LatestWorktreeStates(ctx, []int64{inFlight, settled, standalone, nothing, dormant, dormantLogged})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +161,13 @@ func TestLatestWorktreeStates(t *testing.T) {
 		t.Errorf("standalone state = %q, want %q", state, StateReady)
 	}
 	if _, ok := states[nothing]; ok {
-		t.Error("worktree without lifecycle events must be absent from the map")
+		t.Error("a set-up worktree without lifecycle events must be absent from the map")
+	}
+	if state, bucket := DeriveWorktreeState(states[dormant]); state != StateDormant || bucket != BucketStable {
+		t.Errorf("never set-up worktree without lifecycle events = %q/%q, want %q/%q", state, bucket, StateDormant, BucketStable)
+	}
+	if got := states[dormantLogged]; got.EventType != EvtWorktreeCreateDormant || got.Message != "checkout ready" {
+		t.Errorf("dormant worktree with events = %q %q, want its own %q event", got.EventType, got.Message, EvtWorktreeCreateDormant)
 	}
 }
 

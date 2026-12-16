@@ -17,6 +17,7 @@ const (
 // Worktree lifecycle states derived by DeriveWorktreeState.
 const (
 	StateReady     = "ready"
+	StateDormant   = "dormant"
 	StateQueued    = "queued"
 	StatePreparing = "preparing"
 	StateDeferred  = "deferred"
@@ -31,7 +32,7 @@ const PhaseBeforeEngines = "before-engines"
 // opens the operation and its terminals (end/error/deferred) close it.
 var WorktreeOpEventTypes = []string{
 	EvtWorktreeCreateQueued, EvtWorktreeCreateStart, EvtWorktreeCreateEnd, EvtWorktreeCreateError,
-	EvtWorktreeCreateDeferred,
+	EvtWorktreeCreateDeferred, EvtWorktreeCreateDormant,
 	EvtWorktreeDeleteQueued, EvtWorktreeDeleteStart, EvtWorktreeDeleteEnd, EvtWorktreeDeleteError,
 	EvtWorktreeReapQueued, EvtWorktreeReapStart, EvtWorktreeReapEnd, EvtWorktreeReapError,
 }
@@ -60,6 +61,8 @@ func DeriveWorktreeState(last Event) (state, bucket string) {
 		return StatePreparing, BucketUp
 	case EvtWorktreeCreateDeferred:
 		return StateDeferred, BucketStable
+	case EvtWorktreeCreateDormant:
+		return StateDormant, BucketStable
 	case EvtWorktreeCreateError, EvtPrepareError, EvtWorktreeDeleteError, EvtWorktreeReapError:
 		if last.Level == LevelError {
 			return StateError, BucketFailed
@@ -158,6 +161,15 @@ func (s *Store) LatestWorktreeStates(ctx context.Context, wtIDs []int64) (map[in
 	for id, prep := range preps {
 		if _, ok := ops[id]; !ok {
 			out[id] = prep
+		}
+	}
+	dormant, err := s.DormantWorktrees(ctx, wtIDs)
+	if err != nil {
+		return nil, err
+	}
+	for id := range dormant {
+		if _, ok := out[id]; !ok {
+			out[id] = Event{EventType: EvtWorktreeCreateDormant, Level: LevelInfo}
 		}
 	}
 	return out, nil

@@ -162,6 +162,7 @@ that emits it.
 | `worktree:create:error` | `store.EvtWorktreeCreateError` |
 | `worktree:create:cancel` | `store.EvtWorktreeCreateCancel` |
 | `worktree:create:deferred` | `store.EvtWorktreeCreateDeferred` |
+| `worktree:create:dormant` | `store.EvtWorktreeCreateDormant` |
 | `worktree:delete:queued` | `store.EvtWorktreeDeleteQueued` |
 | `worktree:delete:start` | `store.EvtWorktreeDeleteStart` |
 | `worktree:delete:end` | `store.EvtWorktreeDeleteEnd` |

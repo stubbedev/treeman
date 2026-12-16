@@ -121,6 +121,7 @@ const (
 	EvtWorktreeCreateError    = "worktree:create:error"
 	EvtWorktreeCreateCancel   = "worktree:create:cancel"
 	EvtWorktreeCreateDeferred = "worktree:create:deferred"
+	EvtWorktreeCreateDormant  = "worktree:create:dormant"
 	EvtWorktreeDeleteQueued   = "worktree:delete:queued"
 	EvtWorktreeDeleteStart    = "worktree:delete:start"
 	EvtWorktreeDeleteEnd      = "worktree:delete:end"

@@ -775,6 +775,7 @@ func (s *Store) EnsureWorktreeWithAdmin(ctx context.Context, repoID int64, path,
 			SET slug = ?,
 			    branch = COALESCE(?, branch),
 			    admin_dir = COALESCE(?, admin_dir),
+			    setup_at = CASE WHEN deleted_at IS NOT NULL AND teardown_error IS NULL THEN NULL ELSE setup_at END,
 			    deleted_at = NULL,
 			    teardown_error = NULL
 			WHERE id = ?`, slug, br, ad, id); err != nil {
@@ -838,8 +839,9 @@ func (s *Store) EnsureMainWorktree(ctx context.Context, repoID int64, path, slug
 			SET slug = ?,
 			    branch = COALESCE(?, branch),
 			    deleted_at = NULL,
-			    is_main = 1
-			WHERE id = ?`, slug, br, id); err != nil {
+			    is_main = 1,
+			    setup_at = COALESCE(setup_at, ?)
+			WHERE id = ?`, slug, br, nowMillis(), id); err != nil {
 			return 0, err
 		}
 		return id, nil
@@ -850,9 +852,10 @@ func (s *Store) EnsureMainWorktree(ctx context.Context, repoID int64, path, slug
 	if branch != "" {
 		br = branch
 	}
+	now := nowMillis()
 	res, err := s.DB.ExecContext(ctx,
-		"INSERT INTO worktrees(repo_id, path, slug, branch, created_at, is_main) VALUES (?, ?, ?, ?, ?, 1)",
-		repoID, path, slug, br, nowMillis())
+		"INSERT INTO worktrees(repo_id, path, slug, branch, created_at, is_main, setup_at) VALUES (?, ?, ?, ?, ?, 1, ?)",
+		repoID, path, slug, br, now, now)
 	if err != nil {
 		return 0, err
 	}
