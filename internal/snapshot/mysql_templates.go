@@ -77,14 +77,18 @@ func removeMysqlTemplate(ctx context.Context, st *store.Store, fingerprint strin
 }
 
 func collectMysqlTemplate(ctx context.Context, st *store.Store, fingerprint string) (bool, error) {
-	if IsPinned(fingerprint) {
-		return false, nil
-	}
 	release, ok, err := tryLockTemplate(fingerprint)
 	if err != nil || !ok {
 		return false, err
 	}
 	defer release()
+	return collectLockedMysqlTemplate(ctx, st, fingerprint)
+}
+
+func collectLockedMysqlTemplate(ctx context.Context, st *store.Store, fingerprint string) (bool, error) {
+	if IsPinned(fingerprint) {
+		return false, nil
+	}
 	return true, removeMysqlTemplate(ctx, st, fingerprint)
 }
 

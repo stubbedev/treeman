@@ -191,6 +191,46 @@ func TestPurgeKeepsPinnedAndLockedTemplatesAndReportsThem(t *testing.T) {
 	}
 }
 
+func TestASweepThatLockedBeforeTheBuilderPinnedKeepsTheTemplate(t *testing.T) {
+	ctx := context.Background()
+	st, repoID := openIsolatedStore(t)
+	dir := builtTemplate(t, st, repoID, "racefp", time.Now())
+
+	release, ok, err := tryLockTemplate("racefp")
+	if err != nil || !ok {
+		t.Fatalf("the sweep could not lock the template: ok=%v err=%v", ok, err)
+	}
+	unpin := Pin("racefp")
+	defer unpin()
+	builderLocked := make(chan func())
+	go func() {
+		unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, dir, nil)
+		if err != nil {
+			t.Error(err)
+			close(builderLocked)
+			return
+		}
+		builderLocked <- unlock
+	}()
+
+	removed, err := collectLockedMysqlTemplate(ctx, st, "racefp")
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed {
+		t.Fatal("the sweep removed a template the builder pinned while the sweep held its lock")
+	}
+	unlock, ok := <-builderLocked
+	if !ok {
+		t.Fatal("the builder never got the template lock")
+	}
+	defer unlock()
+	if !exists(t, dir) || !recorded(t, st, "racefp") {
+		t.Fatal("the builder found its pinned ancestor gone after the sweep released the lock")
+	}
+}
+
 func TestBootSweepReconcilesTemplateDatadirs(t *testing.T) {
 	ctx := context.Background()
 	st, repoID := openIsolatedStore(t)

@@ -224,6 +224,8 @@ type adoptedDrops struct {
 	cancel  context.CancelFunc
 	mu      sync.Mutex
 	stopped bool
+	running int
+	cut     bool
 	wg      sync.WaitGroup
 }
 
@@ -241,23 +243,39 @@ func (a *adoptedDrops) adopt(drain dbmysql.DrainFunc) {
 		drain(ctx)
 		return
 	}
+	a.running++
 	a.wg.Go(func() {
+		defer a.finished()
 		ctx, cancel := context.WithTimeout(a.ctx, dbmysql.DropDrainTimeout)
 		defer cancel()
 		drain(ctx)
 	})
 }
 
+func (a *adoptedDrops) finished() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.running--
+}
+
+func (a *adoptedDrops) cutRunning() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cut = a.running > 0
+	a.cancel()
+}
+
 func (a *adoptedDrops) stop(ctx context.Context) bool {
 	a.mu.Lock()
 	a.stopped = true
 	a.mu.Unlock()
-	cancelAtDeadline := context.AfterFunc(ctx, a.cancel)
-	defer cancelAtDeadline()
+	cancelAtDeadline := context.AfterFunc(ctx, a.cutRunning)
 	a.wg.Wait()
-	finished := ctx.Err() == nil
+	cancelAtDeadline()
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.cancel()
-	return finished
+	return !a.cut
 }
 
 // expiredLeases returns the finalizes the watchdog acts on at now, and

@@ -75,3 +75,22 @@ func TestInProcessFinalizeLeavesBackgroundDropsToThePrepare(t *testing.T) {
 		t.Fatal("an in-process finalize adopted background drops no daemon outlives the call to drain")
 	}
 }
+
+func TestShutdownAfterItsDeadlineStillReportsDropsThatFinishedInTime(t *testing.T) {
+	st := newTestState(t)
+	st.finalizeRunOptions("/wt").OnBackgroundWork(func(context.Context) {})
+	for {
+		st.backgroundDrops.mu.Lock()
+		running := st.backgroundDrops.running
+		st.backgroundDrops.mu.Unlock()
+		if running == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !st.WaitBackgroundDropsDrained(expired) {
+		t.Fatal("shutdown reported drops that had all finished before its deadline as cut off")
+	}
+}
