@@ -223,7 +223,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Glob patterns for the directories holding migration files.\nCarried on the detection Spec reported by `treeman frameworks detect` /\n`treeman doctor`; not emitted into `inputs[]` by `treeman init`\n(init scaffolds only from built-in frameworks)."
+          "description": "Glob patterns for the directories holding migration files.\nCarried on the detection Spec reported by `treeman frameworks\ndetect` / `treeman doctor`; `treeman init` combines each with\n`file_pattern` into a scaffolded `databases[].inputs[]` entry."
         },
         "file_pattern": {
           "type": "string",
@@ -234,22 +234,22 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Lockfiles (e.g. `requirements.txt`, `pyproject.toml`,\n`composer.lock`) carried on the detection Spec. To fold a\nlockfile into the snapshot hash, declare it under\n`databases[].inputs[]`."
+          "description": "Lockfiles (e.g. `requirements.txt`, `pyproject.toml`,\n`composer.lock`) carried on the detection Spec. `treeman init`\nscaffolds each as a `kind: lockfile` entry under\n`databases[].inputs[]`, which folds it into the snapshot hash."
         },
         "engine_hint": {
           "type": "string",
-          "description": "Optional hint about the database engine this framework\ntargets — `mysql`, `postgres`, etc. Carried on the detection\nSpec; not used by `treeman init` (which scaffolds only from\nbuilt-in frameworks)."
+          "description": "Optional hint about the database engine this framework\ntargets — `mysql`, `postgres`, etc. `treeman init` scaffolds a\n`databases[]` entry for this engine."
         },
         "migrate_run": {
           "type": "string",
-          "description": "MigrateRun is the shell command `treeman init` writes into the\nscaffolded `migrations.migrate.run` field (e.g. `php artisan\nmigrate --force`). Declaring it lets an unlisted framework get a\nrunnable migrate block instead of a hand-written one (#74)."
+          "description": "MigrateRun is the shell command `treeman init` writes into the\nscaffolded `databases[].migrate.run` field (e.g. `php artisan\nmigrate --force`). Declaring it lets an unlisted framework get a\nrunnable migrate block instead of a hand-written one (#74)."
         },
         "migrate_env": {
           "additionalProperties": {
             "type": "string"
           },
           "type": "object",
-          "description": "MigrateEnv is the env-var override map `treeman init` writes into\n`migrations.migrate.env`. Each value may use the `{target_db}`\nplaceholder so the runtime substitutes the per-run template DB."
+          "description": "MigrateEnv is the env-var override map `treeman init` writes into\n`databases[].migrate.env`. Each value may use the `{target_db}`\nplaceholder so the runtime substitutes the per-run template DB."
         },
         "rollback_run": {
           "type": "string",
@@ -270,7 +270,7 @@
         "migration_dirs",
         "file_pattern"
       ],
-      "description": "CustomFramework — `frameworks:` entry, lets users declare\nmigration frameworks treeman doesn't know about natively. Added to\nthe detector registry (via RegistryFor) consulted by `treeman fw\ndetect` and `treeman doctor`; `treeman init` and the MCP\n`fw_detect` tool use only the built-in registry and ignore these\nentries. At runtime treeman watches `databases[].inputs[]` directly."
+      "description": "CustomFramework — `frameworks:` entry, lets users declare\nmigration frameworks treeman doesn't know about natively. Added to\nthe detector registry (via RegistryFor) consulted by `treeman\nframeworks detect`, `treeman doctor` and the `treeman init`\nscaffold; init reads the entries from the global config, since the\nrepo config does not exist yet when it scaffolds. The MCP\n`fw_detect` tool uses only the built-in registry. At runtime\ntreeman watches `databases[].inputs[]` directly."
     },
     "DaemonConfig": {
       "properties": {
@@ -685,7 +685,7 @@
       "properties": {
         "keep_days": {
           "type": "integer",
-          "description": "KeepDays sets the retention window in days. Rows older than\n`now - keep_days * 24h` are removed on each daemon prune tick.\n0 disables pruning (keep forever). Default 14."
+          "description": "KeepDays sets the retention window in days. Rows older than\n`now - keep_days * 24h` are removed on each daemon prune tick.\n0 disables pruning (keep forever). Default 14 when unset."
         }
       },
       "additionalProperties": false,
@@ -994,13 +994,13 @@
               "type": "integer",
               "maximum": 15,
               "minimum": 0,
-              "description": "Bound of the logical-DB window the {redis_queue_db}/{redis_cache_db} tokens map into (default window 6..15). Lower for hosted Redis tiers exposing fewer than 16 DBs."
+              "description": "Bound of the logical-DB window the {slug_redis_queue}/{slug_redis_cache} tokens map into (default window 6..15). Lower for hosted Redis tiers exposing fewer than 16 DBs."
             },
             "db_max": {
               "type": "integer",
               "maximum": 15,
               "minimum": 0,
-              "description": "Bound of the logical-DB window the {redis_queue_db}/{redis_cache_db} tokens map into (default window 6..15). Lower for hosted Redis tiers exposing fewer than 16 DBs."
+              "description": "Bound of the logical-DB window the {slug_redis_queue}/{slug_redis_cache} tokens map into (default window 6..15). Lower for hosted Redis tiers exposing fewer than 16 DBs."
             }
           },
           "additionalProperties": false,
@@ -1053,7 +1053,7 @@
       "properties": {
         "cap_per_repo": {
           "type": "integer",
-          "description": "Hard cap on cached snapshots per repository. Eviction runs\ninline on every `RecordSnapshot`: rows above the cap (LRU\norder) are dropped immediately in a background goroutine.\nDefault 8. Set to 0 to disable the inline cap (rely on the\nperiodic sweep only)."
+          "description": "Hard cap on cached snapshots per repository. Eviction runs\ninline on every `RecordSnapshot`: rows above the cap (LRU\norder) are dropped immediately in a background goroutine.\nDefault 8 when unset. Set to 0 to disable the inline cap (rely\non the periodic sweep only)."
         },
         "keep_per_source": {
           "type": "integer",
@@ -1147,8 +1147,20 @@
     "Step": {
       "properties": {
         "run": {
-          "type": "string",
-          "description": "Run is the shell command treeman invokes via `sh -c`.\nRequired; an empty Run aborts `prepare` with a clear error."
+          "oneOf": [
+            {
+              "type": "string",
+              "description": "Single shell command executed via `sh -c`."
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "description": "Ordered list of shell commands chained with `\u0026\u0026`."
+            }
+          ],
+          "description": "Run is the shell command treeman invokes via `sh -c`. The YAML\naccepts a single string or a list of strings; a list runs each\ncommand in its own subshell, in order, chained with `\u0026\u0026`.\nRequired; an empty Run aborts `prepare` with a clear error."
         },
         "env": {
           "additionalProperties": {
@@ -1163,7 +1175,7 @@
       "required": [
         "run"
       ],
-      "description": "Step is one user-declared shell command executed against a target\ndatabase. Used by both `databases[].migrate:` and\n`databases[].seed:` — the same shape, different lifecycle slots.\n\nThe framework's CLI reads its target DB from its own config — for\nmost stacks that's a connection string the user already keeps in\n`.env` (or wires up in `config/database.yml`, `data-source.ts`,\netc.). Treeman builds per-worktree template databases with names\nlike `myapp_template_feature-x` and needs to redirect the command\nat *that* DB, not the one the committed `.env` references. The\n`Env` map says which env-var names to override; values are\nrendered through the same `template` pass that produces the\nper-run DB name. The scaffold convention is to set `DB_NAME`\n(Laravel's preset uses the framework-native `DB_DATABASE`); the\nuser weaves `${DB_NAME}` into the relevant slot of their Run\ncommand (typically inside a DSN) or wires their config to read\nit. Supported substitutions:\n\n\t{target_db}         — resolved per-run database name / key prefix\n\t{slug}              — the slug value\n\t{slug_dash}         — slug with underscores → hyphens\n\t{slug_redis_queue}  — slug-derived Redis queue DB index (6..15)\n\t{slug_redis_cache}  — slug-derived Redis cache DB index (6..15)\n\t{db:\u003cindex\u003e}        — rendered name of `databases[\u003cindex\u003e]` in the\n\t                      current context (main-worktree overlay applied),\n\t                      for a step that also migrates a sibling engine\n\nUnknown keys fail loud at config-load time. Treeman also exports\n`TREEMAN_TARGET_DB` to the subprocess unconditionally as a safety\nnet for tooling that wants the resolved name without a custom env\nmapping."
+      "description": "Step is one user-declared shell command executed against a target\ndatabase. Used by both `databases[].migrate:` and\n`databases[].seed:` — the same shape, different lifecycle slots.\n\nThe framework's CLI reads its target DB from its own config — for\nmost stacks that's a connection string the user already keeps in\n`.env` (or wires up in `config/database.yml`, `data-source.ts`,\netc.). Treeman builds per-worktree template databases with names\nlike `myapp_template_feature-x` and needs to redirect the command\nat *that* DB, not the one the committed `.env` references. The\n`Env` map says which env-var names to override; values are\nrendered through the same `template` pass that produces the\nper-run DB name. The scaffold convention is to set `DB_NAME`\n(Laravel's preset uses the framework-native `DB_DATABASE`); the\nuser weaves `${DB_NAME}` into the relevant slot of their Run\ncommand (typically inside a DSN) or wires their config to read\nit. Supported substitutions:\n\n\t{target_db}         — resolved per-run database name / key prefix\n\t{slug}              — the slug value\n\t{slug_dash}         — slug with underscores → hyphens\n\t{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)\n\t{slug_redis_cache}  — slug-derived Redis cache DB index (same window)\n\t{db:\u003cindex\u003e}        — rendered name of `databases[\u003cindex\u003e]` in the\n\t                      current context (main-worktree overlay applied),\n\t                      for a step that also migrates a sibling engine\n\nUnknown keys fail loud at config-load time. Treeman also exports\n`TREEMAN_TARGET_DB` to the subprocess unconditionally as a safety\nnet for tooling that wants the resolved name without a custom env\nmapping."
     },
     "TestClonesSpec": {
       "properties": {

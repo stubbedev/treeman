@@ -596,10 +596,12 @@ worktree.
 
 CustomFramework — `frameworks:` entry, lets users declare
 migration frameworks treeman doesn't know about natively. Added to
-the detector registry (via RegistryFor) consulted by `treeman fw
-detect` and `treeman doctor`; `treeman init` and the MCP
-`fw_detect` tool use only the built-in registry and ignore these
-entries. At runtime treeman watches `databases[].inputs[]` directly.
+the detector registry (via RegistryFor) consulted by `treeman
+frameworks detect`, `treeman doctor` and the `treeman init`
+scaffold; init reads the entries from the global config, since the
+repo config does not exist yet when it scaffolds. The MCP
+`fw_detect` tool uses only the built-in registry. At runtime
+treeman watches `databases[].inputs[]` directly.
 
 #### `markers` *(array of string)* — **required**
 
@@ -611,9 +613,9 @@ Example: `["alembic.ini", "migrations/env.py"]`.
 #### `migration_dirs` *(array of string)* — **required**
 
 Glob patterns for the directories holding migration files.
-Carried on the detection Spec reported by `treeman frameworks detect` /
-`treeman doctor`; not emitted into `inputs[]` by `treeman init`
-(init scaffolds only from built-in frameworks).
+Carried on the detection Spec reported by `treeman frameworks
+detect` / `treeman doctor`; `treeman init` combines each with
+`file_pattern` into a scaffolded `databases[].inputs[]` entry.
 
 #### `file_pattern` *(string)* — **required**
 
@@ -624,28 +626,27 @@ Glob pattern for individual migration files within
 #### `lockfiles` *(array of string)*
 
 Lockfiles (e.g. `requirements.txt`, `pyproject.toml`,
-`composer.lock`) carried on the detection Spec. To fold a
-lockfile into the snapshot hash, declare it under
-`databases[].inputs[]`.
+`composer.lock`) carried on the detection Spec. `treeman init`
+scaffolds each as a `kind: lockfile` entry under
+`databases[].inputs[]`, which folds it into the snapshot hash.
 
 #### `engine_hint` *(string)*
 
 Optional hint about the database engine this framework
-targets — `mysql`, `postgres`, etc. Carried on the detection
-Spec; not used by `treeman init` (which scaffolds only from
-built-in frameworks).
+targets — `mysql`, `postgres`, etc. `treeman init` scaffolds a
+`databases[]` entry for this engine.
 
 #### `migrate_run` *(string)*
 
 MigrateRun is the shell command `treeman init` writes into the
-scaffolded `migrations.migrate.run` field (e.g. `php artisan
+scaffolded `databases[].migrate.run` field (e.g. `php artisan
 migrate --force`). Declaring it lets an unlisted framework get a
 runnable migrate block instead of a hand-written one (#74).
 
 #### `migrate_env` *(object)*
 
 MigrateEnv is the env-var override map `treeman init` writes into
-`migrations.migrate.env`. Each value may use the `{target_db}`
+`databases[].migrate.env`. Each value may use the `{target_db}`
 placeholder so the runtime substitutes the per-run template DB.
 
 #### `rollback_run` *(string)*
@@ -1152,7 +1153,7 @@ a hook_runs row also drops its captured stdout/stderr.
 
 KeepDays sets the retention window in days. Rows older than
 `now - keep_days * 24h` are removed on each daemon prune tick.
-0 disables pruning (keep forever). Default 14.
+0 disables pruning (keep forever). Default 14 when unset.
 
 ### MainWorktreeConfig
 
@@ -1364,8 +1365,8 @@ the inline-on-write eviction path.
 Hard cap on cached snapshots per repository. Eviction runs
 inline on every `RecordSnapshot`: rows above the cap (LRU
 order) are dropped immediately in a background goroutine.
-Default 8. Set to 0 to disable the inline cap (rely on the
-periodic sweep only).
+Default 8 when unset. Set to 0 to disable the inline cap (rely
+on the periodic sweep only).
 
 #### `keep_per_source` *(integer)*
 
@@ -1504,8 +1505,8 @@ it. Supported substitutions:
 	{target_db}         — resolved per-run database name / key prefix
 	{slug}              — the slug value
 	{slug_dash}         — slug with underscores → hyphens
-	{slug_redis_queue}  — slug-derived Redis queue DB index (6..15)
-	{slug_redis_cache}  — slug-derived Redis cache DB index (6..15)
+	{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)
+	{slug_redis_cache}  — slug-derived Redis cache DB index (same window)
 	{db:<index>}        — rendered name of `databases[<index>]` in the
 	                      current context (main-worktree overlay applied),
 	                      for a step that also migrates a sibling engine
@@ -1515,9 +1516,11 @@ Unknown keys fail loud at config-load time. Treeman also exports
 net for tooling that wants the resolved name without a custom env
 mapping.
 
-#### `run` *(string)* — **required**
+#### `run` *(one of: string, array of string)* — **required**
 
-Run is the shell command treeman invokes via `sh -c`.
+Run is the shell command treeman invokes via `sh -c`. The YAML
+accepts a single string or a list of strings; a list runs each
+command in its own subshell, in order, chained with `&&`.
 Required; an empty Run aborts `prepare` with a clear error.
 
 #### `env` *(object)*
