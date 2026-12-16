@@ -82,8 +82,8 @@ func NewRedisDBRange(lo, hi int) (RedisDBRange, error) {
 		return RedisDBRange{}, fmt.Errorf("redis db window min %d > max %d", lo, hi)
 	}
 	return RedisDBRange{
-		minOffset: int8(lo - DefaultRedisDBMin), //nolint:gosec // range-validated 0..15
-		maxOffset: int8(hi - DefaultRedisDBMax), //nolint:gosec // range-validated 0..15
+		minOffset: int8(lo - DefaultRedisDBMin),
+		maxOffset: int8(hi - DefaultRedisDBMax),
 	}, nil
 }
 

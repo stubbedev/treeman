@@ -2052,7 +2052,6 @@ func registryWorktreeForBranch(ctx context.Context, repoRoot, branch string) (st
 	if err != nil {
 		return "", false, fmt.Errorf("open the treeman store to find the worktree of %s on %s: %w", repoRoot, branch, err)
 	}
-	//nolint:gosec // WorktreeNotTearingDown is a compile-time constant fragment
 	row := st.DB.QueryRowContext(ctx, `
 		SELECT w.path FROM worktrees w JOIN repos r ON r.id = w.repo_id
 		WHERE r.path = ? COLLATE NOCASE AND w.deleted_at IS NULL AND w.branch = ?

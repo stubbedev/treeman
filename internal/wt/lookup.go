@@ -30,7 +30,6 @@ func LookupWorktree(ctx context.Context, repoRoot, name string, sink Sink) (stri
 	if err != nil {
 		return "", false, err
 	}
-	//nolint:gosec // WorktreeNotTearingDown is a compile-time constant fragment
 	rows, err := st.DB.QueryContext(ctx, `
 		SELECT w.path, w.slug, COALESCE(w.branch,'')
 		FROM worktrees w JOIN repos r ON r.id = w.repo_id

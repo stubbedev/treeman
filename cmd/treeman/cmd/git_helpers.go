@@ -220,7 +220,6 @@ func tearingDownPaths(ctx context.Context, repoRoot string) (map[string]bool, er
 	if err != nil {
 		return nil, fmt.Errorf("open the treeman store to list the worktrees of %s being torn down: %w", repoRoot, err)
 	}
-	//nolint:gosec // WorktreeNotTearingDown is a compile-time constant fragment
 	rows, err := st.DB.QueryContext(ctx, `
 		SELECT w.path FROM worktrees w JOIN repos r ON r.id = w.repo_id
 		WHERE r.path = ? COLLATE NOCASE AND w.deleted_at IS NULL

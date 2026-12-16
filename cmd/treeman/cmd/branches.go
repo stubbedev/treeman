@@ -190,7 +190,6 @@ func branchOccupancy(ctx context.Context, repoRoot string) (map[string]string, e
 	if err != nil {
 		return nil, fmt.Errorf("open the treeman store to list the worktrees of %s: %w", repoRoot, err)
 	}
-	//nolint:gosec // WorktreeNotTearingDown is a compile-time constant fragment
 	rows, err := st.DB.QueryContext(ctx, `
 		SELECT COALESCE(w.branch, ''), w.path
 		FROM worktrees w JOIN repos r ON r.id = w.repo_id
