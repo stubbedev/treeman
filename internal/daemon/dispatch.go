@@ -949,7 +949,7 @@ func fireOnFileChange(
 		if tmpl == "" {
 			tmpl = d.KeyPrefix
 		}
-		rendered, err := template.Render(tmpl, template.FromSlug(sl))
+		rendered, err := template.Render(tmpl, template.FromSlug(sl, cfg.RedisDBRange()))
 		if err != nil {
 			slog.Warn("file-change: render the database name for TREEMAN_WATCH_DB_NAME",
 				"wt", wtPath, "db_idx", dbIdx, "template", tmpl, "err", err)

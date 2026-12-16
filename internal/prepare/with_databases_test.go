@@ -27,7 +27,7 @@ func TestWithDatabasesRendersTheServerThatServesEachDatabase(t *testing.T) {
 			{Engine: "redis", KeyPrefix: "app:{slug}:"},
 		},
 	}
-	tplCtx := template.FromSlug(slug.Slug{Value: "a"})
+	tplCtx := template.FromSlug(slug.Slug{Value: "a"}, slug.DefaultRedisDBRange())
 	render := func(want string) {
 		t.Helper()
 		c, err := WithDatabases(ctx, cfg, tplCtx, "/tmp/repo/a", st, wtID)

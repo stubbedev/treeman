@@ -13,7 +13,7 @@ import (
 // the filter tests. Tests assert the rendered value through the
 // smudge path, so the slug must be predictable.
 func tplCtx() template.Context {
-	return template.FromSlug(slug.Slug{Value: "feat-x", Source: slug.SourceTicket})
+	return template.FromSlug(slug.Slug{Value: "feat-x", Source: slug.SourceTicket}, slug.DefaultRedisDBRange())
 }
 
 // TestSmudgeClean<Driver>Roundtrip locks the canonical invariant of

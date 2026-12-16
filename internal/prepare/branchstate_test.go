@@ -174,7 +174,7 @@ func newBSFixture(t *testing.T) *bsFixture {
 	fake := newFakeNS()
 	eng := &branchEngine{drv: fake, scope: scopeName, engine: "mysql"}
 
-	active, err := activeNamespace(d, scopeName, "wtslug")
+	active, err := activeNamespace(d, scopeName, "wtslug", slug.DefaultRedisDBRange())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func (f *bsFixture) args(
 ) branchScopedArgs {
 	return branchScopedArgs{
 		cfg: f.cfg, d: f.d, dbIdx: 0, worktreePath: f.worktreePath,
-		tplCtx: template.FromSlug(slug.Slug{Value: "wtslug"}),
+		tplCtx: template.FromSlug(slug.Slug{Value: "wtslug"}, slug.DefaultRedisDBRange()),
 		st:     f.st, repoID: f.repoID, worktreeID: f.worktreeID,
 		eng: f.eng, resolveParent: rp, resolveMainFn: rm, resolveBaseBranchFn: rbb,
 		resolveDefaultBranchFn: rdb, migrateFP: f.migrateFP, migrateFn: f.migrateFn,
@@ -404,7 +404,7 @@ func TestBranchScopedSeedsFromDeletedWorktreeDurable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sibActive, err := activeNamespace(f.d, scopeName, "sibslug")
+	sibActive, err := activeNamespace(f.d, scopeName, "sibslug", slug.DefaultRedisDBRange())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -881,7 +881,7 @@ func TestBranchScopedSwapAdvancesMarkerBeforeFill(t *testing.T) {
 	}
 	_, err := runBranchScoped(ctx, branchScopedArgs{
 		cfg: f.cfg, d: f.d, dbIdx: 0, worktreePath: f.worktreePath,
-		tplCtx: template.FromSlug(slug.Slug{Value: "wtslug"}),
+		tplCtx: template.FromSlug(slug.Slug{Value: "wtslug"}, slug.DefaultRedisDBRange()),
 		st:     f.st, repoID: f.repoID, worktreeID: f.worktreeID, eng: f.eng,
 		resolveParent: func(_ context.Context, b string) (string, bool, error) { return f.parent(b) },
 	})

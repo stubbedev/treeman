@@ -7,8 +7,10 @@
 //
 //	{slug}              — the slug value (e.g. proj_1234)
 //	{slug_dash}         — underscores replaced with hyphens
-//	{slug_redis_queue}  — 6..15 (cksum-derived)
-//	{slug_redis_cache}  — 6..15 (cksum-derived, distinct from queue)
+//	{slug_redis_queue}  — cksum-derived DB index inside the context's
+//	                     connections.redis db_min..db_max window
+//	                     (default 6..15)
+//	{slug_redis_cache}  — same window, distinct from queue
 //	{n}                 — paratest replica index (only valid when
 //	                     `.WithN()` was used on the context)
 //	{target_db}         — resolved per-run database name / key prefix
@@ -49,15 +51,14 @@ import (
 
 // Context carries the substitution values.
 type Context struct {
-	Slug           string
-	SlugDash       string
-	SlugRedisQueue string
-	SlugRedisCache string
-	N              int // valid only when HasN is true
-	HasN           bool
-	TargetDB       string // valid only when HasTargetDB is true
-	HasTargetDB    bool
-	TargetServer   *Server // nil outside a step that targets a network server
+	Slug         string
+	SlugDash     string
+	RedisDBRange slug.RedisDBRange
+	N            int // valid only when HasN is true
+	HasN         bool
+	TargetDB     string // valid only when HasTargetDB is true
+	HasTargetDB  bool
+	TargetServer *Server // nil outside a step that targets a network server
 	// Ports holds per-worktree port assignments keyed by the slot
 	// name declared in the top-level `ports:` block. Tokens of the
 	// form `{port_<name>}` resolve to ports[name]. Empty map means
@@ -86,15 +87,14 @@ type DB struct {
 	Server *Server
 }
 
-// FromSlug builds a Context from a Slug. The `N` field stays unset
-// until WithN is called.
-func FromSlug(s slug.Slug) Context {
-	q, c := s.RedisIndices()
+// FromSlug builds a Context from a Slug and the redis-db window of the
+// config it renders for. The `N` field stays unset until WithN is
+// called.
+func FromSlug(s slug.Slug, redisDBRange slug.RedisDBRange) Context {
 	return Context{
-		Slug:           s.Value,
-		SlugDash:       s.Dashed(),
-		SlugRedisQueue: strconv.Itoa(int(q)),
-		SlugRedisCache: strconv.Itoa(int(c)),
+		Slug:         s.Value,
+		SlugDash:     s.Dashed(),
+		RedisDBRange: redisDBRange,
 	}
 }
 
@@ -250,12 +250,7 @@ type Scope struct {
 // `{slag}`, `{port_typo}`) is caught before a worktree create /
 // prepare run trips over it.
 func Validate(tmpl string, sc Scope) error {
-	ctx := Context{
-		Slug:           "x",
-		SlugDash:       "x",
-		SlugRedisQueue: "0",
-		SlugRedisCache: "0",
-	}
+	ctx := FromSlug(slug.Slug{Value: "x"}, slug.DefaultRedisDBRange())
 	if sc.AllowN {
 		ctx = ctx.WithN(0)
 	}
@@ -291,9 +286,11 @@ func lookup(key string, ctx Context) (string, bool) {
 	case "slug_dash":
 		return ctx.SlugDash, true
 	case "slug_redis_queue":
-		return ctx.SlugRedisQueue, true
+		queueDB, _ := redisIndices(ctx)
+		return queueDB, true
 	case "slug_redis_cache":
-		return ctx.SlugRedisCache, true
+		_, cacheDB := redisIndices(ctx)
+		return cacheDB, true
 	case "n":
 		if !ctx.HasN {
 			return "", false
@@ -326,6 +323,11 @@ func lookup(key string, ctx Context) (string, bool) {
 		return db.Name, found
 	}
 	return lookupServer(key, ctx.DBs)
+}
+
+func redisIndices(ctx Context) (queueDB, cacheDB string) {
+	q, c := slug.Slug{Value: ctx.Slug}.RedisIndices(ctx.RedisDBRange)
+	return strconv.Itoa(int(q)), strconv.Itoa(int(c))
 }
 
 // lookupServer resolves `{db_host:<index>}` and `{db_port:<index>}`.

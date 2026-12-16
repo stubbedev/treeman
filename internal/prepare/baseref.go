@@ -289,7 +289,7 @@ func renderMainBaseDB(cfg *config.Config, dbIdx int, scope bsScope, path, branch
 	if dbIdx < 0 || dbIdx >= len(cc.Databases) {
 		return "", false, nil
 	}
-	name, err := template.Render(baseTemplate(cc.Databases[dbIdx], scope), template.FromSlug(slug.ForMain(path, branch)))
+	name, err := template.Render(baseTemplate(cc.Databases[dbIdx], scope), template.FromSlug(slug.ForMain(path, branch), cc.RedisDBRange()))
 	if err != nil {
 		return "", false, err
 	}
@@ -302,7 +302,7 @@ func renderWorktreeBaseDB(cfg *config.Config, dbIdx int, scope bsScope, sl slug.
 	if dbIdx < 0 || dbIdx >= len(cfg.Databases) {
 		return "", false, nil
 	}
-	name, err := template.Render(baseTemplate(cfg.Databases[dbIdx], scope), template.FromSlug(sl))
+	name, err := template.Render(baseTemplate(cfg.Databases[dbIdx], scope), template.FromSlug(sl, cfg.RedisDBRange()))
 	if err != nil {
 		return "", false, err
 	}

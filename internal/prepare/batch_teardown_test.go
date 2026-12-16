@@ -87,7 +87,7 @@ func TestTeardownSlugsConnReuse(t *testing.T) {
 		t.Errorf("drops = %d, want %d (every slug x every engine)", len(*dropped), 2*len(slugs))
 	}
 	for _, sl := range slugs {
-		want, err := template.Render("app_{slug}", template.FromSlug(slug.Slug{Value: sl}))
+		want, err := template.Render("app_{slug}", template.FromSlug(slug.Slug{Value: sl}, slug.DefaultRedisDBRange()))
 		if err != nil {
 			t.Fatal(err)
 		}

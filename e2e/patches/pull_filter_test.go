@@ -69,7 +69,7 @@ func TestPullOverwritesPatchedFile_DotenvIdentitySmudge(t *testing.T) {
 	mustRun(t, local, "git", "config", "user.name", "t")
 
 	// Patch the local .env.testing as treeman would on wt create.
-	tplCtx := template.FromSlug(slug.Slug{Value: "feat-x", Source: slug.SourceTicket})
+	tplCtx := template.FromSlug(slug.Slug{Value: "feat-x", Source: slug.SourceTicket}, slug.DefaultRedisDBRange())
 	patch := config.Patch{
 		File: ".env.testing",
 		Set:  map[string]string{"DB_TEST_DATABASE": "app_testing_{slug}"},

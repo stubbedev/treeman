@@ -69,7 +69,7 @@ func TestDropOwnedDropsTheRecordedClonesByExactName(t *testing.T) {
 	d := config.DatabaseConfig{Engine: "mysql", TestClones: &config.TestClonesSpec{
 		NameTemplate: "app_{slug}_test_{n}", Clones: config.ClonesSetting{Fixed: 2},
 	}}
-	tplCtx := template.FromSlug(slug.Slug{Value: "kon_1"})
+	tplCtx := template.FromSlug(slug.Slug{Value: "kon_1"}, slug.DefaultRedisDBRange())
 	if _, err := ownCloneNames(ctx, st, d, "app_kon_1", tplCtx, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestLegacyCloneNamesMatchOnlyTheClonePattern(t *testing.T) {
 		"app_testing", "app_testing_test_1", "app_testing_test_12",
 		"app_testing_test_x", "app_testing_kon_1_abcdef01_test_1",
 	)
-	tplCtx := template.FromSlug(slug.ForMain("/repo", "main"))
+	tplCtx := template.FromSlug(slug.ForMain("/repo", "main"), slug.DefaultRedisDBRange())
 	got, err := legacyCloneNames(context.Background(), srv, "app_testing",
 		&config.TestClonesSpec{NameTemplate: "app_testing_test_{n}"}, tplCtx)
 	if err != nil {
@@ -230,7 +230,7 @@ func TestAdoptLegacyTestClonesRecordsTheMainWorktreesPerBranchClones(t *testing.
 func TestTeardownTargetRefusesEmptyName(t *testing.T) {
 	d := config.DatabaseConfig{Engine: "elasticsearch", NameTemplate: "unused_{slug}"}
 	_, err := teardownTarget(&config.Config{}, "", d, engine.FamilyES,
-		template.FromSlug(slug.Slug{Value: "s_00000000"}))
+		template.FromSlug(slug.Slug{Value: "s_00000000"}, slug.DefaultRedisDBRange()))
 	if err == nil || !strings.Contains(err.Error(), "renders empty") {
 		t.Fatalf("empty key_prefix must be refused, got %v", err)
 	}

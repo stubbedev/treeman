@@ -71,7 +71,7 @@ func RecoverDatabases(
 	if st == nil || cfg == nil {
 		return
 	}
-	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket})
+	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket}, cfg.RedisDBRange())
 	for i, d := range cfg.Databases {
 		if only != nil && !slices.Contains(only, i) {
 			continue
@@ -190,7 +190,7 @@ func recoverBranchScoped(
 	if fam, _ := engine.Canonical(d.Engine); fam == engine.FamilyS3 {
 		return nil
 	}
-	active, err := activeNamespace(d, scope, sl)
+	active, err := activeNamespace(d, scope, sl, cfg.RedisDBRange())
 	if err != nil {
 		return err
 	}

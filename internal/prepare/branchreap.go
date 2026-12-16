@@ -98,7 +98,7 @@ func ReapBranchDurablesMany(ctx context.Context, cfg *config.Config, st *store.S
 			if wt.IsMain && i < len(mainCfg.Databases) {
 				dbForWt = mainCfg.Databases[i]
 			}
-			active, err := activeNamespace(dbForWt, scope, wt.Slug)
+			active, err := activeNamespace(dbForWt, scope, wt.Slug, cfg.RedisDBRange())
 			if err != nil {
 				continue
 			}

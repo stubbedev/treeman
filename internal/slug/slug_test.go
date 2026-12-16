@@ -176,7 +176,7 @@ func TestDashedReplacesUnderscores(t *testing.T) {
 
 func TestRedisIndicesInRange6_15(t *testing.T) {
 	s := Slug{Value: "proj_1234", Source: SourceTicket}
-	q, c := s.RedisIndices()
+	q, c := s.RedisIndices(DefaultRedisDBRange())
 	if q < 6 || q > 15 {
 		t.Fatalf("queue out of range 6..15: %d", q)
 	}
@@ -211,7 +211,7 @@ func TestSysVCksumKnownVectors(t *testing.T) {
 // The values match POSIX `cksum` on the literal "proj_1234".
 func TestRedisIndicesPinned(t *testing.T) {
 	s := Slug{Value: "proj_1234", Source: SourceTicket}
-	q, c := s.RedisIndices()
+	q, c := s.RedisIndices(DefaultRedisDBRange())
 	// Derived via POSIX `cksum` on the literal string "proj_1234"
 	// and the formulae from RedisIndices(). Re-verify with:
 	//   printf 'proj_1234' | cksum
@@ -229,36 +229,37 @@ func TestRedisIndicesPinned(t *testing.T) {
 // and a single-DB server (0..0) collapses every slug onto DB 0 —
 // prefix isolation keeps worktrees distinct there.
 func TestRedisIndicesCustomRange(t *testing.T) {
-	if err := SetRedisDBRange(2, 5); err != nil {
+	window, err := NewRedisDBRange(2, 5)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = SetRedisDBRange(6, 15) })
 
 	s := Slug{Value: "proj_1234", Source: SourceTicket}
-	q1, c1 := s.RedisIndices()
+	q1, c1 := s.RedisIndices(window)
 	if q1 < 2 || q1 > 5 || c1 < 2 || c1 > 5 {
 		t.Fatalf("indices (%d,%d) outside configured window 2..5", q1, c1)
 	}
-	q2, c2 := s.RedisIndices()
+	q2, c2 := s.RedisIndices(window)
 	if q1 != q2 || c1 != c2 {
 		t.Fatalf("derivation not deterministic: (%d,%d) then (%d,%d)", q1, c1, q2, c2)
 	}
 
-	if err := SetRedisDBRange(0, 0); err != nil {
+	single, err := NewRedisDBRange(0, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	q3, c3 := s.RedisIndices()
+	q3, c3 := s.RedisIndices(single)
 	if q3 != 0 || c3 != 0 {
 		t.Fatalf("single-DB window should pin both indices to 0, got (%d,%d)", q3, c3)
 	}
 }
 
-func TestSetRedisDBRangeRejectsBadWindows(t *testing.T) {
+func TestNewRedisDBRangeRejectsBadWindows(t *testing.T) {
 	for _, tc := range []struct{ min, max int }{
 		{-1, 5}, {0, 16}, {7, 3},
 	} {
-		if err := SetRedisDBRange(tc.min, tc.max); err == nil {
-			t.Errorf("SetRedisDBRange(%d, %d) should reject", tc.min, tc.max)
+		if _, err := NewRedisDBRange(tc.min, tc.max); err == nil {
+			t.Errorf("NewRedisDBRange(%d, %d) should reject", tc.min, tc.max)
 		}
 	}
 }

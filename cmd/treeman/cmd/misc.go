@@ -1424,12 +1424,12 @@ func SlugCmd() *cli.Command {
 				return err
 			}
 			branch := detectBranchOfWorktree(path)
-			sl, err := slugForPath(ctx, path, branch)
+			sl, window, err := slugForPath(ctx, path, branch)
 			if err != nil {
 				return err
 			}
 			if c.Bool("json") {
-				q, ca := sl.RedisIndices()
+				q, ca := sl.RedisIndices(window)
 				return jsonStream(map[string]any{
 					"slug":              sl.Value,
 					"path":              path,
@@ -1451,40 +1451,46 @@ func SlugCmd() *cli.Command {
 // linked worktree's slug is its registered one, kept across a move
 // (#238). Any other path (a subdirectory, a path outside a git repo)
 // keeps slug.For.
-func slugForPath(ctx context.Context, path, branch string) (slug.Slug, error) {
+func slugForPath(ctx context.Context, path, branch string) (slug.Slug, slug.RedisDBRange, error) {
 	repoRoot, err := gitenv.MainRoot(ctx, path)
 	if err != nil {
-		return slug.For(path, branch), nil
+		return slug.For(path, branch), slug.DefaultRedisDBRange(), nil
 	}
-	if fspath.Canonical(repoRoot) != fspath.Canonical(path) {
-		if !gitenv.IsLinkedWorktree(path) {
-			return slug.For(path, branch), nil
-		}
-		st, err := openDefaultStore(ctx)
-		if err != nil {
-			return slug.Slug{}, err
-		}
-		defer func() { _ = st.Close() }()
-		return wt2.RegisteredSlug(ctx, st, path)
+	isMain := fspath.Canonical(repoRoot) == fspath.Canonical(path)
+	isLinked := !isMain && gitenv.IsLinkedWorktree(path)
+	wtRoot := repoRoot
+	if isLinked {
+		wtRoot = path
 	}
-	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, repoRoot)
+	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, wtRoot)
 	if err != nil {
-		return slug.Slug{}, fmt.Errorf("load resolved config: %w", err)
+		return slug.Slug{}, slug.RedisDBRange{}, fmt.Errorf("load resolved config: %w", err)
+	}
+	window := cfg.RedisDBRange()
+	if !isMain && !isLinked {
+		return slug.For(path, branch), window, nil
 	}
 	st, err := openDefaultStore(ctx)
 	if err != nil {
-		return slug.Slug{}, err
+		return slug.Slug{}, slug.RedisDBRange{}, err
 	}
 	defer func() { _ = st.Close() }()
+	if isLinked {
+		sl, err := wt2.RegisteredSlug(ctx, st, path)
+		if err != nil {
+			return slug.Slug{}, slug.RedisDBRange{}, err
+		}
+		return sl, window, nil
+	}
 	repoID, err := st.LookupRepoID(ctx, repoRoot)
 	if err != nil {
-		return slug.Slug{}, fmt.Errorf("look up repo %s: %w", repoRoot, err)
+		return slug.Slug{}, slug.RedisDBRange{}, fmt.Errorf("look up repo %s: %w", repoRoot, err)
 	}
 	id, err := wt2.PlanIdentity(ctx, st, &cfg, repoRoot, repoRoot, branch, repoID)
 	if err != nil {
-		return slug.Slug{}, err
+		return slug.Slug{}, slug.RedisDBRange{}, err
 	}
-	return id.Slug, nil
+	return id.Slug, window, nil
 }
 
 // InitCmd — `treeman init` scaffolds a `.treeman.yaml` tailored to

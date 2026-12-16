@@ -1531,7 +1531,7 @@ func planWorktreeDelete(ctx context.Context, repoRoot, target string) (worktreeD
 	if err != nil {
 		return out, fmt.Errorf("resolve identity: %w", err)
 	}
-	tplCtx := template.FromSlug(id.Slug)
+	tplCtx := template.FromSlug(id.Slug, cfg.RedisDBRange())
 	for _, d := range cfg.Databases {
 		entry := worktreeDropEntry{Engine: d.Engine, BranchScoped: d.BranchScoped}
 		tmpl := d.NameTemplate

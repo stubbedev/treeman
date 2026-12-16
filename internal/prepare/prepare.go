@@ -861,7 +861,7 @@ func runLocked(
 	// per-database goroutines below — N databases on one engine pay one
 	// round-trip instead of N.
 	ctx = withProbeCache(ctx)
-	tplCtx, err := WithDatabases(ctx, cfg, template.FromSlug(sl), worktreePath, nil, 0)
+	tplCtx, err := WithDatabases(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()), worktreePath, nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -983,7 +983,7 @@ func PatchContext(
 	if err != nil {
 		return template.Context{}, fmt.Errorf("read the ports of worktree %d: %w", worktreeID, err)
 	}
-	return WithDatabases(ctx, cfg, template.FromSlug(sl).WithPorts(ports), worktreePath, st, worktreeID)
+	return WithDatabases(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(ports), worktreePath, st, worktreeID)
 }
 
 func renderDatabase(
@@ -4573,7 +4573,7 @@ func TeardownDatabases(
 	repoID, worktreeID int64,
 	st *store.Store,
 ) error {
-	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket})
+	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket}, cfg.RedisDBRange())
 	if worktreeID > 0 {
 		if err := retireWorktreeEphemerals(ctx, st, worktreeID); err != nil {
 			return err
@@ -4754,7 +4754,7 @@ func (b *batchTeardown) run(ctx context.Context, targets []batchSlug) (int, erro
 }
 
 func (b *batchTeardown) slug(ctx context.Context, sl string) error {
-	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket})
+	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket}, b.cfg.RedisDBRange())
 	var errs []error
 	for _, d := range b.cfg.Databases {
 		if err := b.database(ctx, d, sl, tplCtx); err != nil {

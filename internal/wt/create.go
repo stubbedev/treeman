@@ -234,7 +234,7 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 	if err != nil {
 		return CreateResult{}, CreateTail{}, err
 	}
-	tplCtx, err := prepare.WithDatabases(ctx, &cfg, template.FromSlug(sl).WithPorts(reg.portMap), wtPath, st, reg.wtID)
+	tplCtx, err := prepare.WithDatabases(ctx, &cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(reg.portMap), wtPath, st, reg.wtID)
 	if err != nil {
 		return CreateResult{}, CreateTail{}, err
 	}

@@ -150,8 +150,8 @@ worktree's slug:
 |---|---|
 | `{slug}` | `proj_123_33a85ab4` |
 | `{slug_dash}` | `proj-123-33a85ab4` |
-| `{slug_redis_queue}` | `9` — checksum-derived Redis DB index (6–15) |
-| `{slug_redis_cache}` | `12` — checksum-derived Redis DB index (6–15), distinct from queue |
+| `{slug_redis_queue}` | `9` — checksum-derived Redis DB index inside `connections.redis` `db_min`–`db_max` (default 6–15) |
+| `{slug_redis_cache}` | `12` — checksum-derived Redis DB index inside the same window, distinct from queue |
 | `{port_<name>}` | allocated port for the `ports:` slot `<name>` (e.g. `{port_octane}`) |
 | `{target_db}` | the rendered per-run DB name (only in `migrate.env` / `seed.env` / `rollback.env`) |
 | `{target_host}` / `{target_port}` | the server the step runs against (only in a MySQL database's `migrate.env` / `seed.env` / `rollback.env`) |

@@ -29,7 +29,7 @@ func PreviewTeardown(cfg *config.Config, repoRoot, worktreePath, slugValue, curr
 	if slugValue == "" {
 		slugValue = slug.For(worktreePath, "").Value
 	}
-	tplCtx := template.FromSlug(slug.Slug{Value: slugValue, Source: slug.SourceTicket})
+	tplCtx := template.FromSlug(slug.Slug{Value: slugValue, Source: slug.SourceTicket}, cfg.RedisDBRange())
 	out := make([]PlanEntry, 0, len(cfg.Databases))
 	for _, d := range cfg.Databases {
 		if d.BranchScoped {
@@ -37,7 +37,7 @@ func PreviewTeardown(cfg *config.Config, repoRoot, worktreePath, slugValue, curr
 			if !ok {
 				continue
 			}
-			active, err := activeNamespace(d, scope, slugValue)
+			active, err := activeNamespace(d, scope, slugValue, cfg.RedisDBRange())
 			if err != nil {
 				return nil, err
 			}

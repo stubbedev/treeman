@@ -26,7 +26,7 @@ func TestApplyEnvInterpolationInSetValues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tplCtx := template.FromSlug(slug.Slug{Value: "wt_demo", Source: slug.SourceTicket})
+	tplCtx := template.FromSlug(slug.Slug{Value: "wt_demo", Source: slug.SourceTicket}, slug.DefaultRedisDBRange())
 	p := config.Patch{
 		File: "app.env",
 		Set: map[string]string{

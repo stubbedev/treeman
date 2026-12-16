@@ -213,9 +213,10 @@ func adoptLegacyTestClones(
 	}
 	var linked, main []template.Context
 	var errs []error
+	window := cfg.RedisDBRange()
 	for _, w := range worktrees {
 		if !w.IsMain {
-			linked = append(linked, template.FromSlug(slug.Slug{Value: w.Slug, Source: slug.SourceTicket}))
+			linked = append(linked, template.FromSlug(slug.Slug{Value: w.Slug, Source: slug.SourceTicket}, window))
 			continue
 		}
 		slugs, err := mainWorktreeSlugs(ctx, w)
@@ -223,7 +224,7 @@ func adoptLegacyTestClones(
 			errs = append(errs, err)
 		}
 		for _, sl := range slugs {
-			main = append(main, template.FromSlug(sl))
+			main = append(main, template.FromSlug(sl, window))
 		}
 	}
 	mainCfg := *cfg

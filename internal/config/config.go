@@ -22,6 +22,8 @@ import (
 	"github.com/invopop/jsonschema"
 	orderedmap "github.com/pb33f/ordered-map/v2"
 	"go.yaml.in/yaml/v4"
+
+	"github.com/stubbedev/treeman/internal/slug"
 )
 
 // Config is the top-level structure of a `.treeman.yaml` plus the
@@ -147,6 +149,8 @@ type Config struct {
 	// config since the daemon that emits them is a single cross-repo
 	// process.
 	Notifications NotificationsConfig `yaml:"notifications,omitempty" scope:"global"`
+
+	redisDBRange slug.RedisDBRange
 }
 
 // StatusConfig configures `treeman status` — the bar/waybar widget
@@ -859,7 +863,7 @@ type RedisConn struct {
 	PoolMax uint32 `yaml:"pool_max,omitempty"`
 
 	// Lower bound of the logical-DB window the per-worktree
-	// `{redis_queue_db}` / `{redis_cache_db}` tokens map into. Default
+	// `{slug_redis_queue}` / `{slug_redis_cache}` tokens map into. Default
 	// 6. Lower this (together with db_max) for hosted Redis tiers or
 	// proxies that expose fewer than 16 logical DBs. Values outside
 	// 0..15 are rejected at load.
@@ -888,35 +892,36 @@ func (c *RedisConn) validate(path string) error {
 	if err != nil {
 		return err
 	}
-	for _, f := range []struct {
-		name string
-		val  *int
-	}{{"db_min", c.DBMin}, {"db_max", c.DBMax}} {
-		if f.val == nil {
-			continue
-		}
-		if *f.val < 0 || *f.val > 15 {
-			return fmt.Errorf("%s.%s: %d outside logical DB space 0..15", path, f.name, *f.val)
-		}
-	}
-	if c.DBMin != nil && c.DBMax != nil && *c.DBMin > *c.DBMax {
-		return fmt.Errorf("%s: db_min %d > db_max %d", path, *c.DBMin, *c.DBMax)
+	if _, err := c.DBRange(); err != nil {
+		return fmt.Errorf("%s: db_min/db_max: %w", path, err)
 	}
 	return nil
 }
 
-// EffectiveDBRange resolves the window the slug → redis-index
-// derivation maps into, with the classic 6..15 defaults for unset
-// bounds. Used by the config loaders to seed the slug package.
-func (c *RedisConn) EffectiveDBRange() (lo, hi int) {
-	lo, hi = 6, 15
+// DBRange resolves the window the slug → redis-index derivation maps
+// into, with the slug package's default bounds for unset db_min /
+// db_max.
+func (c *RedisConn) DBRange() (slug.RedisDBRange, error) {
+	lo, hi := slug.DefaultRedisDBMin, slug.DefaultRedisDBMax
 	if c.DBMin != nil {
 		lo = *c.DBMin
 	}
 	if c.DBMax != nil {
 		hi = *c.DBMax
 	}
-	return lo, hi
+	return slug.NewRedisDBRange(lo, hi)
+}
+
+// RedisDBRange is the window `{slug_redis_queue}` / `{slug_redis_cache}`
+// render into for this config: connections.redis db_min/db_max as
+// resolved at load, or the default window.
+func (c *Config) RedisDBRange() slug.RedisDBRange { return c.redisDBRange }
+
+func resolveRedisDBRange(redis *RedisConn) (slug.RedisDBRange, error) {
+	if redis == nil {
+		return slug.DefaultRedisDBRange(), nil
+	}
+	return redis.DBRange()
 }
 
 func (RedisConn) JSONSchema() *jsonschema.Schema {
@@ -929,7 +934,7 @@ func (RedisConn) JSONSchema() *jsonschema.Schema {
 					Type:        "integer",
 					Minimum:     json.Number("0"),
 					Maximum:     json.Number("15"),
-					Description: "Bound of the logical-DB window the {redis_queue_db}/{redis_cache_db} tokens map into (default window 6..15). Lower for hosted Redis tiers exposing fewer than 16 DBs.",
+					Description: "Bound of the logical-DB window the {slug_redis_queue}/{slug_redis_cache} tokens map into (default window 6..15). Lower for hosted Redis tiers exposing fewer than 16 DBs.",
 				})
 			}
 		}
@@ -1985,8 +1990,8 @@ func (f FilteredAction) Matches(label string) bool {
 //	{target_db}         — resolved per-run database name / key prefix
 //	{slug}              — the slug value
 //	{slug_dash}         — slug with underscores → hyphens
-//	{slug_redis_queue}  — slug-derived Redis queue DB index (6..15)
-//	{slug_redis_cache}  — slug-derived Redis cache DB index (6..15)
+//	{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)
+//	{slug_redis_cache}  — slug-derived Redis cache DB index (same window)
 //	{db:<index>}        — rendered name of `databases[<index>]` in the
 //	                      current context (main-worktree overlay applied),
 //	                      for a step that also migrates a sibling engine
@@ -2423,11 +2428,7 @@ func LoadLayered(repoRoot string) (Config, error) {
 			}
 		}
 	}
-	normaliseAliases(&cfg)
-	if err := cfg.Validate(); err != nil {
-		return cfg, fmt.Errorf("config invalid: %w", err)
-	}
-	return cfg, nil
+	return cfg, finishLoad(&cfg)
 }
 
 // LoadLayeredForWorktree mirrors LoadLayered but also overlays the
@@ -2460,11 +2461,7 @@ func LoadLayeredForWorktree(mainRoot, wtRoot string) (Config, error) {
 			return cfg, err
 		}
 	}
-	normaliseAliases(&cfg)
-	if err := cfg.Validate(); err != nil {
-		return cfg, fmt.Errorf("config invalid: %w", err)
-	}
-	return cfg, nil
+	return cfg, finishLoad(&cfg)
 }
 
 // fragmentPaths returns a `.treeman.yaml` path for every directory
@@ -2486,6 +2483,19 @@ func fragmentPaths(mainRoot, wtRoot string) []string {
 		out = append(out, filepath.Join(cur, ".treeman.yaml"))
 	}
 	return out
+}
+
+func finishLoad(cfg *Config) error {
+	normaliseAliases(cfg)
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("config invalid: %w", err)
+	}
+	window, err := resolveRedisDBRange(cfg.Connections.Redis)
+	if err != nil {
+		return fmt.Errorf("config invalid: connections.redis: %w", err)
+	}
+	cfg.redisDBRange = window
+	return nil
 }
 
 // normaliseAliases collapses deprecated YAML keys onto their

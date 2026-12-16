@@ -133,7 +133,7 @@ func containerRunning(ctx context.Context, engineBin, container string) bool {
 // ephemeralContext is tplCtx with the pseudo slug every template
 // datadir is built under, so one datadir serves every worktree.
 func ephemeralContext(tplCtx template.Context) template.Context {
-	c := template.FromSlug(slug.Slug{Value: ephemeralSlug})
+	c := template.FromSlug(slug.Slug{Value: ephemeralSlug}, tplCtx.RedisDBRange)
 	c.Ports, c.DBs = tplCtx.Ports, tplCtx.DBs
 	return c
 }

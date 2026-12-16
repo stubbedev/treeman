@@ -8,7 +8,7 @@ import (
 )
 
 func ctx() Context {
-	return FromSlug(slug.Slug{Value: "proj_1234", Source: slug.SourceTicket})
+	return FromSlug(slug.Slug{Value: "proj_1234", Source: slug.SourceTicket}, slug.DefaultRedisDBRange())
 }
 
 func TestRendersKnownKeys(t *testing.T) {
@@ -187,5 +187,32 @@ func TestValidateServerTokensFollowTheScope(t *testing.T) {
 	}
 	if err := Validate("{target_port}", Scope{AllowTargetDB: true}); err == nil {
 		t.Errorf("want error when scope disallows target server tokens")
+	}
+}
+
+func TestRedisTokensRenderInsideEachContextsWindow(t *testing.T) {
+	sl := slug.Slug{Value: "proj_1234", Source: slug.SourceTicket}
+	low, err := slug.NewRedisDBRange(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	high, err := slug.NewRedisDBRange(15, 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoA, repoB := FromSlug(sl, low), FromSlug(sl, high)
+	for range 2 {
+		for _, tc := range []struct {
+			ctx  Context
+			want string
+		}{{repoA, "0/0"}, {repoB, "15/15"}} {
+			got, err := Render("{slug_redis_queue}/{slug_redis_cache}", tc.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		}
 	}
 }

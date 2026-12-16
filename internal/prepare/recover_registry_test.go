@@ -89,7 +89,7 @@ func TestRecoverTestCloneRegistryDriven(t *testing.T) {
 		Connections: config.ConnectionsConfig{Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 3306}},
 	}
 	d := config.DatabaseConfig{Engine: "mysql", NameTemplate: "app_{slug}"}
-	tplCtx := template.FromSlug(slug.Slug{Value: "wt_demo", Source: slug.SourceTicket})
+	tplCtx := template.FromSlug(slug.Slug{Value: "wt_demo", Source: slug.SourceTicket}, slug.DefaultRedisDBRange())
 
 	if _, err := recoverTestClone(context.Background(), cfg, d, tplCtx, 0, 0, st); err != nil {
 		t.Fatalf("recoverTestClone: %v", err)

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/stubbedev/treeman/internal/slug"
 )
 
 func writeTmp(t *testing.T, body string) string {
@@ -16,6 +18,44 @@ func writeTmp(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestLoadedConfigsKeepTheirOwnRedisDBRange(t *testing.T) {
+	low := writeTmp(t, `
+connections:
+  redis:
+    url: redis://localhost:6379/0
+    db_min: 0
+    db_max: 0
+`)
+	high := writeTmp(t, `
+connections:
+  redis:
+    url: redis://localhost:6379/0
+    db_min: 15
+`)
+	lowCfg, err := LoadLayered(low)
+	if err != nil {
+		t.Fatal(err)
+	}
+	highCfg, err := LoadLayered(high)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLow, err := slug.NewRedisDBRange(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHigh, err := slug.NewRedisDBRange(15, 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lowCfg.RedisDBRange(); got != wantLow {
+		t.Errorf("low repo window: got %+v, want %+v", got, wantLow)
+	}
+	if got := highCfg.RedisDBRange(); got != wantHigh {
+		t.Errorf("high repo window: got %+v, want %+v", got, wantHigh)
+	}
 }
 
 func TestActionSingleStringRun(t *testing.T) {

@@ -81,7 +81,7 @@ func TestValidate(t *testing.T) {
 					Redis: &RedisConn{URL: "redis://localhost:6379/0", DBMin: new(16)},
 				},
 			},
-			want: "db_min: 16 outside",
+			want: "min 16 outside logical DB space",
 		},
 		{
 			name: "redis db_min above db_max rejected",
@@ -90,7 +90,7 @@ func TestValidate(t *testing.T) {
 					Redis: &RedisConn{URL: "redis://localhost:6379/0", DBMin: new(9), DBMax: new(3)},
 				},
 			},
-			want: "db_min 9 > db_max 3",
+			want: "min 9 > max 3",
 		},
 		{
 			name: "database engine required",

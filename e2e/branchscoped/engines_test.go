@@ -940,7 +940,7 @@ func TestWorktreeDeleteKeepsDurableElasticsearch(t *testing.T) {
 
 func renderName(t *testing.T, tmpl string, sl slug.Slug) string {
 	t.Helper()
-	out, err := template.Render(tmpl, template.FromSlug(sl))
+	out, err := template.Render(tmpl, template.FromSlug(sl, slug.DefaultRedisDBRange()))
 	if err != nil {
 		t.Fatalf("render %q: %v", tmpl, err)
 	}

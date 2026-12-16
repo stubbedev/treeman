@@ -14,11 +14,13 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/doctor"
+	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/migrations/testfw"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/schema"
+	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	wtpkg "github.com/stubbedev/treeman/internal/wt"
@@ -883,7 +885,11 @@ func slugComputeTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in slugComp
 	if err != nil {
 		return nil, slugComputeOut{}, err
 	}
-	q, ca := sl.RedisIndices()
+	window, err := redisDBRangeOf(ctx, wt)
+	if err != nil {
+		return nil, slugComputeOut{}, err
+	}
+	q, ca := sl.RedisIndices(window)
 	return nil, slugComputeOut{
 		Slug:            sl.Value,
 		Path:            wt,
@@ -891,6 +897,18 @@ func slugComputeTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in slugComp
 		RedisQueueIndex: int(q),
 		RedisCacheIndex: int(ca),
 	}, nil
+}
+
+func redisDBRangeOf(ctx context.Context, wt string) (slug.RedisDBRange, error) {
+	repoRoot, err := gitenv.MainRoot(ctx, wt)
+	if err != nil {
+		return slug.DefaultRedisDBRange(), nil
+	}
+	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, wt)
+	if err != nil {
+		return slug.RedisDBRange{}, fmt.Errorf("load resolved config for %s: %w", wt, err)
+	}
+	return cfg.RedisDBRange(), nil
 }
 
 type (

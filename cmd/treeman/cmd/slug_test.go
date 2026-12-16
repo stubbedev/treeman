@@ -32,7 +32,7 @@ func TestSlugForPathUsesMainWorktreeIdentity(t *testing.T) {
 
 	got := func(path, branch string) string {
 		t.Helper()
-		sl, err := slugForPath(ctx, path, branch)
+		sl, _, err := slugForPath(ctx, path, branch)
 		if err != nil {
 			t.Fatalf("slugForPath(%s): %v", path, err)
 		}

@@ -111,7 +111,7 @@ func TestCleanFilterKeepsGitStatusClean(t *testing.T) {
 	}
 
 	// Apply each patch (per-worktree rewrite) + wire the real filter.
-	tplCtx := template.FromSlug(slug.For(wt, ""))
+	tplCtx := template.FromSlug(slug.For(wt, ""), slug.DefaultRedisDBRange())
 	rel := make([]string, 0, len(cfg.Patches))
 	for _, p := range cfg.Patches {
 		if _, err := patcher.Apply(p, wt, tplCtx); err != nil {

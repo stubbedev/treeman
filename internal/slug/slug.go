@@ -49,40 +49,53 @@ func (s Slug) Dashed() string {
 	return strings.ReplaceAll(s.Value, "_", "-")
 }
 
-// RedisDBRange returns the inclusive logical-DB window the slug →
-// redis-index derivation maps into. Default 6..15.
-func RedisDBRange() (lo, hi uint8) { return redisDBMin, redisDBMax }
+const (
+	RedisDBSpaceMax   = 15
+	DefaultRedisDBMin = 6
+	DefaultRedisDBMax = RedisDBSpaceMax
+)
 
-var redisDBMin, redisDBMax uint8 = 6, 15
-
-// SetRedisDBRange pins the logical-DB window RedisIndices maps into.
-// The config loaders call it from connections.redis db_min/db_max so
-// hosted Redis tiers and proxies that expose fewer than 16 databases
-// still get deterministic per-slug indices. Not concurrency-safe by
-// design: like ui.SetColorMode it's set once at config load, before
-// any template rendering fans out.
-func SetRedisDBRange(lo, hi int) error {
-	if lo < 0 || hi > 15 {
-		return fmt.Errorf("redis db range [%d, %d] outside logical DB space 0..15", lo, hi)
-	}
-	if lo > hi {
-		return fmt.Errorf("redis db range min %d > max %d", lo, hi)
-	}
-	// Bounds-checked above; the conversions cannot truncate.
-	redisDBMin, redisDBMax = uint8(lo), uint8(hi) //nolint:gosec // range-validated 0..15
-	return nil
+// RedisDBRange is an inclusive logical-DB window. Its zero value is
+// the default DefaultRedisDBMin..DefaultRedisDBMax window; any other
+// value comes from NewRedisDBRange.
+type RedisDBRange struct {
+	minOffset, maxOffset int8
 }
 
-// RedisIndices returns (queue_db, cache_db), each inside the
-// configured window (default 6..15), derived deterministically from
-// the slug via POSIX `cksum`. Generalised window: the digit-pair
-// selection becomes modulo span, so a narrowed range (e.g. a
+func DefaultRedisDBRange() RedisDBRange { return RedisDBRange{} }
+
+func (r RedisDBRange) bounds() (lo, hi int) {
+	return DefaultRedisDBMin + int(r.minOffset), DefaultRedisDBMax + int(r.maxOffset)
+}
+
+// NewRedisDBRange validates an inclusive [lo, hi] window. Hosted Redis
+// tiers and proxies that expose fewer than 16 databases narrow it via
+// connections.redis db_min / db_max.
+func NewRedisDBRange(lo, hi int) (RedisDBRange, error) {
+	if lo < 0 || lo > RedisDBSpaceMax {
+		return RedisDBRange{}, fmt.Errorf("redis db window min %d outside logical DB space 0..%d", lo, RedisDBSpaceMax)
+	}
+	if hi < 0 || hi > RedisDBSpaceMax {
+		return RedisDBRange{}, fmt.Errorf("redis db window max %d outside logical DB space 0..%d", hi, RedisDBSpaceMax)
+	}
+	if lo > hi {
+		return RedisDBRange{}, fmt.Errorf("redis db window min %d > max %d", lo, hi)
+	}
+	return RedisDBRange{
+		minOffset: int8(lo - DefaultRedisDBMin), //nolint:gosec // range-validated 0..15
+		maxOffset: int8(hi - DefaultRedisDBMax), //nolint:gosec // range-validated 0..15
+	}, nil
+}
+
+// RedisIndices returns (queue_db, cache_db), each inside window,
+// derived deterministically from the slug via POSIX `cksum`. The
+// digit-pair selection is modulo span, so a narrowed window (e.g. a
 // single-DB hosted server: 0..0) collapses every slug onto the same
 // index deterministically — prefix isolation keeps worktrees distinct.
-func (s Slug) RedisIndices() (queueDB, cacheDB uint8) {
+func (s Slug) RedisIndices(window RedisDBRange) (queueDB, cacheDB uint8) {
 	h := sysvCksum([]byte(s.Value))
-	span := int(redisDBMax-redisDBMin) + 1
-	lo := int(redisDBMin)
+	lo, hi := window.bounds()
+	span := hi - lo + 1
 	queueDB = uint8(int(h)%span + lo)    //nolint:gosec // result is within the 0..15 window by construction
 	cacheDB = uint8(int(h/10)%span + lo) //nolint:gosec // same window guarantee
 	return

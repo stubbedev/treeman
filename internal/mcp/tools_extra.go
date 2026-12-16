@@ -793,7 +793,7 @@ func inputsFingerprintTool(
 	if err != nil {
 		return nil, inputsFingerprintOut{}, err
 	}
-	tplCtx := template.FromSlug(id.Slug)
+	tplCtx := template.FromSlug(id.Slug, cfg.RedisDBRange())
 
 	out := inputsFingerprintOut{Repo: repoRoot, WorktreePath: wt}
 	indices := []int{}
@@ -938,7 +938,7 @@ func PrepareDryRunPlan(ctx context.Context, worktree, repoOverride string) (Prep
 	if err != nil {
 		return prepareDryRunOut{}, err
 	}
-	tplCtx := template.FromSlug(id.Slug)
+	tplCtx := template.FromSlug(id.Slug, cfg.RedisDBRange())
 	out := prepareDryRunOut{WorktreePath: wt, Repo: repoRoot, Slug: id.Slug.Value}
 	for i, d := range cfg.Databases {
 		out.Databases = append(out.Databases, planOneDatabase(ctx, st, d, i, wt, tplCtx))

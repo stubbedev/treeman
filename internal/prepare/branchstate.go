@@ -674,12 +674,12 @@ func connectS3Branch(ctx context.Context, cfg *config.Config, scope bsScope, lab
 // For the main worktree the caller passes a `cfg`/`d` that already has
 // the main_worktree overlay applied (a bare, slug-free template), so
 // the rendered name is constant regardless of the slug.
-func activeNamespace(d config.DatabaseConfig, scope bsScope, worktreeSlug string) (string, error) {
+func activeNamespace(d config.DatabaseConfig, scope bsScope, worktreeSlug string, redisDBRange slug.RedisDBRange) (string, error) {
 	tmpl := d.NameTemplate
 	if scope == scopePrefix {
 		tmpl = d.KeyPrefix
 	}
-	return template.Render(tmpl, template.FromSlug(slug.Slug{Value: worktreeSlug}))
+	return template.Render(tmpl, template.FromSlug(slug.Slug{Value: worktreeSlug}, redisDBRange))
 }
 
 // branchScopedArgs bundles the inputs to runBranchScoped. The adapter
@@ -750,7 +750,7 @@ type branchScopedArgs struct {
 // durable/parent restore, which would double-insert.
 func runBranchScoped(ctx context.Context, a branchScopedArgs) (Outcome, error) {
 	started := time.Now()
-	active, err := activeNamespace(a.d, a.eng.scope, a.tplCtx.Slug)
+	active, err := activeNamespace(a.d, a.eng.scope, a.tplCtx.Slug, a.tplCtx.RedisDBRange)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("render active namespace: %w", err)
 	}
@@ -1323,7 +1323,7 @@ func (a branchScopedArgs) baseBranchDurable(ctx context.Context, branch string) 
 		if wt.IsMain && a.dbIdx < len(mainCfg.Databases) {
 			dbForWt = mainCfg.Databases[a.dbIdx]
 		}
-		act, aerr := activeNamespace(dbForWt, a.eng.scope, wt.Slug)
+		act, aerr := activeNamespace(dbForWt, a.eng.scope, wt.Slug, a.cfg.RedisDBRange())
 		if aerr != nil {
 			continue
 		}
@@ -1382,7 +1382,7 @@ func (a branchScopedArgs) parentSourceKeep(ctx context.Context, parent string) (
 		if wt.IsMain && a.dbIdx < len(mainCfg.Databases) {
 			dbForWt = mainCfg.Databases[a.dbIdx]
 		}
-		p, perr := activeNamespace(dbForWt, a.eng.scope, wt.Slug)
+		p, perr := activeNamespace(dbForWt, a.eng.scope, wt.Slug, a.cfg.RedisDBRange())
 		if perr != nil || p == parent || !strings.HasPrefix(p, parent) {
 			continue
 		}
@@ -1700,7 +1700,7 @@ func teardownBranchScoped(
 	if !ok {
 		return nil
 	}
-	active, err := activeNamespace(d, scope, sl.Value)
+	active, err := activeNamespace(d, scope, sl.Value, cfg.RedisDBRange())
 	if err != nil {
 		return err
 	}
@@ -1812,7 +1812,7 @@ func resetBranchScoped(
 		if !ok {
 			continue
 		}
-		active, err := activeNamespace(d, scope, sl.Value)
+		active, err := activeNamespace(d, scope, sl.Value, cfg.RedisDBRange())
 		if err != nil {
 			return fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}
@@ -1932,7 +1932,7 @@ func SaveBranchScoped(
 		if !ok {
 			continue
 		}
-		active, err := activeNamespace(d, scope, sl.Value)
+		active, err := activeNamespace(d, scope, sl.Value, cfg.RedisDBRange())
 		if err != nil {
 			return saves, fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}
@@ -2084,7 +2084,7 @@ func BranchScopedStatus(
 		if !ok {
 			continue
 		}
-		active, err := activeNamespace(d, scope, sl.Value)
+		active, err := activeNamespace(d, scope, sl.Value, cfg.RedisDBRange())
 		if err != nil {
 			return nil, fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}

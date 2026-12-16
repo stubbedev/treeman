@@ -158,7 +158,7 @@ func isMainWorktreePath(repoRoot, worktreePath string) bool {
 }
 
 func buildTemplateContext(ctx context.Context, cfg *config.Config, repoRoot, worktreePath string) (template.Context, error) {
-	pathSlug := template.FromSlug(slug.For(worktreePath, ""))
+	pathSlug := template.FromSlug(slug.For(worktreePath, ""), cfg.RedisDBRange())
 	st, err := openDefaultStore(ctx)
 	if err != nil {
 		return template.Context{}, err
