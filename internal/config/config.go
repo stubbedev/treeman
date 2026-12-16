@@ -2286,10 +2286,12 @@ type WatcherPath struct {
 
 // CustomFramework — `frameworks:` entry, lets users declare
 // migration frameworks treeman doesn't know about natively. Added to
-// the detector registry (via RegistryFor) consulted by `treeman fw
-// detect` and `treeman doctor`; `treeman init` and the MCP
-// `fw_detect` tool use only the built-in registry and ignore these
-// entries. At runtime treeman watches `databases[].inputs[]` directly.
+// the detector registry (via RegistryFor) consulted by `treeman
+// frameworks detect`, `treeman doctor` and the `treeman init`
+// scaffold; init reads the entries from the global config, since the
+// repo config does not exist yet when it scaffolds. The MCP
+// `fw_detect` tool uses only the built-in registry. At runtime
+// treeman watches `databases[].inputs[]` directly.
 type CustomFramework struct {
 	// Files (relative to repo root) whose presence indicates this
 	// framework is in use. All markers must be present for `treeman
@@ -2298,9 +2300,9 @@ type CustomFramework struct {
 	Markers []string `yaml:"markers"`
 
 	// Glob patterns for the directories holding migration files.
-	// Carried on the detection Spec reported by `treeman frameworks detect` /
-	// `treeman doctor`; not emitted into `inputs[]` by `treeman init`
-	// (init scaffolds only from built-in frameworks).
+	// Carried on the detection Spec reported by `treeman frameworks
+	// detect` / `treeman doctor`; `treeman init` combines each with
+	// `file_pattern` into a scaffolded `databases[].inputs[]` entry.
 	MigrationDirs []string `yaml:"migration_dirs"`
 
 	// Glob pattern for individual migration files within
@@ -2309,25 +2311,24 @@ type CustomFramework struct {
 	FilePattern string `yaml:"file_pattern"`
 
 	// Lockfiles (e.g. `requirements.txt`, `pyproject.toml`,
-	// `composer.lock`) carried on the detection Spec. To fold a
-	// lockfile into the snapshot hash, declare it under
-	// `databases[].inputs[]`.
+	// `composer.lock`) carried on the detection Spec. `treeman init`
+	// scaffolds each as a `kind: lockfile` entry under
+	// `databases[].inputs[]`, which folds it into the snapshot hash.
 	Lockfiles []string `yaml:"lockfiles,omitempty"`
 
 	// Optional hint about the database engine this framework
-	// targets — `mysql`, `postgres`, etc. Carried on the detection
-	// Spec; not used by `treeman init` (which scaffolds only from
-	// built-in frameworks).
+	// targets — `mysql`, `postgres`, etc. `treeman init` scaffolds a
+	// `databases[]` entry for this engine.
 	EngineHint string `yaml:"engine_hint,omitempty"`
 
 	// MigrateRun is the shell command `treeman init` writes into the
-	// scaffolded `migrations.migrate.run` field (e.g. `php artisan
+	// scaffolded `databases[].migrate.run` field (e.g. `php artisan
 	// migrate --force`). Declaring it lets an unlisted framework get a
 	// runnable migrate block instead of a hand-written one (#74).
 	MigrateRun string `yaml:"migrate_run,omitempty"`
 
 	// MigrateEnv is the env-var override map `treeman init` writes into
-	// `migrations.migrate.env`. Each value may use the `{target_db}`
+	// `databases[].migrate.env`. Each value may use the `{target_db}`
 	// placeholder so the runtime substitutes the per-run template DB.
 	MigrateEnv map[string]string `yaml:"migrate_env,omitempty"`
 

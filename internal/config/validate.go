@@ -379,10 +379,12 @@ func (r ContainerRef) validate(path string) error {
 // load time instead of at the first prepare run.
 // validateS3 enforces the object-store constraints for an `engine: s3`
 // database. key_prefix renders the per-worktree bucket name. The object
-// store has no schema, so dump/migrate/seed are rejected (use a
-// postcreate hook to populate). branch_scoped IS supported — each branch
+// store has no schema, so dump/migrate/seed are rejected (populate the
+// bucket from a `hooks.create-after-engines` action). branch_scoped IS supported — each branch
 // keeps its own durable bucket copied server-side — but test_clones
 // (fingerprint-cached snapshot fan-out) is not.
+const s3PopulateHint = "populate the bucket from a `hooks.create-after-engines` action"
+
 func (d DatabaseConfig) validateS3(path string) error {
 	if d.KeyPrefix == "" {
 		return fmt.Errorf(
@@ -411,8 +413,8 @@ func (d DatabaseConfig) validateS3(path string) error {
 	}
 	if d.Dump != nil {
 		return fmt.Errorf(
-			"%s: engine \"s3\" does not support `dump:` (object store has no dump format; use a postcreate hook to populate)",
-			path,
+			"%s: engine \"s3\" does not support `dump:` (object store has no dump format; %s)",
+			path, s3PopulateHint,
 		)
 	}
 	if d.TestClones != nil {
@@ -420,12 +422,12 @@ func (d DatabaseConfig) validateS3(path string) error {
 	}
 	if d.Migrate != nil {
 		return fmt.Errorf(
-			"%s: engine \"s3\" does not support `migrate:` (object stores have no schema; use a postcreate hook to populate)",
-			path,
+			"%s: engine \"s3\" does not support `migrate:` (object stores have no schema; %s)",
+			path, s3PopulateHint,
 		)
 	}
 	if d.Seed != nil {
-		return fmt.Errorf("%s: engine \"s3\" does not support `seed:` (use a postcreate hook to populate the bucket with fixtures)", path)
+		return fmt.Errorf("%s: engine \"s3\" does not support `seed:` (%s with fixtures)", path, s3PopulateHint)
 	}
 	return nil
 }

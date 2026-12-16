@@ -154,14 +154,16 @@ func Render() ([]byte, error) {
 type Scope string
 
 const (
-	// ScopeFull keeps every key — the canonical union schema (the
-	// checked-in `schemas/treeman.schema.json` and the upstream URL).
+	// ScopeFull keeps every key — the union schema. No checked-in
+	// file carries it.
 	ScopeFull Scope = "full"
 	// ScopeGlobal keeps keys tagged `scope:"global"` or `"both"` —
-	// the keys meaningful in the user-global config.
+	// the keys meaningful in the user-global config. Checked in as
+	// `schemas/treeman.global.schema.json` (GlobalURL).
 	ScopeGlobal Scope = "global"
 	// ScopeRepo keeps keys tagged `scope:"repo"` or `"both"` — the
-	// keys meaningful in a per-repo `.treeman.yaml`.
+	// keys meaningful in a per-repo `.treeman.yaml`. Checked in as
+	// `schemas/treeman.schema.json` (URL).
 	ScopeRepo Scope = "repo"
 )
 

@@ -160,7 +160,7 @@ func databaseEntries(cwd, name string, detected []framework.Spec) []*yaml.Node {
 		if eng := inferEngineFromEnv(cwd); eng != "" {
 			fam, _ := enginepkg.Canonical(eng)
 			entry := engineEntry(name, eng, fam)
-			mapKeyNode(entry, "engine").HeadComment = "engine inferred from DATABASE_URL — add a migrations.migrate.run block when the framework's CLI is known"
+			mapKeyNode(entry, "engine").HeadComment = "engine inferred from DATABASE_URL — add a migrate.run block when the framework's CLI is known"
 			entries = append(entries, entry)
 		}
 	}
@@ -471,7 +471,7 @@ func renderTemplateDetected(cwd string, detected []framework.Spec) string {
 	return string(body)
 }
 
-// migrateBlock renders the `migrations.migrate:` mapping for a
+// migrateBlock renders the `databases[].migrate:` mapping for a
 // scaffolded framework — the shell command and the env-var overrides
 // that point the framework's migrate CLI at the per-run template DB.
 // Env keys are sorted so the emitted YAML is deterministic.

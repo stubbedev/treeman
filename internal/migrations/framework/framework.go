@@ -43,11 +43,11 @@ type Spec struct {
 	OnModify      OnModify
 	EngineHint    string // "mysql", "postgres", "" if unknown
 	// MigrateRun is the shell command `treeman init` writes into the
-	// scaffolded `migrations.migrate.run` field. Example:
+	// scaffolded `databases[].migrate.run` field. Example:
 	// `php artisan migrate --force`.
 	MigrateRun string
 	// MigrateEnv is the env-var override map `treeman init` writes
-	// into `migrations.migrate.env`. Each value uses the
+	// into `databases[].migrate.env`. Each value uses the
 	// `{target_db}` placeholder so the runtime substitutes the
 	// per-run template DB name. Empty for frameworks that read the
 	// target DB from their own config rather than env.
