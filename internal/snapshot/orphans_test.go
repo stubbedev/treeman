@@ -239,9 +239,10 @@ func TestSparesOnANamedConnectionAreCountedAndDroppedWithTheirTemplate(t *testin
 			return nil, false, nil
 		}
 		return namespaceConn{
-			countingDropConn: countingDropConn{mu: &sync.Mutex{}, dropped: dropped},
-			live:             map[string]bool{tpl: true, spares[0]: true, spares[1]: true},
-			probes:           &probes,
+			mu:      &sync.Mutex{},
+			dropped: dropped,
+			live:    map[string]bool{tpl: true, spares[0]: true, spares[1]: true},
+			probes:  &probes,
 		}, true, nil
 	}
 	cfg := &config.Config{}

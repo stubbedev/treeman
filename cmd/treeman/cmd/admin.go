@@ -265,24 +265,8 @@ func SnapshotsCmd() *cli.Command {
 						PrintInfo("no snapshots cached for %s", repoRoot)
 						return nil
 					}
-					if len(cands) > 0 {
-						t := ui.NewTable("ENGINE", "TEMPLATE", "SOURCE_DB", "SPARES", "FINGERPRINT")
-						for _, sc := range cands {
-							spareCol := "-"
-							if n, ok := spares[sc.TemplateName]; ok {
-								spareCol = strconv.Itoa(n)
-							}
-							t.Row(ui.Cyan(sc.Engine), sc.TemplateName, sc.SourceDB, spareCol, ui.Dim(sc.Fingerprint))
-						}
-						t.SetWidth(ui.TermWidth()).Render(nil)
-					}
-					if len(templates) > 0 {
-						t := ui.NewTable("MYSQL TEMPLATE DATADIR", "AGE", "LAST_USED", "SIZE")
-						for _, tpl := range templates {
-							t.Row(tpl.Fingerprint, lastLabel(0, tpl.CreatedAt), lastLabel(0, tpl.LastUsedAt), humanBytes(tpl.SizeBytes))
-						}
-						t.SetWidth(ui.TermWidth()).Render(nil)
-					}
+					renderSnapshotTable(cands, spares)
+					renderMysqlTemplateTable(templates)
 					return nil
 				},
 			},
@@ -312,6 +296,32 @@ func SnapshotsCmd() *cli.Command {
 			},
 		},
 	}
+}
+
+func renderSnapshotTable(cands []store.SnapshotEvictionCandidate, spares map[string]int) {
+	if len(cands) == 0 {
+		return
+	}
+	t := ui.NewTable("ENGINE", "TEMPLATE", "SOURCE_DB", "SPARES", "FINGERPRINT")
+	for _, sc := range cands {
+		spareCol := "-"
+		if n, ok := spares[sc.TemplateName]; ok {
+			spareCol = strconv.Itoa(n)
+		}
+		t.Row(ui.Cyan(sc.Engine), sc.TemplateName, sc.SourceDB, spareCol, ui.Dim(sc.Fingerprint))
+	}
+	t.SetWidth(ui.TermWidth()).Render(nil)
+}
+
+func renderMysqlTemplateTable(templates []mysqlTemplateRow) {
+	if len(templates) == 0 {
+		return
+	}
+	t := ui.NewTable("MYSQL TEMPLATE DATADIR", "AGE", "LAST_USED", "SIZE")
+	for _, tpl := range templates {
+		t.Row(tpl.Fingerprint, lastLabel(0, tpl.CreatedAt), lastLabel(0, tpl.LastUsedAt), humanBytes(tpl.SizeBytes))
+	}
+	t.SetWidth(ui.TermWidth()).Render(nil)
 }
 
 type mysqlTemplateRow struct {
@@ -470,7 +480,10 @@ Examples:
 				return err
 			}
 			prevJSON := decodePrevJSON(prev)
-			newJSON, _ := json.Marshal(value)
+			newJSON, err := json.Marshal(value)
+			if err != nil {
+				return fmt.Errorf("encode the new value of %s: %w", path, err)
+			}
 			if c.Bool("json") {
 				return jsonStream(map[string]any{
 					"path":          path,
