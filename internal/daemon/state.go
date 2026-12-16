@@ -95,7 +95,7 @@ type State struct {
 	// runs, per engine server (#199).
 	cloneSlots *prepare.CloneSlots
 
-	backgroundDrops adoptedDrops
+	backgroundDrops *adoptedDrops
 
 	// catchUps cancels the ephemeral-server catch-ups running for a
 	// worktree path, keyed by container, so a teardown can stop them.
@@ -245,6 +245,7 @@ func NewState(bg context.Context, s *store.Store, lifecycleSlots uint) *State {
 		syncLastSkip:      map[string]string{},
 		syncRefsDigest:    map[string]string{},
 		watchdogWake:      make(chan struct{}, 1),
+		backgroundDrops:   newAdoptedDrops(),
 	}
 }
 

@@ -29,8 +29,6 @@ import (
 	"github.com/stubbedev/treeman/internal/wtlock"
 )
 
-func nowMillis() int64 { return time.Now().UnixMilli() }
-
 const preemptWait = hooks.StopGrace + 20*time.Second
 
 // withRetryHint surfaces the recovery path on a terminal create:error so a

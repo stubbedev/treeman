@@ -220,7 +220,6 @@ func (st *State) WaitBackgroundDropsDrained(ctx context.Context) bool {
 }
 
 type adoptedDrops struct {
-	once    sync.Once
 	ctx     context.Context
 	cancel  context.CancelFunc
 	mu      sync.Mutex
@@ -228,12 +227,12 @@ type adoptedDrops struct {
 	wg      sync.WaitGroup
 }
 
-func (a *adoptedDrops) init() {
-	a.once.Do(func() { a.ctx, a.cancel = context.WithCancel(context.Background()) })
+func newAdoptedDrops() *adoptedDrops {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &adoptedDrops{ctx: ctx, cancel: cancel}
 }
 
 func (a *adoptedDrops) adopt(drain dbmysql.DrainFunc) {
-	a.init()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
@@ -250,14 +249,15 @@ func (a *adoptedDrops) adopt(drain dbmysql.DrainFunc) {
 }
 
 func (a *adoptedDrops) stop(ctx context.Context) bool {
-	a.init()
 	a.mu.Lock()
 	a.stopped = true
 	a.mu.Unlock()
 	cancelAtDeadline := context.AfterFunc(ctx, a.cancel)
 	defer cancelAtDeadline()
 	a.wg.Wait()
-	return ctx.Err() == nil
+	finished := ctx.Err() == nil
+	a.cancel()
+	return finished
 }
 
 // expiredLeases returns the finalizes the watchdog acts on at now, and
