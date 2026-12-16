@@ -5,10 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/engineconn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -223,5 +225,43 @@ func TestFixLeavesATemplateWhoseCreateIsStillRunning(t *testing.T) {
 	}
 	if _, err := os.Stat(tpl); !os.IsNotExist(err) {
 		t.Errorf("the stranded template survived the fix: %v", err)
+	}
+}
+
+func TestSparesOnANamedConnectionAreCountedAndDroppedWithTheirTemplate(t *testing.T) {
+	ctx := context.Background()
+	const tpl, replica = "_tm_ffffffffffffffff", "replica"
+	spares := []string{SpareName(tpl, 1), SpareName(tpl, 2)}
+	dropped := &[]string{}
+	probes := 0
+	connect := func(_ context.Context, _ *config.Config, _ engine.Family, name string) (engineconn.Conn, bool, error) {
+		if name != replica {
+			return nil, false, nil
+		}
+		return namespaceConn{
+			countingDropConn: countingDropConn{mu: &sync.Mutex{}, dropped: dropped},
+			live:             map[string]bool{tpl: true, spares[0]: true, spares[1]: true},
+			probes:           &probes,
+		}, true, nil
+	}
+	cfg := &config.Config{}
+	counts, err := spareCounts(ctx, cfg, connect, []store.SnapshotEvictionCandidate{
+		{Engine: "mysql", TemplateName: tpl, Connection: replica},
+	})
+	if err != nil || counts[tpl] != len(spares) {
+		t.Fatalf("spare counts = %v, %v; want the %d spares on the %s connection", counts, err, len(spares), replica)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	audit := OrphanAudit{Orphans: []Orphan{{Family: engine.FamilyMySQL, Connection: replica, Name: tpl, Spares: spares}}}
+	n, errs := dropOrphans(ctx, cfg, connect, st, audit)
+	if n != 1 || len(errs) > 0 {
+		t.Fatalf("dropOrphans = %d, %v; want the orphan dropped on %s", n, errs, replica)
+	}
+	if want := append([]string{tpl}, spares...); !reflect.DeepEqual(*dropped, want) {
+		t.Errorf("dropped %v; want the template with its spares %v", *dropped, want)
 	}
 }

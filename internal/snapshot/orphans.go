@@ -238,6 +238,10 @@ type pendingClearer interface {
 }
 
 func DropOrphans(ctx context.Context, cfg *config.Config, st pendingClearer, audit OrphanAudit) (dropped int, errs []error) {
+	return dropOrphans(ctx, cfg, engineconn.Connect, st, audit)
+}
+
+func dropOrphans(ctx context.Context, cfg *config.Config, connect connectFunc, st pendingClearer, audit OrphanAudit) (dropped int, errs []error) {
 	conns := map[connKey]engineconn.Conn{}
 	defer func() {
 		for _, c := range conns {
@@ -248,7 +252,7 @@ func DropOrphans(ctx context.Context, cfg *config.Config, st pendingClearer, aud
 		k := connKey{o.Family, o.Connection}
 		conn, ok := conns[k]
 		if !ok {
-			c, configured, err := engineconn.Connect(ctx, cfg, o.Family, o.Connection)
+			c, configured, err := connect(ctx, cfg, o.Family, o.Connection)
 			if !configured || err != nil {
 				errs = append(errs, fmt.Errorf("connect %s %q: configured=%v err=%w", o.Family, o.Connection, configured, err))
 				continue
@@ -281,6 +285,10 @@ func DropOrphans(ctx context.Context, cfg *config.Config, st pendingClearer, aud
 }
 
 func SpareCounts(ctx context.Context, cfg *config.Config, templates []store.SnapshotEvictionCandidate) (map[string]int, error) {
+	return spareCounts(ctx, cfg, engineconn.Connect, templates)
+}
+
+func spareCounts(ctx context.Context, cfg *config.Config, connect connectFunc, templates []store.SnapshotEvictionCandidate) (map[string]int, error) {
 	groups := map[connKey][]string{}
 	for _, t := range templates {
 		fam, ok := engine.Canonical(t.Engine)
@@ -292,15 +300,15 @@ func SpareCounts(ctx context.Context, cfg *config.Config, templates []store.Snap
 	}
 	out := map[string]int{}
 	for _, k := range sortedConnKeys(groups) {
-		if err := countSpares(ctx, cfg, k, groups[k], out); err != nil {
+		if err := countSpares(ctx, cfg, connect, k, groups[k], out); err != nil {
 			return nil, fmt.Errorf("count the %s %q spares: %w", k.fam, k.name, err)
 		}
 	}
 	return out, nil
 }
 
-func countSpares(ctx context.Context, cfg *config.Config, k connKey, templates []string, out map[string]int) error {
-	conn, configured, err := engineconn.Connect(ctx, cfg, k.fam, k.name)
+func countSpares(ctx context.Context, cfg *config.Config, connect connectFunc, k connKey, templates []string, out map[string]int) error {
+	conn, configured, err := connect(ctx, cfg, k.fam, k.name)
 	if !configured {
 		return errors.New("connection not configured")
 	}
