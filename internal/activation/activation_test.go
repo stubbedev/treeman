@@ -9,8 +9,10 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,16 +25,20 @@ const (
 type fakeBackend struct {
 	handle func(net.Conn)
 
-	mu        sync.Mutex
-	starts    int
-	stops     int
-	startErr  error
-	unready   bool
-	startGate chan struct{}
-	stopGate  chan struct{}
-	ln        net.Listener
-	conns     map[net.Conn]struct{}
-	serving   sync.WaitGroup
+	mu         sync.Mutex
+	starts     int
+	stops      int
+	startErr   error
+	unready    bool
+	startGate  chan struct{}
+	stopGate   chan struct{}
+	stopErr    error
+	ln         net.Listener
+	conns      map[net.Conn]struct{}
+	serving    sync.WaitGroup
+	log        []string
+	startCtx   context.Context
+	liveAtStop []bool
 }
 
 func echo(c net.Conn) {
@@ -60,6 +66,8 @@ func (b *fakeBackend) Start(ctx context.Context) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.starts++
+	b.log = append(b.log, "start")
+	b.startCtx = ctx
 	if b.startErr != nil {
 		return "", b.startErr
 	}
@@ -112,7 +120,24 @@ func (b *fakeBackend) Stop(context.Context) error {
 		<-gate
 	}
 	b.mu.Lock()
+	if err := b.stopErr; err != nil {
+		b.stopErr = nil
+		b.log = append(b.log, "stop failed")
+		b.mu.Unlock()
+		return err
+	}
 	b.stops++
+	b.log = append(b.log, "stop")
+	if b.startCtx != nil {
+		b.liveAtStop = append(b.liveAtStop, b.startCtx.Err() == nil)
+	}
+	b.mu.Unlock()
+	b.teardown()
+	return nil
+}
+
+func (b *fakeBackend) teardown() {
+	b.mu.Lock()
 	if b.ln != nil {
 		_ = b.ln.Close()
 		b.ln = nil
@@ -123,7 +148,6 @@ func (b *fakeBackend) Stop(context.Context) error {
 	clear(b.conns)
 	b.mu.Unlock()
 	b.serving.Wait()
-	return nil
 }
 
 func (b *fakeBackend) counts() (starts, stops int) {
@@ -490,5 +514,196 @@ func TestNewFailsWhenThePortIsTaken(t *testing.T) {
 	opts := Options{Listen: []string{ln.Addr().String()}, ReadyTimeout: time.Second}
 	if _, err := New(context.Background(), opts, newFake(echo)); err == nil {
 		t.Fatal("New bound a port that is already taken")
+	}
+}
+
+func (b *fakeBackend) calls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.log)
+}
+
+func TestBackendExitedWhileStartingIsNotServedAsRunning(t *testing.T) {
+	b := newFake(echo)
+	gate := make(chan struct{})
+	b.startGate = gate
+	h := start(t, b, Options{})
+	c := h.dial(t)
+	eventually(t, "the start to begin", func() bool { return h.a.State() == Starting })
+	h.a.BackendExited()
+	close(gate)
+	expectClosed(t, c)
+	_ = c.Close()
+	eventually(t, "the state to return to stopped", func() bool { return h.a.State() == Stopped })
+	next := h.dial(t)
+	defer func() { _ = next.Close() }()
+	if err := roundTrip(next, "again"); err != nil {
+		t.Fatal(err)
+	}
+	if starts, stops := b.counts(); starts != 2 || stops != 1 {
+		t.Fatalf("starts = %d, stops = %d; want the exited start stopped and a fresh one", starts, stops)
+	}
+}
+
+func TestADeadBackendAddressIsRestartedOnTheNextConnection(t *testing.T) {
+	b := newFake(echo)
+	h := start(t, b, Options{})
+	first := h.dial(t)
+	if err := roundTrip(first, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Close()
+	eventually(t, "the first connection to close", func() bool { return h.a.Conns() == 0 })
+	b.teardown()
+	next := h.dial(t)
+	defer func() { _ = next.Close() }()
+	if err := roundTrip(next, "again"); err != nil {
+		t.Fatal(err)
+	}
+	if starts, stops := b.counts(); starts != 2 || stops != 1 {
+		t.Fatalf("starts = %d, stops = %d; want the unreachable backend stopped and started again", starts, stops)
+	}
+}
+
+func TestACancelledCallerDoesNotCancelTheSharedStart(t *testing.T) {
+	b := newFake(echo)
+	gate := make(chan struct{})
+	b.startGate = gate
+	h := start(t, b, Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	ensured := make(chan error, 1)
+	go func() { ensured <- h.a.EnsureStarted(ctx) }()
+	eventually(t, "the start to begin", func() bool { return h.a.State() == Starting })
+	c := h.dial(t)
+	defer func() { _ = c.Close() }()
+	cancel()
+	if err := <-ensured; !errors.Is(err, context.Canceled) {
+		t.Fatalf("EnsureStarted = %v; want the caller's cancellation", err)
+	}
+	close(gate)
+	if err := roundTrip(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	if starts, _ := b.counts(); starts != 1 {
+		t.Fatalf("starts = %d; want the one shared start to survive its initiator", starts)
+	}
+}
+
+func TestTheStartContextLivesUntilStop(t *testing.T) {
+	b := newFake(echo)
+	h := start(t, b, Options{ReadyTimeout: 50 * time.Millisecond})
+	ctx := context.Background()
+	if err := h.a.EnsureStarted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := h.a.StopBackend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	live, startCtx := slices.Clone(b.liveAtStop), b.startCtx
+	b.mu.Unlock()
+	if len(live) != 1 || !live[0] {
+		t.Fatalf("start context live at Stop = %v; want it alive past the ready timeout until Stop", live)
+	}
+	if startCtx.Err() == nil {
+		t.Fatal("the start context outlived Stop")
+	}
+}
+
+func TestAFailedStopIsRetriedBeforeTheNextStart(t *testing.T) {
+	b := newFake(echo)
+	b.stopErr = errors.New("still running")
+	h := start(t, b, Options{})
+	ctx := context.Background()
+	if err := h.a.EnsureStarted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.a.StopBackend(ctx); err == nil {
+		t.Fatal("StopBackend hid the backend's stop failure")
+	}
+	c := h.dial(t)
+	defer func() { _ = c.Close() }()
+	if err := roundTrip(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"start", "stop failed", "stop", "start"}
+	if got := b.calls(); !slices.Equal(got, want) {
+		t.Fatalf("backend calls = %v; want %v", got, want)
+	}
+}
+
+func TestTheStarterReturnsItsOwnStartDespiteAConcurrentStop(t *testing.T) {
+	b := newFake(echo)
+	gate := make(chan struct{})
+	b.startGate = gate
+	h := start(t, b, Options{})
+	ctx := context.Background()
+	ensured := make(chan error, 1)
+	go func() { ensured <- h.a.EnsureStarted(ctx) }()
+	eventually(t, "the start to begin", func() bool { return h.a.State() == Starting })
+	stopped := make(chan error, 1)
+	go func() { stopped <- h.a.StopBackend(ctx) }()
+	close(gate)
+	if err := <-ensured; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the stop to finish", func() bool { return h.a.State() == Stopped })
+	if starts, stops := b.counts(); starts != 1 || stops != 1 {
+		t.Fatalf("starts = %d, stops = %d; the starter must not undo the concurrent stop", starts, stops)
+	}
+}
+
+func TestEventsArriveInOrderOneAtATime(t *testing.T) {
+	b := newFake(echo)
+	var (
+		mu       sync.Mutex
+		events   []Event
+		inFlight atomic.Int32
+		overlap  atomic.Bool
+	)
+	h := start(t, b, Options{Idle: 5 * time.Millisecond, OnEvent: func(e Event) {
+		if inFlight.Add(1) != 1 {
+			overlap.Store(true)
+		}
+		time.Sleep(time.Millisecond)
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+		inFlight.Add(-1)
+	}})
+	for round := range 5 {
+		var wg sync.WaitGroup
+		for i := range 4 {
+			wg.Go(func() {
+				c := h.dial(t)
+				defer func() { _ = c.Close() }()
+				if err := roundTrip(c, "r"+strconv.Itoa(round)+strconv.Itoa(i)); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		eventually(t, "the idle stop", func() bool { return h.a.State() == Stopped })
+	}
+	eventually(t, "the last stop event", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(events) > 0 && events[len(events)-1].To == Stopped
+	})
+	if overlap.Load() {
+		t.Fatal("OnEvent ran concurrently")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	prev := Stopped
+	for i, e := range events {
+		if e.From != prev {
+			t.Fatalf("event %d = %+v follows state %s; events arrived out of order", i, e, prev)
+		}
+		prev = e.To
 	}
 }

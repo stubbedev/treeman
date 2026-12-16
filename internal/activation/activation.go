@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// Backend is started behind the listeners. The ctx passed to Start stays
+// live until the matching Stop has returned; it is cancelled early only
+// when Start and the first dial overrun ReadyTimeout. Stop is called after
+// every successful Start, and again before the next Start while it fails.
 type Backend interface {
 	Start(ctx context.Context) (addr string, err error)
 	Stop(ctx context.Context) error
@@ -47,15 +51,24 @@ type Event struct {
 }
 
 var (
-	ErrClosed         = errors.New("activator closed")
-	ErrAlreadyRunning = errors.New("activator already running")
+	ErrClosed                = errors.New("activator closed")
+	ErrAlreadyRunning        = errors.New("activator already running")
+	ErrExitedWhileStarting   = errors.New("activation: the backend exited while it was starting")
+	errStartOverranReadiness = errors.New("activation: the backend did not become ready within the ready timeout")
 )
 
 const readyRetry = 50 * time.Millisecond
 
+type instance struct {
+	addr   string
+	cancel context.CancelFunc
+}
+
 type attempt struct {
-	done chan struct{}
-	err  error
+	done   chan struct{}
+	exited bool
+	inst   *instance
+	err    error
 }
 
 type link struct {
@@ -74,19 +87,22 @@ type Activator struct {
 	opts      Options
 	backend   Backend
 	listeners []*net.TCPListener
+	life      context.Context
+	endLife   context.CancelFunc
 
 	mu       sync.Mutex
 	state    State
-	addr     string
-	gen      uint64
+	inst     *instance
 	starting *attempt
 	stopDone chan struct{}
+	stopErr  error
 	links    map[*link]struct{}
 	idle     *time.Timer
 	idleSeq  uint64
 	running  bool
 	closed   bool
 	events   []Event
+	emitting bool
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -115,6 +131,7 @@ func New(ctx context.Context, opts Options, b Backend) (*Activator, error) {
 		}
 		a.listeners = append(a.listeners, ln)
 	}
+	a.life, a.endLife = context.WithCancel(context.WithoutCancel(ctx))
 	return a, nil
 }
 
@@ -171,7 +188,7 @@ func (a *Activator) Conns() int {
 }
 
 func (a *Activator) EnsureStarted(ctx context.Context) error {
-	_, _, err := a.acquire(ctx)
+	_, err := a.acquire(ctx)
 	return err
 }
 
@@ -180,12 +197,17 @@ func (a *Activator) StopBackend(ctx context.Context) error {
 		a.mu.Lock()
 		switch a.state {
 		case Stopped:
-			a.mu.Unlock()
-			return nil
-		case Running:
-			done := a.beginStopLocked()
+			if a.inst == nil {
+				a.mu.Unlock()
+				return nil
+			}
+			inst, done := a.beginStopLocked()
 			a.unlockEmit()
-			return a.finishStop(ctx, done)
+			return a.finishStop(ctx, inst, done)
+		case Running:
+			inst, done := a.beginStopLocked()
+			a.unlockEmit()
+			return a.finishStop(ctx, inst, done)
 		case Starting:
 			at := a.starting
 			a.mu.Unlock()
@@ -204,17 +226,16 @@ func (a *Activator) StopBackend(ctx context.Context) error {
 
 func (a *Activator) BackendExited() {
 	a.mu.Lock()
-	if a.state != Running || a.closed {
-		a.mu.Unlock()
-		return
+	switch a.state {
+	case Starting:
+		a.starting.exited = true
+	case Running:
+		if !a.closed {
+			a.stopAsyncLocked()
+		}
+	case Stopped, Stopping:
 	}
-	done := a.beginStopLocked()
-	a.wg.Add(1)
 	a.unlockEmit()
-	go func() {
-		defer a.wg.Done()
-		_ = a.finishStop(context.Background(), done)
-	}()
 }
 
 func (a *Activator) Close(ctx context.Context) error {
@@ -229,6 +250,7 @@ func (a *Activator) Close(ctx context.Context) error {
 		a.closeListeners()
 		a.closeErr = a.StopBackend(ctx)
 		a.wg.Wait()
+		a.endLife()
 	})
 	return a.closeErr
 }
@@ -288,27 +310,39 @@ func (a *Activator) untrack(l *link) {
 	a.unlockEmit()
 }
 
+const dialAttempts = 2
+
 func (a *Activator) serve(ctx context.Context, l *link) {
 	defer a.wg.Done()
 	defer a.untrack(l)
 	dialer := net.Dialer{Timeout: a.opts.ReadyTimeout}
-	for {
-		addr, gen, err := a.acquire(ctx)
+	for failed := 0; failed < dialAttempts; {
+		inst, err := a.acquire(ctx)
 		if err != nil {
 			return
 		}
-		backend, err := dialTCP(ctx, &dialer, addr)
+		backend, err := dialTCP(ctx, &dialer, inst.addr)
 		if err != nil {
 			a.report(err)
-			return
+			a.backendLost(inst)
+			failed++
+			continue
 		}
-		if !a.attach(l, backend, gen) {
+		if !a.attach(l, backend, inst) {
 			_ = backend.Close()
 			continue
 		}
 		pipe(l.client, backend)
 		return
 	}
+}
+
+func (a *Activator) backendLost(inst *instance) {
+	a.mu.Lock()
+	if a.state == Running && a.inst == inst {
+		a.stopAsyncLocked()
+	}
+	a.unlockEmit()
 }
 
 func dialTCP(ctx context.Context, dialer *net.Dialer, addr string) (*net.TCPConn, error) {
@@ -324,10 +358,10 @@ func dialTCP(ctx context.Context, dialer *net.Dialer, addr string) (*net.TCPConn
 	return tcp, nil
 }
 
-func (a *Activator) attach(l *link, backend *net.TCPConn, gen uint64) bool {
+func (a *Activator) attach(l *link, backend *net.TCPConn, inst *instance) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.state != Running || a.gen != gen {
+	if a.closed || a.state != Running || a.inst != inst {
 		return false
 	}
 	if _, open := a.links[l]; !open {
@@ -356,69 +390,122 @@ func copyHalf(dst, src *net.TCPConn) {
 	_ = dst.CloseWrite()
 }
 
-func (a *Activator) acquire(ctx context.Context) (string, uint64, error) {
+func (a *Activator) acquire(ctx context.Context) (*instance, error) {
 	a.mu.Lock()
 	for {
 		if a.closed {
 			a.mu.Unlock()
-			return "", 0, ErrClosed
+			return nil, ErrClosed
 		}
 		switch a.state {
 		case Running:
-			addr, gen := a.addr, a.gen
+			inst := a.inst
 			a.mu.Unlock()
-			return addr, gen, nil
+			return inst, nil
 		case Stopped:
+			if a.inst != nil {
+				if err := a.retryStop(ctx); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			at := &attempt{done: make(chan struct{})}
 			a.starting = at
 			a.setStateLocked(Starting, nil)
+			a.wg.Add(1)
 			a.unlockEmit()
-			a.runStart(ctx, at)
-			if at.err != nil {
-				return "", 0, at.err
-			}
+			go a.runStart(at)
+			return awaitAttempt(ctx, at)
 		case Starting:
 			at := a.starting
 			a.mu.Unlock()
-			if err := wait(ctx, at.done); err != nil {
-				return "", 0, err
-			}
-			if at.err != nil {
-				return "", 0, at.err
-			}
+			return awaitAttempt(ctx, at)
 		case Stopping:
 			done := a.stopDone
 			a.mu.Unlock()
 			if err := wait(ctx, done); err != nil {
-				return "", 0, err
+				return nil, err
 			}
+			a.mu.Lock()
 		}
-		a.mu.Lock()
 	}
 }
 
-func (a *Activator) runStart(ctx context.Context, at *attempt) {
-	startCtx, cancel := context.WithTimeout(ctx, a.opts.ReadyTimeout)
-	defer cancel()
-	addr, err := a.backend.Start(startCtx)
-	if err != nil {
-		err = fmt.Errorf("activation: start the backend: %w", err)
-	} else if err = awaitReady(startCtx, addr); err != nil {
-		if stopErr := a.backend.Stop(context.WithoutCancel(ctx)); stopErr != nil {
-			err = errors.Join(err, fmt.Errorf("activation: stop the backend that never became ready: %w", stopErr))
-		}
+func (a *Activator) retryStop(ctx context.Context) error {
+	done := a.stopAsyncLocked()
+	a.unlockEmit()
+	if err := wait(ctx, done); err != nil {
+		return err
 	}
 	a.mu.Lock()
-	at.err = err
+	if a.state == Stopped && a.inst != nil {
+		err := a.stopErr
+		a.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func awaitAttempt(ctx context.Context, at *attempt) (*instance, error) {
+	if err := wait(ctx, at.done); err != nil {
+		return nil, err
+	}
+	return at.inst, at.err
+}
+
+func (a *Activator) runStart(at *attempt) {
+	defer a.wg.Done()
+	instCtx, cancel := context.WithCancel(a.life)
+	overran := time.AfterFunc(a.opts.ReadyTimeout, cancel)
+	addr, err := a.backend.Start(instCtx)
+	if err != nil {
+		overran.Stop()
+		cancel()
+		a.finishStart(at, nil, fmt.Errorf("activation: start the backend: %w", err))
+		return
+	}
+	err = awaitReady(instCtx, addr)
+	if err == nil && !overran.Stop() {
+		err = errStartOverranReadiness
+	}
+	if err == nil {
+		a.finishStart(at, &instance{addr: addr, cancel: cancel}, nil)
+		return
+	}
+	overran.Stop()
+	inst := &instance{addr: addr, cancel: cancel}
+	if stopErr := a.backend.Stop(a.life); stopErr != nil {
+		a.finishStart(at, inst, errors.Join(err, fmt.Errorf("activation: stop the backend that never became ready: %w", stopErr)))
+		return
+	}
+	cancel()
+	a.finishStart(at, nil, err)
+}
+
+func (a *Activator) finishStart(at *attempt, inst *instance, err error) {
+	a.mu.Lock()
 	a.starting = nil
 	if err != nil {
+		a.inst = inst
+		a.stopErr = err
+		at.err = err
 		a.setStateLocked(Stopped, err)
-	} else {
-		a.addr = addr
-		a.gen++
-		a.setStateLocked(Running, nil)
-		a.armIdleLocked()
+		close(at.done)
+		a.unlockEmit()
+		return
 	}
+	a.inst = inst
+	a.setStateLocked(Running, nil)
+	if at.exited {
+		at.err = ErrExitedWhileStarting
+		done := a.beginStopLockedWithErr(ErrExitedWhileStarting)
+		close(at.done)
+		a.unlockEmit()
+		_ = a.finishStop(a.life, inst, done)
+		return
+	}
+	at.inst = inst
+	a.armIdleLocked()
 	close(at.done)
 	a.unlockEmit()
 }
@@ -438,7 +525,17 @@ func awaitReady(ctx context.Context, addr string) error {
 	}
 }
 
-func (a *Activator) beginStopLocked() chan struct{} {
+func (a *Activator) stopAsyncLocked() chan struct{} {
+	inst, done := a.beginStopLocked()
+	a.wg.Go(func() { _ = a.finishStop(a.life, inst, done) })
+	return done
+}
+
+func (a *Activator) beginStopLocked() (*instance, chan struct{}) {
+	return a.inst, a.beginStopLockedWithErr(nil)
+}
+
+func (a *Activator) beginStopLockedWithErr(err error) chan struct{} {
 	a.cancelIdleLocked()
 	for l := range a.links {
 		if l.backend != nil {
@@ -446,17 +543,22 @@ func (a *Activator) beginStopLocked() chan struct{} {
 		}
 	}
 	a.stopDone = make(chan struct{})
-	a.setStateLocked(Stopping, nil)
+	a.setStateLocked(Stopping, err)
 	return a.stopDone
 }
 
-func (a *Activator) finishStop(ctx context.Context, done chan struct{}) error {
+func (a *Activator) finishStop(ctx context.Context, inst *instance, done chan struct{}) error {
 	err := a.backend.Stop(ctx)
 	if err != nil {
 		err = fmt.Errorf("activation: stop the backend: %w", err)
+	} else {
+		inst.cancel()
 	}
 	a.mu.Lock()
-	a.addr = ""
+	if err == nil {
+		a.inst = nil
+	}
+	a.stopErr = err
 	a.stopDone = nil
 	a.setStateLocked(Stopped, err)
 	close(done)
@@ -488,15 +590,10 @@ func (a *Activator) idleFired(seq uint64) {
 		return
 	}
 	a.idle = nil
-	if a.state != Running || len(a.links) > 0 {
-		a.mu.Unlock()
-		return
+	if a.state == Running && len(a.links) == 0 {
+		a.stopAsyncLocked()
 	}
-	done := a.beginStopLocked()
-	a.wg.Add(1)
 	a.unlockEmit()
-	defer a.wg.Done()
-	_ = a.finishStop(context.Background(), done)
 }
 
 func (a *Activator) setStateLocked(to State, err error) {
@@ -505,12 +602,20 @@ func (a *Activator) setStateLocked(to State, err error) {
 }
 
 func (a *Activator) unlockEmit() {
-	events := a.events
-	a.events = nil
-	a.mu.Unlock()
-	for _, e := range events {
-		a.opts.OnEvent(e)
+	if a.emitting {
+		a.mu.Unlock()
+		return
 	}
+	a.emitting = true
+	for len(a.events) > 0 {
+		e := a.events[0]
+		a.events = a.events[1:]
+		a.mu.Unlock()
+		a.opts.OnEvent(e)
+		a.mu.Lock()
+	}
+	a.emitting = false
+	a.mu.Unlock()
 }
 
 func wait(ctx context.Context, done <-chan struct{}) error {
