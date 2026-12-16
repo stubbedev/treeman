@@ -257,7 +257,7 @@ func finalizeWorktree(
 	if release == nil {
 		return err
 	}
-	summary := &hookSummary{}
+	summary := &hooks.Summary{}
 	lease = st.leaseFinalize(context.WithValue(ctx, hookSummaryKey{}, summary), wtRoot)
 	defer lease.end()
 	ctx = lease.ctx
@@ -405,7 +405,7 @@ func finalizeWorktree(
 		return nil
 	}
 
-	summary.emit(lease.ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
+	summary.Emit(lease.ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
 	return nil
 }
 
@@ -959,7 +959,7 @@ func FinalizeWorktreeForWatch(
 	if release == nil {
 		return err
 	}
-	summary := &hookSummary{}
+	summary := &hooks.Summary{}
 	lease = st.leaseFinalize(context.WithValue(ctx, hookSummaryKey{}, summary), wtRoot)
 	defer lease.end()
 	ctx = lease.ctx
@@ -1049,7 +1049,7 @@ func FinalizeWorktreeForWatch(
 		id.IsMain, repoID, wtID, inheritedEnv); err != nil {
 		return fmt.Errorf("post-hooks (watch-trigger): %w", err)
 	}
-	summary.emit(ctx, st.Store, repoID, wtID, watchRePrepareCompleteMessage)
+	summary.Emit(ctx, st.Store, repoID, wtID, watchRePrepareCompleteMessage)
 	return nil
 }
 
@@ -1341,11 +1341,6 @@ func runTriggersActions(
 	return nil
 }
 
-// runTriggerActions dispatches one trigger's actions (parallel
-// groups; the daemon blocks on completion before returning, but the
-// CLI dispatched-and-returned long ago). No-op when the trigger has
-// no actions. Errors are returned so the caller can decide whether
-// to abort the pipeline.
 func runTriggerActions(
 	ctx context.Context,
 	st *State,
@@ -1361,26 +1356,13 @@ func runTriggerActions(
 		return nil
 	}
 	progress.Report(ctx)
-	started := hooks.EmitHookStart(ctx, st.Store, repoID, wtID, trigger, len(actions))
-	out, err := hooks.RunHooks(ctx, trigger, actions, repoRoot, wtRoot, slugVal, isMain, inheritedEnv, true)
+	out, runIDs, err := hooks.RunTrigger(ctx, st.Store, repoID, wtID, trigger, actions,
+		repoRoot, wtRoot, slugVal, isMain, inheritedEnv)
 	progress.Report(ctx)
-	runIDs := hooks.PersistOutcome(ctx, st.Store, repoID, wtID, trigger, started, nowMillis(), out)
-	if summary, ok := ctx.Value(hookSummaryKey{}).(*hookSummary); ok {
-		summary.record(trigger, out, runIDs)
+	if summary, ok := ctx.Value(hookSummaryKey{}).(*hooks.Summary); ok {
+		summary.Record(trigger, out, runIDs)
 	}
-	if err != nil {
-		return fmt.Errorf("%s: %w", trigger, err)
-	}
-	// RunHooks records non-zero child exits on the outcome but does not
-	// itself error (it leaves the decision to the caller). For the
-	// create pipeline a failed phase must abort: the next phase
-	// (engine prepare / migrate) depends on this one having populated
-	// vendor/ etc., so letting it proceed only produces a confusing
-	// downstream failure. Abort here with the real cause.
-	if failErr := hooks.FirstFailureError(trigger, out, runIDs); failErr != nil {
-		return failErr
-	}
-	return nil
+	return err
 }
 
 // detectBranch reads the worktree's HEAD file (fork-free, via

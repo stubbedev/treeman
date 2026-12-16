@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/wtlock"
@@ -219,5 +220,46 @@ func TestRunLocalFinalizeWaitsForRunningFinalize(t *testing.T) {
 	}
 	if _, serr := os.Stat(migrated); serr != nil {
 		t.Fatalf("prepare did not run once the lock was free: %v", serr)
+	}
+}
+
+func TestRunLocalFinalizeFailsOnBeforeEnginesHook(t *testing.T) {
+	f := newFinalizeFixture(t)
+	migrated := filepath.Join(f.wt, "migrated")
+	dbFile := filepath.Join(f.wt, "data", "ok_wtslug.db")
+	cfg := &config.Config{
+		Databases: []config.DatabaseConfig{
+			{Engine: "sqlite", NameTemplate: "data/ok_{slug}.db", Migrate: &config.Step{Run: "touch " + dbFile + " " + migrated}},
+		},
+		Hooks: config.HooksConfig{OnCreateBeforeEngines: []config.Action{{Run: []string{"exit 3"}}}},
+	}
+	err := f.run(context.Background(), cfg, nil)
+	if err == nil || !strings.Contains(err.Error(), hooks.CreateBeforeEngines.String()) {
+		t.Fatalf("err = %v, want the create-before-engines hook failure", err)
+	}
+	if _, serr := os.Stat(migrated); serr == nil {
+		t.Fatal("prepare ran after a failed create-before-engines hook")
+	}
+	last := f.latestStateEvent(t)
+	if last.EventType != store.EvtWorktreeCreateError || last.Phase != store.PhaseBeforeEngines {
+		t.Fatalf("latest state event = %+v, want %s in phase %s", last, store.EvtWorktreeCreateError, store.PhaseBeforeEngines)
+	}
+}
+
+func TestRunLocalFinalizeWarnsOnContinueOnErrorHook(t *testing.T) {
+	f := newFinalizeFixture(t)
+	const failing = "echo optional-step-broke >&2; exit 5"
+	cfg := &config.Config{
+		Hooks: config.HooksConfig{OnCreateBeforeEngines: []config.Action{{Run: []string{failing}, ContinueOnError: true}}},
+	}
+	if err := f.run(context.Background(), cfg, nil); err != nil {
+		t.Fatalf("a continue_on_error hook failure must not fail the run: %v", err)
+	}
+	last := f.latestStateEvent(t)
+	if last.EventType != store.EvtWorktreeCreateEnd || last.Level != store.LevelWarn {
+		t.Fatalf("latest state event = %+v, want a warn-level %s", last, store.EvtWorktreeCreateEnd)
+	}
+	if !strings.Contains(last.Message, "non-fatal hook failure") || !strings.Contains(last.Message, failing) {
+		t.Fatalf("end event does not name the failed hook: %q", last.Message)
 	}
 }

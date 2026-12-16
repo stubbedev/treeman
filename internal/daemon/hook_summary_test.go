@@ -38,7 +38,7 @@ func TestPipelineContinueOnError(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			summary := &hookSummary{}
+			summary := &hooks.Summary{}
 			ctx = context.WithValue(ctx, hookSummaryKey{}, summary)
 			required := "touch deps-ready"
 			if tc.requiredFailure {
@@ -85,7 +85,7 @@ func TestPipelineContinueOnError(t *testing.T) {
 			if !wantSuccess {
 				return
 			}
-			summary.emit(ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
+			summary.Emit(ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
 			assertHookWarningSummary(ctx, t, st.Store, wtID, failedID)
 		})
 	}
@@ -128,7 +128,7 @@ func assertHookWarningSummary(ctx context.Context, t *testing.T, st *store.Store
 		t.Fatalf("summary: %+v", e)
 	}
 	var payload struct {
-		Warnings []hookWarning `json:"non_fatal_hooks"`
+		Warnings []hooks.Warning `json:"non_fatal_hooks"`
 	}
 	if err := json.Unmarshal([]byte(e.PayloadJSON), &payload); err != nil {
 		t.Fatal(err)
@@ -144,14 +144,17 @@ func TestHookSummaryCleanRetry(t *testing.T) {
 	ctx := context.Background()
 	repoID, _ := st.Store.EnsureRepo(ctx, t.TempDir(), "repo")
 	wtID, _ := st.Store.EnsureWorktree(ctx, repoID, t.TempDir(), "slug", "feature")
-	(&hookSummary{warnings: []hookWarning{{Phase: hooks.CreateBeforeEngines, ExitCode: 1}}}).emit(
+	failed := &hooks.Summary{}
+	failed.Record(hooks.CreateBeforeEngines,
+		hooks.RunOutcome{Groups: []hooks.GroupOutcome{{ExitCode: 1, ContinueOnError: true}}}, nil)
+	failed.Emit(
 		ctx,
 		st.Store,
 		repoID,
 		wtID,
 		finalizeCompleteMessage,
 	)
-	(&hookSummary{}).emit(ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
+	(&hooks.Summary{}).Emit(ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
 	events, err := st.Store.QueryEvents(
 		ctx,
 		store.EventFilter{WorktreeID: wtID, EventTypes: []string{store.EvtWorktreeCreateEnd}, Limit: 1},
@@ -182,7 +185,7 @@ func TestHookSummaryEmitWithoutWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	(&hookSummary{}).emit(ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
+	(&hooks.Summary{}).Emit(ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
 
 	events, err := st.Store.QueryEvents(ctx, store.EventFilter{
 		WorktreeID: wtID,

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -272,17 +271,8 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) ([]prepare.O
 func runPostEngineHooks(ctx context.Context, sc *worktreeScope, triggers ...hooks.Trigger) error {
 	env := captureEnv()
 	for _, trigger := range triggers {
-		actions := trigger.Actions(&sc.cfg.Hooks)
-		if len(actions) == 0 {
-			continue
-		}
-		started := hooks.EmitHookStart(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, len(actions))
-		out, err := hooks.RunHooks(ctx, trigger, actions, sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env, true)
-		runIDs := hooks.PersistOutcome(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, started, time.Now().UnixMilli(), out)
-		if err != nil {
-			return fmt.Errorf("%s: %w", trigger, err)
-		}
-		if err := hooks.FirstFailureError(trigger, out, runIDs); err != nil {
+		if _, _, err := hooks.RunTrigger(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, trigger.Actions(&sc.cfg.Hooks),
+			sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env); err != nil {
 			return err
 		}
 	}
@@ -383,11 +373,10 @@ func canElicit(req *mcpsdk.CallToolRequest) bool {
 	return ip != nil && ip.Capabilities != nil && ip.Capabilities.Elicitation != nil
 }
 
-// runHookPhase synchronously executes one hook phase. Mirrors cmd's
-// RunHookPhase but with no CLI surface. envOverrides (when non-nil)
-// are merged on top of the captured os.Environ() so an MCP caller can
-// tweak one var (e.g. retry a flaky setup with `DEBUG=1`) without
-// editing .treeman.yaml.
+// runHookPhase synchronously executes one hook phase. envOverrides
+// (when non-nil) are merged on top of the captured os.Environ() so an
+// MCP caller can tweak one var (e.g. retry a flaky setup with
+// `DEBUG=1`) without editing .treeman.yaml.
 func runHookPhase(ctx context.Context, trigger hooks.Trigger, worktree string, envOverrides map[string]string) (hooks.RunOutcome, error) {
 	sc, err := openWorktreeScope(ctx, worktree, "")
 	if err != nil {
@@ -396,9 +385,7 @@ func runHookPhase(ctx context.Context, trigger hooks.Trigger, worktree string, e
 	defer func() { _ = sc.st.Close() }()
 	env := captureEnv()
 	maps.Copy(env, envOverrides)
-	entries := trigger.Actions(&sc.cfg.Hooks)
-	started := hooks.EmitHookStart(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, len(entries))
-	out, rErr := hooks.RunHooks(ctx, trigger, entries, sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env, true)
-	hooks.PersistOutcome(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, started, time.Now().UnixMilli(), out)
-	return out, rErr
+	out, _, err := hooks.RunTrigger(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, trigger.Actions(&sc.cfg.Hooks),
+		sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env)
+	return out, err
 }
