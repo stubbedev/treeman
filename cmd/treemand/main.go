@@ -297,7 +297,7 @@ func drainInFlight(st *daemon.State) {
 		slog.Error("finalizes still running at shutdown; the next daemon start fails them for an automatic re-run", "worktrees", stuck)
 	}
 	if !st.WaitBackgroundDropsDrained(drainCtx) {
-		slog.Error("background restore-stage drops still running at shutdown; the next daemon start reaps their stages")
+		slog.Error("background restore-stage drops cancelled at the shutdown deadline; the next daemon start reaps their stages")
 	}
 }
 

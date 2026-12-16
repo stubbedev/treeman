@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
@@ -206,26 +207,57 @@ func (st *State) adoptBackgroundWork() func(dbmysql.DrainFunc) {
 	if st.SyncFinalize {
 		return nil
 	}
-	return func(drain dbmysql.DrainFunc) {
-		st.backgroundDrops.Go(func() { drain(dbmysql.DropDrainTimeout) })
-	}
+	return st.backgroundDrops.adopt
 }
 
 // WaitBackgroundDropsDrained blocks until every background drop a
-// finalize handed to the daemon has drained or ctx is done, and
-// reports whether they all drained.
+// finalize handed to the daemon has returned, cancelling those still
+// running once ctx ends, and reports whether they all finished before
+// that. Drops handed over afterwards are cancelled at once, so none
+// outlives the store.
 func (st *State) WaitBackgroundDropsDrained(ctx context.Context) bool {
-	done := make(chan struct{})
-	go func() {
-		st.backgroundDrops.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return true
-	case <-ctx.Done():
-		return false
+	return st.backgroundDrops.stop(ctx)
+}
+
+type adoptedDrops struct {
+	once    sync.Once
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	stopped bool
+	wg      sync.WaitGroup
+}
+
+func (a *adoptedDrops) init() {
+	a.once.Do(func() { a.ctx, a.cancel = context.WithCancel(context.Background()) })
+}
+
+func (a *adoptedDrops) adopt(drain dbmysql.DrainFunc) {
+	a.init()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped {
+		ctx, cancel := context.WithCancel(a.ctx)
+		cancel()
+		drain(ctx)
+		return
 	}
+	a.wg.Go(func() {
+		ctx, cancel := context.WithTimeout(a.ctx, dbmysql.DropDrainTimeout)
+		defer cancel()
+		drain(ctx)
+	})
+}
+
+func (a *adoptedDrops) stop(ctx context.Context) bool {
+	a.init()
+	a.mu.Lock()
+	a.stopped = true
+	a.mu.Unlock()
+	cancelAtDeadline := context.AfterFunc(ctx, a.cancel)
+	defer cancelAtDeadline()
+	a.wg.Wait()
+	return ctx.Err() == nil
 }
 
 // expiredLeases returns the finalizes the watchdog acts on at now, and

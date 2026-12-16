@@ -20,15 +20,15 @@ const (
 var errBackgroundDropsClosed = errors.New("the driver is closed")
 
 // DrainFunc waits for the background drops a closed driver detached,
-// cancelling them once timeout passes, and then closes the connections
-// they ran on.
-type DrainFunc func(timeout time.Duration)
+// cancelling them once ctx ends, and then closes the connections they
+// ran on. It returns only after every drop has returned.
+type DrainFunc func(ctx context.Context)
 
 // backgroundDrops runs the drops a finished restore hands off on its
 // own pool db, at most cap(slots) at a time and each admitted by gate
 // when one is set, so the restore returns without waiting for them.
 // Every started drop runs exactly once with ctx, which the drain
-// cancels once its timeout passes. The queue outlives the driver's own
+// cancels once its own ctx ends. The queue outlives the driver's own
 // pool: detach refuses new drops and hands the drain to the caller.
 type backgroundDrops struct {
 	db     *sql.DB
@@ -82,9 +82,9 @@ func (b *backgroundDrops) detach() DrainFunc {
 	return b.drain
 }
 
-func (b *backgroundDrops) drain(timeout time.Duration) {
-	timer := time.AfterFunc(timeout, b.cancel)
-	defer timer.Stop()
+func (b *backgroundDrops) drain(ctx context.Context) {
+	stop := context.AfterFunc(ctx, b.cancel)
+	defer stop()
 	b.wg.Wait()
 	b.cancel()
 	if err := b.db.Close(); err != nil {

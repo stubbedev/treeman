@@ -22,6 +22,8 @@ import (
 
 const templateBuildPrefix = "."
 
+var errTemplateInUse = errors.New("in use by a running build or copy")
+
 func templatesRoot() (string, error) {
 	return ephemeral.TemplateDir("")
 }
@@ -168,8 +170,13 @@ func purgeMysqlTemplates(ctx context.Context, st *store.Store, repoID int64) (in
 			errs = append(errs, fmt.Errorf("purge stopped before the mysql template datadir %s: %w", t.Fingerprint, err))
 			break
 		}
-		if err := removeMysqlTemplate(context.WithoutCancel(ctx), st, t.Fingerprint); err != nil {
+		gone, err := collectMysqlTemplate(context.WithoutCancel(ctx), st, t.Fingerprint)
+		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if !gone {
+			errs = append(errs, fmt.Errorf("keep the mysql template datadir %s: %w", t.Fingerprint, errTemplateInUse))
 			continue
 		}
 		removed++

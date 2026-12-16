@@ -177,11 +177,11 @@ func ensureTemplateDatadir(ctx context.Context, a ephemeralArgs, spec ephemeral.
 		return "", err
 	}
 	defer end()
-	base, ancestor, err := ancestorDatadir(ctx, a)
+	base, unpin, err := pinAncestorDatadir(ctx, a)
 	if err != nil {
 		return "", err
 	}
-	defer snapshot.Pin(ancestor)()
+	defer unpin()
 	started := time.Now()
 	a.event(ctx, store.LevelInfo, store.EvtEphemeralTemplateStart,
 		fmt.Sprintf("engine=%s source=%s fingerprint=%s base=%s", a.d.Engine, a.sourceDB, fingerprint, baseName(base)),
@@ -215,26 +215,39 @@ func baseName(base string) string {
 	return filepath.Base(base)
 }
 
-func ancestorDatadir(ctx context.Context, a ephemeralArgs) (dir, fingerprint string, err error) {
+func pinAncestorDatadir(ctx context.Context, a ephemeralArgs) (dir string, unpin func(), err error) {
 	anc, err := a.st.FindAncestorSnapshot(ctx, a.repoID, a.d.Engine, a.version, a.key.DumpHashHex,
 		a.key.LockfileHashes[store.CommandsHashKey], a.inputs)
 	if err != nil {
-		return "", "", fmt.Errorf("find an ancestor %s snapshot: %w", a.d.Engine, err)
+		return "", nil, fmt.Errorf("find an ancestor %s snapshot: %w", a.d.Engine, err)
 	}
 	if anc == nil {
-		return "", "", nil
+		return "", func() {}, nil
 	}
-	dir, err = ephemeral.TemplateDir(anc.Fingerprint)
+	return pinTemplateDatadir(ctx, anc.Fingerprint)
+}
+
+func pinTemplateDatadir(ctx context.Context, fingerprint string) (dir string, unpin func(), err error) {
+	dir, err = ephemeral.TemplateDir(fingerprint)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
+	unpin = snapshot.Pin(fingerprint)
+	unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, dir, nil)
+	if err != nil {
+		unpin()
+		return "", nil, fmt.Errorf("wait for a sweep of the ancestor datadir %s: %w", dir, err)
+	}
+	unlock()
 	switch _, err := os.Stat(dir); {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", "", nil
+		unpin()
+		return "", func() {}, nil
 	case err != nil:
-		return "", "", fmt.Errorf("read the ancestor datadir %s: %w", dir, err)
+		unpin()
+		return "", nil, fmt.Errorf("read the ancestor datadir %s: %w", dir, err)
 	}
-	return dir, anc.Fingerprint, nil
+	return dir, unpin, nil
 }
 
 func buildTemplateDatadir(ctx context.Context, a ephemeralArgs, spec ephemeral.Spec, base, dir string) error {

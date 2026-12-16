@@ -218,7 +218,9 @@ func (d *Driver) CloseDetached() (DrainFunc, error) {
 // drops, cancelling them once timeout passes.
 func (d *Driver) CloseAndDrain(timeout time.Duration) error {
 	drain, err := d.CloseDetached()
-	drain(timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	drain(ctx)
 	return err
 }
 

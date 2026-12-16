@@ -753,7 +753,9 @@ func (o RunOptions) closeMySQL(drv *dbmysql.Driver, sourceDB string) {
 
 func (o RunOptions) handOffBackgroundWork(drain dbmysql.DrainFunc) {
 	if o.OnBackgroundWork == nil {
-		drain(dbmysql.DropDrainTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), dbmysql.DropDrainTimeout)
+		defer cancel()
+		drain(ctx)
 		return
 	}
 	o.OnBackgroundWork(drain)

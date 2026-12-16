@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+func drainCtx(t *testing.T, timeout time.Duration) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 const errDBClosed = "sql: database is closed"
 
 func newTestDrops(t *testing.T, limit int) *backgroundDrops {
@@ -36,7 +43,7 @@ func TestBackgroundDropsStartReturnsWithoutWaitingForTheDrop(t *testing.T) {
 	default:
 	}
 	close(gate)
-	b.detach()(time.Minute)
+	b.detach()(drainCtx(t, time.Minute))
 	select {
 	case <-finished:
 	default:
@@ -76,7 +83,7 @@ func TestBackgroundDropsRunAtMostLimitAtATime(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(gate)
-	b.detach()(time.Minute)
+	b.detach()(drainCtx(t, time.Minute))
 	if p := peak.Load(); p != limit {
 		t.Errorf("peak concurrency = %d, want %d", p, limit)
 	}
@@ -104,7 +111,7 @@ func TestBackgroundDropsCloseCancelsDropsPastTheDrainTimeout(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	b.detach()(20 * time.Millisecond)
+	b.detach()(drainCtx(t, 20*time.Millisecond))
 	if n := cancelled.Load(); n != 2 {
 		t.Errorf("%d drops saw the cancelled ctx before close returned, want 2", n)
 	}
@@ -112,12 +119,12 @@ func TestBackgroundDropsCloseCancelsDropsPastTheDrainTimeout(t *testing.T) {
 
 func TestBackgroundDropsRefuseDropsAfterClose(t *testing.T) {
 	b := newTestDrops(t, 1)
-	b.detach()(time.Minute)
+	b.detach()(drainCtx(t, time.Minute))
 	ran := false
 	if err := b.start(func(context.Context, *sql.DB) { ran = true }); !errors.Is(err, errBackgroundDropsClosed) {
 		t.Errorf("start after close: err = %v, want %v", err, errBackgroundDropsClosed)
 	}
-	b.detach()(time.Minute)
+	b.detach()(drainCtx(t, time.Minute))
 	if ran {
 		t.Error("a drop started after close ran")
 	}
@@ -145,7 +152,7 @@ func TestBackgroundDropsWaitForTheGateAndReleaseItAfterTheDrop(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(admit)
-	b.detach()(time.Minute)
+	b.detach()(drainCtx(t, time.Minute))
 	if releasedBeforeDrop := <-dropped; releasedBeforeDrop {
 		t.Error("the gate was released before the drop ran")
 	}
@@ -164,7 +171,7 @@ func TestBackgroundDropsStillRunWhenTheGateIsAbandonedAtClose(t *testing.T) {
 	if err := b.start(func(ctx context.Context, _ *sql.DB) { sawCancelled.Store(ctx.Err() != nil) }); err != nil {
 		t.Fatal(err)
 	}
-	b.detach()(20 * time.Millisecond)
+	b.detach()(drainCtx(t, 20*time.Millisecond))
 	if !sawCancelled.Load() {
 		t.Error("the drop waiting on the gate did not run with the cancelled ctx before close returned")
 	}
@@ -188,7 +195,7 @@ func TestBackgroundDropsDetachReturnsAtOnceAndTheDrainClosesTheirPool(t *testing
 		t.Fatalf("the drop pool was closed before the drain: %v", err)
 	}
 	close(release)
-	drain(time.Minute)
+	drain(drainCtx(t, time.Minute))
 	if !sawPool.Load() {
 		t.Error("the drop did not run on the queue's own pool")
 	}

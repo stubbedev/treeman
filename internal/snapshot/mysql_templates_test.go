@@ -155,6 +155,42 @@ func TestPinnedAndLockedTemplatesSurviveASweep(t *testing.T) {
 	}
 }
 
+func TestPurgeKeepsPinnedAndLockedTemplatesAndReportsThem(t *testing.T) {
+	ctx := context.Background()
+	st, repoID := openIsolatedStore(t)
+	now := time.Now()
+	pinned := builtTemplate(t, st, repoID, "pinnedfp", now)
+	locked := builtTemplate(t, st, repoID, "lockedfp", now)
+	free := builtTemplate(t, st, repoID, "freefp", now)
+	defer Pin("pinnedfp")()
+	unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, locked, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	removed, errs := PurgeRepo(ctx, &config.Config{}, st, repoID)
+
+	if removed != 1 || exists(t, free) || recorded(t, st, "freefp") {
+		t.Fatalf("purge removed %d; want only the template no one uses", removed)
+	}
+	if !exists(t, pinned) || !recorded(t, st, "pinnedfp") {
+		t.Fatal("purge removed a pinned template out from under its copy")
+	}
+	if !exists(t, locked) || !recorded(t, st, "lockedfp") {
+		t.Fatal("purge removed a template whose build lock is held")
+	}
+	inUse := 0
+	for _, err := range errs {
+		if errors.Is(err, errTemplateInUse) {
+			inUse++
+		}
+	}
+	if inUse != 2 || len(errs) != 2 {
+		t.Fatalf("purge errors = %v; want exactly the two kept templates reported as in use", errs)
+	}
+}
+
 func TestBootSweepReconcilesTemplateDatadirs(t *testing.T) {
 	ctx := context.Background()
 	st, repoID := openIsolatedStore(t)
