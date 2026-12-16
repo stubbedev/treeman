@@ -65,7 +65,7 @@ func TestRedisEndToEnd(t *testing.T) {
 	// DROPs every key under the worktree's prefix while leaving the
 	// fingerprint-keyed template prefix intact, so the next prepare with the
 	// same inputs is a cache hit.
-	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	assertKeyCount(t, o3.SourceDB, 0) // per-worktree keys dropped
@@ -96,7 +96,7 @@ func TestRedisEndToEnd(t *testing.T) {
 			assertKeyCount(t, c, 3) // each clone pre-warmed from the template
 		}
 
-		if err := prepare.TeardownDatabases(env2.Ctx, fcfg, env2.Slug.Value, env2.RepoID, env2.WTID, env2.Store); err != nil {
+		if err := prepare.TeardownDatabases(env2.Ctx, fcfg, env2.Slug.Value, env2.RepoID, env2.WTID, env2.Store, nil); err != nil {
 			t.Fatalf("TeardownDatabases: %v", err)
 		}
 		assertKeyCount(t, fo.SourceDB, 0) // source + nested clones all dropped

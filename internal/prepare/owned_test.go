@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/adapter"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
@@ -21,8 +23,9 @@ import (
 // with prefix listing and exact drops.
 type serverConn struct {
 	countingConn
-	live   map[string]bool
-	listed *int
+	live    map[string]bool
+	listed  *int
+	batches *[][]string
 }
 
 func (c serverConn) ListMatching(_ context.Context, prefix string) ([]string, error) {
@@ -37,9 +40,14 @@ func (c serverConn) ListMatching(_ context.Context, prefix string) ([]string, er
 	return out, nil
 }
 
-func (c serverConn) DropDatabase(_ context.Context, n string) error {
+func (c serverConn) dropOne(_ context.Context, n string) error {
 	delete(c.live, n)
 	return nil
+}
+
+func (c serverConn) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
+	*c.batches = append(*c.batches, slices.Clone(names))
+	return adapter.DropEach(ctx, names, 1, admit, c.dropOne)
 }
 
 func newServer(names ...string) serverConn {
@@ -47,7 +55,7 @@ func newServer(names ...string) serverConn {
 	for _, n := range names {
 		live[n] = true
 	}
-	return serverConn{dropped: &[]string{}, live: live, listed: new(int)}
+	return serverConn{dropped: &[]string{}, live: live, listed: new(int), batches: &[][]string{}}
 }
 
 func (c serverConn) remaining() []string {
@@ -78,12 +86,16 @@ func TestDropOwnedDropsTheRecordedClonesByExactName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := dropOwned(ctx, srv, st, engine.FamilyMySQL, "", "app_kon_1")
+	n, err := dropOwned(ctx, srv, st, owner, adapter.Ungated)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 4 {
 		t.Errorf("dropped %d, want 4 (source + the 3 clones ever recorded)", n)
+	}
+	wantBatch := []string{"app_kon_1", "app_kon_1_test_1", "app_kon_1_test_2", "app_kon_1_test_9"}
+	if len(*srv.batches) != 1 || !slices.Equal((*srv.batches)[0], wantBatch) {
+		t.Errorf("drop calls = %v, want the source and its whole clone page in one call %v", *srv.batches, wantBatch)
 	}
 	if want := []string{"app_kon_12", "app_kon_12_test_1", "app_kon_1_test_x"}; !slices.Equal(srv.remaining(), want) {
 		t.Errorf("remaining = %v, want %v (only recorded names are dropped)", srv.remaining(), want)
@@ -108,12 +120,19 @@ func TestDropOwnedDropsEveryRecordedCloneBeyondOnePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := newServer(append([]string{"app"}, names...)...)
-	n, err := dropOwned(ctx, srv, st, engine.FamilyMySQL, "", "app")
+	n, err := dropOwned(ctx, srv, st, owner, adapter.Ungated)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != len(names)+1 {
 		t.Errorf("dropped %d, want %d (source + every recorded clone)", n, len(names)+1)
+	}
+	sizes := make([]int, 0, len(*srv.batches))
+	for _, b := range *srv.batches {
+		sizes = append(sizes, len(b))
+	}
+	if want := []int{clonePageSize + 1, clonePageSize, 1}; !slices.Equal(sizes, want) {
+		t.Errorf("drop call sizes = %v, want one call per page %v with the source in the first", sizes, want)
 	}
 	if left := srv.remaining(); len(left) != 0 {
 		t.Errorf("remaining = %v, want every recorded clone dropped across pages", left)
@@ -128,11 +147,13 @@ type failingDropConn struct {
 	fail string
 }
 
-func (c failingDropConn) DropDatabase(ctx context.Context, n string) error {
-	if n == c.fail {
-		return errors.New("lock wait timeout")
-	}
-	return c.serverConn.DropDatabase(ctx, n)
+func (c failingDropConn) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
+	return adapter.DropEach(ctx, names, 1, admit, func(ctx context.Context, n string) error {
+		if n == c.fail {
+			return errors.New("lock wait timeout")
+		}
+		return c.dropOne(ctx, n)
+	})
 }
 
 func TestDropOwnedKeepsAFailedCloneRecorded(t *testing.T) {
@@ -143,8 +164,15 @@ func TestDropOwnedKeepsAFailedCloneRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := failingDropConn{serverConn: newServer("app", "app_test_1", "app_test_2"), fail: "app_test_2"}
-	if _, err := dropOwned(ctx, conn, st, engine.FamilyPostgres, "replica", "app"); err == nil {
-		t.Fatal("a failed clone drop must surface")
+	n, err := dropOwned(ctx, conn, st, owner, adapter.Ungated)
+	if err == nil || !strings.Contains(err.Error(), "app_test_2") {
+		t.Fatalf("err = %v; a failed clone drop must surface naming the clone", err)
+	}
+	if n != 2 {
+		t.Errorf("dropped %d, want 2: the failed clone must not stop the source and the other clone", n)
+	}
+	if left := conn.remaining(); !slices.Equal(left, []string{"app_test_2"}) {
+		t.Errorf("remaining = %v, want only the clone whose drop failed", left)
 	}
 	if left, err := st.ListTestClones(ctx, owner, "", clonePageSize); err != nil || !slices.Equal(left, []string{"app_test_2"}) {
 		t.Errorf("recorded clones = %v, %v; want the clone whose drop failed kept for the next teardown", left, err)
@@ -255,4 +283,44 @@ func TestIsCloneName(t *testing.T) {
 			t.Errorf("isCloneName(%q) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+type endpointConn struct {
+	serverConn
+}
+
+func (endpointConn) Endpoint() (string, uint16) { return "localhost", 3306 }
+
+func TestTeardownDropsShareTheServersCloneSlots(t *testing.T) {
+	d := config.DatabaseConfig{Engine: "mysql"}
+	slots := NewCloneSlots()
+	server := slots.server(newServerKey(engine.FamilyMySQL, "127.0.0.1", 3306))
+	limit := fanoutBudget{}.serverLimit(d.Fanout, d.Engine)
+	for range limit {
+		if err := server.acquire(t.Context(), limit, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admit := teardownAdmission(slots, endpointConn{newServer()}, engine.FamilyMySQL, d)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := admit(ctx); err == nil {
+		t.Fatal("a teardown drop was admitted while restores held every slot of its server")
+	}
+	server.release()
+	release, err := admit(t.Context())
+	if err != nil {
+		t.Fatalf("a teardown drop was refused a free slot: %v", err)
+	}
+	release()
+}
+
+func TestTeardownDropsWithoutAnEndpointAreAdmittedAtOnce(t *testing.T) {
+	slots := NewCloneSlots()
+	admit := teardownAdmission(slots, newServer(), engine.FamilyMongo, config.DatabaseConfig{Engine: "mongodb"})
+	release, err := admit(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/stubbedev/treeman/internal/db/adapter"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	dbpostgres "github.com/stubbedev/treeman/internal/db/postgres"
 	"github.com/stubbedev/treeman/internal/engine"
@@ -241,14 +242,15 @@ func (b fanoutBudget) serverLimit(override uint32, eng string) int {
 	return limit
 }
 
-// dropGate admits a driver's background stage drop through the same
-// server slots as the clone restores, so the drops every prepare leaves
-// behind count against the server's connection budget instead of
-// running beside it. Without slots it admits at once.
-func (b fanoutBudget) dropGate(override uint32, eng string) dbmysql.DropGate {
+// dropGate admits a database drop through the same server slots as
+// the clone restores, so the background stage drops every prepare
+// leaves behind and the drops of a teardown count against the server's
+// connection budget instead of running beside it. Without slots it
+// admits at once.
+func (b fanoutBudget) dropGate(override uint32, eng string) adapter.Gate {
 	return func(ctx context.Context) (func(), error) {
 		if err := b.server.acquire(ctx, b.serverLimit(override, eng), nil); err != nil {
-			return nil, fmt.Errorf("admit a background stage drop: %w", err)
+			return nil, fmt.Errorf("admit a database drop: %w", err)
 		}
 		return b.server.release, nil
 	}

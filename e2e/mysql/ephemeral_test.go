@@ -195,7 +195,7 @@ func TestEphemeralServerServesUntilTheSharedServerCatchesUp(t *testing.T) {
 		t.Errorf("datadir %s still exists after the catch-up: %v", srv1.Datadir, err)
 	}
 
-	if err := prepare.TeardownDatabases(env2.Ctx, cfg, env2.Slug.Value, env2.RepoID, env2.WTID, env2.Store); err != nil {
+	if err := prepare.TeardownDatabases(env2.Ctx, cfg, env2.Slug.Value, env2.RepoID, env2.WTID, env2.Store, nil); err != nil {
 		t.Fatalf("teardown: %v", err)
 	}
 	if containerExists(srv2.Container) {
@@ -210,7 +210,7 @@ func TestEphemeralServerServesUntilTheSharedServerCatchesUp(t *testing.T) {
 	t.Logf("migration change served by %s after %s (template built from the ancestor datadir)", srv3.Container, incremental)
 	assertServed(t, srv3, []string{"products", "orders", "shipments"})
 	assertTemplateBuiltFrom(t, env1, srv1.Fingerprint)
-	if err := prepare.TeardownDatabases(env1.Ctx, cfg, env1.Slug.Value, env1.RepoID, env1.WTID, env1.Store); err != nil {
+	if err := prepare.TeardownDatabases(env1.Ctx, cfg, env1.Slug.Value, env1.RepoID, env1.WTID, env1.Store, nil); err != nil {
 		t.Fatalf("teardown: %v", err)
 	}
 }

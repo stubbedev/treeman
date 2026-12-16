@@ -18,6 +18,7 @@ import (
 	"fmt"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/adapter"
 	dbes "github.com/stubbedev/treeman/internal/db/es"
 	dbmongo "github.com/stubbedev/treeman/internal/db/mongo"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
@@ -80,13 +81,21 @@ type NameProber interface {
 	ExistingNames(ctx context.Context, names []string) ([]string, error)
 }
 
-// DatabaseDropper is the capability of dropping exactly one named
-// database, never a prefix family. The name-scoped server engines
+// DatabaseDropper is the capability of dropping exactly the named
+// databases, never a prefix family. The name-scoped server engines
 // (MySQL, Postgres, Mongo) implement it; worktree teardown drops the
 // names it owns through it so a bare or short name can't reach a
 // sibling worktree's databases.
 type DatabaseDropper interface {
-	DropDatabase(ctx context.Context, name string) error
+	// DropDatabases drops every name, each once admit lets it in, and
+	// returns the ones it dropped.
+	DropDatabases(ctx context.Context, names []string, admit adapter.Gate) (dropped []string, err error)
+}
+
+// Endpointer reports the server address a connection dials, after
+// container resolution.
+type Endpointer interface {
+	Endpoint() (host string, port uint16)
 }
 
 // NewPostgresConn wraps an already-connected driver in the Conn view —
@@ -129,7 +138,11 @@ func (c mysqlConn) RecordStagesIn(ledger restorestage.Ledger) { c.d.RecordStages
 
 type mysqlConn struct{ d *dbmysql.Driver }
 
-func (c mysqlConn) DropDatabase(ctx context.Context, n string) error { return c.d.DropDatabase(ctx, n) }
+func (c mysqlConn) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
+	return c.d.DropDatabases(ctx, names, admit)
+}
+
+func (c mysqlConn) Endpoint() (string, uint16) { return c.d.Endpoint() }
 
 func (c mysqlConn) Close() error                                      { return c.d.Close() }
 func (c mysqlConn) EngineVersion(ctx context.Context) (string, error) { return c.d.EngineVersion(ctx) }
@@ -162,9 +175,11 @@ func (c mysqlConn) SizeKB(ctx context.Context, n string) (int64, error) {
 
 type postgresConn struct{ d *dbpostgres.Driver }
 
-func (c postgresConn) DropDatabase(ctx context.Context, n string) error {
-	return c.d.DropDatabase(ctx, n)
+func (c postgresConn) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
+	return c.d.DropDatabases(ctx, names, admit)
 }
+
+func (c postgresConn) Endpoint() (string, uint16) { return c.d.Endpoint() }
 
 func (c postgresConn) Close() error { return c.d.Close() }
 func (c postgresConn) EngineVersion(ctx context.Context) (string, error) {
@@ -203,7 +218,9 @@ type mongoConn struct {
 	ctx context.Context
 }
 
-func (c mongoConn) DropDatabase(ctx context.Context, n string) error { return c.d.DropDatabase(ctx, n) }
+func (c mongoConn) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
+	return c.d.DropDatabases(ctx, names, admit)
+}
 
 func (c mongoConn) Close() error                                      { return c.d.Close(c.ctx) }
 func (c mongoConn) EngineVersion(ctx context.Context) (string, error) { return c.d.EngineVersion(ctx) }

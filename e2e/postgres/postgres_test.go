@@ -76,7 +76,7 @@ func TestPostgresEndToEnd(t *testing.T) {
 	// TeardownDatabases is the DB layer of `treeman wt delete`. It must DROP
 	// the source database AND every clone while leaving the fingerprint-keyed
 	// template intact, so the next prepare with the same inputs is a cache hit.
-	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	if pgDBExists(t, "127.0.0.1:15432", o3.SourceDB) {

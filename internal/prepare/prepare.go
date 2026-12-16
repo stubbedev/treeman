@@ -4572,6 +4572,7 @@ func TeardownDatabases(
 	sl string,
 	repoID, worktreeID int64,
 	st *store.Store,
+	slots *CloneSlots,
 ) error {
 	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket}, cfg.RedisDBRange())
 	if worktreeID > 0 {
@@ -4588,7 +4589,7 @@ func TeardownDatabases(
 	var wg sync.WaitGroup
 	for i, d := range cfg.Databases {
 		wg.Go(func() {
-			err := teardownOne(ctx, cfg, d, tplCtx, sl, repoID, worktreeID, wtPath, st)
+			err := teardownOne(ctx, cfg, d, tplCtx, sl, repoID, worktreeID, wtPath, st, slots)
 			if err == nil {
 				return
 			}
@@ -4670,45 +4671,6 @@ func (p connPool) closeAll() {
 	}
 }
 
-// TeardownSlugsConnReuse tears down every slug's namespaces for all
-// configured databases, reusing ONE connection per engine family
-// across the whole batch: #configured engines connects total instead
-// of len(slugs) x #engines. Event shapes match the single-slug
-// TeardownDatabases path. A failing slug does not strand the rest: the
-// count is how many slugs tore down cleanly, and the error joins every
-// failure, each naming its slug and engine.
-func TeardownSlugsConnReuse(
-	ctx context.Context,
-	cfg *config.Config,
-	slugs []string,
-	repoID, worktreeID int64,
-	st *store.Store,
-) (int, error) {
-	return teardownSlugsVia(ctx, cfg, slugs, repoID, worktreeID, st, engineconn.Connect)
-}
-
-// teardownSlugsVia is the testable core of TeardownSlugsConnReuse —
-// `connect` is injectable so the connection-reuse count is assertable
-// without a live engine.
-func teardownSlugsVia(
-	ctx context.Context,
-	cfg *config.Config,
-	slugs []string,
-	repoID, worktreeID int64,
-	st *store.Store,
-	connect connectFunc,
-) (int, error) {
-	wtPath, err := teardownWorktreePath(ctx, st, worktreeID)
-	if err != nil {
-		return 0, fmt.Errorf("teardown slugs: %w", err)
-	}
-	targets := make([]batchSlug, 0, len(slugs))
-	for _, sl := range slugs {
-		targets = append(targets, batchSlug{slug: sl, desc: "teardown slug " + sl})
-	}
-	return newBatchTeardown(cfg, repoID, worktreeID, wtPath, st, connect).run(ctx, targets)
-}
-
 func teardownWorktreePath(ctx context.Context, st *store.Store, worktreeID int64) (string, error) {
 	if worktreeID == 0 {
 		return "", nil
@@ -4728,6 +4690,7 @@ type batchTeardown struct {
 	wtPath             string
 	st                 *store.Store
 	connect            connectFunc
+	slots              *CloneSlots
 	pool               connPool
 }
 
@@ -4735,8 +4698,18 @@ type batchSlug struct {
 	slug, desc string
 }
 
-func newBatchTeardown(cfg *config.Config, repoID, worktreeID int64, wtPath string, st *store.Store, connect connectFunc) *batchTeardown {
-	return &batchTeardown{cfg: cfg, repoID: repoID, worktreeID: worktreeID, wtPath: wtPath, st: st, connect: connect, pool: connPool{}}
+func newBatchTeardown(
+	cfg *config.Config,
+	repoID, worktreeID int64,
+	wtPath string,
+	st *store.Store,
+	connect connectFunc,
+	slots *CloneSlots,
+) *batchTeardown {
+	return &batchTeardown{
+		cfg: cfg, repoID: repoID, worktreeID: worktreeID, wtPath: wtPath,
+		st: st, connect: connect, slots: slots, pool: connPool{},
+	}
 }
 
 func (b *batchTeardown) run(ctx context.Context, targets []batchSlug) (int, error) {
@@ -4780,9 +4753,10 @@ func (b *batchTeardown) database(ctx context.Context, d config.DatabaseConfig, s
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
+	admit := teardownAdmission(b.slots, conn, fam, d)
 	return teardownGeneric(ctx, string(fam), target, sl, b.repoID, b.worktreeID, b.st,
 		func(ctx context.Context, t string) (int, error) {
-			return dropOwned(ctx, conn, b.st, fam, d.Connection, t)
+			return dropOwned(ctx, conn, b.st, store.CloneOwner{Engine: fam, Connection: d.Connection, Source: t}, admit)
 		})
 }
 
@@ -4795,6 +4769,7 @@ func teardownOne(
 	repoID, worktreeID int64,
 	wtPath string,
 	st *store.Store,
+	slots *CloneSlots,
 ) error {
 	// branch_scoped databases tear down through the engine-agnostic
 	// swap layer: capture the current branch into its durable copy,
@@ -4829,9 +4804,10 @@ func teardownOne(
 		return err
 	}
 	defer func() { _ = conn.Close() }()
+	admit := teardownAdmission(slots, conn, fam, d)
 	return teardownGeneric(ctx, string(fam), target, sl, repoID, worktreeID, st,
 		func(ctx context.Context, t string) (int, error) {
-			return dropOwned(ctx, conn, st, fam, d.Connection, t)
+			return dropOwned(ctx, conn, st, store.CloneOwner{Engine: fam, Connection: d.Connection, Source: t}, admit)
 		})
 }
 

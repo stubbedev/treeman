@@ -174,12 +174,8 @@ func TestTestCloneTeardownDropsRecordedNamesWithoutListing(t *testing.T) {
 		}
 	}
 	teardown := func() {
-		purged, err := prepare.TeardownSlugsConnReuse(ctx, cfg, []string{sl}, repoID, 0, st)
-		if err != nil {
+		if err := prepare.TeardownDatabases(ctx, cfg, sl, repoID, 0, st, nil); err != nil {
 			t.Fatalf("teardown slug %s: %v", sl, err)
-		}
-		if purged != 1 {
-			t.Fatalf("teardown purged %d slugs, want 1", purged)
 		}
 	}
 

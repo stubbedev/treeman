@@ -78,7 +78,7 @@ func TestElasticsearchEndToEnd(t *testing.T) {
 	// DELETEs every index under the worktree's prefix while leaving the
 	// fingerprint-keyed template indices intact, so the next prepare with the
 	// same inputs is a cache hit.
-	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	// Wildcard _count over the (now-empty) worktree prefix returns 0 when no
@@ -112,7 +112,7 @@ func TestElasticsearchEndToEnd(t *testing.T) {
 			assertDocCount(t, c+"*", 3) // each clone: products(2) + orders(1)
 		}
 
-		if err := prepare.TeardownDatabases(env2.Ctx, fcfg, env2.Slug.Value, env2.RepoID, env2.WTID, env2.Store); err != nil {
+		if err := prepare.TeardownDatabases(env2.Ctx, fcfg, env2.Slug.Value, env2.RepoID, env2.WTID, env2.Store, nil); err != nil {
 			t.Fatalf("TeardownDatabases: %v", err)
 		}
 		assertDocCount(t, fo.SourceDB+"*", 0) // source + nested clones all dropped

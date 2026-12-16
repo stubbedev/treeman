@@ -39,7 +39,7 @@ func retryTeardown(ctx context.Context, st *State, cfg *config.Config, p store.P
 	}
 	defer st.UnmarkTeardownInFlight(p.Path)
 
-	err := prepare.TeardownDatabases(ctx, cfg, p.Slug, p.RepoID, p.WorktreeID, st.Store)
+	err := prepare.TeardownDatabases(ctx, cfg, p.Slug, p.RepoID, p.WorktreeID, st.Store, st.cloneSlots)
 	payload := map[string]string{"slug": p.Slug, "previous_error": p.Error}
 	if err != nil {
 		payload["error"] = err.Error()

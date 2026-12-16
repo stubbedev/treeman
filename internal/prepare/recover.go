@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/adapter"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
@@ -155,7 +156,7 @@ func recoverTestClone(
 	if err != nil {
 		return "", err
 	}
-	dropped, err := dropOwned(ctx, conn, st, fam, d.Connection, name)
+	dropped, err := dropOwned(ctx, conn, st, store.CloneOwner{Engine: fam, Connection: d.Connection, Source: name}, adapter.Ungated)
 	if err != nil {
 		return name, err
 	}

@@ -39,7 +39,7 @@ func TestTeardownDatabasesEmitsEventForUnknownEngine(t *testing.T) {
 			{Engine: "postgress", NameTemplate: "app_{slug}"}, // typo: extra `s`
 		},
 	}
-	if err := TeardownDatabases(ctx, cfg, "x", repoID, wtID, st); err != nil {
+	if err := TeardownDatabases(ctx, cfg, "x", repoID, wtID, st, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 

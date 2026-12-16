@@ -20,6 +20,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/stubbedev/treeman/internal/db/adapter"
 )
 
 // EngineVersion returns the buildInfo.version field for the
@@ -100,6 +102,12 @@ func (d *Driver) DropSnapshot(ctx context.Context, template string) error {
 // can't take out sibling worktrees' prefixed databases.
 func (d *Driver) DropDatabase(ctx context.Context, name string) error {
 	return d.Client.Database(name).Drop(ctx)
+}
+
+// DropDatabases drops exactly the named databases, a bounded few at a
+// time and each admitted by admit, and returns the ones it dropped.
+func (d *Driver) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
+	return adapter.DropEach(ctx, names, adapter.DropLimit, admit, d.DropDatabase)
 }
 
 // cloneViaOut is the wire-protocol clone — the fallback cloneDatabase

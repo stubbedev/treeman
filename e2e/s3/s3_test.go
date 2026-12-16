@@ -159,7 +159,7 @@ func runBackend(ctx context.Context, t *testing.T, b backend) {
 	}
 
 	// ── 4. teardown → bucket gone ─────────────────────────────────────
-	if err := prepare.TeardownDatabases(ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("teardown: %v", err)
 	}
 	if bucketExists(ctx, t, b.conn, o.SourceDB) {
@@ -211,7 +211,7 @@ databases:
 	if !bucketExists(ctx, t, b.conn, o.SourceDB) {
 		t.Fatalf("bucket %s missing after container-referenced prepare", o.SourceDB)
 	}
-	if err := prepare.TeardownDatabases(ctx, &cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(ctx, &cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("container-referenced teardown: %v", err)
 	}
 	if bucketExists(ctx, t, b.conn, o.SourceDB) {

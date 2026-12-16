@@ -184,7 +184,7 @@ func TestTeardownPreservesBranchData(t *testing.T) {
 
 	// Simulate `wt delete`: TeardownDatabases is what wt/delete.go runs.
 	sl := slug.For(wtPath, "")
-	if err := prepare.TeardownDatabases(context.Background(), cfg, sl.Value, repoID, wtID, st); err != nil {
+	if err := prepare.TeardownDatabases(context.Background(), cfg, sl.Value, repoID, wtID, st, nil); err != nil {
 		t.Fatalf("teardown: %v", err)
 	}
 
@@ -234,7 +234,7 @@ func TestTeardownNoOpWhenNeverPrepared(t *testing.T) {
 	}
 
 	sl := slug.For(wtPath, "")
-	if err := prepare.TeardownDatabases(context.Background(), cfg, sl.Value, repoID, wtID, st); err != nil {
+	if err := prepare.TeardownDatabases(context.Background(), cfg, sl.Value, repoID, wtID, st, nil); err != nil {
 		t.Fatalf("teardown on never-prepared worktree must be a no-op, got %v", err)
 	}
 }

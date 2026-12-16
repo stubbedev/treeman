@@ -310,7 +310,7 @@ func purgeMainDatabases(ctx context.Context, repoRoot string, cfg config.Config)
 	if err != nil {
 		return 0, fmt.Errorf("ensure repo: %w", err)
 	}
-	return prepare.PurgeMainDatabases(ctx, cfg, repoRoot, repoID, st)
+	return prepare.PurgeMainDatabases(ctx, cfg, repoRoot, repoID, st, nil)
 }
 
 // ─── status_overview ───────────────────────────────────────────────

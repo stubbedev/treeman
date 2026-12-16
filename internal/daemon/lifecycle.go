@@ -510,7 +510,7 @@ func teardownOrphan(ctx context.Context, st *State, repoPath, wtPath string) (er
 		// fully-dropped state. The lifecycle goroutine already runs
 		// detached from the originating fsnotify event, so the cost
 		// stays off the user's CLI hot path.
-		if err := teardownDatabasesWithHeartbeat(ctx, &cfg, row.Slug, repoID, row.ID, st.Store); err != nil {
+		if err := teardownDatabasesWithHeartbeat(ctx, &cfg, row.Slug, repoID, row.ID, st.Store, st.cloneSlots); err != nil {
 			slog.Warn("lifecycle teardown DB drop", "wt", wtPath, "err", err)
 		}
 	}

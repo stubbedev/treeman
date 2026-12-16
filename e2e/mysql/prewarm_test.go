@@ -61,7 +61,7 @@ func TestMySQLPrewarmClaimsSparesOnACacheHit(t *testing.T) {
 	// ── teardown: the worktree's databases go, the template + spares
 	// stay. Without it pass 2 is the fingerprint-gated no-op cache hit
 	// (#38) — nothing to restore, so nothing to claim. ──
-	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 
@@ -94,7 +94,7 @@ func TestMySQLPrewarmClaimsSparesOnACacheHit(t *testing.T) {
 	waitForMySQLSpares(t, spare1, spare2)
 
 	// ── teardown: spares survive with the template ──
-	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	for _, s := range []string{spare1, spare2} {

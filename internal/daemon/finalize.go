@@ -1248,7 +1248,7 @@ func runTeardownBeforeRemoval(
 		return err
 	}
 	if len(cfg.Databases) > 0 {
-		if err := teardownDatabasesWithHeartbeat(ctx, cfg, row.Slug, repoID, row.ID, st.Store); err != nil {
+		if err := teardownDatabasesWithHeartbeat(ctx, cfg, row.Slug, repoID, row.ID, st.Store, st.cloneSlots); err != nil {
 			slog.Warn("teardown DB drop", "wt", wtRoot, "err", err)
 		}
 	}

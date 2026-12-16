@@ -16,10 +16,11 @@ func teardownDatabasesWithHeartbeat(
 	sl string,
 	repoID, worktreeID int64,
 	st *store.Store,
+	slots *prepare.CloneSlots,
 ) error {
 	stop := startTeardownHeartbeat(ctx, st, repoID, worktreeID, sl, 30*time.Second)
 	defer stop()
-	return prepare.TeardownDatabases(ctx, cfg, sl, repoID, worktreeID, st)
+	return prepare.TeardownDatabases(ctx, cfg, sl, repoID, worktreeID, st, slots)
 }
 
 func startTeardownHeartbeat(

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/adapter"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
@@ -31,9 +32,9 @@ func (c countingConn) DropMatching(_ context.Context, n string) (int, error) {
 	return 1, nil
 }
 func (c countingConn) DropSnapshot(context.Context, string) error { return nil }
-func (c countingConn) DropDatabase(_ context.Context, n string) error {
-	*c.dropped = append(*c.dropped, n)
-	return nil
+func (c countingConn) DropDatabases(_ context.Context, names []string, _ adapter.Gate) ([]string, error) {
+	*c.dropped = append(*c.dropped, names...)
+	return names, nil
 }
 
 func (c countingConn) ListMatching(context.Context, string) ([]string, error) {
@@ -41,10 +42,25 @@ func (c countingConn) ListMatching(context.Context, string) ([]string, error) {
 }
 func (c countingConn) SizeKB(context.Context, string) (int64, error) { return 0, nil }
 
-// TestTeardownSlugsConnReusePins the #88 contract: a batch teardown
+func runBatchTeardown(
+	ctx context.Context,
+	cfg *config.Config,
+	slugs []string,
+	repoID int64,
+	st *store.Store,
+	connect connectFunc,
+) (int, error) {
+	targets := make([]batchSlug, 0, len(slugs))
+	for _, sl := range slugs {
+		targets = append(targets, batchSlug{slug: sl, desc: "teardown slug " + sl})
+	}
+	return newBatchTeardown(cfg, repoID, 0, "", st, connect, nil).run(ctx, targets)
+}
+
+// TestBatchTeardownReusesConnections pins the #88 contract: a batch teardown
 // over N slugs dials each engine family at most once, still renders
 // and drops every slug's namespaces, and counts successful slugs.
-func TestTeardownSlugsConnReuse(t *testing.T) {
+func TestBatchTeardownReusesConnections(t *testing.T) {
 	cfg := &config.Config{
 		Databases: []config.DatabaseConfig{
 			{Engine: "mysql", NameTemplate: "app_{slug}"},
@@ -52,8 +68,7 @@ func TestTeardownSlugsConnReuse(t *testing.T) {
 		},
 	}
 	// Both engines count as configured: engineconn.Configured is
-	// bypassed via the injected connect in teardownSlugsVia? No —
-	// Configured is still consulted; force it by declaring connections.
+	// still consulted, so force it by declaring connections.
 	cfg.Connections.Mysql = &config.MysqlConn{Host: "127.0.0.1", Port: 3306}
 	cfg.Connections.Postgres = &config.PostgresConn{Host: "127.0.0.1", Port: 5432}
 
@@ -72,7 +87,7 @@ func TestTeardownSlugsConnReuse(t *testing.T) {
 	repoID, _ := st.EnsureRepo(context.Background(), "/repo", "repo")
 
 	slugs := []string{"app_alpha", "app_beta", "app_gamma"}
-	purged, err := teardownSlugsVia(context.Background(), cfg, slugs, repoID, 0, st, fakeConnect)
+	purged, err := runBatchTeardown(context.Background(), cfg, slugs, repoID, st, fakeConnect)
 	if err != nil {
 		t.Fatalf("batch teardown: %v", err)
 	}
@@ -103,9 +118,9 @@ func TestTeardownSlugsConnReuse(t *testing.T) {
 	}
 }
 
-// TestTeardownSlugsConnReuseFailureIsolation pins that one slug's
+// TestBatchTeardownFailureIsolation pins that one slug's
 // connect/drop failure skips that slug without stranding the rest.
-func TestTeardownSlugsConnReuseFailureIsolation(t *testing.T) {
+func TestBatchTeardownFailureIsolation(t *testing.T) {
 	// Unconfigured engines (no connections block entry) are skipped,
 	// not failed: redis has no connection here, so only the mysql drop
 	// should happen per slug.
@@ -127,7 +142,7 @@ func TestTeardownSlugsConnReuseFailureIsolation(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	purged, err := teardownSlugsVia(context.Background(), cfg, []string{"app_a", "app_b"}, 1, 0, st, fakeConnect)
+	purged, err := runBatchTeardown(context.Background(), cfg, []string{"app_a", "app_b"}, 1, st, fakeConnect)
 	if err != nil {
 		t.Fatalf("batch teardown with unconfigured redis: %v", err)
 	}
@@ -139,7 +154,7 @@ func TestTeardownSlugsConnReuseFailureIsolation(t *testing.T) {
 	}
 }
 
-func TestTeardownSlugsConnReuseReportsFailingSlugAndEngine(t *testing.T) {
+func TestBatchTeardownReportsFailingSlugAndEngine(t *testing.T) {
 	cfg := &config.Config{
 		Databases:   []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "app_{slug}"}},
 		Connections: config.ConnectionsConfig{Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 3306}},
@@ -149,7 +164,7 @@ func TestTeardownSlugsConnReuseReportsFailingSlugAndEngine(t *testing.T) {
 		return failingDropConn{serverConn: server, fail: "app_b"}, true, nil
 	}
 
-	purged, err := teardownSlugsVia(t.Context(), cfg, []string{"a", "b", "c"}, 1, 0, openPendingStore(t), fakeConnect)
+	purged, err := runBatchTeardown(t.Context(), cfg, []string{"a", "b", "c"}, 1, openPendingStore(t), fakeConnect)
 	if purged != 2 {
 		t.Errorf("purged = %d, want 2 (a and c; b fails)", purged)
 	}
@@ -168,7 +183,7 @@ func TestTeardownSlugsConnReuseReportsFailingSlugAndEngine(t *testing.T) {
 	}
 }
 
-func TestTeardownSlugsConnReuseDialsADownEngineOnce(t *testing.T) {
+func TestBatchTeardownDialsADownEngineOnce(t *testing.T) {
 	cfg := &config.Config{
 		Databases: []config.DatabaseConfig{
 			{Engine: "mysql", NameTemplate: "app_{slug}"},
@@ -191,7 +206,7 @@ func TestTeardownSlugsConnReuseDialsADownEngineOnce(t *testing.T) {
 	}
 
 	slugs := []string{"a", "b", "c"}
-	purged, err := teardownSlugsVia(t.Context(), cfg, slugs, 1, 0, openPendingStore(t), fakeConnect)
+	purged, err := runBatchTeardown(t.Context(), cfg, slugs, 1, openPendingStore(t), fakeConnect)
 	if purged != 0 {
 		t.Errorf("purged = %d, want 0 (mysql is down for every slug)", purged)
 	}

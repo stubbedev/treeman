@@ -54,7 +54,7 @@ func TestPrewarmPoolClaimReplenishAndPurge(t *testing.T) {
 	waitForSpares(t, spare1, spare2)
 
 	// ── teardown: spares survive with the template ──
-	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	if pgDBExists(t, "127.0.0.1:15432", o1.SourceDB) {

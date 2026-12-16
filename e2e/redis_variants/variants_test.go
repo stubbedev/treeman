@@ -81,7 +81,7 @@ func TestRedisVariantsEndToEnd(t *testing.T) {
 
 			// Teardown drops the per-worktree keys but keeps the
 			// fingerprint-keyed template so the next prepare is a hit.
-			if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+			if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 				t.Fatalf("TeardownDatabases: %v", err)
 			}
 			assertKeyCount(t, v.addr, o3.SourceDB, 0)

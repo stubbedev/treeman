@@ -396,7 +396,7 @@ func runTaskMainPurgeDBs(ctx context.Context, st *State, task rpc.Task) (json.Ra
 	if err != nil {
 		return nil, err
 	}
-	purged, purgeErr := prepare.PurgeMainDatabases(ctx, cfg, task.RepoPath, repoID, st.Store)
+	purged, purgeErr := prepare.PurgeMainDatabases(ctx, cfg, task.RepoPath, repoID, st.Store, st.cloneSlots)
 	level := store.LevelInfo
 	if purgeErr != nil {
 		level = store.LevelWarn

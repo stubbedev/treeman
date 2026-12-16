@@ -610,7 +610,7 @@ func TestWorktreeDeleteKeepsDurableMySQL(t *testing.T) {
 	assertItems(t, active, "feature-data")
 
 	// Teardown (the `wt delete` DB path): captures durable, drops active.
-	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st); err != nil {
+	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	if exists := mysqlDBExists(t, active); exists {
@@ -799,7 +799,7 @@ func TestWorktreeDeleteKeepsDurablePostgres(t *testing.T) {
 	pgAssertItems(t, active, "feature-data")
 
 	// Teardown (the `wt delete` DB path): captures durable, drops active.
-	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st); err != nil {
+	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	if pgDBExists(t, active) {
@@ -841,7 +841,7 @@ func TestWorktreeDeleteKeepsDurableMongo(t *testing.T) {
 	mongoInsert(t, active, "feature-data")
 	mongoAssert(t, active, "feature-data")
 
-	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st); err != nil {
+	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	if mongoDBExists(t, active) {
@@ -883,7 +883,7 @@ func TestWorktreeDeleteKeepsDurableRedis(t *testing.T) {
 	rset(t, prefix+"a", "feature-data")
 	assertRedisVals(t, prefix, map[string]string{"a": "feature-data"})
 
-	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st); err != nil {
+	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	assertRedisVals(t, prefix, map[string]string{}) // active keys dropped
@@ -923,7 +923,7 @@ func TestWorktreeDeleteKeepsDurableElasticsearch(t *testing.T) {
 	esIndex(t, prefix, "a", "feature-data")
 	esAssertVals(t, prefix, map[string]string{"a": "feature-data"})
 
-	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st); err != nil {
+	if err := prepare.TeardownDatabases(ctx, cfg, sl.Value, repoID, wtID, st, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	if n := esCount(t, prefix+"*"); n != 0 {

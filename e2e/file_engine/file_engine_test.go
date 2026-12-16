@@ -134,7 +134,7 @@ func TestFileEngineEndToEnd(t *testing.T) {
 	// The files live OUTSIDE the worktree (base_dir), so their removal
 	// proves the engineconn-driven reap rather than directory disposal.
 	// The fingerprint-keyed template survives, like every engine.
-	if err := prepare.TeardownDatabases(env.Ctx, fcfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(env.Ctx, fcfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	assertMissing(t, fo.SourceDB)
@@ -161,7 +161,7 @@ func TestFileEngineInsideWorktree(t *testing.T) {
 	}
 	assertSQLiteFile(t, o.SourceDB)
 
-	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store); err != nil {
+	if err := prepare.TeardownDatabases(env.Ctx, cfg, env.Slug.Value, env.RepoID, env.WTID, env.Store, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	assertMissing(t, o.SourceDB)

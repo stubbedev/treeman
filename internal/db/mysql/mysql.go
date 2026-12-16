@@ -21,8 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -90,7 +88,7 @@ func (d *Driver) RecordStagesIn(ledger restorestage.Ledger) {
 // before it runs, so the drops share a budget with the restores that
 // produce them. Call it immediately after Connect, before the driver
 // restores anything or is shared with any goroutine.
-func (d *Driver) GateBackgroundDrops(gate DropGate) {
+func (d *Driver) GateBackgroundDrops(gate adapter.Gate) {
 	d.drops.gate = gate
 }
 
@@ -292,38 +290,23 @@ func (d *Driver) EnsureDB(ctx context.Context, name string) error {
 // across source + template + N paratest clones (1+1+8 = 10 databases on
 // a default setup), and DROP DATABASE serializes only on the
 // pg_database-equivalent lock — independent names don't contend. The cap
-// (16) covers the whole default fan-out in one wave while still bounding
-// concurrency on a pathologically large match set.
+// (dropPoolLimit) covers the whole default fan-out in one wave while
+// still bounding concurrency on a pathologically large match set.
 func (d *Driver) DropMatching(ctx context.Context, prefix string) ([]string, error) {
 	matched, err := d.ListMatching(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
-	g, gctx := errgroup.WithContext(ctx)
-	limit := 16
-	if limit > len(matched) && len(matched) > 0 {
-		limit = len(matched)
-	}
-	if limit < 1 {
-		limit = 1
-	}
-	g.SetLimit(limit)
-	for _, n := range matched {
-		g.Go(func() error {
-			qn, err := ident.QuoteMySQL(n)
-			if err != nil {
-				return err
-			}
-			if _, err := d.DB.ExecContext(gctx, "DROP DATABASE IF EXISTS "+qn); err != nil {
-				return fmt.Errorf("DROP DATABASE %s: %w", qn, err)
-			}
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
-	return matched, nil
+	return d.DropDatabases(ctx, matched, adapter.Ungated)
+}
+
+const dropPoolLimit = 16
+
+// DropDatabases drops exactly the named databases through the
+// DropMatching pool, each admitted by admit, and returns the ones it
+// dropped.
+func (d *Driver) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
+	return adapter.DropEach(ctx, names, dropPoolLimit, admit, d.DropDatabase)
 }
 
 // ListMatching returns every database whose name starts with prefix.
@@ -1169,11 +1152,6 @@ func (d *Driver) DropSnapshot(ctx context.Context, template string) error {
 // is a prefix of every linked worktree's `kontainer_<slug>`, so a
 // prefix drop would wipe sibling worktrees' databases. Idempotent.
 func (d *Driver) DropDatabase(ctx context.Context, name string) error {
-	qn, err := ident.QuoteMySQL(name)
-	if err != nil {
-		return err
-	}
 	d.forgetPlan(name)
-	_, err = d.DB.ExecContext(ctx, "DROP DATABASE IF EXISTS "+qn)
-	return err
+	return dropSchemas(ctx, d.DB, name)
 }

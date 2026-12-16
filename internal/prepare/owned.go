@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/adapter"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
 	dbfile "github.com/stubbedev/treeman/internal/db/filedb"
 	"github.com/stubbedev/treeman/internal/engine"
@@ -49,59 +50,62 @@ func teardownTarget(
 	return target, nil
 }
 
-// dropOwned drops what a worktree owns under target and returns the
-// count dropped. Prefix-scoped engines own their whole prefix, and the
-// file family owns the file plus its sidecars and clones, so both reap
-// through DropMatching. Name-scoped server engines drop exact names
-// only: target itself plus every test clone recorded for it when it
-// was created, each forgotten once its drop succeeds. A prefix drop
-// there would also take any sibling database whose name merely starts
-// with target, which is every linked worktree when the main-worktree
+// dropOwned drops what a worktree owns under owner.Source and returns
+// the count dropped. Prefix-scoped engines own their whole prefix, and
+// the file family owns the file plus its sidecars and clones, so both
+// reap through DropMatching. Name-scoped server engines drop exact
+// names only: the source itself plus every test clone recorded for it
+// when it was created, a page at a time, each drop admitted by admit
+// and each clone forgotten once its drop succeeds. A prefix drop there
+// would also take any sibling database whose name merely starts with
+// the source, which is every linked worktree when the main-worktree
 // overlay binds a bare name.
 func dropOwned(
 	ctx context.Context,
 	conn engineconn.Conn,
 	st *store.Store,
-	fam engine.Family,
-	connection, target string,
+	owner store.CloneOwner,
+	admit adapter.Gate,
 ) (int, error) {
-	if !ownsClonesByName(fam) {
-		return conn.DropMatching(ctx, target)
+	if !ownsClonesByName(owner.Engine) {
+		return conn.DropMatching(ctx, owner.Source)
 	}
 	dropper, ok := conn.(engineconn.DatabaseDropper)
 	if !ok {
-		return 0, fmt.Errorf("%s: connection cannot drop a single database", fam)
+		return 0, fmt.Errorf("%s: connection cannot drop a single database", owner.Engine)
 	}
-	owner := store.CloneOwner{Engine: fam, Connection: connection, Source: target}
 	dropped := 0
 	var errs []error
-	if err := dropper.DropDatabase(ctx, target); err != nil {
-		errs = append(errs, fmt.Errorf("%s: drop %s: %w", fam, target, err))
-	} else {
-		dropped++
-	}
+	pending := []string{owner.Source}
 	for after := ""; ; {
-		clones, err := st.ListTestClones(ctx, owner, after, clonePageSize)
+		clones, listErr := st.ListTestClones(ctx, owner, after, clonePageSize)
+		gone, err := dropper.DropDatabases(ctx, append(pending, clones...), admit)
+		pending = nil
+		dropped += len(gone)
 		if err != nil {
-			return dropped, errors.Join(append(errs, err)...)
+			errs = append(errs, fmt.Errorf("%s: %w", owner.Engine, err))
 		}
-		var forget []string
-		for _, n := range clones {
-			if err := dropper.DropDatabase(ctx, n); err != nil {
-				errs = append(errs, fmt.Errorf("%s: drop %s: %w", fam, n, err))
-				continue
-			}
-			forget = append(forget, n)
-		}
-		dropped += len(forget)
-		if err := st.ForgetTestClones(ctx, owner, forget); err != nil {
+		gone = slices.DeleteFunc(gone, func(n string) bool { return n == owner.Source })
+		if err := st.ForgetTestClones(ctx, owner, gone); err != nil {
 			errs = append(errs, err)
+		}
+		if listErr != nil {
+			return dropped, errors.Join(append(errs, listErr)...)
 		}
 		if len(clones) < clonePageSize {
 			return dropped, errors.Join(errs...)
 		}
 		after = clones[len(clones)-1]
 	}
+}
+
+func teardownAdmission(slots *CloneSlots, conn engineconn.Conn, fam engine.Family, d config.DatabaseConfig) adapter.Gate {
+	ep, ok := conn.(engineconn.Endpointer)
+	if !ok {
+		return adapter.Ungated
+	}
+	host, port := ep.Endpoint()
+	return fanoutBudget{server: slots.server(newServerKey(fam, host, port))}.dropGate(d.Fanout, d.Engine)
 }
 
 const clonePageSize = int(config.MaxTestClones)

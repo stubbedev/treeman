@@ -83,7 +83,7 @@ func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T
 
 	st, repoID := mainPurgeStore(t, repo)
 
-	purged, err := purgeMainDatabasesVia(t.Context(), cfg, repo, repoID, st, fakeConnect)
+	purged, err := purgeMainDatabasesVia(t.Context(), cfg, repo, repoID, st, fakeConnect, nil)
 	if purged != 2 {
 		t.Errorf("purged = %d, want 2 (main and release; feature fails)", purged)
 	}
@@ -114,7 +114,7 @@ func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T
 func TestPurgeMainDatabasesReportsBranchListingFailure(t *testing.T) {
 	notARepo := t.TempDir()
 
-	n, err := PurgeMainDatabases(t.Context(), config.Config{}, notARepo, 1, nil)
+	n, err := PurgeMainDatabases(t.Context(), config.Config{}, notARepo, 1, nil, nil)
 	if err == nil {
 		t.Fatalf("purge outside a git repo purged %d, want the git error", n)
 	}
@@ -137,7 +137,7 @@ func TestPurgeMainDatabasesRemovesFileDatabasesUnderRepoRoot(t *testing.T) {
 	}
 	st, repoID := mainPurgeStore(t, repo)
 
-	purged, err := PurgeMainDatabases(t.Context(), cfg, repo, repoID, st)
+	purged, err := PurgeMainDatabases(t.Context(), cfg, repo, repoID, st, nil)
 	if err != nil {
 		t.Fatalf("purge sqlite databases without base_dir: %v", err)
 	}

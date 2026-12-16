@@ -261,7 +261,7 @@ func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, en
 		}
 	}
 	runTrigger(hooks.DeleteBeforeEngines)
-	if err := prepare.TeardownDatabases(ctx, &cfg, id.Slug.Value, repoID, id.WtID, st); err != nil {
+	if err := prepare.TeardownDatabases(ctx, &cfg, id.Slug.Value, repoID, id.WtID, st, nil); err != nil {
 		sink.Warn("dropping the databases of %s failed; the daemon retries it on its next sweep: %v", wtPath, err)
 	}
 	runTrigger(hooks.DeleteAfterEngines)

@@ -40,7 +40,7 @@ func TestTeardownDatabasesFailureIsRecordedForRetry(t *testing.T) {
 	st, repoID, wtID := teardownOutcomeStore(t)
 	cfg := &config.Config{Databases: []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: ""}}}
 
-	err := TeardownDatabases(ctx, cfg, "x", repoID, wtID, st)
+	err := TeardownDatabases(ctx, cfg, "x", repoID, wtID, st, nil)
 	if err == nil || !strings.Contains(err.Error(), "renders empty") {
 		t.Fatalf("TeardownDatabases err = %v, want the render failure", err)
 	}
@@ -69,7 +69,7 @@ func TestTeardownDatabasesSuccessClearsPendingAndMarkers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := TeardownDatabases(ctx, &config.Config{}, "x", repoID, wtID, st); err != nil {
+	if err := TeardownDatabases(ctx, &config.Config{}, "x", repoID, wtID, st, nil); err != nil {
 		t.Fatalf("TeardownDatabases: %v", err)
 	}
 	pending, err := st.ListPendingTeardowns(ctx, repoID)

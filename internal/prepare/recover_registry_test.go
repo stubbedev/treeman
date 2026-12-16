@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/adapter"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
@@ -40,9 +41,13 @@ func (f *fakeConn) Exists(context.Context, string) (bool, error) {
 func (f *fakeConn) SizeKB(context.Context, string) (int64, error) { return 0, nil }
 func (f *fakeConn) DropSnapshot(context.Context, string) error    { return nil }
 
-func (f *fakeConn) DropDatabase(_ context.Context, name string) error {
-	_, err := f.DropMatching(context.Background(), name)
-	return err
+func (f *fakeConn) DropDatabases(ctx context.Context, names []string, _ adapter.Gate) ([]string, error) {
+	for _, n := range names {
+		if _, err := f.DropMatching(ctx, n); err != nil {
+			return nil, err
+		}
+	}
+	return names, nil
 }
 
 func (f *fakeConn) DropMatching(_ context.Context, name string) (int, error) {

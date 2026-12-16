@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/stubbedev/treeman/internal/db/adapter"
 )
 
 const (
@@ -16,11 +18,6 @@ const (
 )
 
 var errBackgroundDropsClosed = errors.New("the driver is closed")
-
-// DropGate admits one background stage drop against a budget shared
-// with other work on the server, returning the release of what it
-// acquired. It fails only when ctx ends first.
-type DropGate func(ctx context.Context) (release func(), err error)
 
 // DrainFunc waits for the background drops a closed driver detached,
 // cancelling them once timeout passes, and then closes the connections
@@ -36,7 +33,7 @@ type DrainFunc func(timeout time.Duration)
 type backgroundDrops struct {
 	db     *sql.DB
 	slots  chan struct{}
-	gate   DropGate
+	gate   adapter.Gate
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup

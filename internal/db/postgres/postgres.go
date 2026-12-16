@@ -415,6 +415,12 @@ func (d *Driver) DropDatabase(ctx context.Context, name string) error {
 	return d.execOutsideTx(ctx, "DROP DATABASE IF EXISTS "+qn)
 }
 
+// DropDatabases drops exactly the named databases, a bounded few at a
+// time and each admitted by admit, and returns the ones it dropped.
+func (d *Driver) DropDatabases(ctx context.Context, names []string, admit adapter.Gate) ([]string, error) {
+	return adapter.DropEach(ctx, names, adapter.DropLimit, admit, d.DropDatabase)
+}
+
 // DatabaseExists returns true iff the named DB is present in
 // pg_database. Mirrors the MySQL driver's same-named method so the
 // snapshot cache hit path is engine-agnostic at the call-site.
