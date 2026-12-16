@@ -307,11 +307,10 @@ func disabledEventDDL(create string) (string, error) {
 }
 
 func afterEventName(create string) (string, error) {
-	i := strings.Index(create, " EVENT `")
-	if i < 0 {
+	_, rest, ok := strings.Cut(create, " EVENT `")
+	if !ok {
 		return "", fmt.Errorf("no quoted event name in %q", create)
 	}
-	rest := create[i+len(" EVENT `"):]
 	for {
 		j := strings.IndexByte(rest, '`')
 		if j < 0 {

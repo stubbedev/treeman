@@ -743,6 +743,14 @@ type RunOptions struct {
 	OnBackgroundWork func(drain dbmysql.DrainFunc)
 }
 
+func (o RunOptions) closeMySQL(drv *dbmysql.Driver, sourceDB string) {
+	drain, err := drv.CloseDetached()
+	if err != nil {
+		slog.Warn("mysql: close the prepare connection", "database", sourceDB, "err", err)
+	}
+	o.handOffBackgroundWork(drain)
+}
+
 func (o RunOptions) handOffBackgroundWork(drain dbmysql.DrainFunc) {
 	if o.OnBackgroundWork == nil {
 		drain(dbmysql.DropDrainTimeout)
@@ -1193,13 +1201,7 @@ func prepareMySQL(
 	}
 	drv.SetPhysicalCloneMinBytes(d.PhysicalCloneMinBytes)
 	drv.RecordStagesIn(st.RestoreStageLedger(engine.FamilyMySQL))
-	defer func() {
-		drain, err := drv.CloseDetached()
-		if err != nil {
-			slog.Warn("mysql: close the prepare connection", "database", sourceDB, "err", err)
-		}
-		opts.handOffBackgroundWork(drain)
-	}()
+	defer opts.closeMySQL(drv, sourceDB)
 	targetHost, targetPort := drv.Endpoint()
 	tplCtx = tplCtx.WithTargetServer(template.Server{Host: targetHost, Port: targetPort})
 

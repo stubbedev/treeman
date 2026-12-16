@@ -1101,6 +1101,8 @@ func (a branchScopedArgs) recordClean(ctx context.Context, active, branch, decis
 	return set(false, "")
 }
 
+type fillStep func(ctx context.Context, active, branch string) (fillSource, bool, error)
+
 // fill populates `active` with `branch`'s data. Order: the branch's own
 // durable copy (resume) → the base branch's live namespace (seed from the
 // upstream checkout) → the base branch's freshest durable SNAPSHOT (seed
@@ -1110,73 +1112,86 @@ func (a branchScopedArgs) recordClean(ctx context.Context, active, branch, decis
 // fallback (empty). useDurable=false skips the resume source (see
 // reseedPastDurable).
 func (a branchScopedArgs) fill(ctx context.Context, active, branch string, useDurable bool) (fillSource, bool, error) {
+	sources := []fillStep{a.fillFromParent, a.fillFromBaseSnapshot, a.fillFromMain}
 	if useDurable {
-		resumed, err := a.resumeDurableVerified(ctx, active, branch)
-		if err != nil {
-			return fillSource{}, false, err
-		}
-		if resumed {
-			fp, _, err := a.st.BranchDurableMigratedFP(ctx, a.repoID, a.eng.durable(active, branch))
-			if err != nil {
-				return fillSource{}, false, err
-			}
-			return fillSource{how: "resume", migratedFP: fp}, true, nil
-		}
+		sources = append([]fillStep{a.fillFromResume}, sources...)
 	}
-	parent, ok, err := a.parentDB(ctx, branch)
-	if err != nil {
-		return fillSource{}, false, err
-	}
-	if ok && parent != "" && parent != active {
-		if pe, _ := a.eng.drv.Exists(ctx, parent); pe {
-			src, err := a.liveSource(ctx, "parent", parent)
-			if err != nil {
-				return fillSource{}, false, err
-			}
-			if err := a.seedParentVerified(ctx, parent, active); err != nil {
-				return fillSource{}, false, err
-			}
-			return src, true, nil
-		}
-	}
-	// The base branch's live DB is unavailable — its worktree was torn
-	// down, or the base (e.g. `develop`) exists only as a ref while the
-	// main checkout sits on another branch. Seed from the freshest durable
-	// SNAPSHOT of the base branch instead of cold-building an empty schema.
-	// migrate then applies only the new branch's own added migrations on
-	// top (incremental), so a branch off develop still inherits develop's
-	// data without a dump.
-	snap, ok, err := a.baseBranchDurable(ctx, branch)
-	if err != nil {
-		return fillSource{}, false, err
-	}
-	if ok {
-		if err := a.eng.drv.Restore(ctx, snap.DurableName, active); err != nil {
-			return fillSource{}, false, fmt.Errorf("seed %q from base branch %q durable snapshot %q: %w",
-				active, snap.Branch, snap.DurableName, err)
-		}
-		if err := a.st.TouchBranchDurable(ctx, a.repoID, snap.DurableName); err != nil {
-			return fillSource{}, false, fmt.Errorf("record use of durable %q: %w", snap.DurableName, err)
-		}
-		return fillSource{how: "parent-snapshot", migratedFP: snap.MigratedFP}, true, nil
-	}
-	// Last resort: the main worktree's live DB. It holds whatever branch
-	// the repo root is on, so it ranks below the base's own snapshot.
-	if mainDB, ok, err := a.mainFallbackDB(ctx, branch); err != nil {
-		return fillSource{}, false, err
-	} else if ok && mainDB != "" && mainDB != active {
-		if pe, _ := a.eng.drv.Exists(ctx, mainDB); pe {
-			src, err := a.liveSource(ctx, "parent-main", mainDB)
-			if err != nil {
-				return fillSource{}, false, err
-			}
-			if err := a.seedParentVerified(ctx, mainDB, active); err != nil {
-				return fillSource{}, false, err
-			}
-			return src, true, nil
+	for _, source := range sources {
+		src, filled, err := source(ctx, active, branch)
+		if err != nil || filled {
+			return src, filled, err
 		}
 	}
 	return fillSource{}, false, nil
+}
+
+func (a branchScopedArgs) fillFromResume(ctx context.Context, active, branch string) (fillSource, bool, error) {
+	resumed, err := a.resumeDurableVerified(ctx, active, branch)
+	if err != nil || !resumed {
+		return fillSource{}, false, err
+	}
+	fp, _, err := a.st.BranchDurableMigratedFP(ctx, a.repoID, a.eng.durable(active, branch))
+	if err != nil {
+		return fillSource{}, false, err
+	}
+	return fillSource{how: "resume", migratedFP: fp}, true, nil
+}
+
+func (a branchScopedArgs) fillFromParent(ctx context.Context, active, branch string) (fillSource, bool, error) {
+	parent, ok, err := a.parentDB(ctx, branch)
+	if err != nil || !ok {
+		return fillSource{}, false, err
+	}
+	return a.fillFromLive(ctx, active, "parent", parent)
+}
+
+// The base branch's live DB is unavailable — its worktree was torn
+// down, or the base (e.g. `develop`) exists only as a ref while the
+// main checkout sits on another branch. Seed from the freshest durable
+// SNAPSHOT of the base branch instead of cold-building an empty schema.
+// migrate then applies only the new branch's own added migrations on
+// top (incremental), so a branch off develop still inherits develop's
+// data without a dump.
+func (a branchScopedArgs) fillFromBaseSnapshot(ctx context.Context, active, branch string) (fillSource, bool, error) {
+	snap, ok, err := a.baseBranchDurable(ctx, branch)
+	if err != nil || !ok {
+		return fillSource{}, false, err
+	}
+	if err := a.eng.drv.Restore(ctx, snap.DurableName, active); err != nil {
+		return fillSource{}, false, fmt.Errorf("seed %q from base branch %q durable snapshot %q: %w",
+			active, snap.Branch, snap.DurableName, err)
+	}
+	if err := a.st.TouchBranchDurable(ctx, a.repoID, snap.DurableName); err != nil {
+		return fillSource{}, false, fmt.Errorf("record use of durable %q: %w", snap.DurableName, err)
+	}
+	return fillSource{how: "parent-snapshot", migratedFP: snap.MigratedFP}, true, nil
+}
+
+// Last resort: the main worktree's live DB. It holds whatever branch
+// the repo root is on, so it ranks below the base's own snapshot.
+func (a branchScopedArgs) fillFromMain(ctx context.Context, active, branch string) (fillSource, bool, error) {
+	mainDB, ok, err := a.mainFallbackDB(ctx, branch)
+	if err != nil || !ok {
+		return fillSource{}, false, err
+	}
+	return a.fillFromLive(ctx, active, "parent-main", mainDB)
+}
+
+func (a branchScopedArgs) fillFromLive(ctx context.Context, active, how, ns string) (fillSource, bool, error) {
+	if ns == "" || ns == active {
+		return fillSource{}, false, nil
+	}
+	if exists, _ := a.eng.drv.Exists(ctx, ns); !exists {
+		return fillSource{}, false, nil
+	}
+	src, err := a.liveSource(ctx, how, ns)
+	if err != nil {
+		return fillSource{}, false, err
+	}
+	if err := a.seedParentVerified(ctx, ns, active); err != nil {
+		return fillSource{}, false, err
+	}
+	return src, true, nil
 }
 
 // resumeDurableVerified restores `branch`'s durable copy into `active`
