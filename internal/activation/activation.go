@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -92,7 +93,7 @@ type Activator struct {
 	closeErr  error
 }
 
-func New(opts Options, b Backend) (*Activator, error) {
+func New(ctx context.Context, opts Options, b Backend) (*Activator, error) {
 	if len(opts.Listen) == 0 {
 		return nil, errors.New("activation: no listen address")
 	}
@@ -107,14 +108,28 @@ func New(opts Options, b Backend) (*Activator, error) {
 	}
 	a := &Activator{opts: opts, backend: b, links: map[*link]struct{}{}}
 	for _, addr := range opts.Listen {
-		ln, err := net.Listen("tcp", addr)
+		ln, err := listenTCP(ctx, addr)
 		if err != nil {
 			a.closeListeners()
-			return nil, fmt.Errorf("activation: listen on %s: %w", addr, err)
+			return nil, err
 		}
-		a.listeners = append(a.listeners, ln.(*net.TCPListener))
+		a.listeners = append(a.listeners, ln)
 	}
 	return a, nil
+}
+
+func listenTCP(ctx context.Context, addr string) (*net.TCPListener, error) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("activation: listen on %s: %w", addr, err)
+	}
+	tcp, ok := ln.(*net.TCPListener)
+	if !ok {
+		_ = ln.Close()
+		return nil, fmt.Errorf("activation: listen on %s: got a %T, not a TCP listener", addr, ln)
+	}
+	return tcp, nil
 }
 
 func (a *Activator) closeListeners() {
@@ -282,12 +297,11 @@ func (a *Activator) serve(ctx context.Context, l *link) {
 		if err != nil {
 			return
 		}
-		c, err := dialer.DialContext(ctx, "tcp", addr)
+		backend, err := dialTCP(ctx, &dialer, addr)
 		if err != nil {
-			a.report(fmt.Errorf("activation: dial the backend at %s: %w", addr, err))
+			a.report(err)
 			return
 		}
-		backend := c.(*net.TCPConn)
 		if !a.attach(l, backend, gen) {
 			_ = backend.Close()
 			continue
@@ -295,6 +309,19 @@ func (a *Activator) serve(ctx context.Context, l *link) {
 		pipe(l.client, backend)
 		return
 	}
+}
+
+func dialTCP(ctx context.Context, dialer *net.Dialer, addr string) (*net.TCPConn, error) {
+	c, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("activation: dial the backend at %s: %w", addr, err)
+	}
+	tcp, ok := c.(*net.TCPConn)
+	if !ok {
+		_ = c.Close()
+		return nil, fmt.Errorf("activation: dial the backend at %s: got a %T, not a TCP connection", addr, c)
+	}
+	return tcp, nil
 }
 
 func (a *Activator) attach(l *link, backend *net.TCPConn, gen uint64) bool {
@@ -495,14 +522,17 @@ func wait(ctx context.Context, done <-chan struct{}) error {
 	}
 }
 
-func FreePort() (uint16, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func FreePort(ctx context.Context) (uint16, error) {
+	ln, err := listenTCP(ctx, "127.0.0.1:0")
 	if err != nil {
 		return 0, fmt.Errorf("activation: find a free port: %w", err)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	if err := ln.Close(); err != nil {
-		return 0, fmt.Errorf("activation: release the free port %d: %w", port, err)
+	addr, err := netip.ParseAddrPort(ln.Addr().String())
+	if closeErr := ln.Close(); closeErr != nil {
+		return 0, fmt.Errorf("activation: release the free port %s: %w", ln.Addr(), closeErr)
 	}
-	return uint16(port), nil
+	if err != nil {
+		return 0, fmt.Errorf("activation: read the free port of %s: %w", ln.Addr(), err)
+	}
+	return addr.Port(), nil
 }

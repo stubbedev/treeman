@@ -37,7 +37,9 @@ type fakeBackend struct {
 
 func echo(c net.Conn) {
 	_, _ = io.Copy(c, c)
-	_ = c.(*net.TCPConn).CloseWrite()
+	if tcp, ok := c.(*net.TCPConn); ok {
+		_ = tcp.CloseWrite()
+	}
 }
 
 func newFake(handle func(net.Conn)) *fakeBackend {
@@ -62,13 +64,13 @@ func (b *fakeBackend) Start(ctx context.Context) (string, error) {
 		return "", b.startErr
 	}
 	if b.unready {
-		port, err := FreePort()
+		port, err := FreePort(ctx)
 		if err != nil {
 			return "", err
 		}
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), nil
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenTCP(ctx, "127.0.0.1:0")
 	if err != nil {
 		return "", err
 	}
@@ -154,8 +156,10 @@ type harness struct {
 
 func start(t *testing.T, b Backend, opts Options) harness {
 	t.Helper()
-	port, err := FreePort()
+	ctx, cancel := context.WithCancel(context.Background())
+	port, err := FreePort(ctx)
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
@@ -163,11 +167,11 @@ func start(t *testing.T, b Backend, opts Options) harness {
 	if opts.ReadyTimeout == 0 {
 		opts.ReadyTimeout = time.Second
 	}
-	a, err := New(opts, b)
+	a, err := New(ctx, opts, b)
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	ran := make(chan error, 1)
 	go func() { ran <- a.Run(ctx) }()
 	t.Cleanup(func() {
@@ -181,14 +185,15 @@ func start(t *testing.T, b Backend, opts Options) harness {
 
 func (h harness) dial(t *testing.T) *net.TCPConn {
 	t.Helper()
-	c, err := net.DialTimeout("tcp", h.addr, testDeadline)
+	dialer := net.Dialer{Timeout: testDeadline}
+	c, err := dialTCP(context.Background(), &dialer, h.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := c.SetDeadline(time.Now().Add(testDeadline)); err != nil {
 		t.Fatal(err)
 	}
-	return c.(*net.TCPConn)
+	return c
 }
 
 func roundTrip(c *net.TCPConn, msg string) error {
@@ -442,16 +447,17 @@ func TestEnsureStartedAndStopBackendKeepListening(t *testing.T) {
 func TestCloseLeavesNoGoroutineBehind(t *testing.T) {
 	before := runtime.NumGoroutine()
 	b := newFake(echo)
-	port, err := FreePort()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	port, err := FreePort(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
-	a, err := New(Options{Listen: []string{addr}, ReadyTimeout: time.Second, Idle: time.Hour}, b)
+	a, err := New(ctx, Options{Listen: []string{addr}, ReadyTimeout: time.Second, Idle: time.Hour}, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	ran := make(chan error, 1)
 	go func() { ran <- a.Run(ctx) }()
 	h := harness{a: a, addr: addr}
@@ -476,12 +482,13 @@ func TestCloseLeavesNoGoroutineBehind(t *testing.T) {
 }
 
 func TestNewFailsWhenThePortIsTaken(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := listenTCP(context.Background(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	if _, err := New(Options{Listen: []string{ln.Addr().String()}, ReadyTimeout: time.Second}, newFake(echo)); err == nil {
+	opts := Options{Listen: []string{ln.Addr().String()}, ReadyTimeout: time.Second}
+	if _, err := New(context.Background(), opts, newFake(echo)); err == nil {
 		t.Fatal("New bound a port that is already taken")
 	}
 }
