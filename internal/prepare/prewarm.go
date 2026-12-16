@@ -43,22 +43,20 @@ func spareEngineFromConn(engineName string, conn engineconn.Conn) *spareEngine {
 	return &spareEngine{engine: engineName, conn: conn, creator: creator, claimer: claimer}
 }
 
-// spareEngineFor dials `engineName` fresh and resolves its spare
-// capabilities — the path used by the detached replenisher. (nil, err)
-// when unconfigured or incapable.
-func spareEngineFor(ctx context.Context, cfg *config.Config, st *store.Store, engineName string) (*spareEngine, error) {
-	fam, ok := engine.Canonical(engineName)
+// spareEngineFor dials the job's engine on the store's own connection
+// and resolves its spare capabilities — the path used by the detached
+// replenisher. (nil, err) when unconfigured or incapable.
+func spareEngineFor(ctx context.Context, cfg *config.Config, st *store.Store, job prewarmJob, connect connectFunc) (*spareEngine, error) {
+	fam, ok := engine.Canonical(job.engine)
 	if !ok {
-		return nil, fmt.Errorf("prewarm: unsupported engine %q", engineName)
+		return nil, fmt.Errorf("prewarm: unsupported engine %q", job.engine)
 	}
-	// The spare pool is a singular-connection concept today; named
-	// postgres blocks don't participate.
-	conn, configured, err := engineconn.Connect(ctx, cfg, fam, "")
+	conn, configured, err := connect(ctx, cfg, fam, job.connection)
 	if !configured {
-		return nil, fmt.Errorf("prewarm: connections.%s not configured", fam)
+		return nil, fmt.Errorf("prewarm: %s not configured", connectionPath(fam, job.connection))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("prewarm: connect %s: %w", fam, err)
+		return nil, fmt.Errorf("prewarm: connect %s: %w", connectionPath(fam, job.connection), err)
 	}
 	if r, ok := conn.(engineconn.StageRecorder); ok {
 		r.RecordStagesIn(st.RestoreStageLedger(fam))
@@ -69,6 +67,13 @@ func spareEngineFor(ctx context.Context, cfg *config.Config, st *store.Store, en
 		return nil, fmt.Errorf("prewarm: engine %s cannot create spare snapshots", fam)
 	}
 	return se, nil
+}
+
+func connectionPath(fam engine.Family, connection string) string {
+	if connection == "" {
+		return "connections." + string(fam)
+	}
+	return "connections." + string(fam) + "." + connection
 }
 
 // spareClaimRestore wraps the plain restore with the spare-claim fast
@@ -156,56 +161,73 @@ func maybeSpawnPrewarm(
 	if err != nil || d.Prewarm == 0 || out.TemplateName == "" || out.Fingerprint == "" {
 		return
 	}
-	spawnPrewarm(cfg, st, repoID, worktreeID, d.Engine, out.Fingerprint, out.TemplateName, d.Prewarm)
+	spawnPrewarm(cfg, st, prewarmJob{
+		repoID:      repoID,
+		worktreeID:  worktreeID,
+		engine:      d.Engine,
+		connection:  d.Connection,
+		fingerprint: out.Fingerprint,
+		template:    out.TemplateName,
+		pool:        d.Prewarm,
+	}, engineconn.Connect)
 }
 
-// prewarmInFlight dedups concurrent replenishers per fingerprint —
+type prewarmJob struct {
+	repoID, worktreeID int64
+	engine             string
+	connection         string
+	fingerprint        string
+	template           string
+	pool               uint32
+}
+
+type prewarmKey struct {
+	connection  string
+	fingerprint string
+}
+
+// prewarmInFlight dedups concurrent replenishers per prewarmKey —
 // two finalizes hitting the same template would otherwise both walk
 // the slot list and double-restore the same spares.
 var prewarmInFlight sync.Map
 
-// spawnPrewarm tops the template's spare pool back up to n slots in a
-// detached goroutine, mirroring spawnEvict's pattern: fresh background
-// context (the prepare that triggered it must not block on, nor cancel,
-// pool maintenance), hard 5-minute timeout so a stalled CREATE can't
-// wedge the goroutine, and safego panic recovery. The fingerprint is
-// pinned for the duration so a concurrent GC sweep can't drop the
-// template out from under a spare mid-clone.
+// spawnPrewarm tops the template's spare pool back up to job.pool
+// slots in a detached goroutine, mirroring spawnEvict's pattern: fresh
+// background context (the prepare that triggered it must not block on,
+// nor cancel, pool maintenance), hard 5-minute timeout so a stalled
+// CREATE can't wedge the goroutine, and safego panic recovery. The
+// fingerprint is pinned for the duration so a concurrent GC sweep
+// can't drop the template out from under a spare mid-clone.
 //
 // Engine-generic (#53): the connection + spare capabilities resolve
-// from the registry via spareEngineFor, so mysql pools replenish the
-// same way postgres ones do.
+// from the registry via spareEngineFor, on the store's own connection,
+// so mysql pools replenish the same way postgres ones do.
 //
 // Slot-name idempotence makes replenish self-healing: only missing
-// `_spare<i>` slots are created, and slots beyond n (config shrank)
-// are reaped best-effort.
-func spawnPrewarm(
-	cfg *config.Config,
-	st *store.Store,
-	repoID, worktreeID int64,
-	engineName string,
-	fingerprint, templateName string,
-	n uint32,
-) {
-	if n == 0 {
+// `_spare<i>` slots are created, and slots beyond the pool (config
+// shrank) are reaped best-effort.
+func spawnPrewarm(cfg *config.Config, st *store.Store, job prewarmJob, connect connectFunc) {
+	if job.pool == 0 {
 		return
 	}
 	if st == nil {
 		return
 	}
-	if _, busy := prewarmInFlight.LoadOrStore(fingerprint, struct{}{}); busy {
+	key := prewarmKey{connection: job.connection, fingerprint: job.fingerprint}
+	if _, busy := prewarmInFlight.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
-	st.Go("snapshot:prewarm", templateName, func() {
-		defer prewarmInFlight.Delete(fingerprint)
+	st.Go("snapshot:prewarm", job.template, func() {
+		defer prewarmInFlight.Delete(key)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		unpin := snapshot.Pin(fingerprint)
+		unpin := snapshot.Pin(job.fingerprint)
 		defer unpin()
 
-		se, err := spareEngineFor(ctx, cfg, st, engineName)
+		se, err := spareEngineFor(ctx, cfg, st, job, connect)
 		if err != nil {
-			slog.Warn("prewarm resolve engine", "engine", engineName, "template", templateName, "err", err)
+			slog.Warn("prewarm resolve engine", "engine", job.engine, "connection", job.connection,
+				"template", job.template, "err", err)
 			return
 		}
 		defer func() { _ = se.conn.Close() }()
@@ -213,16 +235,16 @@ func spawnPrewarm(
 		// The template can vanish between the triggering prepare and
 		// this goroutine running (eviction raced the pin). Spares of a
 		// dead template are unreachable, so just bail.
-		createdN := replenishSpares(ctx, se, templateName, n)
+		createdN := replenishSpares(ctx, se, job.template, job.pool)
 
 		if createdN > 0 {
 			_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtSnapshotsPrewarm,
-				fmt.Sprintf("pre-warmed %d spare(s) for %s", createdN, templateName),
-				repoID, worktreeID, "", 0, map[string]string{
+				fmt.Sprintf("pre-warmed %d spare(s) for %s", createdN, job.template),
+				job.repoID, job.worktreeID, "", 0, map[string]string{
 					"engine":   se.engine,
-					"template": templateName,
+					"template": job.template,
 					"created":  strconv.Itoa(createdN),
-					"pool":     strconv.Itoa(int(n)),
+					"pool":     strconv.Itoa(int(job.pool)),
 				})
 		}
 	})

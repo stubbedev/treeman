@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -170,5 +173,221 @@ func TestReplenishSparesFillsMissingSlotsReapsExtrasAndKeepsGoingPastAFailedRest
 	); got != 0 ||
 		len(dead.createSeen) != 0 {
 		t.Fatalf("an unprobeable template still got %d spares (%v)", got, dead.createSeen)
+	}
+}
+
+type poolConn struct {
+	engineconn.Conn
+	mu       sync.Mutex
+	template string
+	spares   map[string]bool
+}
+
+func newPoolConn(template string) *poolConn {
+	return &poolConn{template: template, spares: map[string]bool{}}
+}
+
+func (c *poolConn) Exists(_ context.Context, name string) (bool, error) {
+	return name == c.template, nil
+}
+
+func (c *poolConn) ExistingNames(_ context.Context, names []string) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, n := range names {
+		if c.spares[n] {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func (c *poolConn) CreateSnapshot(_ context.Context, _, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.spares[name] = true
+	return nil
+}
+
+func (c *poolConn) DropSnapshot(_ context.Context, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.spares, name)
+	return nil
+}
+
+func (c *poolConn) ClaimSpare(_ context.Context, _, spare, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.spares[spare] {
+		return errors.New("no such spare " + spare)
+	}
+	delete(c.spares, spare)
+	return nil
+}
+
+func (c *poolConn) Close() error { return nil }
+
+func (c *poolConn) spareCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.spares)
+}
+
+type dialLog struct {
+	mu    sync.Mutex
+	names []string
+}
+
+func (l *dialLog) connectTo(conns map[string]*poolConn) connectFunc {
+	return func(_ context.Context, _ *config.Config, _ engine.Family, name string) (engineconn.Conn, bool, error) {
+		l.mu.Lock()
+		l.names = append(l.names, name)
+		l.mu.Unlock()
+		conn, ok := conns[name]
+		if !ok {
+			return nil, false, nil
+		}
+		return conn, true, nil
+	}
+}
+
+func (l *dialLog) dialed() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.names)
+}
+
+func replenishOnStore(t *testing.T, dbPath string, job prewarmJob, connect connectFunc) {
+	t.Helper()
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawnPrewarm(&config.Config{}, st, job, connect)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSpawnPrewarmBuildsSparesOnTheStoresNamedConnection(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "t.db")
+	const template = "_tm_tpl_named"
+	secondary := newPoolConn(template)
+	primary := newPoolConn(template)
+	var dials dialLog
+	connect := dials.connectTo(map[string]*poolConn{"": primary, "secondary": secondary})
+	d := config.DatabaseConfig{Engine: "postgres", Connection: "secondary", Prewarm: 2}
+	job := prewarmJob{
+		engine:      d.Engine,
+		connection:  d.Connection,
+		fingerprint: "fp-named-connection",
+		template:    template,
+		pool:        d.Prewarm,
+	}
+
+	replenishOnStore(t, dbPath, job, connect)
+
+	if n := secondary.spareCount(); n != 2 {
+		t.Fatalf("secondary holds %d spares, want 2", n)
+	}
+	if n := primary.spareCount(); n != 0 {
+		t.Fatalf("default connection holds %d spares, want none", n)
+	}
+	if got := dials.dialed(); !slices.Equal(got, []string{"secondary"}) {
+		t.Fatalf("dialed %q, want only the store's connection", got)
+	}
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(context.Context, string, string) error {
+		return errors.New("plain restore used although a spare was ready")
+	}
+	if err := restoreFor(d.Engine, secondary, plain, st, 0, 0, d)(ctx, template, "app_next"); err != nil {
+		t.Fatalf("claim on the named connection: %v", err)
+	}
+	evs, err := st.QueryEvents(ctx, store.EventFilter{EventTypes: []string{store.EvtSnapshotsPrewarmClaim}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("got %d prewarm claim events, want 1", len(evs))
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := secondary.spareCount(); n != 1 {
+		t.Fatalf("secondary holds %d spares after the claim, want 1", n)
+	}
+
+	replenishOnStore(t, dbPath, job, connect)
+
+	if n := secondary.spareCount(); n != 2 {
+		t.Fatalf("secondary holds %d spares after the top-up, want 2", n)
+	}
+	if n := primary.spareCount(); n != 0 {
+		t.Fatalf("default connection holds %d spares after the top-up, want none", n)
+	}
+}
+
+func TestSpawnPrewarmOnNamedConnectionNeedsNoDefaultBlock(t *testing.T) {
+	const template = "_tm_tpl_nodefault"
+	secondary := newPoolConn(template)
+	var dials dialLog
+	replenishOnStore(t, filepath.Join(t.TempDir(), "t.db"), prewarmJob{
+		engine:      "mysql",
+		connection:  "secondary",
+		fingerprint: "fp-no-default",
+		template:    template,
+		pool:        2,
+	}, dials.connectTo(map[string]*poolConn{"secondary": secondary}))
+
+	if got := dials.dialed(); !slices.Equal(got, []string{"secondary"}) {
+		t.Fatalf("dialed %q, want only the store's connection", got)
+	}
+	if n := secondary.spareCount(); n != 2 {
+		t.Fatalf("secondary holds %d spares, want 2", n)
+	}
+}
+
+func TestPrewarmInFlightKeysOnConnectionAndFingerprint(t *testing.T) {
+	const fingerprint = "fp-shared-across-servers"
+	held := prewarmKey{connection: "a", fingerprint: fingerprint}
+	prewarmInFlight.Store(held, struct{}{})
+	defer prewarmInFlight.Delete(held)
+
+	const template = "_tm_tpl_shared"
+	b := newPoolConn(template)
+	var dials dialLog
+	connect := dials.connectTo(map[string]*poolConn{"a": newPoolConn(template), "b": b})
+	dbPath := filepath.Join(t.TempDir(), "t.db")
+	for _, connection := range []string{"a", "b"} {
+		replenishOnStore(t, dbPath, prewarmJob{
+			engine:      "postgres",
+			connection:  connection,
+			fingerprint: fingerprint,
+			template:    template,
+			pool:        1,
+		}, connect)
+	}
+
+	if got := dials.dialed(); !slices.Equal(got, []string{"b"}) {
+		t.Fatalf("dialed %q; a busy pool on one server must not block the same fingerprint on another", got)
+	}
+	if n := b.spareCount(); n != 1 {
+		t.Fatalf("server b holds %d spares, want 1", n)
+	}
+}
+
+func TestConnectionPathNamesTheDialledBlock(t *testing.T) {
+	if got := connectionPath(engine.FamilyPostgres, ""); got != "connections.postgres" {
+		t.Errorf("default block = %q", got)
+	}
+	if got := connectionPath(engine.FamilyPostgres, "secondary"); got != "connections.postgres.secondary" {
+		t.Errorf("named block = %q", got)
 	}
 }
