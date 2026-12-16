@@ -64,7 +64,20 @@ func (p movePlan) record(from, to string) moveRecord {
 	return moveRecord{From: from, To: to, Tables: p.tables, Source: p.sourceDefs, PrevExists: p.toExists, Prev: p.prevDefs}
 }
 
-func (d *Driver) MoveDatabase(ctx context.Context, from, to string, journal func(context.Context, []byte) error) error {
+type MoveJournal interface {
+	Begin(ctx context.Context, record []byte) error
+	Commit(ctx context.Context) error
+}
+
+type MoveOutcome int
+
+const (
+	MoveNothingLeft MoveOutcome = iota
+	MoveRolledBack
+	MoveCompleted
+)
+
+func (d *Driver) MoveDatabase(ctx context.Context, from, to string, journal MoveJournal) error {
 	for _, n := range []string{from, to} {
 		if err := ident.ValidateMySQL(n); err != nil {
 			return err
@@ -86,12 +99,15 @@ func (d *Driver) MoveDatabase(ctx context.Context, from, to string, journal func
 	if err != nil {
 		return fmt.Errorf("move %s into %s: encode the move record: %w", from, to, err)
 	}
-	if err := journal(ctx, record); err != nil {
+	if err := journal.Begin(ctx, record); err != nil {
 		return fmt.Errorf("move %s into %s: journal the move: %w", from, to, err)
 	}
 	run := &moveRun{from: from, to: to, at: from}
 	if err := run.do(ctx, d.moveSteps(plan, run)); err != nil {
 		return err
+	}
+	if err := journal.Commit(ctx); err != nil {
+		return &IncompleteMoveError{From: from, To: to, At: to, Err: fmt.Errorf("journal the finished move: %w", err)}
 	}
 	if err := d.DropDatabase(ctx, from); err != nil {
 		return &IncompleteMoveError{From: from, To: to, At: to, Err: fmt.Errorf("drop the emptied %s: %w", from, err)}
@@ -116,80 +132,91 @@ type recoveryStep struct {
 	defs   dictionaryDefs
 }
 
-func planRecovery(rec moveRecord, stageHasTables, fromHasTables bool) ([]recoveryStep, error) {
+type recoveryPlan struct {
+	outcome MoveOutcome
+	steps   []recoveryStep
+}
+
+func planRecovery(rec moveRecord, stageHasTables, fromHasTables bool) (recoveryPlan, error) {
 	if len(rec.Tables) == 0 {
-		return nil, fmt.Errorf("the move record of %s lists no tables", rec.From)
-	}
-	restorePrev := func(steps []recoveryStep) []recoveryStep {
-		if !rec.PrevExists {
-			return steps
-		}
-		return append(steps, recoveryStep{action: recoverRestore, schema: rec.To, defs: rec.Prev})
+		return recoveryPlan{}, fmt.Errorf("the move record of %s lists no tables", rec.From)
 	}
 	switch {
 	case stageHasTables:
-		return restorePrev([]recoveryStep{
-			{action: recoverReturnStaged, schema: rec.From},
-			{action: recoverRestore, schema: rec.From, defs: rec.Source},
-		}), nil
+		return rec.rollBack(
+			recoveryStep{action: recoverReturnStaged, schema: rec.From},
+			recoveryStep{action: recoverRestore, schema: rec.From, defs: rec.Source},
+		), nil
 	case fromHasTables:
-		return restorePrev([]recoveryStep{{action: recoverRestore, schema: rec.From, defs: rec.Source}}), nil
+		return rec.rollBack(recoveryStep{action: recoverRestore, schema: rec.From, defs: rec.Source}), nil
 	default:
 		target, err := rec.Source.withEventsDisabled()
 		if err != nil {
-			return nil, err
+			return recoveryPlan{}, err
 		}
-		return []recoveryStep{
+		return recoveryPlan{outcome: MoveCompleted, steps: []recoveryStep{
 			{action: recoverRestore, schema: rec.To, defs: target},
 			{action: recoverDrop, schema: rec.From},
-		}, nil
+		}}, nil
 	}
 }
 
-func (d *Driver) RecoverMove(ctx context.Context, from string, record []byte) error {
-	if err := d.recoverMove(ctx, from, record); err != nil {
-		return fmt.Errorf("recover the move of %s: %w", from, err)
+func (rec moveRecord) rollBack(source ...recoveryStep) recoveryPlan {
+	target := recoveryStep{action: recoverDrop, schema: rec.To}
+	if rec.PrevExists {
+		target = recoveryStep{action: recoverRestore, schema: rec.To, defs: rec.Prev}
 	}
-	return nil
+	return recoveryPlan{outcome: MoveRolledBack, steps: append(source, target)}
 }
 
-func (d *Driver) recoverMove(ctx context.Context, from string, record []byte) error {
+func (d *Driver) RecoverMove(ctx context.Context, from string, record []byte) (MoveOutcome, error) {
+	outcome, err := d.recoverMove(ctx, from, record)
+	if err != nil {
+		return outcome, fmt.Errorf("recover the move of %s: %w", from, err)
+	}
+	return outcome, nil
+}
+
+func (d *Driver) recoverMove(ctx context.Context, from string, record []byte) (MoveOutcome, error) {
 	if err := ident.ValidateMySQL(from); err != nil {
-		return err
+		return MoveNothingLeft, err
 	}
 	stage, retired := moveStageNames(from)
 	left, err := d.ExistingDatabases(ctx, []string{stage, retired})
 	if err != nil || len(left) == 0 {
-		return err
+		return MoveNothingLeft, err
 	}
 	if record == nil {
-		return fmt.Errorf("%v are left without a move record to recover them from", left)
+		return MoveNothingLeft, fmt.Errorf("%v are left without a move record to recover them from", left)
 	}
 	var rec moveRecord
 	if err := json.Unmarshal(record, &rec); err != nil {
-		return fmt.Errorf("decode the move record: %w", err)
+		return MoveNothingLeft, fmt.Errorf("decode the move record: %w", err)
 	}
 	if rec.From != from {
-		return fmt.Errorf("the move record names %s, not %s", rec.From, from)
+		return MoveNothingLeft, fmt.Errorf("the move record names %s, not %s", rec.From, from)
 	}
 	stageTables, err := d.tablesIfExists(ctx, stage)
 	if err != nil {
-		return err
+		return MoveNothingLeft, err
 	}
 	fromTables, err := d.tablesIfExists(ctx, from)
 	if err != nil {
-		return err
+		return MoveNothingLeft, err
 	}
-	steps, err := planRecovery(rec, len(stageTables) > 0, len(fromTables) > 0)
+	plan, err := planRecovery(rec, len(stageTables) > 0, len(fromTables) > 0)
 	if err != nil {
-		return err
+		return MoveNothingLeft, err
 	}
-	for _, s := range steps {
+	for _, s := range plan.steps {
 		if err := d.applyRecovery(ctx, s, stage, stageTables); err != nil {
-			return err
+			return MoveNothingLeft, err
 		}
 	}
-	return dropSchemas(ctx, d.DB, stage, retired)
+	if err := dropSchemas(ctx, d.DB, stage, retired); err != nil {
+		return MoveNothingLeft, err
+	}
+	return plan.outcome, nil
 }
 
 func (d *Driver) applyRecovery(ctx context.Context, s recoveryStep, stage string, stageTables []string) error {

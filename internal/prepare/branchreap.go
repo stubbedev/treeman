@@ -455,29 +455,23 @@ func recoverMoves(
 		return
 	}
 	for _, p := range pending {
-		inFlight, err := st.PendingCreateInFlight(p, now)
-		if err != nil {
-			slog.Warn("recover interrupted moves: probe the move's lock", "engine", be.engine, "active", p.Name, "err", err)
-			continue
-		}
-		if inFlight {
-			continue
-		}
-		record, err := st.PendingDetail(ctx, p.PendingCreate)
-		if err == nil {
-			err = mover.RecoverMove(ctx, p.Name, record)
-		}
-		if err != nil {
+		if err := recoverMove(ctx, st, mover, p, now); err != nil {
 			slog.Warn("recover interrupted moves: recover", "engine", be.engine, "active", p.Name, "err", err)
 			_ = st.WriteEvent(ctx, store.LevelError, store.EvtBranchReap,
 				fmt.Sprintf("%s: recovering the interrupted move of %s failed, keeping its record: %v", be.engine, p.Name, err),
 				repoID, 0, "", 0, map[string]string{"engine": be.engine, "active": p.Name, "error": err.Error()})
-			continue
-		}
-		if err := st.ClearPendingCreate(ctx, p.PendingCreate); err != nil {
-			slog.Warn("recover interrupted moves: clear the pending move", "engine", be.engine, "active", p.Name, "err", err)
 		}
 	}
+}
+
+func recoverMove(ctx context.Context, st *store.Store, mover moveRecoverer, p store.PendingCreateRow, now time.Time) error {
+	release, ok, err := st.ClaimPendingCreate(ctx, p, now)
+	if err != nil || !ok {
+		return err
+	}
+	defer release()
+	_, err = settleMove(ctx, st, mover, p.PendingCreate)
+	return err
 }
 
 func pendingByTarget(pending []store.PendingCreateRow, targets map[durableTarget]bool) map[durableTarget][]store.PendingCreateRow {

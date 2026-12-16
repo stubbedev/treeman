@@ -283,19 +283,23 @@ func TestMoveRecordSurvivesItsJournal(t *testing.T) {
 	}
 }
 
+func assertRecovery(t *testing.T, got recoveryPlan, want recoveryPlan) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("recovery = %+v, want %+v", got, want)
+	}
+}
+
 func TestRecoveryAfterTheSourceTriggersWereDroppedRestoresThem(t *testing.T) {
 	rec := recordedMove()
 	got, err := planRecovery(rec, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []recoveryStep{
+	assertRecovery(t, got, recoveryPlan{outcome: MoveRolledBack, steps: []recoveryStep{
 		{action: recoverRestore, schema: rec.From, defs: rec.Source},
 		{action: recoverRestore, schema: rec.To, defs: rec.Prev},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("recovery = %+v, want %+v", got, want)
-	}
+	}})
 }
 
 func TestRecoveryAfterThePreviousDurableWasClearedRestoresBoth(t *testing.T) {
@@ -304,29 +308,39 @@ func TestRecoveryAfterThePreviousDurableWasClearedRestoresBoth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []recoveryStep{
+	assertRecovery(t, got, recoveryPlan{outcome: MoveRolledBack, steps: []recoveryStep{
 		{action: recoverReturnStaged, schema: rec.From},
 		{action: recoverRestore, schema: rec.From, defs: rec.Source},
 		{action: recoverRestore, schema: rec.To, defs: rec.Prev},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("recovery = %+v, want %+v", got, want)
-	}
+	}})
 }
 
-func TestRecoveryIntoAFreshTargetRestoresOnlyTheSource(t *testing.T) {
+func TestRecoveryIntoAFreshTargetDropsTheTargetItCreated(t *testing.T) {
 	rec := recordedMove()
 	rec.PrevExists, rec.Prev = false, dictionaryDefs{}
-	got, err := planRecovery(rec, true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []recoveryStep{
-		{action: recoverReturnStaged, schema: rec.From},
-		{action: recoverRestore, schema: rec.From, defs: rec.Source},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("recovery = %+v, want %+v", got, want)
+	for _, c := range []struct {
+		name                          string
+		stageHasTables, fromHasTables bool
+		source                        []recoveryStep
+	}{
+		{"tables staged", true, false, []recoveryStep{
+			{action: recoverReturnStaged, schema: rec.From},
+			{action: recoverRestore, schema: rec.From, defs: rec.Source},
+		}},
+		{"tables in the source", false, true, []recoveryStep{
+			{action: recoverRestore, schema: rec.From, defs: rec.Source},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := planRecovery(rec, c.stageHasTables, c.fromHasTables)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRecovery(t, got, recoveryPlan{
+				outcome: MoveRolledBack,
+				steps:   append(slices.Clone(c.source), recoveryStep{action: recoverDrop, schema: rec.To}),
+			})
+		})
 	}
 }
 
@@ -340,15 +354,12 @@ func TestRecoveryAfterTheSwapFinishesTheTargetWithEventsDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []recoveryStep{
+	assertRecovery(t, got, recoveryPlan{outcome: MoveCompleted, steps: []recoveryStep{
 		{action: recoverRestore, schema: rec.To, defs: target},
 		{action: recoverDrop, schema: rec.From},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("recovery = %+v, want %+v", got, want)
-	}
-	if !strings.Contains(got[0].defs.events[0].create, " DISABLE ") {
-		t.Fatalf("recovered event = %q, want it disabled", got[0].defs.events[0].create)
+	}})
+	if !strings.Contains(got.steps[0].defs.events[0].create, " DISABLE ") {
+		t.Fatalf("recovered event = %q, want it disabled", got.steps[0].defs.events[0].create)
 	}
 }
 

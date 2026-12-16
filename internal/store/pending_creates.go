@@ -47,10 +47,18 @@ type execer interface {
 
 const PendingCreateLease = progress.StallTimeout
 
-func (s *Store) BeginPendingCreate(ctx context.Context, p PendingCreate) (end func(), err error) {
-	release, err := flock.WaitRemovable(ctx, s.pendingLockPath(p))
+func (s *Store) LockPendingCreate(ctx context.Context, p PendingCreate) (release func(), err error) {
+	release, err = flock.WaitRemovable(ctx, s.pendingLockPath(p))
 	if err != nil {
 		return nil, fmt.Errorf("lock the pending %s %s %s create: %w", p.Engine, p.Kind, p.Name, err)
+	}
+	return release, nil
+}
+
+func (s *Store) BeginPendingCreate(ctx context.Context, p PendingCreate) (end func(), err error) {
+	release, err := s.LockPendingCreate(ctx, p)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := s.DB.ExecContext(ctx, `
 		INSERT INTO pending_creates(kind, engine, connection, name, created_at)
@@ -63,8 +71,8 @@ func (s *Store) BeginPendingCreate(ctx context.Context, p PendingCreate) (end fu
 	return release, nil
 }
 
-func (s *Store) SetPendingDetail(ctx context.Context, p PendingCreate, detail []byte) error {
-	res, err := s.DB.ExecContext(ctx,
+func setPendingDetail(ctx context.Context, ex execer, p PendingCreate, detail []byte) error {
+	res, err := ex.ExecContext(ctx,
 		`UPDATE pending_creates SET detail = ? WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`,
 		string(detail), p.Kind, p.Engine, p.Connection, p.Name)
 	if err != nil {
@@ -80,20 +88,37 @@ func (s *Store) SetPendingDetail(ctx context.Context, p PendingCreate, detail []
 	return nil
 }
 
-func (s *Store) PendingDetail(ctx context.Context, p PendingCreate) ([]byte, error) {
-	var detail sql.NullString
-	err := s.DB.QueryRowContext(ctx,
+func (s *Store) PendingDetail(ctx context.Context, p PendingCreate) (detail []byte, exists bool, err error) {
+	var d sql.NullString
+	err = s.DB.QueryRowContext(ctx,
 		`SELECT detail FROM pending_creates WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`,
-		p.Kind, p.Engine, p.Connection, p.Name).Scan(&detail)
+		p.Kind, p.Engine, p.Connection, p.Name).Scan(&d)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return nil, nil
+		return nil, false, nil
 	case err != nil:
-		return nil, fmt.Errorf("read the detail of the pending %s %s %s: %w", p.Engine, p.Kind, p.Name, err)
-	case !detail.Valid:
-		return nil, nil
+		return nil, false, fmt.Errorf("read the detail of the pending %s %s %s: %w", p.Engine, p.Kind, p.Name, err)
+	case !d.Valid:
+		return nil, true, nil
 	default:
-		return []byte(detail.String), nil
+		return []byte(d.String), true, nil
+	}
+}
+
+func (s *Store) ClaimPendingCreate(ctx context.Context, r PendingCreateRow, now time.Time) (release func(), ok bool, err error) {
+	if now.Sub(time.UnixMilli(r.CreatedAt)) < PendingCreateLease {
+		return nil, false, nil
+	}
+	busy, cancel := context.WithCancel(ctx)
+	cancel()
+	release, err = flock.WaitRemovable(busy, s.pendingLockPath(r.PendingCreate))
+	switch {
+	case err == nil:
+		return release, true, nil
+	case errors.Is(err, context.Canceled) && ctx.Err() == nil:
+		return nil, false, nil
+	default:
+		return nil, false, fmt.Errorf("claim the lock of the pending %s %s %s create: %w", r.Engine, r.Kind, r.Name, err)
 	}
 }
 

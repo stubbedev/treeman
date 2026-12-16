@@ -11,6 +11,21 @@ import (
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 )
 
+type recordingJournal struct {
+	record    []byte
+	committed bool
+}
+
+func (j *recordingJournal) Begin(_ context.Context, record []byte) error {
+	j.record = record
+	return nil
+}
+
+func (j *recordingJournal) Commit(context.Context) error {
+	j.committed = true
+	return nil
+}
+
 func TestMoveDatabaseCarriesTablesAndDictionaryObjects(t *testing.T) {
 	waitMySQL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -45,16 +60,12 @@ func TestMoveDatabaseCarriesTablesAndDictionaryObjects(t *testing.T) {
 		}
 	}
 
-	var journaled []byte
-	journal := func(_ context.Context, record []byte) error {
-		journaled = record
-		return nil
-	}
+	journal := &recordingJournal{}
 	if err := drv.MoveDatabase(ctx, from, to, journal); err != nil {
 		t.Fatalf("move: %v", err)
 	}
-	if len(journaled) == 0 {
-		t.Fatal("the move ran without journaling its record first")
+	if len(journal.record) == 0 || !journal.committed {
+		t.Fatalf("the move ran without journaling (record %d bytes, committed %t)", len(journal.record), journal.committed)
 	}
 	if ok, err := drv.DatabaseExists(ctx, from); err != nil || ok {
 		t.Fatalf("%s still exists after the move (err %v)", from, err)
@@ -121,10 +132,11 @@ func TestMoveDatabaseRefusesACrossSchemaForeignKey(t *testing.T) {
 		}
 	}
 
-	err = drv.MoveDatabase(ctx, from, to, func(context.Context, []byte) error {
+	journal := &recordingJournal{}
+	err = drv.MoveDatabase(ctx, from, to, journal)
+	if journal.record != nil {
 		t.Fatal("a refused move journaled a record")
-		return nil
-	})
+	}
 	if _, ok := errors.AsType[*dbmysql.CrossSchemaForeignKeyError](err); !ok {
 		t.Fatalf("move = %v, want a *CrossSchemaForeignKeyError", err)
 	}

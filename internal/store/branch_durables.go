@@ -33,9 +33,77 @@ type BranchDurableRow struct {
 // convention so downstream readers see the canonical Family label regardless
 // of which alias the config used. Called after every successful Capture.
 func (s *Store) RecordBranchDurable(ctx context.Context, r BranchDurableRow, connection string) error {
-	if fam, ok := engine.Canonical(r.Engine); ok {
-		r.Engine = string(fam)
+	return s.inTx(ctx, "record the "+r.Engine+" durable "+r.DurableName, func(tx *sql.Tx) error {
+		return recordBranchDurable(ctx, tx, r, connection)
+	})
+}
+
+func (s *Store) TrackMoveTarget(ctx context.Context, p PendingCreate, record []byte, r BranchDurableRow) error {
+	return s.inTx(ctx, "track the move target "+r.DurableName, func(tx *sql.Tx) error {
+		if err := upsertBranchDurable(ctx, tx, r, "ON CONFLICT(repo_id, durable_name) DO NOTHING"); err != nil {
+			return err
+		}
+		return setPendingDetail(ctx, tx, p, record)
+	})
+}
+
+func (s *Store) CommitMoveTarget(ctx context.Context, p PendingCreate, record []byte, r BranchDurableRow) error {
+	return s.inTx(ctx, "commit the move into "+r.DurableName, func(tx *sql.Tx) error {
+		if err := recordBranchDurable(ctx, tx, r, p.Connection); err != nil {
+			return err
+		}
+		return setPendingDetail(ctx, tx, p, record)
+	})
+}
+
+func (s *Store) ForgetBranchDurableFP(ctx context.Context, repoID int64, durableName string) error {
+	if _, err := s.DB.ExecContext(ctx,
+		`UPDATE branch_durables SET migrated_fp = NULL WHERE repo_id = ? AND durable_name = ?`,
+		repoID, durableName); err != nil {
+		return fmt.Errorf("forget the migrated fingerprint of durable %s in repo %d: %w", durableName, repoID, err)
 	}
+	return nil
+}
+
+func (s *Store) inTx(ctx context.Context, what string, fn func(tx *sql.Tx) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin to %s: %w", what, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit to %s: %w", what, err)
+	}
+	return nil
+}
+
+func recordBranchDurable(ctx context.Context, tx *sql.Tx, r BranchDurableRow, connection string) error {
+	if err := upsertBranchDurable(ctx, tx, r, `ON CONFLICT(repo_id, durable_name) DO UPDATE SET
+			worktree_id  = excluded.worktree_id,
+			engine       = excluded.engine,
+			db_key       = excluded.db_key,
+			branch       = excluded.branch,
+			last_used_at = excluded.last_used_at,
+			migrated_fp  = excluded.migrated_fp`); err != nil {
+		return err
+	}
+	return clearPending(ctx, tx, PendingCreate{
+		Kind: PendingDurable, Engine: engine.Family(canonicalEngine(r.Engine)), Connection: connection, Name: r.DurableName,
+	})
+}
+
+func canonicalEngine(eng string) string {
+	if fam, ok := engine.Canonical(eng); ok {
+		return string(fam)
+	}
+	return eng
+}
+
+func upsertBranchDurable(ctx context.Context, ex execer, r BranchDurableRow, onConflict string) error {
+	r.Engine = canonicalEngine(r.Engine)
 	now := nowMillis()
 	if r.CreatedAt == 0 {
 		r.CreatedAt = now
@@ -45,34 +113,15 @@ func (s *Store) RecordBranchDurable(ctx context.Context, r BranchDurableRow, con
 	if r.WorktreeID > 0 {
 		wtID = r.WorktreeID
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin recording the %s durable %s: %w", r.Engine, r.DurableName, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
+	if _, err := ex.ExecContext(ctx, `
 		INSERT INTO branch_durables(repo_id, worktree_id, engine, db_key, branch,
 		                            durable_name, created_at, last_used_at, migrated_fp)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(repo_id, durable_name) DO UPDATE SET
-			worktree_id  = excluded.worktree_id,
-			engine       = excluded.engine,
-			db_key       = excluded.db_key,
-			branch       = excluded.branch,
-			last_used_at = excluded.last_used_at,
-			migrated_fp  = excluded.migrated_fp`,
+		`+onConflict,
 		r.RepoID, wtID, r.Engine, r.DBKey, r.Branch,
 		r.DurableName, r.CreatedAt, r.LastUsedAt,
 		sql.NullString{String: r.MigratedFP, Valid: r.MigratedFP != ""}); err != nil {
 		return fmt.Errorf("record the %s durable %s: %w", r.Engine, r.DurableName, err)
-	}
-	if err := clearPending(ctx, tx, PendingCreate{
-		Kind: PendingDurable, Engine: engine.Family(r.Engine), Connection: connection, Name: r.DurableName,
-	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit the %s durable %s: %w", r.Engine, r.DurableName, err)
 	}
 	return nil
 }
@@ -108,9 +157,7 @@ func (s *Store) BranchDurableMigratedFP(ctx context.Context, repoID int64, durab
 // family is an orphan only if NO repo tracks it — so building the keep-set
 // repo-wide is what stops one repo's sweep from dropping another repo's durable.
 func (s *Store) ListAllDurableNamesByEngine(ctx context.Context, eng string) (map[string]struct{}, error) {
-	if fam, ok := engine.Canonical(eng); ok {
-		eng = string(fam)
-	}
+	eng = canonicalEngine(eng)
 	out := map[string]struct{}{}
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT durable_name FROM branch_durables WHERE engine = ?`, eng)

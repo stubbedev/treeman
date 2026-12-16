@@ -209,25 +209,130 @@ func hasKey(m map[string]bool, k string) bool {
 	return ok
 }
 
-func TestPendingDetailRoundTrip(t *testing.T) {
-	ctx := context.Background()
-	st := openTestStore(t)
+func moveFixture(t *testing.T) (*Store, PendingCreate, BranchDurableRow) {
+	t.Helper()
+	st, repoID, wtID := openTestStoreWithWt(t)
 	p := PendingCreate{Kind: PendingMove, Engine: engine.FamilyMySQL, Connection: "primary", Name: "app_wt"}
-	if got, err := st.PendingDetail(ctx, p); err != nil || got != nil {
-		t.Fatalf("detail of a missing row = %q, %v; want none", got, err)
+	row := BranchDurableRow{
+		RepoID: repoID, WorktreeID: wtID, Engine: "mysql",
+		DBKey: "app_wt", Branch: "develop", DurableName: "_tmbs_dev", MigratedFP: "fp-old",
 	}
-	if err := st.SetPendingDetail(ctx, p, []byte(`{"from":"app_wt"}`)); err == nil {
-		t.Fatal("recording the detail of a move that was never begun succeeded")
+	if err := st.RecordBranchDurable(context.Background(), row, p.Connection); err != nil {
+		t.Fatal(err)
+	}
+	return st, p, row
+}
+
+func assertMigratedFP(t *testing.T, st *Store, row BranchDurableRow, want string) {
+	t.Helper()
+	fp, known, err := st.BranchDurableMigratedFP(context.Background(), row.RepoID, row.DurableName)
+	if err != nil || fp != want || known != (want != "") {
+		t.Fatalf("fingerprint of %s = %q known=%t err=%v, want %q", row.DurableName, fp, known, err, want)
+	}
+}
+
+func TestPendingMoveDetailSurvivesARebegin(t *testing.T) {
+	ctx := context.Background()
+	st, p, row := moveFixture(t)
+	if got, ok, err := st.PendingDetail(ctx, p); err != nil || ok || got != nil {
+		t.Fatalf("detail of a missing row = %q ok=%t err=%v; want none", got, ok, err)
+	}
+	if err := st.TrackMoveTarget(ctx, p, []byte("begun"), row); err == nil {
+		t.Fatal("journaling a move that was never begun succeeded")
 	}
 	beginEnded(t, st, p)
-	if got, err := st.PendingDetail(ctx, p); err != nil || got != nil {
-		t.Fatalf("detail before it was recorded = %q, %v; want none", got, err)
+	if got, ok, err := st.PendingDetail(ctx, p); err != nil || !ok || got != nil {
+		t.Fatalf("detail before it was recorded = %q ok=%t err=%v; want an empty row", got, ok, err)
 	}
-	if err := st.SetPendingDetail(ctx, p, []byte(`{"from":"app_wt"}`)); err != nil {
+	if err := st.TrackMoveTarget(ctx, p, []byte("begun"), row); err != nil {
 		t.Fatal(err)
 	}
 	beginEnded(t, st, p)
-	if got, err := st.PendingDetail(ctx, p); err != nil || string(got) != `{"from":"app_wt"}` {
+	if got, _, err := st.PendingDetail(ctx, p); err != nil || string(got) != "begun" {
 		t.Fatalf("detail after a re-begin = %q, %v; want it kept", got, err)
+	}
+}
+
+func TestTrackMoveTargetKeepsThePreviousRow(t *testing.T) {
+	ctx := context.Background()
+	st, p, row := moveFixture(t)
+	beginEnded(t, st, p)
+	unmigrated := row
+	unmigrated.MigratedFP = ""
+	if err := st.TrackMoveTarget(ctx, p, []byte("begun"), unmigrated); err != nil {
+		t.Fatal(err)
+	}
+	assertMigratedFP(t, st, row, "fp-old")
+
+	fresh := unmigrated
+	fresh.Branch, fresh.DurableName = "feature", "_tmbs_feat"
+	if err := st.TrackMoveTarget(ctx, p, []byte("begun"), fresh); err != nil {
+		t.Fatal(err)
+	}
+	assertMigratedFP(t, st, fresh, "")
+}
+
+func TestCommitMoveTargetRecordsTheMovedFingerprint(t *testing.T) {
+	ctx := context.Background()
+	st, p, row := moveFixture(t)
+	beginEnded(t, st, p)
+	row.MigratedFP = "fp-new"
+	if err := st.CommitMoveTarget(ctx, p, []byte("committed"), row); err != nil {
+		t.Fatal(err)
+	}
+	assertMigratedFP(t, st, row, "fp-new")
+	if got, _, err := st.PendingDetail(ctx, p); err != nil || string(got) != "committed" {
+		t.Fatalf("detail after the commit = %q, %v", got, err)
+	}
+	if err := st.ForgetBranchDurableFP(ctx, row.RepoID, row.DurableName); err != nil {
+		t.Fatal(err)
+	}
+	assertMigratedFP(t, st, row, "")
+	rows, err := st.ListBranchDurables(ctx, row.RepoID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("tracked durables after forgetting the fingerprint = %+v, %v; want the row kept", rows, err)
+	}
+}
+
+func TestClaimPendingCreateSkipsYoungAndHeldCreates(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	p := PendingCreate{Kind: PendingMove, Engine: engine.FamilyMySQL, Connection: "primary", Name: "app_wt"}
+	end, err := st.BeginPendingCreate(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.ListPendingCreates(ctx, PendingMove)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending moves = %+v, %v", rows, err)
+	}
+	afterLease := time.UnixMilli(rows[0].CreatedAt).Add(PendingCreateLease + time.Minute)
+	if _, ok, err := st.ClaimPendingCreate(ctx, rows[0], time.UnixMilli(rows[0].CreatedAt)); err != nil || ok {
+		t.Fatalf("claimed a create inside its lease: ok=%t err=%v", ok, err)
+	}
+	if _, ok, err := st.ClaimPendingCreate(ctx, rows[0], afterLease); err != nil || ok {
+		t.Fatalf("claimed a create whose lock is held: ok=%t err=%v", ok, err)
+	}
+	end()
+	release, ok, err := st.ClaimPendingCreate(ctx, rows[0], afterLease)
+	if err != nil || !ok {
+		t.Fatalf("could not claim a free create: ok=%t err=%v", ok, err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		end, err := st.BeginPendingCreate(ctx, p)
+		if err == nil {
+			end()
+		}
+		waited <- err
+	}()
+	select {
+	case err := <-waited:
+		t.Fatalf("a begin got through a claimed create: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	if err := <-waited; err != nil {
+		t.Fatal(err)
 	}
 }
