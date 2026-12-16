@@ -18,7 +18,7 @@ import (
 	"github.com/stubbedev/treeman/internal/wtlock"
 )
 
-func openTemplateStore(t *testing.T) (*store.Store, int64) {
+func openIsolatedStore(t *testing.T) (*store.Store, int64) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "treeman.db")
 	t.Setenv("TREEMAN_DB_PATH", dbPath)
@@ -90,7 +90,7 @@ func ageConfig() *config.Config {
 }
 
 func TestATemplateWithoutASnapshotRowIsRemovedByAge(t *testing.T) {
-	st, repoID := openTemplateStore(t)
+	st, repoID := openIsolatedStore(t)
 	now := time.Now()
 	dir := builtTemplate(t, st, repoID, "orphanfp", now)
 	SweepMysqlTemplatesByAge(context.Background(), ageConfig(), st, now.Add(31*24*time.Hour))
@@ -101,7 +101,7 @@ func TestATemplateWithoutASnapshotRowIsRemovedByAge(t *testing.T) {
 
 func TestPurgeRemovesEveryTemplateOfTheRepoAndUnownedOnes(t *testing.T) {
 	ctx := context.Background()
-	st, repoID := openTemplateStore(t)
+	st, repoID := openIsolatedStore(t)
 	owned := builtTemplate(t, st, repoID, "ownedfp", time.Now())
 	stray := makeTemplateDir(t, "strayfp")
 	if err := st.AdoptMysqlTemplate(ctx, "strayfp"); err != nil {
@@ -120,7 +120,7 @@ func TestPurgeRemovesEveryTemplateOfTheRepoAndUnownedOnes(t *testing.T) {
 }
 
 func TestCapRemovesTheLeastRecentlyUsedTemplate(t *testing.T) {
-	st, repoID := openTemplateStore(t)
+	st, repoID := openIsolatedStore(t)
 	now := time.Now()
 	oldest := builtTemplate(t, st, repoID, "fpa", now.Add(-3*time.Hour))
 	middle := builtTemplate(t, st, repoID, "fpb", now.Add(-2*time.Hour))
@@ -136,7 +136,7 @@ func TestCapRemovesTheLeastRecentlyUsedTemplate(t *testing.T) {
 
 func TestPinnedAndLockedTemplatesSurviveASweep(t *testing.T) {
 	ctx := context.Background()
-	st, repoID := openTemplateStore(t)
+	st, repoID := openIsolatedStore(t)
 	now := time.Now()
 	pinned := builtTemplate(t, st, repoID, "pinnedfp", now)
 	locked := builtTemplate(t, st, repoID, "lockedfp", now)
@@ -157,7 +157,7 @@ func TestPinnedAndLockedTemplatesSurviveASweep(t *testing.T) {
 
 func TestBootSweepReconcilesTemplateDatadirs(t *testing.T) {
 	ctx := context.Background()
-	st, repoID := openTemplateStore(t)
+	st, repoID := openIsolatedStore(t)
 	abandonedDir, err := TemplateBuildDir("buildfp", "deadbeef")
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +197,7 @@ func TestBootSweepReconcilesTemplateDatadirs(t *testing.T) {
 
 func TestBootSweepLeavesABuildInProgress(t *testing.T) {
 	ctx := context.Background()
-	st, _ := openTemplateStore(t)
+	st, _ := openIsolatedStore(t)
 	buildDir, err := TemplateBuildDir("livefp", "cafebabe")
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestBootSweepLeavesABuildInProgress(t *testing.T) {
 
 func TestEvictingASnapshotRemovesItsTemplateDatadirAndRow(t *testing.T) {
 	ctx := context.Background()
-	st, repoID := openTemplateStore(t)
+	st, repoID := openIsolatedStore(t)
 	fp := fingerprintForTest(3)
 	dir := builtTemplate(t, st, repoID, fp, time.Now())
 	if err := st.RecordSnapshot(ctx, store.SnapshotRecord{

@@ -58,15 +58,7 @@ func (c countingDropConn) SizeKB(context.Context, string) (int64, error) { retur
 // rows + events land for exactly the dropped set.
 func TestEvictCandidatesOneDialPerFamily(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, t.TempDir()+"/t.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	repoID, err := st.EnsureRepo(ctx, "/repo", "repo")
-	if err != nil {
-		t.Fatal(err)
-	}
+	st, repoID := openIsolatedStore(t)
 
 	var dials atomic.Int64
 	dropped := &[]string{}
@@ -105,15 +97,7 @@ func TestEvictCandidatesOneDialPerFamily(t *testing.T) {
 // neither dropped nor has its row deleted.
 func TestEvictCandidatesSkipsPinned(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, t.TempDir()+"/t.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	repoID, err := st.EnsureRepo(ctx, "/repo", "repo")
-	if err != nil {
-		t.Fatal(err)
-	}
+	st, repoID := openIsolatedStore(t)
 
 	dropped := &[]string{}
 	fake := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
@@ -175,15 +159,7 @@ func (c cancelAfterDropConn) DropSnapshot(ctx context.Context, n string) error {
 // the eviction's context is cancelled right after the drop. Otherwise
 // `snapshots list` keeps rows for templates that no longer exist.
 func TestEvictCandidatesDeletesRowsOfDroppedTemplatesAfterCancel(t *testing.T) {
-	st, err := store.Open(context.Background(), t.TempDir()+"/t.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	repoID, err := st.EnsureRepo(context.Background(), "/repo", "repo")
-	if err != nil {
-		t.Fatal(err)
-	}
+	st, repoID := openIsolatedStore(t)
 	fp := fingerprintForTest(7)
 	if err := st.RecordSnapshot(context.Background(), store.SnapshotRecord{
 		Fingerprint: fp, RepoID: repoID, Engine: "mysql", TemplateName: "_tm_c", SourceDB: "s",
