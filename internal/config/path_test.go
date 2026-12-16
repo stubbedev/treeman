@@ -52,7 +52,7 @@ func TestGlobalConfigSelection(t *testing.T) {
 			if err != nil || cfg.DebounceMs != tc.want {
 				t.Fatalf("debounce = %d, want %d; error %v", cfg.DebounceMs, tc.want, err)
 			}
-			if tc.want != 101 && cfg.Logs.KeepDays != 14 {
+			if tc.want != 101 && cfg.Logs.ResolvedKeepDays() != DefaultLogKeepDays {
 				t.Fatalf("default global leaked into override: %+v", cfg.Logs)
 			}
 			if os.Getenv("TREEMAN_CONFIG") != tc.env {

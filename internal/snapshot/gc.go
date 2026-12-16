@@ -17,7 +17,7 @@ import (
 )
 
 // EvictExcess drops every cached template DB above
-// `cfg.Snapshots.CapPerRepo` for the given repo, ordered
+// `snapshots.cap_per_repo` for the given repo (none when it is 0), ordered
 // by LRU (oldest `last_used_at` first). Called as a fire-and-forget
 // goroutine after every `RecordSnapshot` so the inline cost is just
 // a goroutine spawn — the engine-side DROP DATABASE runs in the
@@ -33,7 +33,7 @@ import (
 // running — the SQLite UPSERT on `RecordSnapshot` is idempotent and
 // `DROP DATABASE IF EXISTS` is engine-side idempotent.
 func EvictExcess(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64) {
-	capPerRepo := cfg.Snapshots.CapPerRepo
+	capPerRepo := cfg.Snapshots.ResolvedCapPerRepo()
 	candidates, err := st.ListLRUEvictable(ctx, repoID, capPerRepo)
 	if err != nil {
 		slog.Warn("snapshot eviction lookup", "repo_id", repoID, "err", err)

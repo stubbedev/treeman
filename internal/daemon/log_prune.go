@@ -11,8 +11,7 @@ import (
 // LogPruneLoop runs the daemon's retention sweep over the events,
 // hook_runs, and hook_log_chunks tables. Wakes on a fixed interval
 // and drops every row older than `logs.keep_days` (resolved from the
-// global config). `keep_days <= 0` disables the sweep — callers that
-// want to keep logs forever set the value negative.
+// global config). `keep_days <= 0` disables the sweep (keep forever).
 //
 // The interval is short relative to the retention window because
 // SQLite DELETE is cheap and a stale row sitting around a few extra
@@ -40,7 +39,7 @@ func runLogPrune(ctx context.Context, st *State) {
 		slog.Warn("log_prune load global cfg", "err", err)
 		return
 	}
-	keepDays := cfg.Logs.KeepDays
+	keepDays := cfg.Logs.ResolvedKeepDays()
 	if keepDays <= 0 {
 		return
 	}

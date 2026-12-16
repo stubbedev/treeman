@@ -86,7 +86,7 @@ func recorded(t *testing.T, st *store.Store, fingerprint string) bool {
 }
 
 func ageConfig() *config.Config {
-	return &config.Config{Snapshots: config.SnapshotsConfig{MaxAgeDays: 30, CapPerRepo: 2}}
+	return &config.Config{Snapshots: config.SnapshotsConfig{MaxAgeDays: 30, CapPerRepo: new(uint32(2))}}
 }
 
 func TestATemplateWithoutASnapshotRowIsRemovedByAge(t *testing.T) {

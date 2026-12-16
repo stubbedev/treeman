@@ -307,7 +307,7 @@ func RenderGlobalTemplate() string {
 
 	// snapshots: machine-wide template cache + retention (global-only).
 	snapshots := mapNode(
-		"cap_per_repo", scalar("8"),
+		"cap_per_repo", scalar(strconv.FormatUint(uint64(config.DefaultSnapshotCapPerRepo), 10)),
 		"keep_per_source", scalar("500"),
 		"max_age_days", scalar("30"),
 		"max_total_gb", scalar("20"),
@@ -318,7 +318,7 @@ func RenderGlobalTemplate() string {
 	mapSet(root, "snapshots", snapshots)
 
 	// logs: daemon prune of the shared event log (global-only).
-	logs := mapNode("keep_days", scalar("14"))
+	logs := mapNode("keep_days", scalar(strconv.Itoa(config.DefaultLogKeepDays)))
 	mapKeyNode(logs, "keep_days").LineComment = "0 keeps forever"
 	mapSet(root, "logs", logs)
 

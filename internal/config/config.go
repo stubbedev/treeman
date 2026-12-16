@@ -400,8 +400,17 @@ type DurablesConfig struct {
 type LogsConfig struct {
 	// KeepDays sets the retention window in days. Rows older than
 	// `now - keep_days * 24h` are removed on each daemon prune tick.
-	// 0 disables pruning (keep forever). Default 14.
-	KeepDays int `yaml:"keep_days,omitempty"`
+	// 0 disables pruning (keep forever). Default 14 when unset.
+	KeepDays *int `yaml:"keep_days,omitempty"`
+}
+
+const DefaultLogKeepDays = 14
+
+func (l LogsConfig) ResolvedKeepDays() int {
+	if l.KeepDays == nil {
+		return DefaultLogKeepDays
+	}
+	return *l.KeepDays
 }
 
 // DaemonConfig — `daemon:` block. `log_level` and `lifecycle_slots`
@@ -1080,9 +1089,9 @@ type SnapshotsConfig struct {
 	// Hard cap on cached snapshots per repository. Eviction runs
 	// inline on every `RecordSnapshot`: rows above the cap (LRU
 	// order) are dropped immediately in a background goroutine.
-	// Default 8. Set to 0 to disable the inline cap (rely on the
-	// periodic sweep only).
-	CapPerRepo uint32 `yaml:"cap_per_repo,omitempty"`
+	// Default 8 when unset. Set to 0 to disable the inline cap (rely
+	// on the periodic sweep only).
+	CapPerRepo *uint32 `yaml:"cap_per_repo,omitempty"`
 
 	// Periodic-sweep policy: keep at most N snapshots per `source`
 	// (a stable key derived from migration content). Default 500.
@@ -1099,6 +1108,15 @@ type SnapshotsConfig struct {
 	// Cadence (minutes) of the daemon's periodic snapshot-sweep
 	// goroutine. Default 60.
 	GcIntervalMinutes uint32 `yaml:"gc_interval_minutes,omitempty"`
+}
+
+const DefaultSnapshotCapPerRepo uint32 = 8
+
+func (c SnapshotsConfig) ResolvedCapPerRepo() uint32 {
+	if c.CapPerRepo == nil {
+		return DefaultSnapshotCapPerRepo
+	}
+	return *c.CapPerRepo
 }
 
 // PortSpec — one entry in the top-level `ports:` block. Declares the
@@ -2602,8 +2620,10 @@ func mergeYAMLFile(cfg *Config, path string, seen ...string) error {
 }
 
 // applyDefaults fills in the canonical defaults: daemon log level,
-// worktree root, snapshot retention caps, watcher debounce,
-// auto-fetch interval, log retention, and notification buckets.
+// worktree root, snapshot retention policy, watcher debounce,
+// auto-fetch interval, and notification buckets. logs.keep_days and
+// snapshots.cap_per_repo resolve their defaults on read, so an
+// explicit 0 keeps its documented meaning.
 func applyDefaults(cfg *Config) {
 	if cfg.Daemon.LogLevel == "" {
 		cfg.Daemon.LogLevel = "info"
@@ -2616,9 +2636,6 @@ func applyDefaults(cfg *Config) {
 		// Override per-repo with e.g. `worktrees.root: ../foo-worktrees`
 		// for the parent-dir convention.
 		cfg.Worktrees.Root = ".worktrees"
-	}
-	if cfg.Snapshots.CapPerRepo == 0 {
-		cfg.Snapshots.CapPerRepo = 8
 	}
 	if cfg.Snapshots.KeepPerSource == 0 {
 		cfg.Snapshots.KeepPerSource = 500
@@ -2640,13 +2657,6 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.AutoFetch.IntervalMinutes == 0 {
 		cfg.AutoFetch.IntervalMinutes = 15
-	}
-	if cfg.Logs.KeepDays == 0 {
-		// 14d covers a working sprint of postmortem context without
-		// letting hook log BLOBs bloat the SQLite file unboundedly.
-		// Set explicitly to a negative value to mean "never prune"
-		// (handled by callers as <= 0).
-		cfg.Logs.KeepDays = 14
 	}
 	// Default notification buckets: the two resting states (ready +
 	// errored). nil means "key absent" → apply default; an explicit

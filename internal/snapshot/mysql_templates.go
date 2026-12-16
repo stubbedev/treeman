@@ -116,7 +116,7 @@ func writeTemplateEvent(ctx context.Context, st *store.Store, eventType string, 
 }
 
 func EvictExcessMysqlTemplates(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64) {
-	capPerRepo := cfg.Snapshots.CapPerRepo
+	capPerRepo := cfg.Snapshots.ResolvedCapPerRepo()
 	if capPerRepo == 0 {
 		return
 	}

@@ -37,7 +37,7 @@ func snapshotsOf(ctx context.Context, cfg *config.Config, st *store.Store, repoR
 		return Result{Name: snapshotsCheck, Status: StatusFail, Detail: err.Error()}
 	}
 	detail := fmt.Sprintf("%d cached template(s) (cap %d), %.1f MiB recorded across repos",
-		len(templates), cfg.Snapshots.CapPerRepo, float64(totalBytes)/(1<<20))
+		len(templates), cfg.Snapshots.ResolvedCapPerRepo(), float64(totalBytes)/(1<<20))
 	warn := func(what string, err error) Result {
 		return Result{Name: snapshotsCheck, Status: StatusWarn, Detail: detail + "; " + what + ": " + err.Error()}
 	}

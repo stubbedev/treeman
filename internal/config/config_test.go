@@ -99,6 +99,42 @@ hooks:
 	}
 }
 
+func TestZeroRetentionKeepsItsDocumentedMeaning(t *testing.T) {
+	global := func(body string) Config {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", dir)
+		t.Setenv("TREEMAN_CONFIG", "")
+		if err := os.MkdirAll(filepath.Join(dir, "treeman"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "treeman", "config.yaml"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadGlobal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	zero := global("logs:\n  keep_days: 0\nsnapshots:\n  cap_per_repo: 0\n")
+	if got := zero.Logs.ResolvedKeepDays(); got != 0 {
+		t.Errorf("logs.keep_days: 0 resolved to %d, want 0 (keep forever)", got)
+	}
+	if got := zero.Snapshots.ResolvedCapPerRepo(); got != 0 {
+		t.Errorf("snapshots.cap_per_repo: 0 resolved to %d, want 0 (no inline cap)", got)
+	}
+
+	unset := global("daemon:\n  log_level: info\n")
+	if got := unset.Logs.ResolvedKeepDays(); got != DefaultLogKeepDays {
+		t.Errorf("unset logs.keep_days resolved to %d, want %d", got, DefaultLogKeepDays)
+	}
+	if got := unset.Snapshots.ResolvedCapPerRepo(); got != DefaultSnapshotCapPerRepo {
+		t.Errorf("unset snapshots.cap_per_repo resolved to %d, want %d", got, DefaultSnapshotCapPerRepo)
+	}
+}
+
 func TestStepListRun(t *testing.T) {
 	d := writeTmp(t, `
 databases:

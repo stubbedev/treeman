@@ -66,7 +66,7 @@ func TestCapPerRepoEvictsOldSnapshots(t *testing.T) {
 			Connections: config.ConnectionsConfig{
 				Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13436, User: "root", Password: "rootpw"},
 			},
-			Snapshots: config.SnapshotsConfig{CapPerRepo: cap},
+			Snapshots: config.SnapshotsConfig{CapPerRepo: new(uint32(cap))},
 			Databases: []config.DatabaseConfig{
 				{
 					Engine:       "mysql",
