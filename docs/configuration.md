@@ -71,7 +71,7 @@ databases:
                                            # The pool replenishes in the background and is dropped with its
                                            # template on eviction. See `treeman snapshots list` (SPARES column).
     migrate:                               # shell command + env-var redirects (point the CLI at the per-run template DB)
-      run: "php artisan migrate --force"
+      run: "php artisan migrate --force"   # or a list of commands, each in its own subshell, chained with &&
       env:
         DB_DATABASE: "{target_db}"
         DB_TEST_DATABASE: "{target_db}"

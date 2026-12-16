@@ -99,6 +99,35 @@ hooks:
 	}
 }
 
+func TestStepListRun(t *testing.T) {
+	d := writeTmp(t, `
+databases:
+  - engine: sqlite
+    name_template: "data/app_{slug}.db"
+    migrate:
+      run:
+        - "npm ci"
+        - "npx prisma migrate deploy"
+      env: { DB_NAME: "{target_db}" }
+    seed:
+      run: "npm run seed"
+`)
+	cfg, err := LoadLayered(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := cfg.Databases[0]
+	if want := "( npm ci ) && ( npx prisma migrate deploy )"; db.Migrate.Run != want {
+		t.Errorf("migrate.run = %q, want %q", db.Migrate.Run, want)
+	}
+	if db.Migrate.Env["DB_NAME"] != "{target_db}" {
+		t.Errorf("migrate.env lost next to a list run: %#v", db.Migrate.Env)
+	}
+	if db.Seed.Run != "npm run seed" {
+		t.Errorf("seed.run = %q, want the single command unchanged", db.Seed.Run)
+	}
+}
+
 func TestActionGroupLevelCwd(t *testing.T) {
 	d := writeTmp(t, `
 repo: x

@@ -1402,13 +1402,7 @@ type Action struct {
 // `run` accepting string OR []string.
 func (Action) JSONSchema() *jsonschema.Schema {
 	props := orderedmap.New[string, *jsonschema.Schema]()
-	props.Set("run", &jsonschema.Schema{
-		OneOf: []*jsonschema.Schema{
-			{Type: "string", Description: "Single shell command executed via `sh -c`."},
-			{Type: "array", Items: &jsonschema.Schema{Type: "string"}, Description: "Ordered list of shell commands chained with `&&`."},
-		},
-		Description: "Shell work for this action. String = single step; list = sequenced steps chained with `&&`. Required.",
-	})
+	props.Set("run", runSchema("Shell work for this action. String = single step; list = sequenced steps chained with `&&`. Required."))
 	props.Set("continue_on_error", &jsonschema.Schema{
 		Type:        "boolean",
 		Default:     false,
@@ -1500,25 +1494,44 @@ func (a *Action) UnmarshalYAML(node *yaml.Node) error {
 	if err := rest.Decode(&decoded); err != nil {
 		return fmt.Errorf("action (line %d): %w", node.Line, err)
 	}
-	switch run.Kind {
-	case yaml.ScalarNode:
-		decoded.Run = []string{run.Value}
-	case yaml.SequenceNode:
-		decoded.Run = make([]string, 0, len(run.Content))
-		for _, child := range run.Content {
-			if child.Kind != yaml.ScalarNode {
-				return fmt.Errorf("action (line %d): every entry in `run:` must be a string", child.Line)
-			}
-			decoded.Run = append(decoded.Run, child.Value)
-		}
-	default:
-		return fmt.Errorf("action (line %d): `run:` must be a string or list of strings", run.Line)
+	cmds, err := decodeRun("action", run)
+	if err != nil {
+		return err
 	}
+	decoded.Run = cmds
 	if err := decoded.validate(fmt.Sprintf("action (line %d)", node.Line)); err != nil {
 		return err
 	}
 	*a = Action(decoded)
 	return nil
+}
+
+func decodeRun(owner string, run *yaml.Node) ([]string, error) {
+	switch run.Kind {
+	case yaml.ScalarNode:
+		return []string{run.Value}, nil
+	case yaml.SequenceNode:
+		cmds := make([]string, 0, len(run.Content))
+		for _, child := range run.Content {
+			if child.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("%s (line %d): every entry in `run:` must be a string", owner, child.Line)
+			}
+			cmds = append(cmds, child.Value)
+		}
+		return cmds, nil
+	default:
+		return nil, fmt.Errorf("%s (line %d): `run:` must be a string or list of strings", owner, run.Line)
+	}
+}
+
+func runSchema(description string) *jsonschema.Schema {
+	return &jsonschema.Schema{
+		OneOf: []*jsonschema.Schema{
+			{Type: "string", Description: "Single shell command executed via `sh -c`."},
+			{Type: "array", Items: &jsonschema.Schema{Type: "string"}, Description: "Ordered list of shell commands chained with `&&`."},
+		},
+		Description: description,
+	}
 }
 
 const MaxPrewarm uint32 = 16
@@ -2001,7 +2014,9 @@ func (f FilteredAction) Matches(label string) bool {
 // net for tooling that wants the resolved name without a custom env
 // mapping.
 type Step struct {
-	// Run is the shell command treeman invokes via `sh -c`.
+	// Run is the shell command treeman invokes via `sh -c`. The YAML
+	// accepts a single string or a list of strings; a list runs each
+	// command in its own subshell, in order, chained with `&&`.
 	// Required; an empty Run aborts `prepare` with a clear error.
 	Run string `yaml:"run"`
 
@@ -2010,6 +2025,42 @@ type Step struct {
 	// file). See the type doc-comment for the full list of supported
 	// `{placeholder}` keys; literal values pass through unchanged.
 	Env map[string]string `yaml:"env,omitempty"`
+}
+
+func (s *Step) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("step (line %d): want a mapping with `run:`", node.Line)
+	}
+	rest := *node
+	rest.Content = slices.Clone(node.Content)
+	for i := 0; i+1 < len(rest.Content); i += 2 {
+		if rest.Content[i].Value != "run" {
+			continue
+		}
+		cmds, err := decodeRun("step", rest.Content[i+1])
+		if err != nil {
+			return err
+		}
+		rest.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: chainRun(cmds)}
+	}
+	type alias Step
+	return rest.Decode((*alias)(s))
+}
+
+func (Step) JSONSchemaExtend(s *jsonschema.Schema) {
+	run, _ := s.Properties.Get("run")
+	s.Properties.Set("run", runSchema(run.Description))
+}
+
+func chainRun(cmds []string) string {
+	if len(cmds) == 1 {
+		return cmds[0]
+	}
+	wrapped := make([]string, len(cmds))
+	for i, cmd := range cmds {
+		wrapped[i] = "( " + cmd + " )"
+	}
+	return strings.Join(wrapped, " && ")
 }
 
 // DumpList is the resolved value of the `dump:` config key. It accepts
