@@ -204,6 +204,7 @@ type templateDatadirRows interface {
 	MysqlTemplateFingerprints(ctx context.Context) (map[string]bool, error)
 	ListPendingCreates(ctx context.Context, kind store.PendingKind) ([]store.PendingCreateRow, error)
 	PendingCreateInFlight(r store.PendingCreateRow, now time.Time) (bool, error)
+	TryLockPendingCreate(p store.PendingCreate) (release func(), ok bool, err error)
 	AdoptMysqlTemplate(ctx context.Context, fingerprint string) error
 	DeleteMysqlTemplate(ctx context.Context, fingerprint string) error
 	ClearPendingCreate(ctx context.Context, p store.PendingCreate) error
@@ -290,9 +291,18 @@ func FixTemplateDatadirOrphans(ctx context.Context, st templateDatadirRows, audi
 		errs = append(errs, forgetDanglingTemplate(ctx, st, root, fp))
 	}
 	for _, p := range audit.StalePending {
-		errs = append(errs, st.ClearPendingCreate(ctx, p))
+		errs = append(errs, clearIdlePending(ctx, st, p))
 	}
 	return errors.Join(errs...)
+}
+
+func clearIdlePending(ctx context.Context, st templateDatadirRows, p store.PendingCreate) error {
+	release, ok, err := st.TryLockPendingCreate(p)
+	if err != nil || !ok {
+		return err
+	}
+	defer release()
+	return st.ClearPendingCreate(ctx, p)
 }
 
 func SweepTemplateDatadirOrphans(ctx context.Context, st templateDatadirRows, now time.Time) (TemplateDatadirAudit, error) {

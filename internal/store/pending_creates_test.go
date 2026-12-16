@@ -307,14 +307,14 @@ func TestClaimPendingCreateSkipsYoungAndHeldCreates(t *testing.T) {
 		t.Fatalf("pending moves = %+v, %v", rows, err)
 	}
 	afterLease := time.UnixMilli(rows[0].CreatedAt).Add(PendingCreateLease + time.Minute)
-	if _, ok, err := st.ClaimPendingCreate(ctx, rows[0], time.UnixMilli(rows[0].CreatedAt)); err != nil || ok {
+	if _, ok, err := st.ClaimPendingCreate(rows[0], time.UnixMilli(rows[0].CreatedAt)); err != nil || ok {
 		t.Fatalf("claimed a create inside its lease: ok=%t err=%v", ok, err)
 	}
-	if _, ok, err := st.ClaimPendingCreate(ctx, rows[0], afterLease); err != nil || ok {
+	if _, ok, err := st.ClaimPendingCreate(rows[0], afterLease); err != nil || ok {
 		t.Fatalf("claimed a create whose lock is held: ok=%t err=%v", ok, err)
 	}
 	end()
-	release, ok, err := st.ClaimPendingCreate(ctx, rows[0], afterLease)
+	release, ok, err := st.ClaimPendingCreate(rows[0], afterLease)
 	if err != nil || !ok {
 		t.Fatalf("could not claim a free create: ok=%t err=%v", ok, err)
 	}

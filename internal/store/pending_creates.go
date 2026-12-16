@@ -105,21 +105,19 @@ func (s *Store) PendingDetail(ctx context.Context, p PendingCreate) (detail []by
 	}
 }
 
-func (s *Store) ClaimPendingCreate(ctx context.Context, r PendingCreateRow, now time.Time) (release func(), ok bool, err error) {
+func (s *Store) TryLockPendingCreate(p PendingCreate) (release func(), ok bool, err error) {
+	release, ok, err = flock.TryRemovable(s.pendingLockPath(p))
+	if err != nil {
+		return nil, false, fmt.Errorf("lock the pending %s %s %s create: %w", p.Engine, p.Kind, p.Name, err)
+	}
+	return release, ok, nil
+}
+
+func (s *Store) ClaimPendingCreate(r PendingCreateRow, now time.Time) (release func(), ok bool, err error) {
 	if now.Sub(time.UnixMilli(r.CreatedAt)) < PendingCreateLease {
 		return nil, false, nil
 	}
-	busy, cancel := context.WithCancel(ctx)
-	cancel()
-	release, err = flock.WaitRemovable(busy, s.pendingLockPath(r.PendingCreate))
-	switch {
-	case err == nil:
-		return release, true, nil
-	case errors.Is(err, context.Canceled) && ctx.Err() == nil:
-		return nil, false, nil
-	default:
-		return nil, false, fmt.Errorf("claim the lock of the pending %s %s %s create: %w", r.Engine, r.Kind, r.Name, err)
-	}
+	return s.TryLockPendingCreate(r.PendingCreate)
 }
 
 func (s *Store) PendingCreateInFlight(r PendingCreateRow, now time.Time) (bool, error) {

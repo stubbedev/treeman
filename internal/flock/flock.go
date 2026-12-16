@@ -79,24 +79,50 @@ func WaitRemovable(ctx context.Context, p string) (func(), error) {
 		if err != nil {
 			return nil, err
 		}
-		locked, err := f.Stat()
-		if err != nil {
-			release()
-			return nil, fmt.Errorf("stat the locked %s: %w", p, err)
-		}
-		onDisk, err := os.Stat(p)
-		if err == nil && os.SameFile(locked, onDisk) {
-			return func() {
-				if err := removeAndRelease(p, release); err != nil {
-					slog.Warn("released a lock but could not remove its file", "lock", p, "err", err)
-				}
-			}, nil
-		}
-		release()
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("stat lock %s: %w", p, err)
+		removable, current, err := removableIfCurrent(f, p, release)
+		if err != nil || current {
+			return removable, err
 		}
 	}
+}
+
+func TryRemovable(p string) (release func(), ok bool, err error) {
+	for {
+		f, err := Open(p)
+		if err != nil {
+			return nil, false, err
+		}
+		release, ok, err := Try(f, p)
+		if err != nil || !ok {
+			_ = f.Close()
+			return nil, false, err
+		}
+		removable, current, err := removableIfCurrent(f, p, release)
+		if err != nil || current {
+			return removable, current, err
+		}
+	}
+}
+
+func removableIfCurrent(f *os.File, p string, release func()) (func(), bool, error) {
+	locked, err := f.Stat()
+	if err != nil {
+		release()
+		return nil, false, fmt.Errorf("stat the locked %s: %w", p, err)
+	}
+	onDisk, err := os.Stat(p)
+	if err == nil && os.SameFile(locked, onDisk) {
+		return func() {
+			if err := removeAndRelease(p, release); err != nil {
+				slog.Warn("released a lock but could not remove its file", "lock", p, "err", err)
+			}
+		}, true, nil
+	}
+	release()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, false, fmt.Errorf("stat lock %s: %w", p, err)
+	}
+	return nil, false, nil
 }
 
 func Wait(ctx context.Context, p string, onWait func()) (func(), error) {

@@ -271,6 +271,39 @@ func TestBootSweepReconcilesTemplateDatadirs(t *testing.T) {
 	}
 }
 
+func TestBootSweepKeepsABuildRecordWhoseLockIsTakenAfterTheAudit(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openIsolatedStore(t)
+	p := store.PendingCreate{Kind: store.PendingTemplateDatadir, Engine: "mysql", Name: "retakenfp"}
+	if _, err := st.DB.ExecContext(ctx,
+		`INSERT INTO pending_creates(kind, engine, connection, name, created_at) VALUES (?, ?, ?, ?, ?)`,
+		p.Kind, p.Engine, p.Connection, p.Name, time.Now().Add(-2*store.PendingCreateLease).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	audit, err := FindTemplateDatadirOrphans(ctx, st, time.Now())
+	if err != nil || len(audit.StalePending) != 1 {
+		t.Fatalf("audit = %+v, %v; want the idle build record stale", audit, err)
+	}
+	end, err := st.BeginPendingCreate(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := FixTemplateDatadirOrphans(ctx, st, audit); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := st.ListPendingCreates(ctx, store.PendingTemplateDatadir)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending builds = %+v, %v; want the record of the build that took the lock kept", pending, err)
+	}
+	end()
+	if err := FixTemplateDatadirOrphans(ctx, st, audit); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := st.ListPendingCreates(ctx, store.PendingTemplateDatadir); err != nil || len(pending) != 0 {
+		t.Fatalf("pending builds after the lock was released = %+v, %v; want none", pending, err)
+	}
+}
+
 func TestBootSweepLeavesABuildInProgress(t *testing.T) {
 	ctx := context.Background()
 	st, _ := openIsolatedStore(t)

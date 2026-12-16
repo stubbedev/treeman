@@ -168,9 +168,7 @@ func (s *Store) LookupAndTouchSnapshot(ctx context.Context, fingerprint string) 
 // Pre-canonical rows still work because every reader runs
 // engine.Canonical, but new writes converge on one form.
 func (s *Store) RecordSnapshot(ctx context.Context, r SnapshotRecord) error {
-	if fam, ok := engine.Canonical(r.Engine); ok {
-		r.Engine = string(fam)
-	}
+	r.Engine = canonicalEngine(r.Engine)
 	if r.LockfileHashes == nil {
 		r.LockfileHashes = map[string]string{}
 	}
@@ -476,9 +474,7 @@ func (s *Store) candidateSnapshots(
 	repoID int64,
 	eng, engineVersion, dumpHash string,
 ) ([]SnapshotRecord, error) {
-	if fam, ok := engine.Canonical(eng); ok {
-		eng = string(fam)
-	}
+	eng = canonicalEngine(eng)
 	dumpArg := sql.NullString{String: dumpHash, Valid: dumpHash != ""}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT fingerprint, engine, engine_version, source_db, template_name,

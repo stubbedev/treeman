@@ -465,7 +465,7 @@ func recoverMoves(
 }
 
 func recoverMove(ctx context.Context, st *store.Store, mover moveRecoverer, p store.PendingCreateRow, now time.Time) error {
-	release, ok, err := st.ClaimPendingCreate(ctx, p, now)
+	release, ok, err := st.ClaimPendingCreate(p, now)
 	if err != nil || !ok {
 		return err
 	}

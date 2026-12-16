@@ -81,3 +81,29 @@ func TestReleaseLogsUnlockAndCloseFailuresWithTheLockPath(t *testing.T) {
 		t.Errorf("release logged %q; want the close error %q", out, os.ErrClosed)
 	}
 }
+
+func TestTryRemovableSkipsAHeldLockAndRemovesItsFileOnRelease(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "locks", "pending.lock")
+	held, err := WaitRemovable(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, ok, err := TryRemovable(p); err != nil || ok {
+		if ok {
+			release()
+		}
+		t.Fatalf("TryRemovable on a held lock = ok %t, err %v; want busy", ok, err)
+	}
+	held()
+	release, ok, err := TryRemovable(p)
+	if err != nil || !ok {
+		t.Fatalf("TryRemovable on a free lock = ok %t, err %v; want it taken", ok, err)
+	}
+	if busy, err := Held(p); err != nil || !busy {
+		t.Fatalf("Held while TryRemovable holds it = %v, %v; want true", busy, err)
+	}
+	release()
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("lock file after release: %v; want it removed", err)
+	}
+}

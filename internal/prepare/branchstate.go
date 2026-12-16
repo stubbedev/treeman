@@ -761,16 +761,9 @@ type branchScopedArgs struct {
 // durable/parent restore, which would double-insert.
 func runBranchScoped(ctx context.Context, a branchScopedArgs) (Outcome, error) {
 	started := time.Now()
-	active, err := activeNamespace(a.d, a.eng.scope, a.tplCtx.Slug, a.tplCtx.RedisDBRange)
+	active, branch, err := a.settledActive(ctx)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("render active namespace: %w", err)
-	}
-	branch, err := a.st.WorktreeBranch(ctx, a.worktreeID)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("read the branch of worktree %d: %w", a.worktreeID, err)
-	}
-	if branch == "" {
-		branch = "_detached"
+		return Outcome{}, err
 	}
 
 	old, hasOld, err := a.st.GetActiveBranch(ctx, a.worktreeID, active)
@@ -1016,6 +1009,24 @@ type worktreeEngine struct {
 	st         *store.Store
 	repoID     int64
 	worktreeID int64
+}
+
+func (a branchScopedArgs) settledActive(ctx context.Context) (active, branch string, err error) {
+	active, err = activeNamespace(a.d, a.eng.scope, a.tplCtx.Slug, a.tplCtx.RedisDBRange)
+	if err != nil {
+		return "", "", fmt.Errorf("render active namespace: %w", err)
+	}
+	branch, err = a.st.WorktreeBranch(ctx, a.worktreeID)
+	if err != nil {
+		return "", "", fmt.Errorf("read the branch of worktree %d: %w", a.worktreeID, err)
+	}
+	if branch == "" {
+		branch = "_detached"
+	}
+	if err := a.worktreeEngine().settleEarlierMove(ctx, active); err != nil {
+		return "", "", err
+	}
+	return active, branch, nil
 }
 
 func (a branchScopedArgs) worktreeEngine() worktreeEngine {
@@ -1709,10 +1720,8 @@ func captureTracked(
 }
 
 func (w worktreeEngine) preserveOnTeardown(ctx context.Context, active string) (bool, error) {
-	if mover, ok := w.eng.drv.(namespaceMover); ok {
-		if err := w.settleEarlierMove(ctx, mover, active); err != nil {
-			return false, err
-		}
+	if err := w.settleEarlierMove(ctx, active); err != nil {
+		return false, err
 	}
 	branch, ok, err := w.st.GetActiveBranch(ctx, w.worktreeID, active)
 	if err != nil || !ok || branch == "" {

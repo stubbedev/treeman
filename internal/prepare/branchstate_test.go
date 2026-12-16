@@ -1236,6 +1236,7 @@ type movingNS struct {
 	moveErr    error
 	recoverErr error
 	recovered  map[string]string
+	staged     map[string]map[string]string
 }
 
 func moveRecordOf(active, durable string) string {
@@ -1269,6 +1270,10 @@ func (m *movingNS) RecoverMove(_ context.Context, active string, record []byte) 
 		m.recovered = map[string]string{}
 	}
 	m.recovered[active] = string(record)
+	if staged, ok := m.staged[active]; ok {
+		m.data[active] = staged
+		delete(m.staged, active)
+	}
 	if _, ok := m.data[active]; ok {
 		return dbmysql.MoveRolledBack, nil
 	}
@@ -1598,6 +1603,30 @@ func (f *bsFixture) reap(mover *movingNS) {
 	}
 	be := &branchEngine{drv: mover, scope: scopeName, engine: f.eng.engine}
 	recoverMoves(ctx, be, f.st, f.repoID, rows, time.Now().Add(store.PendingCreateLease+time.Minute))
+}
+
+func TestBranchSwitchSettlesAnInterruptedMoveBeforeCapturing(t *testing.T) {
+	f := newBSFixture(t)
+	mover := &movingNS{fakeNS: f.fake}
+	f.eng.drv = mover
+	f.set(f.active, map[string]string{"d": "1"})
+	f.run("develop")
+	f.write(f.active, "x", "2")
+	_, end := f.beginMove("develop")
+	mover.staged = map[string]map[string]string{f.active: f.fake.data[f.active]}
+	f.fake.data[f.active] = map[string]string{}
+	end()
+
+	f.run("feature/x")
+	if _, ok := mover.recovered[f.active]; !ok {
+		t.Fatal("the branch switch did not recover the interrupted move first")
+	}
+	if dd := f.fake.data[f.durable("develop")]; dd["x"] != "2" {
+		t.Fatalf("durable(develop) after the switch = %v, want the data the interrupted move had staged", dd)
+	}
+	if got := f.pendingMoves(); len(got) != 0 {
+		t.Fatalf("pending moves after the switch = %v, want none", got)
+	}
 }
 
 func TestReaperClearsAMoveThatNeverJournaled(t *testing.T) {

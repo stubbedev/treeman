@@ -83,7 +83,11 @@ func (w worktreeEngine) pendingMove(active string) (store.PendingCreate, error) 
 	return store.PendingCreate{Kind: store.PendingMove, Engine: fam, Connection: w.eng.connection, Name: active}, nil
 }
 
-func (w worktreeEngine) settleEarlierMove(ctx context.Context, mover moveRecoverer, active string) error {
+func (w worktreeEngine) settleEarlierMove(ctx context.Context, active string) error {
+	mover, ok := w.eng.drv.(moveRecoverer)
+	if !ok {
+		return nil
+	}
 	pending, err := w.pendingMove(active)
 	if err != nil {
 		return err
