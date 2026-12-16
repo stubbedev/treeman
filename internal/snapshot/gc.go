@@ -39,7 +39,7 @@ func EvictExcess(ctx context.Context, cfg *config.Config, st *store.Store, repoI
 		slog.Warn("snapshot eviction lookup", "repo_id", repoID, "err", err)
 		return
 	}
-	evictCandidates(ctx, newDropPool(cfg, engineconn.Connect), st, candidates, repoID, store.EvtSnapshotsEvictCap, "snapshot eviction",
+	evictCandidates(ctx, newDropPool(cfg, st, engineconn.Connect), st, candidates, repoID, store.EvtSnapshotsEvictCap, "snapshot eviction",
 		func(c store.SnapshotEvictionCandidate) string {
 			return fmt.Sprintf("evicted %s (%s)", c.TemplateName, c.Engine)
 		})
@@ -122,7 +122,7 @@ func PurgeRepo(ctx context.Context, cfg *config.Config, st *store.Store, repoID 
 	if err != nil {
 		return 0, []error{err}
 	}
-	pool := newDropPool(cfg, engineconn.Connect)
+	pool := newDropPool(cfg, st, engineconn.Connect)
 	defer pool.close()
 	rowCtx := context.WithoutCancel(ctx)
 	for _, c := range cands {
@@ -148,7 +148,8 @@ func PurgeRepo(ctx context.Context, cfg *config.Config, st *store.Store, repoID 
 				"fingerprint": c.Fingerprint,
 			})
 	}
-	return dropped, errs
+	removed, templateErrs := purgeMysqlTemplates(ctx, st, repoID)
+	return dropped + removed, append(errs, templateErrs...)
 }
 
 // SweepBySource evicts cached templates that exceed
@@ -168,7 +169,7 @@ func SweepBySource(ctx context.Context, cfg *config.Config, st *store.Store) {
 		slog.Warn("snapshot source sweep query", "err", err)
 		return
 	}
-	evictCandidates(ctx, newDropPool(cfg, engineconn.Connect), st, cands, 0, store.EvtSnapshotsEvictSource, "snapshot source sweep",
+	evictCandidates(ctx, newDropPool(cfg, st, engineconn.Connect), st, cands, 0, store.EvtSnapshotsEvictSource, "snapshot source sweep",
 		func(c store.SnapshotEvictionCandidate) string {
 			return fmt.Sprintf("evicted %s (over keep_per_source=%d)", c.TemplateName, keep)
 		})
@@ -178,9 +179,16 @@ func SweepBySource(ctx context.Context, cfg *config.Config, st *store.Store) {
 // eviction batch. `connect` is injectable so the reuse contract is
 // assertable without a live engine (#55). Named connections dial
 // separately from the singular block (#44).
+type connectFunc func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error)
+
+type templateRowDeleter interface {
+	DeleteMysqlTemplate(ctx context.Context, fingerprint string) error
+}
+
 type dropPool struct {
 	cfg     *config.Config
-	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error)
+	rows    templateRowDeleter
+	connect connectFunc
 	// mu guards conns: evictCandidates drops in parallel, and holding it
 	// across the dial keeps it to one connection per engine.
 	mu    sync.Mutex
@@ -194,9 +202,10 @@ type connKey struct {
 
 func newDropPool(
 	cfg *config.Config,
-	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error),
+	rows templateRowDeleter,
+	connect connectFunc,
 ) *dropPool {
-	return &dropPool{cfg: cfg, connect: connect, conns: map[connKey]engineconn.Conn{}}
+	return &dropPool{cfg: cfg, rows: rows, connect: connect, conns: map[connKey]engineconn.Conn{}}
 }
 
 func (p *dropPool) get(ctx context.Context, fam engine.Family, name string) (engineconn.Conn, error) {
@@ -241,10 +250,13 @@ func (p *dropPool) drop(ctx context.Context, c store.SnapshotEvictionCandidate) 
 	if err := DropSpares(ctx, conn, fam, c.TemplateName, 1); err != nil {
 		return fmt.Errorf("drop the spares of %s: %w", c.TemplateName, err)
 	}
-	if fam == engine.FamilyMySQL {
-		return ephemeral.RemoveTemplate(c.Fingerprint)
+	if fam != engine.FamilyMySQL {
+		return nil
 	}
-	return nil
+	if err := ephemeral.RemoveTemplate(c.Fingerprint); err != nil {
+		return err
+	}
+	return p.rows.DeleteMysqlTemplate(context.WithoutCancel(ctx), c.Fingerprint)
 }
 
 // DropTemplate drops one cached template and its pre-warmed spare
@@ -252,8 +264,8 @@ func (p *dropPool) drop(ctx context.Context, c store.SnapshotEvictionCandidate) 
 // engine-specific cleanup such as MySQL's staging dir runs, never a
 // prefix drop of the template name. GC's single-candidate path, and
 // what MCP snapshots_drop uses.
-func DropTemplate(ctx context.Context, cfg *config.Config, c store.SnapshotEvictionCandidate) error {
-	pool := newDropPool(cfg, engineconn.Connect)
+func DropTemplate(ctx context.Context, cfg *config.Config, rows templateRowDeleter, c store.SnapshotEvictionCandidate) error {
+	pool := newDropPool(cfg, rows, engineconn.Connect)
 	defer pool.close()
 	return pool.drop(ctx, c)
 }
@@ -274,7 +286,7 @@ func SweepByAge(ctx context.Context, cfg *config.Config, st *store.Store) {
 		slog.Warn("snapshot age sweep query", "err", err)
 		return
 	}
-	evictCandidates(ctx, newDropPool(cfg, engineconn.Connect), st, cands, 0, store.EvtSnapshotsEvictAge, "snapshot age sweep",
+	evictCandidates(ctx, newDropPool(cfg, st, engineconn.Connect), st, cands, 0, store.EvtSnapshotsEvictAge, "snapshot age sweep",
 		func(c store.SnapshotEvictionCandidate) string {
 			return fmt.Sprintf("evicted %s (older than %dd)", c.TemplateName, days)
 		})
@@ -311,7 +323,7 @@ func SweepBySize(ctx context.Context, cfg *config.Config, st *store.Store) {
 		if IsPinned(c.Fingerprint) {
 			continue
 		}
-		if err := DropTemplate(ctx, cfg, c); err != nil {
+		if err := DropTemplate(ctx, cfg, st, c); err != nil {
 			slog.Warn("snapshot size sweep drop", "template", c.TemplateName, "err", err)
 			continue
 		}

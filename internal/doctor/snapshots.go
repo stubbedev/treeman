@@ -79,7 +79,20 @@ func snapshotsOf(ctx context.Context, cfg *config.Config, st *store.Store, repoR
 	if len(audit.InFlight) > 0 {
 		detail += fmt.Sprintf(", %d template create(s) in flight", len(audit.InFlight))
 	}
+	usage, err := snapshot.MysqlTemplateUsage()
+	if err != nil {
+		return warn("measure the mysql template datadirs", err)
+	}
+	detail += fmt.Sprintf(", %d mysql template datadir(s), %.1f MiB on disk", usage.Count, float64(usage.Bytes)/(1<<20))
+	datadirs, err := snapshot.FindTemplateDatadirOrphans(ctx, st, time.Now())
+	if err != nil {
+		return warn("audit the mysql template datadirs", err)
+	}
 	var warnings, hints []string
+	if !datadirs.Empty() {
+		warnings = append(warnings, templateDatadirSummary(datadirs))
+		hints = append(hints, "reconcile with: "+cmds.Fix)
+	}
 	if len(audit.Orphans) > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d ORPHAN template(s) holding disk: %s", len(audit.Orphans), orphanList(audit.Orphans)))
 		hints = append(hints, "reclaim with: "+cmds.Fix)
@@ -112,6 +125,23 @@ func orphanList(orphans []snapshot.Orphan) string {
 	return strings.Join(names, ", ")
 }
 
+func templateDatadirSummary(a snapshot.TemplateDatadirAudit) string {
+	var parts []string
+	if len(a.Unrecorded) > 0 {
+		parts = append(parts, fmt.Sprintf("%d mysql template datadir(s) without a record: %s", len(a.Unrecorded), strings.Join(a.Unrecorded, ", ")))
+	}
+	if len(a.Abandoned) > 0 {
+		parts = append(parts, fmt.Sprintf("%d abandoned mysql template build(s): %s", len(a.Abandoned), strings.Join(a.Abandoned, ", ")))
+	}
+	if len(a.Dangling) > 0 {
+		parts = append(parts, fmt.Sprintf("%d mysql template record(s) without a datadir: %s", len(a.Dangling), strings.Join(a.Dangling, ", ")))
+	}
+	if len(a.StalePending) > 0 {
+		parts = append(parts, fmt.Sprintf("%d stale mysql template build record(s)", len(a.StalePending)))
+	}
+	return strings.Join(parts, "; ")
+}
+
 func dropOrphanTemplates(ctx context.Context, repoRoot string) error {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
@@ -126,7 +156,11 @@ func dropOrphanTemplates(ctx context.Context, repoRoot string) error {
 	if err != nil {
 		return fmt.Errorf("find the orphan templates of %s: %w", repoRoot, err)
 	}
-	if _, errs := snapshot.DropOrphans(ctx, &cfg, st, audit); len(errs) > 0 {
+	_, errs := snapshot.DropOrphans(ctx, &cfg, st, audit)
+	if _, err := snapshot.SweepTemplateDatadirOrphans(ctx, st, time.Now()); err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
 		return fmt.Errorf("drop the orphan templates of %s: %w", repoRoot, errors.Join(errs...))
 	}
 	return nil

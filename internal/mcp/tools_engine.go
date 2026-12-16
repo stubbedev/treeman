@@ -1179,7 +1179,7 @@ func snapshotDropTool(
 		Fingerprint: rec.Fingerprint, Engine: rec.Engine, TemplateName: rec.TemplateName,
 		SourceDB: rec.SourceDB, Connection: rec.Connection,
 	}
-	if dropErr := dropTemplate(ctx, cfg, candidate); dropErr != nil {
+	if dropErr := dropTemplate(ctx, cfg, st, candidate); dropErr != nil {
 		// Don't proceed to the SQLite delete: leaving the row in
 		// place AND the orphan template means the next snapshots_inspect
 		// will surface the orphan correctly. Deleting the row here

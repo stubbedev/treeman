@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestDropTemplateCoversEveryKnownEngine(t *testing.T) {
 	for _, eng := range engine.Known {
 		t.Run(eng, func(t *testing.T) {
 			c := store.SnapshotEvictionCandidate{Engine: eng, TemplateName: "_tm_x"}
-			err := DropTemplate(context.Background(), cfg, c)
+			err := DropTemplate(context.Background(), cfg, unusedTemplateRows{}, c)
 			if err == nil {
 				t.Fatalf("nil cfg: expected an error, got none")
 			}
@@ -52,8 +53,14 @@ func TestDropTemplateCoversEveryKnownEngine(t *testing.T) {
 func TestDropTemplateRejectsUnknownEngine(t *testing.T) {
 	cfg := &config.Config{}
 	c := store.SnapshotEvictionCandidate{Engine: "notanengine", TemplateName: "_tm_x"}
-	err := DropTemplate(context.Background(), cfg, c)
+	err := DropTemplate(context.Background(), cfg, unusedTemplateRows{}, c)
 	if err == nil || !strings.Contains(err.Error(), "unsupported engine") {
 		t.Fatalf("unknown engine: want 'unsupported engine' error, got %v", err)
 	}
+}
+
+type unusedTemplateRows struct{}
+
+func (unusedTemplateRows) DeleteMysqlTemplate(context.Context, string) error {
+	return errors.New("the template rows must not be reached when the drop fails first")
 }

@@ -116,6 +116,14 @@ func TryAcquire(kind, wtPath string) (release func(), ok bool, err error) {
 	return flock.TryPath(p)
 }
 
+func Held(kind, wtPath string) (bool, error) {
+	p, err := Path(kind, wtPath)
+	if err != nil {
+		return false, err
+	}
+	return flock.Held(p)
+}
+
 // Acquire takes the exclusive (kind, wtPath) lock, blocking until it is
 // free or ctx is done. onWait (optional) runs once, the first time the
 // lock is found held, so callers can tell the user why they are paused.

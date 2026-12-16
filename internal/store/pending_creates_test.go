@@ -133,9 +133,10 @@ func TestPendingCreateQueriesUseAnIndex(t *testing.T) {
 			t.Errorf("listing pending %s creates scans or sorts:\n%s", kind, plan)
 		}
 		want := map[PendingKind]string{
-			PendingTemplate:     "idx_snapshots_template_name",
-			PendingDurable:      "idx_branch_durables_engine_name",
-			PendingRestoreStage: "PRIMARY KEY",
+			PendingTemplate:        "idx_snapshots_template_name",
+			PendingDurable:         "idx_branch_durables_engine_name",
+			PendingRestoreStage:    "PRIMARY KEY",
+			PendingTemplateDatadir: "PRIMARY KEY",
 		}[kind]
 		if !strings.Contains(plan, want) {
 			t.Errorf("listing pending %s creates must probe %s:\n%s", kind, want, plan)

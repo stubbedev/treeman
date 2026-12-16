@@ -83,7 +83,7 @@ func TestEvictCandidatesOneDialPerFamily(t *testing.T) {
 			Fingerprint: fp, Engine: "mysql", TemplateName: "_tm_t" + string(rune('a'+i)), SourceDB: "src",
 		})
 	}
-	evictCandidates(ctx, newDropPool(&config.Config{}, fake), st, cands, repoID, store.EvtSnapshotsEvictCap, "test", testEvictMsg)
+	evictCandidates(ctx, newDropPool(&config.Config{}, st, fake), st, cands, repoID, store.EvtSnapshotsEvictCap, "test", testEvictMsg)
 
 	if got := dials.Load(); got != 1 {
 		t.Errorf("dials = %d, want 1 (one conn for the whole mysql batch)", got)
@@ -135,7 +135,7 @@ func TestEvictCandidatesSkipsPinned(t *testing.T) {
 	unpin := Pin(pinned)
 	defer unpin()
 
-	evictCandidates(ctx, newDropPool(&config.Config{}, fake), st, []store.SnapshotEvictionCandidate{
+	evictCandidates(ctx, newDropPool(&config.Config{}, st, fake), st, []store.SnapshotEvictionCandidate{
 		{Fingerprint: pinned, Engine: "mysql", TemplateName: "_tm_p"},
 		{Fingerprint: free, Engine: "mysql", TemplateName: "_tm_f"},
 	}, repoID, store.EvtSnapshotsEvictCap, "test", testEvictMsg)
@@ -197,7 +197,7 @@ func TestEvictCandidatesDeletesRowsOfDroppedTemplatesAfterCancel(t *testing.T) {
 	fake := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
 		return cancelAfterDropConn{mu: &sync.Mutex{}, dropped: dropped, cancel: cancel}, true, nil
 	}
-	evictCandidates(ctx, newDropPool(&config.Config{}, fake), st, []store.SnapshotEvictionCandidate{
+	evictCandidates(ctx, newDropPool(&config.Config{}, st, fake), st, []store.SnapshotEvictionCandidate{
 		{Fingerprint: fp, Engine: "mysql", TemplateName: "_tm_c", SourceDB: "s"},
 	}, repoID, store.EvtSnapshotsEvictCap, "test", testEvictMsg)
 

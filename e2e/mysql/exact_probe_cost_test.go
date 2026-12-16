@@ -87,7 +87,7 @@ func TestExactNameProbesDoNotGrowWithUnrelatedSchemas(t *testing.T) {
 	}
 	evictedRow := store.SnapshotEvictionCandidate{Engine: "mysql", TemplateName: evicted}
 	evict()
-	if err := snapshot.DropTemplate(ctx, cfg, evictedRow); err != nil {
+	if err := snapshot.DropTemplate(ctx, cfg, st, evictedRow); err != nil {
 		t.Fatal(err)
 	}
 	if schemaExists(ctx, t, admin, snapshot.SpareName(evicted, 2)) {
@@ -122,7 +122,7 @@ func TestExactNameProbesDoNotGrowWithUnrelatedSchemas(t *testing.T) {
 		costMeasure{"evicting a template with its spares", func() int64 {
 			evict()
 			return stepsOfRun(ctx, t, admin, conn.User, func() {
-				if err := snapshot.DropTemplate(ctx, cfg, evictedRow); err != nil {
+				if err := snapshot.DropTemplate(ctx, cfg, st, evictedRow); err != nil {
 					t.Fatal(err)
 				}
 			})

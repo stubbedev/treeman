@@ -26,7 +26,7 @@ func TestDropTemplateRejectsNonReservedNames(t *testing.T) {
 	}
 	for _, name := range bad {
 		t.Run(name, func(t *testing.T) {
-			err := dropTemplate(context.Background(), cfg, store.SnapshotEvictionCandidate{Engine: "mysql", TemplateName: name})
+			err := dropTemplate(context.Background(), cfg, openStatusStore(t), store.SnapshotEvictionCandidate{Engine: "mysql", TemplateName: name})
 			if err == nil || !strings.Contains(err.Error(), "treeman-reserved") {
 				t.Fatalf("name %q: want reserved-prefix rejection, got %v", name, err)
 			}
@@ -43,7 +43,7 @@ func TestDropTemplateAcceptsReservedPrefixes(t *testing.T) {
 	ok := []string{"_tm_abc", "_tm:abc:", "_tmbs_abc", "tm_abc", "tmbs_abc", "/repo/db/_tm_abc.sqlite"}
 	for _, name := range ok {
 		t.Run(name, func(t *testing.T) {
-			err := dropTemplate(context.Background(), cfg, store.SnapshotEvictionCandidate{Engine: "mysql", TemplateName: name})
+			err := dropTemplate(context.Background(), cfg, openStatusStore(t), store.SnapshotEvictionCandidate{Engine: "mysql", TemplateName: name})
 			if err == nil {
 				t.Fatalf("nil cfg should not return nil err")
 			}
@@ -66,7 +66,7 @@ func TestDropTemplateCoversEveryKnownEngine(t *testing.T) {
 	cfg := &config.Config{}
 	for _, eng := range engine.Known {
 		t.Run(eng, func(t *testing.T) {
-			err := dropTemplate(context.Background(), cfg, store.SnapshotEvictionCandidate{Engine: eng, TemplateName: "_tm_x"})
+			err := dropTemplate(context.Background(), cfg, openStatusStore(t), store.SnapshotEvictionCandidate{Engine: eng, TemplateName: "_tm_x"})
 			if err == nil {
 				t.Fatalf("nil cfg should return an error")
 			}

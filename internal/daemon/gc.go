@@ -88,6 +88,7 @@ func runGCSweep(ctx context.Context, st *State) {
 				prepare.ReapExpiredDurables(gctx, &cfg, st.Store, repoID, time.Now())
 			}
 			snapshot.EvictExcess(gctx, &cfg, st.Store, repoID)
+			snapshot.EvictExcessMysqlTemplates(gctx, &cfg, st.Store, repoID)
 			return nil
 		})
 	}
@@ -102,4 +103,5 @@ func runGCSweep(ctx context.Context, st *State) {
 	snapshot.SweepByAge(ctx, &globalCfg, st.Store)
 	snapshot.SweepBySize(ctx, &globalCfg, st.Store)
 	snapshot.SweepBySource(ctx, &globalCfg, st.Store)
+	snapshot.SweepMysqlTemplatesByAge(ctx, &globalCfg, st.Store, time.Now())
 }

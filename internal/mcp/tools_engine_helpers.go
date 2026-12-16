@@ -132,7 +132,7 @@ func isReservedTemplateName(name string) bool {
 // through snapshot.DropTemplate — the same drop GC uses, on the server
 // the row names — after refusing any name that doesn't carry a
 // treeman-reserved prefix.
-func dropTemplate(ctx context.Context, cfg *config.Config, c store.SnapshotEvictionCandidate) error {
+func dropTemplate(ctx context.Context, cfg *config.Config, st *store.Store, c store.SnapshotEvictionCandidate) error {
 	if !isReservedTemplateName(c.TemplateName) {
 		return fmt.Errorf(
 			"refusing to drop %q: not a treeman-reserved template name (expected one of %v)",
@@ -140,7 +140,7 @@ func dropTemplate(ctx context.Context, cfg *config.Config, c store.SnapshotEvict
 			reservedTemplatePrefixes,
 		)
 	}
-	return snapshot.DropTemplate(ctx, cfg, c)
+	return snapshot.DropTemplate(ctx, cfg, st, c)
 }
 
 // ─── dump generators ────────────────────────────────────────────────

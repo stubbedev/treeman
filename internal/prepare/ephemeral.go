@@ -156,12 +156,13 @@ func ephemeralNames(a ephemeralArgs) (string, []string, error) {
 // ancestor fingerprint with only the new migrations applied when one
 // exists, from the dumps and every migration otherwise.
 func ensureTemplateDatadir(ctx context.Context, a ephemeralArgs, spec ephemeral.Spec) (string, error) {
-	dir, err := ephemeral.TemplateDir(a.key.Fingerprint())
+	fingerprint := a.key.Fingerprint()
+	dir, err := ephemeral.TemplateDir(fingerprint)
 	if err != nil {
 		return "", err
 	}
 	if _, err := os.Stat(dir); err == nil {
-		return dir, nil
+		return dir, a.st.TouchMysqlTemplate(ctx, fingerprint, a.repoID)
 	}
 	unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, dir, nil)
 	if err != nil {
@@ -169,17 +170,26 @@ func ensureTemplateDatadir(ctx context.Context, a ephemeralArgs, spec ephemeral.
 	}
 	defer unlock()
 	if _, err := os.Stat(dir); err == nil {
-		return dir, nil
+		return dir, a.st.TouchMysqlTemplate(ctx, fingerprint, a.repoID)
 	}
-	base, err := ancestorDatadir(ctx, a)
+	end, err := a.st.BeginPendingCreate(ctx, store.TemplateDatadirPending(fingerprint))
 	if err != nil {
 		return "", err
 	}
+	defer end()
+	base, ancestor, err := ancestorDatadir(ctx, a)
+	if err != nil {
+		return "", err
+	}
+	defer snapshot.Pin(ancestor)()
 	started := time.Now()
 	a.event(ctx, store.LevelInfo, store.EvtEphemeralTemplateStart,
-		fmt.Sprintf("engine=%s source=%s fingerprint=%s base=%s", a.d.Engine, a.sourceDB, a.key.Fingerprint(), baseName(base)),
-		map[string]string{"fingerprint": a.key.Fingerprint(), "base": base})
-	tmp := filepath.Join(filepath.Dir(dir), "."+a.key.Fingerprint()+"-"+runid.New())
+		fmt.Sprintf("engine=%s source=%s fingerprint=%s base=%s", a.d.Engine, a.sourceDB, fingerprint, baseName(base)),
+		map[string]string{"fingerprint": fingerprint, "base": base})
+	tmp, err := snapshot.TemplateBuildDir(fingerprint, runid.New())
+	if err != nil {
+		return "", err
+	}
 	if err := buildTemplateDatadir(ctx, a, spec, base, tmp); err != nil {
 		_ = os.RemoveAll(tmp)
 		return "", fmt.Errorf("build the ephemeral template datadir for %s: %w", a.sourceDB, err)
@@ -188,10 +198,13 @@ func ensureTemplateDatadir(ctx context.Context, a ephemeralArgs, spec ephemeral.
 		_ = os.RemoveAll(tmp)
 		return "", fmt.Errorf("move the ephemeral template datadir into %s: %w", dir, err)
 	}
+	if err := a.st.RecordMysqlTemplate(ctx, fingerprint, a.repoID); err != nil {
+		return "", err
+	}
 	a.event(ctx, store.LevelInfo, store.EvtEphemeralTemplateEnd,
-		fmt.Sprintf("engine=%s source=%s fingerprint=%s duration=%dms", a.d.Engine, a.sourceDB, a.key.Fingerprint(),
+		fmt.Sprintf("engine=%s source=%s fingerprint=%s duration=%dms", a.d.Engine, a.sourceDB, fingerprint,
 			time.Since(started).Milliseconds()),
-		map[string]string{"fingerprint": a.key.Fingerprint(), "duration_ms": strconv.FormatInt(time.Since(started).Milliseconds(), 10)})
+		map[string]string{"fingerprint": fingerprint, "duration_ms": strconv.FormatInt(time.Since(started).Milliseconds(), 10)})
 	return dir, nil
 }
 
@@ -202,26 +215,26 @@ func baseName(base string) string {
 	return filepath.Base(base)
 }
 
-func ancestorDatadir(ctx context.Context, a ephemeralArgs) (string, error) {
+func ancestorDatadir(ctx context.Context, a ephemeralArgs) (dir, fingerprint string, err error) {
 	anc, err := a.st.FindAncestorSnapshot(ctx, a.repoID, a.d.Engine, a.version, a.key.DumpHashHex,
 		a.key.LockfileHashes[store.CommandsHashKey], a.inputs)
 	if err != nil {
-		return "", fmt.Errorf("find an ancestor %s snapshot: %w", a.d.Engine, err)
+		return "", "", fmt.Errorf("find an ancestor %s snapshot: %w", a.d.Engine, err)
 	}
 	if anc == nil {
-		return "", nil
+		return "", "", nil
 	}
-	dir, err := ephemeral.TemplateDir(anc.Fingerprint)
+	dir, err = ephemeral.TemplateDir(anc.Fingerprint)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	switch _, err := os.Stat(dir); {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", nil
+		return "", "", nil
 	case err != nil:
-		return "", fmt.Errorf("read the ancestor datadir %s: %w", dir, err)
+		return "", "", fmt.Errorf("read the ancestor datadir %s: %w", dir, err)
 	}
-	return dir, nil
+	return dir, anc.Fingerprint, nil
 }
 
 func buildTemplateDatadir(ctx context.Context, a ephemeralArgs, spec ephemeral.Spec, base, dir string) error {
@@ -339,6 +352,10 @@ func startEphemeral(ctx context.Context, a ephemeralArgs, spec ephemeral.Spec, t
 		return store.EphemeralServer{}, err
 	}
 	if err := ephemeral.CopyDatadir(ctx, tplDir, dir); err != nil {
+		_ = os.RemoveAll(dir)
+		return store.EphemeralServer{}, err
+	}
+	if err := a.st.TouchMysqlTemplate(ctx, fingerprint, a.repoID); err != nil {
 		_ = os.RemoveAll(dir)
 		return store.EphemeralServer{}, err
 	}

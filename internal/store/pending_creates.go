@@ -19,9 +19,10 @@ import (
 type PendingKind string
 
 const (
-	PendingTemplate     PendingKind = "template"
-	PendingDurable      PendingKind = "durable"
-	PendingRestoreStage PendingKind = "restore_stage"
+	PendingTemplate        PendingKind = "template"
+	PendingDurable         PendingKind = "durable"
+	PendingRestoreStage    PendingKind = "restore_stage"
+	PendingTemplateDatadir PendingKind = "template_datadir"
 )
 
 type PendingCreate struct {
@@ -125,6 +126,12 @@ var listPendingSQL = map[PendingKind]string{
 		SELECT p.engine, p.connection, p.name, p.created_at, 0
 		FROM pending_creates p
 		WHERE p.kind = 'restore_stage'
+		ORDER BY p.engine, p.connection, p.name`,
+	PendingTemplateDatadir: `
+		SELECT p.engine, p.connection, p.name, p.created_at,
+		       EXISTS(SELECT 1 FROM mysql_templates t WHERE t.fingerprint = p.name)
+		FROM pending_creates p
+		WHERE p.kind = 'template_datadir'
 		ORDER BY p.engine, p.connection, p.name`,
 }
 

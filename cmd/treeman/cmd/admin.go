@@ -227,7 +227,7 @@ func SnapshotsCmd() *cli.Command {
 					}
 					if repoID == 0 {
 						if c.Bool("json") {
-							return jsonStream(map[string]any{"repo": repoRoot, "snapshots": []any{}})
+							return jsonStream(map[string]any{"repo": repoRoot, "snapshots": []any{}, "mysql_templates": []any{}})
 						}
 						PrintInfo("no snapshots recorded for %s", repoRoot)
 						return nil
@@ -246,6 +246,10 @@ func SnapshotsCmd() *cli.Command {
 							spares = sc
 						}
 					}
+					templates, err := mysqlTemplateRows(ctx, st, repoID)
+					if err != nil {
+						return err
+					}
 					if c.Bool("json") {
 						type snapRow struct {
 							store.SnapshotEvictionCandidate
@@ -255,21 +259,30 @@ func SnapshotsCmd() *cli.Command {
 						for _, sc := range cands {
 							rows = append(rows, snapRow{sc, spares[sc.TemplateName]})
 						}
-						return jsonStream(map[string]any{"repo": repoRoot, "snapshots": rows})
+						return jsonStream(map[string]any{"repo": repoRoot, "snapshots": rows, "mysql_templates": templates})
 					}
-					if len(cands) == 0 {
+					if len(cands) == 0 && len(templates) == 0 {
 						PrintInfo("no snapshots cached for %s", repoRoot)
 						return nil
 					}
-					t := ui.NewTable("ENGINE", "TEMPLATE", "SOURCE_DB", "SPARES", "FINGERPRINT")
-					for _, sc := range cands {
-						spareCol := "-"
-						if n, ok := spares[sc.TemplateName]; ok {
-							spareCol = strconv.Itoa(n)
+					if len(cands) > 0 {
+						t := ui.NewTable("ENGINE", "TEMPLATE", "SOURCE_DB", "SPARES", "FINGERPRINT")
+						for _, sc := range cands {
+							spareCol := "-"
+							if n, ok := spares[sc.TemplateName]; ok {
+								spareCol = strconv.Itoa(n)
+							}
+							t.Row(ui.Cyan(sc.Engine), sc.TemplateName, sc.SourceDB, spareCol, ui.Dim(sc.Fingerprint))
 						}
-						t.Row(ui.Cyan(sc.Engine), sc.TemplateName, sc.SourceDB, spareCol, ui.Dim(sc.Fingerprint))
+						t.SetWidth(ui.TermWidth()).Render(nil)
 					}
-					t.SetWidth(ui.TermWidth()).Render(nil)
+					if len(templates) > 0 {
+						t := ui.NewTable("MYSQL TEMPLATE DATADIR", "AGE", "LAST_USED", "SIZE")
+						for _, tpl := range templates {
+							t.Row(tpl.Fingerprint, lastLabel(0, tpl.CreatedAt), lastLabel(0, tpl.LastUsedAt), humanBytes(tpl.SizeBytes))
+						}
+						t.SetWidth(ui.TermWidth()).Render(nil)
+					}
 					return nil
 				},
 			},
@@ -299,6 +312,27 @@ func SnapshotsCmd() *cli.Command {
 			},
 		},
 	}
+}
+
+type mysqlTemplateRow struct {
+	store.MysqlTemplate
+	SizeBytes int64 `json:"size_bytes"`
+}
+
+func mysqlTemplateRows(ctx context.Context, st *store.Store, repoID int64) ([]mysqlTemplateRow, error) {
+	templates, err := st.ListMysqlTemplatesOfRepo(ctx, repoID)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]mysqlTemplateRow, 0, len(templates))
+	for _, tpl := range templates {
+		size, err := snapshot.MysqlTemplateBytes(tpl.Fingerprint)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, mysqlTemplateRow{tpl, size})
+	}
+	return rows, nil
 }
 
 // snapshotsPruneCmd is registered as a subcommand of `treeman

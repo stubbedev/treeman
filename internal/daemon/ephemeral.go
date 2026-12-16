@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/containerip"
@@ -19,6 +20,7 @@ import (
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/runid"
 	"github.com/stubbedev/treeman/internal/slug"
+	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -212,6 +214,9 @@ func sweepOrphanEphemerals(ctx context.Context, s *store.Store) error {
 		if !owned[e.Name()] {
 			errs = append(errs, os.RemoveAll(filepath.Join(serversDir, e.Name())))
 		}
+	}
+	if _, err := snapshot.SweepTemplateDatadirOrphans(ctx, s, time.Now()); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
