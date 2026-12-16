@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -23,6 +24,7 @@ const (
 	PendingDurable         PendingKind = "durable"
 	PendingRestoreStage    PendingKind = "restore_stage"
 	PendingTemplateDatadir PendingKind = "template_datadir"
+	PendingMove            PendingKind = "move"
 )
 
 type PendingCreate struct {
@@ -59,6 +61,40 @@ func (s *Store) BeginPendingCreate(ctx context.Context, p PendingCreate) (end fu
 		return nil, fmt.Errorf("record the pending %s %s %s create: %w", p.Engine, p.Kind, p.Name, err)
 	}
 	return release, nil
+}
+
+func (s *Store) SetPendingDetail(ctx context.Context, p PendingCreate, detail []byte) error {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE pending_creates SET detail = ? WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`,
+		string(detail), p.Kind, p.Engine, p.Connection, p.Name)
+	if err != nil {
+		return fmt.Errorf("record the detail of the pending %s %s %s: %w", p.Engine, p.Kind, p.Name, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("record the detail of the pending %s %s %s: count the updated rows: %w", p.Engine, p.Kind, p.Name, err)
+	}
+	if n != 1 {
+		return fmt.Errorf("record the detail of the pending %s %s %s: %d rows updated, want 1", p.Engine, p.Kind, p.Name, n)
+	}
+	return nil
+}
+
+func (s *Store) PendingDetail(ctx context.Context, p PendingCreate) ([]byte, error) {
+	var detail sql.NullString
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT detail FROM pending_creates WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`,
+		p.Kind, p.Engine, p.Connection, p.Name).Scan(&detail)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the detail of the pending %s %s %s: %w", p.Engine, p.Kind, p.Name, err)
+	case !detail.Valid:
+		return nil, nil
+	default:
+		return []byte(detail.String), nil
+	}
 }
 
 func (s *Store) PendingCreateInFlight(r PendingCreateRow, now time.Time) (bool, error) {
@@ -132,6 +168,11 @@ var listPendingSQL = map[PendingKind]string{
 		       EXISTS(SELECT 1 FROM mysql_templates t WHERE t.fingerprint = p.name)
 		FROM pending_creates p
 		WHERE p.kind = 'template_datadir'
+		ORDER BY p.engine, p.connection, p.name`,
+	PendingMove: `
+		SELECT p.engine, p.connection, p.name, p.created_at, 0
+		FROM pending_creates p
+		WHERE p.kind = 'move'
 		ORDER BY p.engine, p.connection, p.name`,
 }
 

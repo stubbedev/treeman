@@ -63,7 +63,7 @@ func TestTeardownKeepsTheActiveNamespaceWhenItsCaptureFails(t *testing.T) {
 	failWrites(t, f.st, "no_durables", "BEFORE INSERT ON branch_durables")
 	failWrites(t, f.st, "no_durable_updates", "BEFORE UPDATE ON branch_durables")
 
-	err := teardownActive(context.Background(), f.eng, f.st, f.repoID, f.worktreeID, f.active)
+	err := teardownActive(context.Background(), f.worktreeEngine(), f.active)
 	if err == nil {
 		t.Fatal("teardown dropped the active namespace although its capture failed")
 	}

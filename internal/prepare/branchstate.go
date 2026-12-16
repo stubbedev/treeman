@@ -236,8 +236,11 @@ func sampleMissingRows(ctx context.Context, drv nsDriver, ns string, srcSample m
 	return false, ""
 }
 
+type moveJournal = func(ctx context.Context, record []byte) error
+
 type namespaceMover interface {
-	Move(ctx context.Context, active, durable string) error
+	Move(ctx context.Context, active, durable string, journal moveJournal) error
+	RecoverMove(ctx context.Context, active string, record []byte) error
 }
 
 var (
@@ -249,15 +252,19 @@ var (
 
 type mysqlNS struct{ d *dbmysql.Driver }
 
-func (a mysqlNS) Move(ctx context.Context, active, durable string) error {
-	err := a.d.MoveDatabase(ctx, active, durable)
-	if _, ok := errors.AsType[*dbmysql.CrossSchemaForeignKeyError](err); ok {
+func (a mysqlNS) Move(ctx context.Context, active, durable string, journal moveJournal) error {
+	err := a.d.MoveDatabase(ctx, active, durable, journal)
+	if errors.Is(err, dbmysql.ErrNotMovable) {
 		return fmt.Errorf("%w: %w", errMoveUnsupported, err)
 	}
-	if _, ok := errors.AsType[*dbmysql.IncompleteMoveError](err); ok {
+	if e, ok := errors.AsType[*dbmysql.IncompleteMoveError](err); ok && e.At == e.To {
 		return fmt.Errorf("%w: %w", errMoveStranded, err)
 	}
 	return err
+}
+
+func (a mysqlNS) RecoverMove(ctx context.Context, active string, record []byte) error {
+	return a.d.RecoverMove(ctx, active, record)
 }
 
 func (a mysqlNS) Exists(ctx context.Context, ns string) (bool, error) {
@@ -909,7 +916,7 @@ type fillSource struct {
 
 func (a branchScopedArgs) inheritMigrated(ctx context.Context, active, branch string, src fillSource) error {
 	if src.migratedFP == "" {
-		return nil
+		return a.st.ClearBranchMigrated(ctx, a.worktreeID, active, branch)
 	}
 	if err := a.st.SetBranchMigrated(ctx, a.worktreeID, active, branch, src.migratedFP); err != nil {
 		return fmt.Errorf("record the migrated fingerprint %s of %s (branch %q) inherited from its %s source: %w",
@@ -1673,6 +1680,16 @@ func (a branchScopedArgs) captureDurable(ctx context.Context, active, branch str
 	}, captureVerified)
 }
 
+func withMigratedFP(ctx context.Context, st *store.Store, row store.BranchDurableRow) (store.BranchDurableRow, error) {
+	fp, _, err := st.GetBranchMigrated(ctx, row.WorktreeID, row.DBKey, row.Branch)
+	if err != nil {
+		return row, fmt.Errorf("read the migrated fingerprint of %s (branch %q) before capturing it into %s: %w",
+			row.DBKey, row.Branch, row.DurableName, err)
+	}
+	row.MigratedFP = fp
+	return row, nil
+}
+
 func captureTracked(
 	ctx context.Context,
 	eng *branchEngine,
@@ -1691,12 +1708,9 @@ func captureTracked(
 		return err
 	}
 	defer end()
-	fp, _, err := st.GetBranchMigrated(ctx, row.WorktreeID, row.DBKey, row.Branch)
-	if err != nil {
-		return fmt.Errorf("read the migrated fingerprint of %s (branch %q) before capturing it into %s: %w",
-			row.DBKey, row.Branch, row.DurableName, err)
+	if row, err = withMigratedFP(ctx, st, row); err != nil {
+		return err
 	}
-	row.MigratedFP = fp
 	if err := capture(ctx, eng.drv, row.DBKey, row.DurableName); err != nil {
 		return err
 	}
@@ -1744,35 +1758,43 @@ func (w worktreeEngine) preserveOnTeardown(ctx context.Context, active string) (
 }
 
 func (w worktreeEngine) moveTracked(ctx context.Context, mover namespaceMover, row store.BranchDurableRow) (bool, error) {
-	moved := false
-	var stranded error
-	err := captureTracked(ctx, w.eng, w.st, row, func(ctx context.Context, drv nsDriver, active, durable string) error {
-		srcSample, sampled := sampleRows(ctx, drv, active)
-		if err := mover.Move(ctx, active, durable); err != nil {
-			if !errors.Is(err, errMoveStranded) {
-				return err
-			}
-			moved, stranded = true, err
-			return nil
-		}
-		moved = true
-		if !sampled || !sampleHasRows(srcSample) {
-			return nil
-		}
-		if bad, why := sampleMissingRows(ctx, drv, durable, srcSample); bad {
-			stranded = fmt.Errorf("move %s → %s verified EMPTY (%s); kept it as the only copy of the data, investigate the engine",
-				active, durable, why)
-		}
-		return nil
-	})
-	if err == nil || !moved || stranded != nil {
-		return moved, errors.Join(err, stranded)
+	fam, ok := engine.Canonical(w.eng.engine)
+	if !ok {
+		return false, fmt.Errorf("move %s into %s: unknown engine %q", row.DBKey, row.DurableName, w.eng.engine)
 	}
-	if berr := mover.Move(ctx, row.DurableName, row.DBKey); berr != nil {
-		return true, errors.Join(err, fmt.Errorf("move %s back into %s after its durable copy could not be recorded: %w",
-			row.DurableName, row.DBKey, berr))
+	pending := store.PendingCreate{Kind: store.PendingMove, Engine: fam, Connection: w.eng.connection, Name: row.DBKey}
+	end, err := w.st.BeginPendingCreate(ctx, pending)
+	if err != nil {
+		return false, err
 	}
-	return false, err
+	defer end()
+	final, err := withMigratedFP(ctx, w.st, row)
+	if err != nil {
+		return false, err
+	}
+	if err := w.st.RecordBranchDurable(ctx, row, w.eng.connection); err != nil {
+		return false, fmt.Errorf("record durable %q of branch %q before moving into it: %w", row.DurableName, row.Branch, err)
+	}
+	srcSample, sampled := sampleRows(ctx, w.eng.drv, row.DBKey)
+	journal := func(ctx context.Context, record []byte) error {
+		return w.st.SetPendingDetail(ctx, pending, record)
+	}
+	if err := mover.Move(ctx, row.DBKey, row.DurableName, journal); err != nil {
+		if errors.Is(err, errMoveUnsupported) {
+			return false, errors.Join(err, w.st.ClearPendingCreate(ctx, pending))
+		}
+		return errors.Is(err, errMoveStranded), err
+	}
+	if err := w.st.RecordBranchDurable(ctx, final, w.eng.connection); err != nil {
+		return true, fmt.Errorf("record the migrated fingerprint of the moved durable %q: %w", row.DurableName, err)
+	}
+	if sampled && sampleHasRows(srcSample) {
+		if bad, why := sampleMissingRows(ctx, w.eng.drv, row.DurableName, srcSample); bad {
+			return true, fmt.Errorf("move %s → %s verified EMPTY (%s); kept it as the only copy of the data, investigate the engine",
+				row.DBKey, row.DurableName, why)
+		}
+	}
+	return true, w.st.ClearPendingCreate(ctx, pending)
 }
 
 // teardownBranchScoped handles `wt delete` for one branch_scoped
@@ -1819,36 +1841,35 @@ func teardownBranchScoped(
 		return nil
 	}
 	defer closeEng()
-	return teardownActive(ctx, eng, st, repoID, worktreeID, active)
+	return teardownActive(ctx, worktreeEngine{eng: eng, st: st, repoID: repoID, worktreeID: worktreeID}, active)
 }
 
-func teardownActive(ctx context.Context, eng *branchEngine, st *store.Store, repoID, worktreeID int64, active string) error {
-	w := worktreeEngine{eng: eng, st: st, repoID: repoID, worktreeID: worktreeID}
+func teardownActive(ctx context.Context, w worktreeEngine, active string) error {
 	moved, capErr := w.preserveOnTeardown(ctx, active)
 	if capErr != nil {
-		_ = st.WriteEvent(ctx, store.LevelError, store.EvtBranchCaptureError,
-			fmt.Sprintf("%s: capture of %s before teardown failed (moved=%t): %v", eng.engine, active, moved, capErr),
-			repoID, worktreeID, "", 0, map[string]string{"engine": eng.engine, "active": active, "error": capErr.Error()})
+		w.writeEvent(ctx, store.LevelError, store.EvtBranchCaptureError,
+			fmt.Sprintf("%s: capture of %s before teardown failed (moved=%t): %v", w.eng.engine, active, moved, capErr),
+			map[string]string{"active": active, "error": capErr.Error()})
 		if !moved {
 			return fmt.Errorf("capture %s into its durable copy before dropping it: %w", active, capErr)
 		}
 		return errors.Join(
 			fmt.Errorf("move %s into its durable copy: %w", active, capErr),
-			clearActiveMarkers(ctx, st, worktreeID, active))
+			clearActiveMarkers(ctx, w.st, w.worktreeID, active))
 	}
 	verb := "moved"
 	if !moved {
 		verb = "dropped"
-		if err := eng.drv.Drop(ctx, active); err != nil {
+		if err := w.eng.drv.Drop(ctx, active); err != nil {
 			return err
 		}
 	}
-	if err := clearActiveMarkers(ctx, st, worktreeID, active); err != nil {
+	if err := clearActiveMarkers(ctx, w.st, w.worktreeID, active); err != nil {
 		return err
 	}
-	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtDBDrop,
-		fmt.Sprintf("%s: %s active %s (branch_scoped; durable copies kept)", eng.engine, verb, active),
-		repoID, worktreeID, "", 0, map[string]any{"engine": eng.engine, "active": active})
+	w.writeEvent(ctx, store.LevelInfo, store.EvtDBDrop,
+		fmt.Sprintf("%s: %s active %s (branch_scoped; durable copies kept)", w.eng.engine, verb, active),
+		map[string]string{"active": active})
 	return nil
 }
 
@@ -2061,7 +2082,7 @@ func SaveBranchScoped(
 		if eng == nil {
 			continue
 		}
-		s, serr := saveActiveNamespace(ctx, eng, st, repoID, worktreeID, active)
+		s, serr := saveActiveNamespace(ctx, worktreeEngine{eng: eng, st: st, repoID: repoID, worktreeID: worktreeID}, active)
 		closeEng()
 		if serr != nil {
 			return saves, serr
@@ -2081,15 +2102,9 @@ func SaveBranchScoped(
 // branch's durable copy. Reuses swapBranch's capture-skip lever: when the
 // active provably still mirrors the durable (unchanged watermark), the
 // capture is skipped rather than re-copied.
-func saveActiveNamespace(
-	ctx context.Context,
-	eng *branchEngine,
-	st *store.Store,
-	repoID, worktreeID int64,
-	active string,
-) (BranchScopedSave, error) {
-	out := BranchScopedSave{Engine: eng.engine, Active: active}
-	branch, ok, err := st.GetActiveBranch(ctx, worktreeID, active)
+func saveActiveNamespace(ctx context.Context, w worktreeEngine, active string) (BranchScopedSave, error) {
+	out := BranchScopedSave{Engine: w.eng.engine, Active: active}
+	branch, ok, err := w.st.GetActiveBranch(ctx, w.worktreeID, active)
 	if err != nil {
 		return out, err
 	}
@@ -2098,7 +2113,7 @@ func saveActiveNamespace(
 		return out, nil
 	}
 	out.Branch = branch
-	exists, err := eng.drv.Exists(ctx, active)
+	exists, err := w.eng.drv.Exists(ctx, active)
 	if err != nil {
 		return out, err
 	}
@@ -2106,9 +2121,9 @@ func saveActiveNamespace(
 		out.Skipped = "active namespace does not exist"
 		return out, nil
 	}
-	dur := eng.durable(active, branch)
+	dur := w.eng.durable(active, branch)
 	out.Durable = dur
-	redundant, err := worktreeEngine{eng: eng, st: st, repoID: repoID, worktreeID: worktreeID}.captureRedundant(ctx, active, branch)
+	redundant, err := w.captureRedundant(ctx, active, branch)
 	if err != nil {
 		return out, err
 	}
@@ -2116,10 +2131,10 @@ func saveActiveNamespace(
 		out.Skipped = "unchanged since last capture (watermark match)"
 		return out, nil
 	}
-	if err := captureTracked(ctx, eng, st, store.BranchDurableRow{
-		RepoID:      repoID,
-		WorktreeID:  worktreeID,
-		Engine:      eng.engine,
+	if err := captureTracked(ctx, w.eng, w.st, store.BranchDurableRow{
+		RepoID:      w.repoID,
+		WorktreeID:  w.worktreeID,
+		Engine:      w.eng.engine,
 		DBKey:       active,
 		Branch:      branch,
 		DurableName: dur,
@@ -2131,8 +2146,8 @@ func saveActiveNamespace(
 	}); err != nil {
 		return out, err
 	}
-	if w, werr := eng.drv.Watermark(ctx, active); werr == nil && w != "" {
-		if err := st.SetActiveBranchClean(ctx, repoID, worktreeID, active, branch, eng.engine, true, w); err != nil {
+	if wm, werr := w.eng.drv.Watermark(ctx, active); werr == nil && wm != "" {
+		if err := w.st.SetActiveBranchClean(ctx, w.repoID, w.worktreeID, active, branch, w.eng.engine, true, wm); err != nil {
 			return out, fmt.Errorf("record the clean marker of %s (branch %q): %w", active, branch, err)
 		}
 	}

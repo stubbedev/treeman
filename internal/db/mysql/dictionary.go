@@ -3,10 +3,14 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/stubbedev/treeman/internal/db/ident"
 )
+
+var errUnreadableDefinition = errors.New("the definition cannot be read back")
 
 type viewDef struct{ name, create, charset, collation string }
 
@@ -86,10 +90,11 @@ func showCreateStored(ctx context.Context, conn *sql.Conn, qschema string, o dic
 	}
 	need := max(at.sqlMode, at.timeZone, at.create, at.charset, at.collation)
 	if len(vals) <= need {
-		return storedDef{}, fmt.Errorf("%s: %d columns, want more than %d", stmt, len(vals), need)
+		return storedDef{}, fmt.Errorf("%w: %s: %d columns, want more than %d", errUnreadableDefinition, stmt, len(vals), need)
 	}
 	if !vals[at.create].Valid {
-		return storedDef{}, fmt.Errorf("%s: the definition is NULL; the mysql user lacks the privilege to read it", stmt)
+		return storedDef{}, fmt.Errorf("%w: %s: the definition is NULL; the mysql user lacks the privilege to read it",
+			errUnreadableDefinition, stmt)
 	}
 	def := storedDef{
 		kind:      o.kind,
@@ -180,4 +185,91 @@ func replayViews(ctx context.Context, conn *sql.Conn, qschema string, defs []vie
 func showTrigger(ctx context.Context, conn *sql.Conn, qschema, name string) (storedDef, error) {
 	return showCreateStored(ctx, conn, qschema, dictionaryObject{kind: dictionaryTrigger, name: name},
 		storedColumns{sqlMode: 1, create: 2, charset: 3, collation: 4})
+}
+
+func (d *Driver) dropDictionary(ctx context.Context, schema string) error {
+	objs, err := d.listDictionaryObjects(ctx, schema)
+	if err != nil || len(objs) == 0 {
+		return err
+	}
+	script, err := dropDictionaryScript(schema, objs)
+	if err != nil {
+		return err
+	}
+	if _, err := d.DB.ExecContext(ctx, script); err != nil {
+		return fmt.Errorf("drop the views, triggers, routines and events of %s: %w", schema, err)
+	}
+	return nil
+}
+
+type storedDefJSON struct {
+	Kind      dictionaryKind `json:"kind"`
+	Name      string         `json:"name"`
+	SQLMode   string         `json:"sql_mode"`
+	TimeZone  string         `json:"time_zone,omitempty"`
+	Charset   string         `json:"charset,omitempty"`
+	Collation string         `json:"collation,omitempty"`
+	Create    string         `json:"create"`
+}
+
+func (def storedDef) MarshalJSON() ([]byte, error) {
+	return json.Marshal(storedDefJSON{
+		Kind: def.kind, Name: def.name, SQLMode: def.sqlMode, TimeZone: def.timeZone,
+		Charset: def.charset, Collation: def.collation, Create: def.create,
+	})
+}
+
+func (def *storedDef) UnmarshalJSON(b []byte) error {
+	var j storedDefJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return err
+	}
+	if _, err := parseDictionaryKind(string(j.Kind)); err != nil {
+		return err
+	}
+	*def = storedDef{
+		kind: j.Kind, name: j.Name, sqlMode: j.SQLMode, timeZone: j.TimeZone,
+		charset: j.Charset, collation: j.Collation, create: j.Create,
+	}
+	return nil
+}
+
+type viewDefJSON struct {
+	Name      string `json:"name"`
+	Create    string `json:"create"`
+	Charset   string `json:"charset"`
+	Collation string `json:"collation"`
+}
+
+func (def viewDef) MarshalJSON() ([]byte, error) {
+	return json.Marshal(viewDefJSON{Name: def.name, Create: def.create, Charset: def.charset, Collation: def.collation})
+}
+
+func (def *viewDef) UnmarshalJSON(b []byte) error {
+	var j viewDefJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return err
+	}
+	*def = viewDef{name: j.Name, create: j.Create, charset: j.Charset, collation: j.Collation}
+	return nil
+}
+
+type dictionaryDefsJSON struct {
+	Routines []storedDef `json:"routines,omitempty"`
+	Views    []viewDef   `json:"views,omitempty"`
+	Triggers []storedDef `json:"triggers,omitempty"`
+	Events   []storedDef `json:"events,omitempty"`
+}
+
+func (defs dictionaryDefs) MarshalJSON() ([]byte, error) {
+	return json.Marshal(dictionaryDefsJSON{Routines: defs.routines, Views: defs.views, Triggers: defs.triggers, Events: defs.events})
+}
+
+func (defs *dictionaryDefs) UnmarshalJSON(b []byte) error {
+	var j dictionaryDefsJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return err
+	}
+	*defs = dictionaryDefs{routines: j.Routines, views: j.Views, triggers: j.Triggers, events: j.Events}
+	return nil
 }

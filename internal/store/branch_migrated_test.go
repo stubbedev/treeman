@@ -91,3 +91,22 @@ func TestActiveMigratedFP(t *testing.T) {
 		t.Fatalf("other repo: ok=%t err=%v, want unknown", ok, err)
 	}
 }
+
+func TestClearBranchMigratedDropsOneBranch(t *testing.T) {
+	ctx := context.Background()
+	st, _, wtID := openTestStoreWithWt(t)
+	for _, b := range []string{"develop", "feature"} {
+		if err := st.SetBranchMigrated(ctx, wtID, "app", b, "fp-"+b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.ClearBranchMigrated(ctx, wtID, "app", "develop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.GetBranchMigrated(ctx, wtID, "app", "develop"); err != nil || ok {
+		t.Fatalf("develop still recorded (ok=%t err=%v)", ok, err)
+	}
+	if got, ok, err := st.GetBranchMigrated(ctx, wtID, "app", "feature"); err != nil || !ok || got != "fp-feature" {
+		t.Fatalf("feature = %q ok=%t err=%v, want fp-feature kept", got, ok, err)
+	}
+}

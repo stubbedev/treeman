@@ -63,6 +63,15 @@ func (s *Store) ActiveMigratedFP(ctx context.Context, repoID int64, dbKey string
 	return lo.String, true, nil
 }
 
+func (s *Store) ClearBranchMigrated(ctx context.Context, worktreeID int64, dbKey, branch string) error {
+	if _, err := s.DB.ExecContext(ctx,
+		`DELETE FROM branch_db_migrated WHERE worktree_id = ? AND db_key = ? AND branch = ?`,
+		worktreeID, dbKey, branch); err != nil {
+		return fmt.Errorf("clear the migrated fingerprint of %s (branch %q) in worktree %d: %w", dbKey, branch, worktreeID, err)
+	}
+	return nil
+}
+
 // ClearBranchMigratedForKey drops every branch's migrated-fingerprint for
 // one (worktree, dbKey). Called by `treeman db reset` so the next prepare
 // re-migrates the re-seeded namespace.

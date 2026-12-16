@@ -2,7 +2,10 @@ package mysql
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +13,8 @@ import (
 
 	"github.com/stubbedev/treeman/internal/db/ident"
 )
+
+var ErrNotMovable = errors.New("the database cannot be moved with RENAME TABLE; copy it instead")
 
 type CrossSchemaForeignKeyError struct {
 	Moving     string
@@ -25,68 +30,397 @@ func (e *CrossSchemaForeignKeyError) Error() string {
 		e.Moving, e.Constraint, e.Schema, e.Table, e.Referenced)
 }
 
+func (e *CrossSchemaForeignKeyError) Unwrap() error { return ErrNotMovable }
+
 type IncompleteMoveError struct {
 	From string
 	To   string
+	At   string
 	Err  error
 }
 
 func (e *IncompleteMoveError) Error() string {
-	return fmt.Sprintf("move %s into %s: the base tables are in %s, but the move did not complete: %v", e.From, e.To, e.To, e.Err)
+	return fmt.Sprintf("move %s into %s: the base tables are in %s, but the move did not complete: %v", e.From, e.To, e.At, e.Err)
 }
 
 func (e *IncompleteMoveError) Unwrap() error { return e.Err }
 
-func (d *Driver) MoveDatabase(ctx context.Context, from, to string) error {
-	if err := d.moveDatabase(ctx, from, to); err != nil {
-		if _, ok := errors.AsType[*IncompleteMoveError](err); ok {
-			return err
-		}
-		if _, ok := errors.AsType[*CrossSchemaForeignKeyError](err); ok {
-			return err
-		}
-		return fmt.Errorf("move %s into %s: %w", from, to, err)
-	}
-	return nil
+func moveStageNames(from string) (stage, retired string) {
+	sum := sha256.Sum256([]byte(from))
+	base := "_tmmv_" + hex.EncodeToString(sum[:8])
+	return base + "_s", base + "_r"
 }
 
-func (d *Driver) moveDatabase(ctx context.Context, from, to string) error {
+type moveRecord struct {
+	From       string         `json:"from"`
+	To         string         `json:"to"`
+	Tables     []string       `json:"tables"`
+	Source     dictionaryDefs `json:"source"`
+	PrevExists bool           `json:"prev_exists"`
+	Prev       dictionaryDefs `json:"prev"`
+}
+
+func (p movePlan) record(from, to string) moveRecord {
+	return moveRecord{From: from, To: to, Tables: p.tables, Source: p.sourceDefs, PrevExists: p.toExists, Prev: p.prevDefs}
+}
+
+func (d *Driver) MoveDatabase(ctx context.Context, from, to string, journal func(context.Context, []byte) error) error {
 	for _, n := range []string{from, to} {
 		if err := ident.ValidateMySQL(n); err != nil {
 			return err
 		}
 	}
-	if err := d.refuseCrossSchemaForeignKeys(ctx, from); err != nil {
-		return err
-	}
-	defs, err := d.recordDictionary(ctx, from)
+	stage, retired := moveStageNames(from)
+	left, err := d.ExistingDatabases(ctx, []string{stage, retired})
 	if err != nil {
-		return err
+		return fmt.Errorf("move %s into %s: %w", from, to, err)
 	}
-	tables, err := d.baseTableNames(ctx, from)
+	if len(left) > 0 {
+		return fmt.Errorf("move %s into %s: %v are left from an earlier move that was not recovered", from, to, left)
+	}
+	plan, err := d.planMove(ctx, from, to)
 	if err != nil {
+		return fmt.Errorf("move %s into %s: %w", from, to, err)
+	}
+	record, err := json.Marshal(plan.record(from, to))
+	if err != nil {
+		return fmt.Errorf("move %s into %s: encode the move record: %w", from, to, err)
+	}
+	if err := journal(ctx, record); err != nil {
+		return fmt.Errorf("move %s into %s: journal the move: %w", from, to, err)
+	}
+	run := &moveRun{from: from, to: to, at: from}
+	if err := run.do(ctx, d.moveSteps(plan, run)); err != nil {
 		return err
-	}
-	if err := d.DropSnapshot(ctx, to); err != nil {
-		return fmt.Errorf("drop the previous %s: %w", to, err)
-	}
-	if err := d.EnsureDB(ctx, to); err != nil {
-		return err
-	}
-	if err := d.dropTriggers(ctx, from, defs.triggers); err != nil {
-		return errors.Join(err, d.restoreTriggers(ctx, from, defs.triggers), d.DropDatabase(ctx, to))
-	}
-	if err := d.renameAll(ctx, from, to, tables); err != nil {
-		return errors.Join(err, d.restoreTriggers(ctx, from, defs.triggers), d.DropDatabase(ctx, to))
-	}
-	if err := d.replayDictionary(ctx, to, defs); err != nil {
-		if uerr := d.undoMove(ctx, from, to, tables, defs.triggers); uerr != nil {
-			return &IncompleteMoveError{From: from, To: to, Err: errors.Join(err, fmt.Errorf("move the tables back: %w", uerr))}
-		}
-		return fmt.Errorf("%w (the tables were moved back into %s)", err, from)
 	}
 	if err := d.DropDatabase(ctx, from); err != nil {
-		return &IncompleteMoveError{From: from, To: to, Err: fmt.Errorf("drop the emptied %s: %w", from, err)}
+		return &IncompleteMoveError{From: from, To: to, At: to, Err: fmt.Errorf("drop the emptied %s: %w", from, err)}
+	}
+	if err := dropSchemas(ctx, d.DB, plan.stage, plan.retired); err != nil {
+		return &IncompleteMoveError{From: from, To: to, At: to, Err: fmt.Errorf("drop the move stage: %w", err)}
+	}
+	return nil
+}
+
+type recoveryAction int
+
+const (
+	recoverReturnStaged recoveryAction = iota
+	recoverRestore
+	recoverDrop
+)
+
+type recoveryStep struct {
+	action recoveryAction
+	schema string
+	defs   dictionaryDefs
+}
+
+func planRecovery(rec moveRecord, stageHasTables, fromHasTables bool) ([]recoveryStep, error) {
+	if len(rec.Tables) == 0 {
+		return nil, fmt.Errorf("the move record of %s lists no tables", rec.From)
+	}
+	restorePrev := func(steps []recoveryStep) []recoveryStep {
+		if !rec.PrevExists {
+			return steps
+		}
+		return append(steps, recoveryStep{action: recoverRestore, schema: rec.To, defs: rec.Prev})
+	}
+	switch {
+	case stageHasTables:
+		return restorePrev([]recoveryStep{
+			{action: recoverReturnStaged, schema: rec.From},
+			{action: recoverRestore, schema: rec.From, defs: rec.Source},
+		}), nil
+	case fromHasTables:
+		return restorePrev([]recoveryStep{{action: recoverRestore, schema: rec.From, defs: rec.Source}}), nil
+	default:
+		target, err := rec.Source.withEventsDisabled()
+		if err != nil {
+			return nil, err
+		}
+		return []recoveryStep{
+			{action: recoverRestore, schema: rec.To, defs: target},
+			{action: recoverDrop, schema: rec.From},
+		}, nil
+	}
+}
+
+func (d *Driver) RecoverMove(ctx context.Context, from string, record []byte) error {
+	if err := d.recoverMove(ctx, from, record); err != nil {
+		return fmt.Errorf("recover the move of %s: %w", from, err)
+	}
+	return nil
+}
+
+func (d *Driver) recoverMove(ctx context.Context, from string, record []byte) error {
+	if err := ident.ValidateMySQL(from); err != nil {
+		return err
+	}
+	stage, retired := moveStageNames(from)
+	left, err := d.ExistingDatabases(ctx, []string{stage, retired})
+	if err != nil || len(left) == 0 {
+		return err
+	}
+	if record == nil {
+		return fmt.Errorf("%v are left without a move record to recover them from", left)
+	}
+	var rec moveRecord
+	if err := json.Unmarshal(record, &rec); err != nil {
+		return fmt.Errorf("decode the move record: %w", err)
+	}
+	if rec.From != from {
+		return fmt.Errorf("the move record names %s, not %s", rec.From, from)
+	}
+	stageTables, err := d.tablesIfExists(ctx, stage)
+	if err != nil {
+		return err
+	}
+	fromTables, err := d.tablesIfExists(ctx, from)
+	if err != nil {
+		return err
+	}
+	steps, err := planRecovery(rec, len(stageTables) > 0, len(fromTables) > 0)
+	if err != nil {
+		return err
+	}
+	for _, s := range steps {
+		if err := d.applyRecovery(ctx, s, stage, stageTables); err != nil {
+			return err
+		}
+	}
+	return dropSchemas(ctx, d.DB, stage, retired)
+}
+
+func (d *Driver) applyRecovery(ctx context.Context, s recoveryStep, stage string, stageTables []string) error {
+	switch s.action {
+	case recoverReturnStaged:
+		return d.returnStagedTables(ctx, stage, s.schema, stageTables)
+	case recoverRestore:
+		return d.restoreMissing(ctx, s.schema, s.defs)
+	case recoverDrop:
+		return d.DropDatabase(ctx, s.schema)
+	default:
+		return fmt.Errorf("unknown recovery action %d", s.action)
+	}
+}
+
+func (d *Driver) tablesIfExists(ctx context.Context, schema string) ([]string, error) {
+	exists, err := d.DatabaseExists(ctx, schema)
+	if err != nil || !exists {
+		return nil, err
+	}
+	return d.baseTableNames(ctx, schema)
+}
+
+func (d *Driver) returnStagedTables(ctx context.Context, stage, from string, tables []string) error {
+	if err := d.dropDictionary(ctx, stage); err != nil {
+		return err
+	}
+	if err := d.EnsureDB(ctx, from); err != nil {
+		return err
+	}
+	return d.renameAll(ctx, stage, from, tables)
+}
+
+type movePlan struct {
+	stage, retired string
+	tables         []string
+	sourceDefs     dictionaryDefs
+	targetDefs     dictionaryDefs
+	toExists       bool
+	prevTables     []string
+	prevDefs       dictionaryDefs
+}
+
+func (d *Driver) planMove(ctx context.Context, from, to string) (movePlan, error) {
+	if err := d.refuseCrossSchemaForeignKeys(ctx, from); err != nil {
+		return movePlan{}, err
+	}
+	p := movePlan{}
+	p.stage, p.retired = moveStageNames(from)
+	var err error
+	if p.sourceDefs, err = d.recordMovable(ctx, from); err != nil {
+		return movePlan{}, err
+	}
+	if p.targetDefs, err = p.sourceDefs.withEventsDisabled(); err != nil {
+		return movePlan{}, fmt.Errorf("%w: %w", ErrNotMovable, err)
+	}
+	if p.tables, err = d.baseTableNames(ctx, from); err != nil {
+		return movePlan{}, err
+	}
+	if len(p.tables) == 0 {
+		return movePlan{}, fmt.Errorf("%w: %s has no base tables to carry", ErrNotMovable, from)
+	}
+	if p.toExists, err = d.DatabaseExists(ctx, to); err != nil || !p.toExists {
+		return p, err
+	}
+	if p.prevDefs, err = d.recordMovable(ctx, to); err != nil {
+		return movePlan{}, err
+	}
+	if p.prevTables, err = d.baseTableNames(ctx, to); err != nil {
+		return movePlan{}, err
+	}
+	return p, nil
+}
+
+func (d *Driver) recordMovable(ctx context.Context, schema string) (dictionaryDefs, error) {
+	defs, err := d.recordDictionary(ctx, schema)
+	if errors.Is(err, errUnreadableDefinition) {
+		return dictionaryDefs{}, fmt.Errorf("%w: %w", ErrNotMovable, err)
+	}
+	return defs, err
+}
+
+func (defs dictionaryDefs) withEventsDisabled() (dictionaryDefs, error) {
+	out := defs
+	out.events = make([]storedDef, len(defs.events))
+	for i, ev := range defs.events {
+		create, err := disabledEventDDL(ev.create)
+		if err != nil {
+			return dictionaryDefs{}, fmt.Errorf("event %s: %w", ev.name, err)
+		}
+		ev.create = create
+		out.events[i] = ev
+	}
+	return out, nil
+}
+
+type moveStep struct {
+	name   string
+	atomic bool
+	do     func(ctx context.Context) error
+	undo   func(ctx context.Context) error
+}
+
+type moveRun struct {
+	from, to string
+	at       string
+	undos    []moveStep
+}
+
+func (r *moveRun) do(ctx context.Context, steps []moveStep) error {
+	for _, s := range steps {
+		err := s.do(ctx)
+		if err == nil || !s.atomic {
+			r.undos = append(r.undos, s)
+		}
+		if err != nil {
+			return r.rollback(ctx, fmt.Errorf("move %s into %s: %s: %w", r.from, r.to, s.name, err))
+		}
+	}
+	return nil
+}
+
+func (r *moveRun) rollback(ctx context.Context, cause error) error {
+	for _, s := range slices.Backward(r.undos) {
+		if s.undo == nil {
+			continue
+		}
+		if err := s.undo(ctx); err != nil {
+			err = errors.Join(cause, fmt.Errorf("undo %s: %w", s.name, err))
+			if r.at != r.from {
+				return &IncompleteMoveError{From: r.from, To: r.to, At: r.at, Err: err}
+			}
+			return err
+		}
+	}
+	return cause
+}
+
+func (d *Driver) moveSteps(p movePlan, r *moveRun) []moveStep {
+	from, to := r.from, r.to
+	prepareTarget := moveStep{
+		name: "create " + to,
+		do:   func(ctx context.Context) error { return d.EnsureDB(ctx, to) },
+		undo: func(ctx context.Context) error { return d.DropDatabase(ctx, to) },
+	}
+	if p.toExists {
+		prepareTarget = moveStep{
+			name: "clear the dictionary objects of the previous " + to,
+			do:   func(ctx context.Context) error { return d.dropDictionary(ctx, to) },
+			undo: func(ctx context.Context) error { return d.restoreMissing(ctx, to, p.prevDefs) },
+		}
+	}
+	return []moveStep{
+		{
+			name: "create the move stage",
+			do: func(ctx context.Context) error {
+				return errors.Join(d.EnsureDB(ctx, p.stage), d.EnsureDB(ctx, p.retired))
+			},
+			undo: func(ctx context.Context) error { return dropSchemas(ctx, d.DB, p.stage, p.retired) },
+		},
+		{
+			name: "drop the triggers of " + from,
+			do:   func(ctx context.Context) error { return d.dropTriggers(ctx, from, p.sourceDefs.triggers) },
+			undo: func(ctx context.Context) error {
+				return d.restoreMissing(ctx, from, dictionaryDefs{triggers: p.sourceDefs.triggers})
+			},
+		},
+		{
+			name:   "move the tables of " + from + " into " + p.stage,
+			atomic: true,
+			do: func(ctx context.Context) error {
+				if err := d.renameAll(ctx, from, p.stage, p.tables); err != nil {
+					return err
+				}
+				r.at = p.stage
+				return nil
+			},
+			undo: func(ctx context.Context) error {
+				if err := d.renameAll(ctx, p.stage, from, p.tables); err != nil {
+					return err
+				}
+				r.at = from
+				return nil
+			},
+		},
+		{
+			name: "replay the dictionary objects into " + p.stage,
+			do:   func(ctx context.Context) error { return d.replayDictionary(ctx, p.stage, p.targetDefs) },
+			undo: func(ctx context.Context) error { return d.dropDictionary(ctx, p.stage) },
+		},
+		{
+			name: "clear the dictionary objects of " + p.stage,
+			do:   func(ctx context.Context) error { return d.dropDictionary(ctx, p.stage) },
+		},
+		prepareTarget,
+		{
+			name:   "swap the tables of " + p.stage + " into " + to,
+			atomic: true,
+			do: func(ctx context.Context) error {
+				if err := d.swapTables(ctx, to, p.retired, p.stage, p.prevTables, p.tables); err != nil {
+					return err
+				}
+				r.at = to
+				return nil
+			},
+			undo: func(ctx context.Context) error {
+				if err := d.swapTables(ctx, to, p.stage, p.retired, p.tables, p.prevTables); err != nil {
+					return err
+				}
+				r.at = p.stage
+				return nil
+			},
+		},
+		{
+			name: "replay the dictionary objects into " + to,
+			do:   func(ctx context.Context) error { return d.replayDictionary(ctx, to, p.targetDefs) },
+			undo: func(ctx context.Context) error { return d.dropDictionary(ctx, to) },
+		},
+	}
+}
+
+func (d *Driver) swapTables(ctx context.Context, target, retired, source string, current, incoming []string) error {
+	if len(current)+len(incoming) == 0 {
+		return nil
+	}
+	stmt, err := renameSwapStatement(target, retired, source, current, incoming)
+	if err != nil {
+		return err
+	}
+	if _, err := d.DB.ExecContext(ctx, stmt); err != nil {
+		return swapError(target, fmt.Errorf("swap the tables of %s into %s: %w", source, target, err))
 	}
 	return nil
 }
@@ -160,9 +494,6 @@ func (d *Driver) recordDictionary(ctx context.Context, schema string) (dictionar
 			if err != nil {
 				return dictionaryDefs{}, err
 			}
-			if ev.create, err = disabledEventDDL(ev.create); err != nil {
-				return dictionaryDefs{}, fmt.Errorf("%s: event %s: %w", qschema, o.name, err)
-			}
 			defs.events = append(defs.events, ev)
 		case dictionaryTrigger:
 		}
@@ -195,16 +526,32 @@ func (d *Driver) dropTriggers(ctx context.Context, schema string, triggers []sto
 	return nil
 }
 
-func (d *Driver) restoreTriggers(ctx context.Context, schema string, triggers []storedDef) error {
-	if len(triggers) == 0 {
-		return nil
-	}
-	present, err := d.triggerNamesInFiringOrder(ctx, schema)
+func (d *Driver) restoreMissing(ctx context.Context, schema string, defs dictionaryDefs) error {
+	objs, err := d.listDictionaryObjects(ctx, schema)
 	if err != nil {
 		return err
 	}
-	missing := slices.DeleteFunc(slices.Clone(triggers), func(t storedDef) bool { return slices.Contains(present, t.name) })
-	return d.replayDictionary(ctx, schema, dictionaryDefs{triggers: missing})
+	present := make(map[dictionaryObject]bool, len(objs))
+	for _, o := range objs {
+		present[o] = true
+	}
+	return d.replayDictionary(ctx, schema, defs.without(present))
+}
+
+func (defs dictionaryDefs) without(present map[dictionaryObject]bool) dictionaryDefs {
+	missingStored := func(in []storedDef) []storedDef {
+		return slices.DeleteFunc(slices.Clone(in), func(def storedDef) bool {
+			return present[dictionaryObject{kind: def.kind, name: def.name}]
+		})
+	}
+	return dictionaryDefs{
+		routines: missingStored(defs.routines),
+		views: slices.DeleteFunc(slices.Clone(defs.views), func(v viewDef) bool {
+			return present[dictionaryObject{kind: dictionaryView, name: v.name}]
+		}),
+		triggers: missingStored(defs.triggers),
+		events:   missingStored(defs.events),
+	}
 }
 
 func moveStatement(from, to string, tables []string) (string, error) {
@@ -223,29 +570,6 @@ func (d *Driver) renameAll(ctx context.Context, from, to string, tables []string
 		return swapError(from, fmt.Errorf("move the tables of %s into %s: %w", from, to, err))
 	}
 	return nil
-}
-
-func (d *Driver) undoMove(ctx context.Context, from, to string, tables []string, triggers []storedDef) error {
-	objs, err := d.listDictionaryObjects(ctx, to)
-	if err != nil {
-		return err
-	}
-	if len(objs) > 0 {
-		script, err := dropDictionaryScript(to, objs)
-		if err != nil {
-			return err
-		}
-		if _, err := d.DB.ExecContext(ctx, script); err != nil {
-			return fmt.Errorf("drop the half-replayed views, triggers, routines and events of %s: %w", to, err)
-		}
-	}
-	if err := d.renameAll(ctx, to, from, tables); err != nil {
-		return err
-	}
-	if err := d.restoreTriggers(ctx, from, triggers); err != nil {
-		return err
-	}
-	return d.DropDatabase(ctx, to)
 }
 
 func (d *Driver) replayDictionary(ctx context.Context, schema string, defs dictionaryDefs) error {

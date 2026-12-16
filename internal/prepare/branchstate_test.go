@@ -10,8 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/migrations/runner"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
@@ -827,7 +829,7 @@ func TestSaveCapturesWithoutSwitch(t *testing.T) {
 	// App writes after the adopt — the durable copy is now stale.
 	f.write(f.active, "extra", "1")
 
-	out, err := saveActiveNamespace(ctx, f.eng, f.st, f.repoID, f.worktreeID, f.active)
+	out, err := saveActiveNamespace(ctx, f.worktreeEngine(), f.active)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -842,7 +844,7 @@ func TestSaveCapturesWithoutSwitch(t *testing.T) {
 
 	// No writes since the save → the second save must skip via watermark.
 	before := f.fake.captureCalls
-	out2, err := saveActiveNamespace(ctx, f.eng, f.st, f.repoID, f.worktreeID, f.active)
+	out2, err := saveActiveNamespace(ctx, f.worktreeEngine(), f.active)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1159,7 +1161,7 @@ func TestResumeInheritsDurableFingerprint(t *testing.T) {
 			f.migrateFP = "fp-A"
 			f.run("develop")
 			f.write(f.active, "k", "v")
-			if err := teardownActive(ctx, f.eng, f.st, f.repoID, f.worktreeID, f.active); err != nil {
+			if err := teardownActive(ctx, f.worktreeEngine(), f.active); err != nil {
 				t.Fatal(err)
 			}
 			if fp, ok, err := f.st.BranchDurableMigratedFP(ctx, f.repoID, f.durable("develop")); err != nil || !ok || fp != "fp-A" {
@@ -1230,11 +1232,19 @@ func TestSeedFromBaseSnapshotInheritsFingerprint(t *testing.T) {
 
 type movingNS struct {
 	*fakeNS
-	moves   int
-	moveErr error
+	moves     int
+	moveErr   error
+	recovered map[string]string
 }
 
-func (m *movingNS) Move(_ context.Context, active, durable string) error {
+func moveRecordOf(active, durable string) string {
+	return active + " -> " + durable
+}
+
+func (m *movingNS) Move(ctx context.Context, active, durable string, journal moveJournal) error {
+	if err := journal(ctx, []byte(moveRecordOf(active, durable))); err != nil {
+		return err
+	}
 	if m.moveErr != nil && !errors.Is(m.moveErr, errMoveStranded) {
 		return m.moveErr
 	}
@@ -1244,9 +1254,34 @@ func (m *movingNS) Move(_ context.Context, active, durable string) error {
 	return m.moveErr
 }
 
+func (m *movingNS) RecoverMove(_ context.Context, active string, record []byte) error {
+	if m.recovered == nil {
+		m.recovered = map[string]string{}
+	}
+	m.recovered[active] = string(record)
+	return nil
+}
+
+func (f *bsFixture) worktreeEngine() worktreeEngine {
+	return worktreeEngine{eng: f.eng, st: f.st, repoID: f.repoID, worktreeID: f.worktreeID}
+}
+
+func (f *bsFixture) pendingMoves() []string {
+	f.t.Helper()
+	rows, err := f.st.ListPendingCreates(context.Background(), store.PendingMove)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	names := make([]string, len(rows))
+	for i, r := range rows {
+		names[i] = r.Name
+	}
+	return names
+}
+
 func (f *bsFixture) teardown() error {
 	f.t.Helper()
-	return teardownActive(context.Background(), f.eng, f.st, f.repoID, f.worktreeID, f.active)
+	return teardownActive(context.Background(), f.worktreeEngine(), f.active)
 }
 
 func (f *bsFixture) assertNoMarker() {
@@ -1362,11 +1397,22 @@ func TestTeardownKeepsActiveWhenTheMoveFails(t *testing.T) {
 	f.run("develop")
 	f.write(f.active, "x", "2")
 
+	prev := f.fake.data[f.durable("develop")]["d"]
+
 	if err := f.teardown(); err == nil {
 		t.Fatal("a failed move must fail the teardown")
 	}
 	f.assertActive("d", "x")
 	f.assertMarker("develop")
+	if got := f.fake.data[f.durable("develop")]["d"]; got != prev {
+		t.Fatalf("the previous durable copy changed under a failed move: %q, want %q", got, prev)
+	}
+	if fp, ok, err := f.st.BranchDurableMigratedFP(context.Background(), f.repoID, f.durable("develop")); err != nil || ok {
+		t.Fatalf("a failed move must leave the durable's fingerprint unknown, got %q ok=%t err=%v", fp, ok, err)
+	}
+	if got := f.pendingMoves(); len(got) != 1 || got[0] != f.active {
+		t.Fatalf("pending moves = %v, want the failed move of %s kept for recovery", got, f.active)
+	}
 }
 
 func TestTeardownRecordsAStrandedMove(t *testing.T) {
@@ -1387,4 +1433,101 @@ func TestTeardownRecordsAStrandedMove(t *testing.T) {
 		t.Fatalf("the durable holding the only copy must stay tracked, got %+v", rows)
 	}
 	f.assertNoMarker()
+	if got := f.pendingMoves(); len(got) != 1 {
+		t.Fatalf("pending moves = %v, want the stranded move kept for recovery", got)
+	}
+}
+
+func TestTeardownMoveTracksTheDurableBeforeMoving(t *testing.T) {
+	f := newBSFixture(t)
+	f.d.Migrate = &config.Step{Run: "true"}
+	f.migrateFn = func(context.Context, string) error { return nil }
+	f.migrateFP = "fp-A"
+	f.run("develop")
+	f.write(f.active, "x", "2")
+	f.eng.drv = &movingNS{fakeNS: f.fake}
+	if err := f.teardown(); err != nil {
+		t.Fatal(err)
+	}
+	fp, ok, err := f.st.BranchDurableMigratedFP(context.Background(), f.repoID, f.durable("develop"))
+	if err != nil || !ok || fp != "fp-A" {
+		t.Fatalf("moved durable fingerprint = %q ok=%t err=%v, want fp-A", fp, ok, err)
+	}
+	if got := f.pendingMoves(); len(got) != 0 {
+		t.Fatalf("pending moves after a clean move = %v, want none", got)
+	}
+}
+
+func TestReaperRecoversAnInterruptedMove(t *testing.T) {
+	ctx := context.Background()
+	f := newBSFixture(t)
+	mover := &movingNS{fakeNS: f.fake}
+	fam, _ := engine.Canonical(f.eng.engine)
+	p := store.PendingCreate{Kind: store.PendingMove, Engine: fam, Name: f.active}
+	end, err := f.st.BeginPendingCreate(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end()
+	rows, err := f.st.ListPendingCreates(ctx, store.PendingMove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	be := &branchEngine{drv: mover, scope: scopeName, engine: f.eng.engine}
+
+	recoverMoves(ctx, be, f.st, f.repoID, rows, time.Now())
+	if len(mover.recovered) != 0 {
+		t.Fatalf("a move inside its lease was recovered: %v", mover.recovered)
+	}
+	recoverMoves(ctx, be, f.st, f.repoID, rows, time.Now().Add(store.PendingCreateLease+time.Minute))
+	if record, ok := mover.recovered[f.active]; len(mover.recovered) != 1 || !ok || record != "" {
+		t.Fatalf("recovered = %v, want %s without a record", mover.recovered, f.active)
+	}
+	if got := f.pendingMoves(); len(got) != 0 {
+		t.Fatalf("pending moves after recovery = %v, want none", got)
+	}
+}
+
+func TestReaperRecoversAFailedMoveFromItsJournal(t *testing.T) {
+	ctx := context.Background()
+	f := newBSFixture(t)
+	mover := &movingNS{fakeNS: f.fake, moveErr: errors.New("RENAME TABLE: lock wait timeout")}
+	f.eng.drv = mover
+	f.set(f.active, map[string]string{"d": "1"})
+	f.run("develop")
+	f.write(f.active, "x", "2")
+	if err := f.teardown(); err == nil {
+		t.Fatal("a failed move must fail the teardown")
+	}
+	rows, err := f.st.ListPendingCreates(ctx, store.PendingMove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	be := &branchEngine{drv: mover, scope: scopeName, engine: f.eng.engine}
+
+	recoverMoves(ctx, be, f.st, f.repoID, rows, time.Now().Add(store.PendingCreateLease+time.Minute))
+	want := moveRecordOf(f.active, f.durable("develop"))
+	if got := mover.recovered[f.active]; got != want {
+		t.Fatalf("recovery got the record %q, want the journaled %q", got, want)
+	}
+	if got := f.pendingMoves(); len(got) != 0 {
+		t.Fatalf("pending moves after recovery = %v, want none", got)
+	}
+}
+
+func TestReseedFromUnknownFingerprintClearsAStaleRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newBSFixture(t)
+	if err := f.st.SetBranchMigrated(ctx, f.worktreeID, f.active, "feature/x", "stale"); err != nil {
+		t.Fatal(err)
+	}
+	f.set("parentdb", map[string]string{"p": "1"})
+	f.parent = func(string) (string, bool, error) { return "parentdb", true, nil }
+
+	if out := f.run("feature/x"); out.Decision != "seed:parent" {
+		t.Fatalf("decision = %q, want seed:parent", out.Decision)
+	}
+	if fp, ok, err := f.st.GetBranchMigrated(ctx, f.worktreeID, f.active, "feature/x"); err != nil || ok {
+		t.Fatalf("stale fingerprint survived a re-seed from an unknown source: %q ok=%t err=%v", fp, ok, err)
+	}
 }

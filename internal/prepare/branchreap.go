@@ -397,6 +397,7 @@ func sortedTargets[V any](m map[durableTarget]V) []durableTarget {
 }
 
 func ReapUntrackedDurables(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64, now time.Time) {
+	recoverPendingMoves(ctx, cfg, st, repoID, now)
 	pending, err := st.ListPendingCreates(ctx, store.PendingDurable)
 	if err != nil {
 		slog.Warn("reap untracked durables: list pending captures", "err", err)
@@ -415,6 +416,67 @@ func ReapUntrackedDurables(ctx context.Context, cfg *config.Config, st *store.St
 			reapPendingDurables(ctx, be, st, repoID, groups[t], now)
 		}
 		closeEng()
+	}
+}
+
+func recoverPendingMoves(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64, now time.Time) {
+	pending, err := st.ListPendingCreates(ctx, store.PendingMove)
+	if err != nil {
+		slog.Warn("recover interrupted moves: list pending moves", "err", err)
+		_ = st.WriteEvent(ctx, store.LevelWarn, store.EvtBranchReap,
+			fmt.Sprintf("skipped recovering interrupted moves: reading the pending moves failed: %v", err),
+			repoID, 0, "", 0, map[string]string{"error": err.Error()})
+		return
+	}
+	groups := pendingByTarget(pending, branchScopedTargets(cfg))
+	for _, t := range sortedTargets(groups) {
+		be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection, nil, nil)
+		if err != nil {
+			slog.Warn("recover interrupted moves: connect engine", "engine", t.engine, "connection", t.connection, "err", err)
+		}
+		if be != nil {
+			recoverMoves(ctx, be, st, repoID, groups[t], now)
+		}
+		closeEng()
+	}
+}
+
+func recoverMoves(
+	ctx context.Context,
+	be *branchEngine,
+	st *store.Store,
+	repoID int64,
+	pending []store.PendingCreateRow,
+	now time.Time,
+) {
+	mover, ok := be.drv.(namespaceMover)
+	if !ok {
+		slog.Warn("recover interrupted moves: the engine cannot move namespaces", "engine", be.engine, "pending", len(pending))
+		return
+	}
+	for _, p := range pending {
+		inFlight, err := st.PendingCreateInFlight(p, now)
+		if err != nil {
+			slog.Warn("recover interrupted moves: probe the move's lock", "engine", be.engine, "active", p.Name, "err", err)
+			continue
+		}
+		if inFlight {
+			continue
+		}
+		record, err := st.PendingDetail(ctx, p.PendingCreate)
+		if err == nil {
+			err = mover.RecoverMove(ctx, p.Name, record)
+		}
+		if err != nil {
+			slog.Warn("recover interrupted moves: recover", "engine", be.engine, "active", p.Name, "err", err)
+			_ = st.WriteEvent(ctx, store.LevelError, store.EvtBranchReap,
+				fmt.Sprintf("%s: recovering the interrupted move of %s failed, keeping its record: %v", be.engine, p.Name, err),
+				repoID, 0, "", 0, map[string]string{"engine": be.engine, "active": p.Name, "error": err.Error()})
+			continue
+		}
+		if err := st.ClearPendingCreate(ctx, p.PendingCreate); err != nil {
+			slog.Warn("recover interrupted moves: clear the pending move", "engine", be.engine, "active", p.Name, "err", err)
+		}
 	}
 }
 

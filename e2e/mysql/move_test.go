@@ -45,8 +45,16 @@ func TestMoveDatabaseCarriesTablesAndDictionaryObjects(t *testing.T) {
 		}
 	}
 
-	if err := drv.MoveDatabase(ctx, from, to); err != nil {
+	var journaled []byte
+	journal := func(_ context.Context, record []byte) error {
+		journaled = record
+		return nil
+	}
+	if err := drv.MoveDatabase(ctx, from, to, journal); err != nil {
 		t.Fatalf("move: %v", err)
+	}
+	if len(journaled) == 0 {
+		t.Fatal("the move ran without journaling its record first")
 	}
 	if ok, err := drv.DatabaseExists(ctx, from); err != nil || ok {
 		t.Fatalf("%s still exists after the move (err %v)", from, err)
@@ -113,7 +121,10 @@ func TestMoveDatabaseRefusesACrossSchemaForeignKey(t *testing.T) {
 		}
 	}
 
-	err = drv.MoveDatabase(ctx, from, to)
+	err = drv.MoveDatabase(ctx, from, to, func(context.Context, []byte) error {
+		t.Fatal("a refused move journaled a record")
+		return nil
+	})
 	if _, ok := errors.AsType[*dbmysql.CrossSchemaForeignKeyError](err); !ok {
 		t.Fatalf("move = %v, want a *CrossSchemaForeignKeyError", err)
 	}

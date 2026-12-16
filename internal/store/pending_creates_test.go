@@ -182,3 +182,52 @@ func TestARestoreStageStaysPendingUntilItIsDropped(t *testing.T) {
 		t.Errorf("a settled stage's lock is still held: %v, %v", held, err)
 	}
 }
+
+func TestPendingMovesListApartFromDurables(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	move := PendingCreate{Kind: PendingMove, Engine: engine.FamilyMySQL, Connection: "primary", Name: "app_wt"}
+	beginEnded(t, st, move)
+	beginEnded(t, st, PendingCreate{Kind: PendingDurable, Engine: engine.FamilyMySQL, Connection: "primary", Name: "_tmbs_x"})
+
+	if got := pendingNames(t, st, PendingMove); len(got) != 1 || got["primary/app_wt"] {
+		t.Fatalf("pending moves = %v, want only an unrecorded primary/app_wt", got)
+	}
+	if got := pendingNames(t, st, PendingDurable); len(got) != 1 || !hasKey(got, "primary/_tmbs_x") {
+		t.Fatalf("pending durables = %v, want only _tmbs_x", got)
+	}
+	if err := st.ClearPendingCreate(ctx, move); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingNames(t, st, PendingMove); len(got) != 0 {
+		t.Fatalf("pending moves after clear = %v", got)
+	}
+}
+
+func hasKey(m map[string]bool, k string) bool {
+	_, ok := m[k]
+	return ok
+}
+
+func TestPendingDetailRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	p := PendingCreate{Kind: PendingMove, Engine: engine.FamilyMySQL, Connection: "primary", Name: "app_wt"}
+	if got, err := st.PendingDetail(ctx, p); err != nil || got != nil {
+		t.Fatalf("detail of a missing row = %q, %v; want none", got, err)
+	}
+	if err := st.SetPendingDetail(ctx, p, []byte(`{"from":"app_wt"}`)); err == nil {
+		t.Fatal("recording the detail of a move that was never begun succeeded")
+	}
+	beginEnded(t, st, p)
+	if got, err := st.PendingDetail(ctx, p); err != nil || got != nil {
+		t.Fatalf("detail before it was recorded = %q, %v; want none", got, err)
+	}
+	if err := st.SetPendingDetail(ctx, p, []byte(`{"from":"app_wt"}`)); err != nil {
+		t.Fatal(err)
+	}
+	beginEnded(t, st, p)
+	if got, err := st.PendingDetail(ctx, p); err != nil || string(got) != `{"from":"app_wt"}` {
+		t.Fatalf("detail after a re-begin = %q, %v; want it kept", got, err)
+	}
+}
