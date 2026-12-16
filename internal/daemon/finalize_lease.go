@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/progress"
 )
@@ -180,10 +181,13 @@ func (st *State) updateLease(wtPath string, fn func(*leaseState)) {
 
 // finalizeRunOptions are the prepare options of a finalize of wtPath:
 // the daemon-wide clone slots, whose queue pauses the lease while a
-// restore waits for a slot and whose admissions and finishes renew it.
+// restore waits for a slot and whose admissions and finishes renew it,
+// and the daemon's adoption of the background work a prepare leaves
+// running, so the finalize does not wait for it.
 func (st *State) finalizeRunOptions(wtPath string) prepare.RunOptions {
 	return prepare.RunOptions{
-		CloneSlots: st.cloneSlots,
+		CloneSlots:       st.cloneSlots,
+		OnBackgroundWork: st.adoptBackgroundWork(),
 		Progress: func(p prepare.CloneProgress) {
 			switch p {
 			case prepare.CloneQueued:
@@ -194,6 +198,32 @@ func (st *State) finalizeRunOptions(wtPath string) prepare.RunOptions {
 				st.leaseProgressed(wtPath)
 			}
 		},
+	}
+}
+
+func (st *State) adoptBackgroundWork() func(dbmysql.DrainFunc) {
+	if st.SyncFinalize {
+		return nil
+	}
+	return func(drain dbmysql.DrainFunc) {
+		st.backgroundDrops.Go(func() { drain(dbmysql.DropDrainTimeout) })
+	}
+}
+
+// WaitBackgroundDropsDrained blocks until every background drop a
+// finalize handed to the daemon has drained or ctx is done, and
+// reports whether they all drained.
+func (st *State) WaitBackgroundDropsDrained(ctx context.Context) bool {
+	done := make(chan struct{})
+	go func() {
+		st.backgroundDrops.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

@@ -296,13 +296,16 @@ func drainInFlight(st *daemon.State) {
 	if stuck := st.WaitFinalizesDrained(drainCtx); len(stuck) > 0 {
 		slog.Error("finalizes still running at shutdown; the next daemon start fails them for an automatic re-run", "worktrees", stuck)
 	}
+	if !st.WaitBackgroundDropsDrained(drainCtx) {
+		slog.Error("background restore-stage drops still running at shutdown; the next daemon start reaps their stages")
+	}
 }
 
 // shutdownDrainTimeout bounds how long shutdown waits for in-flight
-// teardowns and finalizes to reach a stopping point (an interrupted
-// finalize records itself as failed for an automatic re-run) before the
-// store closes under them; it stays well inside systemd's default 90s
-// stop timeout.
+// teardowns, finalizes and their background restore-stage drops to
+// reach a stopping point (an interrupted finalize records itself as
+// failed for an automatic re-run) before the store closes under them;
+// it stays well inside systemd's default 90s stop timeout.
 const shutdownDrainTimeout = 30 * time.Second
 
 // resumeRepoWatchers re-spawns per-repo watchers on boot via the same

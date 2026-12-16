@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -735,6 +736,19 @@ type RunOptions struct {
 	// up to date in the background. nil prepares every database on its
 	// shared server.
 	CatchUp func(dbIdx int, srv store.EphemeralServer)
+	// OnBackgroundWork, when set, takes over the drain of the background
+	// work a database's prepare leaves running after it returns (the
+	// mysql restore-stage drops), so the run does not wait for it; the
+	// receiver must run the drain. nil drains before the prepare returns.
+	OnBackgroundWork func(drain dbmysql.DrainFunc)
+}
+
+func (o RunOptions) handOffBackgroundWork(drain dbmysql.DrainFunc) {
+	if o.OnBackgroundWork == nil {
+		drain(dbmysql.DropDrainTimeout)
+		return
+	}
+	o.OnBackgroundWork(drain)
 }
 
 func (o RunOptions) Includes(dbIdx int) bool {
@@ -1179,7 +1193,13 @@ func prepareMySQL(
 	}
 	drv.SetPhysicalCloneMinBytes(d.PhysicalCloneMinBytes)
 	drv.RecordStagesIn(st.RestoreStageLedger(engine.FamilyMySQL))
-	defer func() { _ = drv.Close() }()
+	defer func() {
+		drain, err := drv.CloseDetached()
+		if err != nil {
+			slog.Warn("mysql: close the prepare connection", "database", sourceDB, "err", err)
+		}
+		opts.handOffBackgroundWork(drain)
+	}()
 	targetHost, targetPort := drv.Endpoint()
 	tplCtx = tplCtx.WithTargetServer(template.Server{Host: targetHost, Port: targetPort})
 

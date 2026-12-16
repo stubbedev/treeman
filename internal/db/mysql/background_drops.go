@@ -2,7 +2,9 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -10,7 +12,7 @@ import (
 const (
 	backgroundDropLimit = 2
 	stageDropTimeout    = 30 * time.Second
-	dropDrainTimeout    = time.Minute
+	DropDrainTimeout    = time.Minute
 )
 
 var errBackgroundDropsClosed = errors.New("the driver is closed")
@@ -20,12 +22,19 @@ var errBackgroundDropsClosed = errors.New("the driver is closed")
 // acquired. It fails only when ctx ends first.
 type DropGate func(ctx context.Context) (release func(), err error)
 
-// backgroundDrops runs the drops a finished restore hands off, at most
-// cap(slots) at a time and each admitted by gate when one is set, so
-// the restore returns without waiting for them. Every started drop runs
-// exactly once with ctx, which close cancels once its drain timeout
-// passes.
+// DrainFunc waits for the background drops a closed driver detached,
+// cancelling them once timeout passes, and then closes the connections
+// they ran on.
+type DrainFunc func(timeout time.Duration)
+
+// backgroundDrops runs the drops a finished restore hands off on its
+// own pool db, at most cap(slots) at a time and each admitted by gate
+// when one is set, so the restore returns without waiting for them.
+// Every started drop runs exactly once with ctx, which the drain
+// cancels once its timeout passes. The queue outlives the driver's own
+// pool: detach refuses new drops and hands the drain to the caller.
 type backgroundDrops struct {
+	db     *sql.DB
 	slots  chan struct{}
 	gate   DropGate
 	ctx    context.Context
@@ -35,16 +44,16 @@ type backgroundDrops struct {
 	closed bool
 }
 
-func newBackgroundDrops(limit int) *backgroundDrops {
+func newBackgroundDrops(limit int, db *sql.DB) *backgroundDrops {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &backgroundDrops{slots: make(chan struct{}, limit), ctx: ctx, cancel: cancel}
+	return &backgroundDrops{db: db, slots: make(chan struct{}, limit), ctx: ctx, cancel: cancel}
 }
 
 // start runs drop in the background once a slot is free and the gate
-// admits it. A drop still waiting for either when close cancels ctx
-// runs at once with the cancelled ctx, so it can report what it leaves
-// behind.
-func (b *backgroundDrops) start(drop func(context.Context)) error {
+// admits it. A drop still waiting for either when the drain cancels
+// ctx runs at once with the cancelled ctx, so it can report what it
+// leaves behind.
+func (b *backgroundDrops) start(drop func(context.Context, *sql.DB)) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -61,20 +70,27 @@ func (b *backgroundDrops) start(drop func(context.Context)) error {
 				defer release()
 			}
 		}
-		drop(b.ctx)
+		drop(b.ctx, b.db)
 	})
 	return nil
 }
 
-// close refuses new drops and waits for the started ones, cancelling
-// their ctx once timeout passes. It returns only after every started
-// drop has returned, so none outlives the caller's resources.
-func (b *backgroundDrops) close(timeout time.Duration) {
+// detach refuses new drops and returns the drain of the started ones.
+// The drain returns only after every started drop has returned, so
+// none outlives the pool it closes.
+func (b *backgroundDrops) detach() DrainFunc {
 	b.mu.Lock()
 	b.closed = true
 	b.mu.Unlock()
+	return b.drain
+}
+
+func (b *backgroundDrops) drain(timeout time.Duration) {
 	timer := time.AfterFunc(timeout, b.cancel)
 	defer timer.Stop()
 	b.wg.Wait()
 	b.cancel()
+	if err := b.db.Close(); err != nil {
+		slog.Warn("mysql: close the background drop pool", "err", err)
+	}
 }

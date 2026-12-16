@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -420,8 +421,8 @@ func dropDictionaryScript(schema string, objs []dictionaryObject) (string, error
 // dropSchemas drops each named schema if it exists, with foreign key
 // checks off so a retired table still referenced from another schema
 // cannot block the drop.
-func (d *Driver) dropSchemas(ctx context.Context, names ...string) error {
-	conn, release, err := sessionConn(ctx, d.DB)
+func dropSchemas(ctx context.Context, db *sql.DB, names ...string) error {
+	conn, release, err := sessionConn(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -455,7 +456,7 @@ func (d *Driver) openStage(ctx context.Context) (restorestage.Stage, func() erro
 		return restorestage.Stage{}, nil, fmt.Errorf("write ahead the restore stage %s: %w", stage.Base(), err)
 	}
 	release := func() error {
-		err := d.drops.start(func(ctx context.Context) { settle(ctx, d.dropRestoreStage(ctx, stage)) })
+		err := d.drops.start(func(ctx context.Context, db *sql.DB) { settle(ctx, dropRestoreStage(ctx, db, stage)) })
 		if err != nil {
 			settle(ctx, false)
 		}
@@ -467,10 +468,10 @@ func (d *Driver) openStage(ctx context.Context) (restorestage.Stage, func() erro
 // dropRestoreStage drops both schemas of stage and reports whether it
 // did. It runs after the restore has returned, so a failure is logged
 // and the stage stays written ahead for the reaper.
-func (d *Driver) dropRestoreStage(ctx context.Context, stage restorestage.Stage) bool {
+func dropRestoreStage(ctx context.Context, db *sql.DB, stage restorestage.Stage) bool {
 	ctx, cancel := context.WithTimeout(ctx, stageDropTimeout)
 	defer cancel()
-	if err := d.dropSchemas(ctx, stage.Names()...); err != nil {
+	if err := dropSchemas(ctx, db, stage.Names()...); err != nil {
 		slog.Warn("mysql: drop restore stage", "schemas", stage.Names(), "err", err)
 		return false
 	}
@@ -489,7 +490,7 @@ func (d *Driver) DropRestoreStages(ctx context.Context, stages []restorestage.St
 	if len(found) == 0 {
 		return nil, nil
 	}
-	if err := d.dropSchemas(ctx, found...); err != nil {
+	if err := dropSchemas(ctx, d.DB, found...); err != nil {
 		return nil, fmt.Errorf("drop the restore stages %v: %w", found, err)
 	}
 	return found, nil
@@ -509,7 +510,7 @@ func (d *Driver) SweepLegacyRestoreStages(ctx context.Context, keep map[string]b
 	if len(garbage) == 0 {
 		return nil, nil
 	}
-	if err := d.dropSchemas(ctx, garbage...); err != nil {
+	if err := dropSchemas(ctx, d.DB, garbage...); err != nil {
 		return nil, fmt.Errorf("drop the restore stages %v: %w", garbage, err)
 	}
 	return garbage, nil

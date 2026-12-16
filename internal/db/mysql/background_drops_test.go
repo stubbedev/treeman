@@ -2,17 +2,29 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
+const errDBClosed = "sql: database is closed"
+
+func newTestDrops(t *testing.T, limit int) *backgroundDrops {
+	t.Helper()
+	db, err := sql.Open("mysql", "u@tcp(127.0.0.1:1)/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newBackgroundDrops(limit, db)
+}
+
 func TestBackgroundDropsStartReturnsWithoutWaitingForTheDrop(t *testing.T) {
-	b := newBackgroundDrops(1)
+	b := newTestDrops(t, 1)
 	gate := make(chan struct{})
 	finished := make(chan struct{})
-	if err := b.start(func(context.Context) {
+	if err := b.start(func(context.Context, *sql.DB) {
 		<-gate
 		close(finished)
 	}); err != nil {
@@ -24,7 +36,7 @@ func TestBackgroundDropsStartReturnsWithoutWaitingForTheDrop(t *testing.T) {
 	default:
 	}
 	close(gate)
-	b.close(time.Minute)
+	b.detach()(time.Minute)
 	select {
 	case <-finished:
 	default:
@@ -34,12 +46,12 @@ func TestBackgroundDropsStartReturnsWithoutWaitingForTheDrop(t *testing.T) {
 
 func TestBackgroundDropsRunAtMostLimitAtATime(t *testing.T) {
 	const limit, drops = 2, 6
-	b := newBackgroundDrops(limit)
+	b := newTestDrops(t, limit)
 	var running, peak, done atomic.Int32
 	started := make(chan struct{}, drops)
 	gate := make(chan struct{})
 	for range drops {
-		if err := b.start(func(context.Context) {
+		if err := b.start(func(context.Context, *sql.DB) {
 			n := running.Add(1)
 			for {
 				p := peak.Load()
@@ -64,7 +76,7 @@ func TestBackgroundDropsRunAtMostLimitAtATime(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(gate)
-	b.close(time.Minute)
+	b.detach()(time.Minute)
 	if p := peak.Load(); p != limit {
 		t.Errorf("peak concurrency = %d, want %d", p, limit)
 	}
@@ -74,10 +86,10 @@ func TestBackgroundDropsRunAtMostLimitAtATime(t *testing.T) {
 }
 
 func TestBackgroundDropsCloseCancelsDropsPastTheDrainTimeout(t *testing.T) {
-	b := newBackgroundDrops(1)
+	b := newTestDrops(t, 1)
 	var cancelled atomic.Int32
 	running := make(chan struct{})
-	if err := b.start(func(ctx context.Context) {
+	if err := b.start(func(ctx context.Context, _ *sql.DB) {
 		close(running)
 		<-ctx.Done()
 		cancelled.Add(1)
@@ -85,34 +97,34 @@ func TestBackgroundDropsCloseCancelsDropsPastTheDrainTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-running
-	if err := b.start(func(ctx context.Context) {
+	if err := b.start(func(ctx context.Context, _ *sql.DB) {
 		if ctx.Err() != nil {
 			cancelled.Add(1)
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	b.close(20 * time.Millisecond)
+	b.detach()(20 * time.Millisecond)
 	if n := cancelled.Load(); n != 2 {
 		t.Errorf("%d drops saw the cancelled ctx before close returned, want 2", n)
 	}
 }
 
 func TestBackgroundDropsRefuseDropsAfterClose(t *testing.T) {
-	b := newBackgroundDrops(1)
-	b.close(time.Minute)
+	b := newTestDrops(t, 1)
+	b.detach()(time.Minute)
 	ran := false
-	if err := b.start(func(context.Context) { ran = true }); !errors.Is(err, errBackgroundDropsClosed) {
+	if err := b.start(func(context.Context, *sql.DB) { ran = true }); !errors.Is(err, errBackgroundDropsClosed) {
 		t.Errorf("start after close: err = %v, want %v", err, errBackgroundDropsClosed)
 	}
-	b.close(time.Minute)
+	b.detach()(time.Minute)
 	if ran {
 		t.Error("a drop started after close ran")
 	}
 }
 
 func TestBackgroundDropsWaitForTheGateAndReleaseItAfterTheDrop(t *testing.T) {
-	b := newBackgroundDrops(1)
+	b := newTestDrops(t, 1)
 	admit := make(chan struct{})
 	var released atomic.Bool
 	b.gate = func(ctx context.Context) (func(), error) {
@@ -124,7 +136,7 @@ func TestBackgroundDropsWaitForTheGateAndReleaseItAfterTheDrop(t *testing.T) {
 		}
 	}
 	dropped := make(chan bool, 1)
-	if err := b.start(func(context.Context) { dropped <- released.Load() }); err != nil {
+	if err := b.start(func(context.Context, *sql.DB) { dropped <- released.Load() }); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -133,7 +145,7 @@ func TestBackgroundDropsWaitForTheGateAndReleaseItAfterTheDrop(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(admit)
-	b.close(time.Minute)
+	b.detach()(time.Minute)
 	if releasedBeforeDrop := <-dropped; releasedBeforeDrop {
 		t.Error("the gate was released before the drop ran")
 	}
@@ -143,17 +155,44 @@ func TestBackgroundDropsWaitForTheGateAndReleaseItAfterTheDrop(t *testing.T) {
 }
 
 func TestBackgroundDropsStillRunWhenTheGateIsAbandonedAtClose(t *testing.T) {
-	b := newBackgroundDrops(1)
+	b := newTestDrops(t, 1)
 	b.gate = func(ctx context.Context) (func(), error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
 	var sawCancelled atomic.Bool
-	if err := b.start(func(ctx context.Context) { sawCancelled.Store(ctx.Err() != nil) }); err != nil {
+	if err := b.start(func(ctx context.Context, _ *sql.DB) { sawCancelled.Store(ctx.Err() != nil) }); err != nil {
 		t.Fatal(err)
 	}
-	b.close(20 * time.Millisecond)
+	b.detach()(20 * time.Millisecond)
 	if !sawCancelled.Load() {
 		t.Error("the drop waiting on the gate did not run with the cancelled ctx before close returned")
+	}
+}
+
+func TestBackgroundDropsDetachReturnsAtOnceAndTheDrainClosesTheirPool(t *testing.T) {
+	b := newTestDrops(t, 1)
+	release := make(chan struct{})
+	var sawPool atomic.Bool
+	if err := b.start(func(_ context.Context, db *sql.DB) {
+		<-release
+		sawPool.Store(db == b.db)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	drain := b.detach()
+	if err := b.start(func(context.Context, *sql.DB) {}); !errors.Is(err, errBackgroundDropsClosed) {
+		t.Fatalf("start after detach: err = %v, want %v", err, errBackgroundDropsClosed)
+	}
+	if err := b.db.Ping(); err != nil && err.Error() == errDBClosed {
+		t.Fatalf("the drop pool was closed before the drain: %v", err)
+	}
+	close(release)
+	drain(time.Minute)
+	if !sawPool.Load() {
+		t.Error("the drop did not run on the queue's own pool")
+	}
+	if err := b.db.Ping(); err == nil || err.Error() != errDBClosed {
+		t.Errorf("ping after the drain: err = %v, want the pool closed", err)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -74,8 +75,8 @@ type Driver struct {
 	envPhysicalMinBytes *int64
 
 	// drops runs the DROP DATABASE of each finished restore's stage
-	// off the restore's critical path. Close drains it before closing
-	// DB. See background_drops.go.
+	// off the restore's critical path, on a pool of its own that
+	// outlives DB. See background_drops.go.
 	drops *backgroundDrops
 
 	stageLedger restorestage.Ledger
@@ -166,10 +167,16 @@ func dial(ctx context.Context, cfg config.MysqlConn, addr string, envMinBytes *i
 		return nil, fmt.Errorf("ping mysql: %w",
 			reachability.HandshakeError(ctx, "mysql", addr, err, gomysql.ErrInvalidConn, driver.ErrBadConn))
 	}
+	dropDB, err := sql.Open("mysql", dsn)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open the mysql background drop pool: %w", err)
+	}
+	adapter.ConfigurePool(dropDB, backgroundDropLimit)
 	return &Driver{
 		DB:                  db,
 		cfg:                 cfg,
-		drops:               newBackgroundDrops(backgroundDropLimit),
+		drops:               newBackgroundDrops(backgroundDropLimit, dropDB),
 		envPhysicalMinBytes: envMinBytes,
 	}, nil
 }
@@ -199,13 +206,28 @@ func connDSN(cfg config.MysqlConn) (string, error) {
 // address after container resolution, or the unix socket path.
 func (d *Driver) Endpoint() (host string, port uint16) { return d.cfg.Host, d.cfg.Port }
 
-// Close waits for the restore stages still being dropped in the
-// background (at most dropDrainTimeout), removes the staging dirs and
-// closes the pool.
-func (d *Driver) Close() error {
-	d.drops.close(dropDrainTimeout)
+// CloseDetached removes the staging dirs and closes the pool without
+// waiting for the restore stages still being dropped in the
+// background: those keep their own pool until the returned drain runs.
+// The caller owns the drain and must run it.
+func (d *Driver) CloseDetached() (DrainFunc, error) {
+	drain := d.drops.detach()
 	d.removeStages()
-	return d.DB.Close()
+	return drain, d.DB.Close()
+}
+
+// CloseAndDrain closes the driver and waits for its background stage
+// drops, cancelling them once timeout passes.
+func (d *Driver) CloseAndDrain(timeout time.Duration) error {
+	drain, err := d.CloseDetached()
+	drain(timeout)
+	return err
+}
+
+// Close closes the driver and waits for its background stage drops,
+// at most DropDrainTimeout.
+func (d *Driver) Close() error {
+	return d.CloseAndDrain(DropDrainTimeout)
 }
 
 // EngineVersion → `SELECT VERSION()`.

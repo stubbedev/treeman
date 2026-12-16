@@ -95,6 +95,8 @@ type State struct {
 	// runs, per engine server (#199).
 	cloneSlots *prepare.CloneSlots
 
+	backgroundDrops sync.WaitGroup
+
 	// catchUps cancels the ephemeral-server catch-ups running for a
 	// worktree path, keyed by container, so a teardown can stop them.
 	catchUpMu sync.Mutex
