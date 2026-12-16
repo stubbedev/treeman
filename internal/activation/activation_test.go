@@ -1,0 +1,487 @@
+package activation
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"net"
+	"runtime"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	testDeadline = 5 * time.Second
+	pollEvery    = 5 * time.Millisecond
+)
+
+type fakeBackend struct {
+	handle func(net.Conn)
+
+	mu        sync.Mutex
+	starts    int
+	stops     int
+	startErr  error
+	unready   bool
+	startGate chan struct{}
+	stopGate  chan struct{}
+	ln        net.Listener
+	conns     map[net.Conn]struct{}
+	serving   sync.WaitGroup
+}
+
+func echo(c net.Conn) {
+	_, _ = io.Copy(c, c)
+	_ = c.(*net.TCPConn).CloseWrite()
+}
+
+func newFake(handle func(net.Conn)) *fakeBackend {
+	return &fakeBackend{handle: handle, conns: map[net.Conn]struct{}{}}
+}
+
+func (b *fakeBackend) Start(ctx context.Context) (string, error) {
+	b.mu.Lock()
+	gate := b.startGate
+	b.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.starts++
+	if b.startErr != nil {
+		return "", b.startErr
+	}
+	if b.unready {
+		port, err := FreePort()
+		if err != nil {
+			return "", err
+		}
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), nil
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	b.ln = ln
+	b.serving.Add(1)
+	go b.accept(ln)
+	return ln.Addr().String(), nil
+}
+
+func (b *fakeBackend) accept(ln net.Listener) {
+	defer b.serving.Done()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		b.mu.Lock()
+		if b.ln != ln {
+			b.mu.Unlock()
+			_ = c.Close()
+			return
+		}
+		b.conns[c] = struct{}{}
+		b.serving.Add(1)
+		b.mu.Unlock()
+		go func() {
+			defer b.serving.Done()
+			b.handle(c)
+			_ = c.Close()
+		}()
+	}
+}
+
+func (b *fakeBackend) Stop(context.Context) error {
+	b.mu.Lock()
+	gate := b.stopGate
+	b.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	b.mu.Lock()
+	b.stops++
+	if b.ln != nil {
+		_ = b.ln.Close()
+		b.ln = nil
+	}
+	for c := range b.conns {
+		_ = c.Close()
+	}
+	clear(b.conns)
+	b.mu.Unlock()
+	b.serving.Wait()
+	return nil
+}
+
+func (b *fakeBackend) counts() (starts, stops int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.starts, b.stops
+}
+
+func (b *fakeBackend) set(f func(*fakeBackend)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f(b)
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(testDeadline)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(pollEvery)
+	}
+}
+
+type harness struct {
+	a    *Activator
+	addr string
+}
+
+func start(t *testing.T, b Backend, opts Options) harness {
+	t.Helper()
+	port, err := FreePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	opts.Listen = []string{addr}
+	if opts.ReadyTimeout == 0 {
+		opts.ReadyTimeout = time.Second
+	}
+	a, err := New(opts, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ran := make(chan error, 1)
+	go func() { ran <- a.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-ran; err != nil {
+			t.Errorf("run: %v", err)
+		}
+	})
+	return harness{a: a, addr: addr}
+}
+
+func (h harness) dial(t *testing.T) *net.TCPConn {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", h.addr, testDeadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetDeadline(time.Now().Add(testDeadline)); err != nil {
+		t.Fatal(err)
+	}
+	return c.(*net.TCPConn)
+}
+
+func roundTrip(c *net.TCPConn, msg string) error {
+	if _, err := c.Write([]byte(msg)); err != nil {
+		return err
+	}
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(c, got); err != nil {
+		return err
+	}
+	if string(got) != msg {
+		return errors.New("echo mismatch: " + string(got))
+	}
+	return nil
+}
+
+func expectClosed(t *testing.T, c *net.TCPConn) {
+	t.Helper()
+	if _, err := c.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the client connection is still open; want it closed")
+	}
+}
+
+func TestSimultaneousFirstConnectionsStartTheBackendOnce(t *testing.T) {
+	b := newFake(echo)
+	gate := make(chan struct{})
+	b.startGate = gate
+	h := start(t, b, Options{})
+	const n = 10
+	conns := make([]*net.TCPConn, n)
+	for i := range conns {
+		conns[i] = h.dial(t)
+	}
+	eventually(t, "every client to wait for the start", func() bool { return h.a.Conns() == n && h.a.State() == Starting })
+	close(gate)
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i, c := range conns {
+		wg.Go(func() {
+			defer func() { _ = c.Close() }()
+			errs[i] = roundTrip(c, "ping-"+strconv.Itoa(i))
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	if starts, _ := b.counts(); starts != 1 {
+		t.Fatalf("starts = %d; want 1", starts)
+	}
+}
+
+func TestRelayCarriesLargeTransfersAndHalfClose(t *testing.T) {
+	h := start(t, newFake(echo), Options{})
+	c := h.dial(t)
+	defer func() { _ = c.Close() }()
+	if err := c.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 64<<20)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := c.Write(payload)
+		if err == nil {
+			err = c.CloseWrite()
+		}
+		wrote <- err
+	}()
+	got, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
+	}
+	if sha256.Sum256(got) != sha256.Sum256(payload) {
+		t.Fatalf("received %d bytes that differ from the %d sent", len(got), len(payload))
+	}
+}
+
+func TestServerSpeaksFirst(t *testing.T) {
+	const greeting = "hello from the server"
+	h := start(t, newFake(func(c net.Conn) { _, _ = c.Write([]byte(greeting)) }), Options{})
+	c := h.dial(t)
+	defer func() { _ = c.Close() }()
+	got, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, []byte(greeting)) {
+		t.Fatalf("greeting = %q; want %q", got, greeting)
+	}
+}
+
+func TestIdleStopsTheBackendAfterTheLastConnection(t *testing.T) {
+	b := newFake(echo)
+	h := start(t, b, Options{Idle: 20 * time.Millisecond})
+	c := h.dial(t)
+	if err := roundTrip(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	eventually(t, "the idle stop", func() bool { return h.a.State() == Stopped })
+	if _, stops := b.counts(); stops != 1 {
+		t.Fatalf("stops = %d; want 1", stops)
+	}
+}
+
+func TestAConnectionInsideTheIdleWindowCancelsTheStop(t *testing.T) {
+	b := newFake(echo)
+	idle := 80 * time.Millisecond
+	h := start(t, b, Options{Idle: idle})
+	first := h.dial(t)
+	if err := roundTrip(first, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Close()
+	eventually(t, "the first connection to close", func() bool { return h.a.Conns() == 0 })
+	second := h.dial(t)
+	defer func() { _ = second.Close() }()
+	if err := roundTrip(second, "pong"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(idle + idle/2)
+	if _, stops := b.counts(); stops != 0 || h.a.State() != Running {
+		t.Fatalf("stops = %d, state = %s; want the open connection to keep the backend running", stops, h.a.State())
+	}
+}
+
+func TestAConnectionDuringStoppingGetsAFreshBackend(t *testing.T) {
+	b := newFake(echo)
+	stopGate := make(chan struct{})
+	b.stopGate = stopGate
+	h := start(t, b, Options{Idle: 10 * time.Millisecond})
+	c := h.dial(t)
+	if err := roundTrip(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	eventually(t, "the idle stop to begin", func() bool { return h.a.State() == Stopping })
+	late := h.dial(t)
+	defer func() { _ = late.Close() }()
+	result := make(chan error, 1)
+	go func() { result <- roundTrip(late, "late") }()
+	b.set(func(b *fakeBackend) { b.stopGate = nil })
+	close(stopGate)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if starts, stops := b.counts(); starts != 2 || stops != 1 {
+		t.Fatalf("starts = %d, stops = %d; want a fresh start after the stop", starts, stops)
+	}
+}
+
+func TestAFailedStartClosesWaitingClientsAndTheNextConnectionRetries(t *testing.T) {
+	b := newFake(echo)
+	b.startErr = errors.New("boom")
+	var mu sync.Mutex
+	var failures []error
+	h := start(t, b, Options{OnEvent: func(e Event) {
+		if e.Err != nil {
+			mu.Lock()
+			failures = append(failures, e.Err)
+			mu.Unlock()
+		}
+	}})
+	c := h.dial(t)
+	expectClosed(t, c)
+	_ = c.Close()
+	eventually(t, "the state to return to stopped", func() bool { return h.a.State() == Stopped })
+	mu.Lock()
+	reported := len(failures)
+	mu.Unlock()
+	if reported == 0 {
+		t.Fatal("the start error was not reported through OnEvent")
+	}
+	b.set(func(b *fakeBackend) { b.startErr = nil })
+	retry := h.dial(t)
+	defer func() { _ = retry.Close() }()
+	if err := roundTrip(retry, "again"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAReadyTimeoutStopsTheBackendAndTheNextConnectionRetries(t *testing.T) {
+	b := newFake(echo)
+	b.unready = true
+	h := start(t, b, Options{ReadyTimeout: 120 * time.Millisecond})
+	c := h.dial(t)
+	expectClosed(t, c)
+	_ = c.Close()
+	eventually(t, "the state to return to stopped", func() bool { return h.a.State() == Stopped })
+	if _, stops := b.counts(); stops != 1 {
+		t.Fatalf("stops = %d; want the never-ready backend stopped once", stops)
+	}
+	b.set(func(b *fakeBackend) { b.unready = false })
+	retry := h.dial(t)
+	defer func() { _ = retry.Close() }()
+	if err := roundTrip(retry, "again"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackendExitedClosesOpenRelays(t *testing.T) {
+	b := newFake(echo)
+	h := start(t, b, Options{})
+	c := h.dial(t)
+	if err := roundTrip(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	h.a.BackendExited()
+	expectClosed(t, c)
+	_ = c.Close()
+	eventually(t, "the state to return to stopped", func() bool { return h.a.State() == Stopped })
+	next := h.dial(t)
+	defer func() { _ = next.Close() }()
+	if err := roundTrip(next, "again"); err != nil {
+		t.Fatal(err)
+	}
+	if starts, stops := b.counts(); starts != 2 || stops != 1 {
+		t.Fatalf("starts = %d, stops = %d; want one stop for the exited backend and a fresh start", starts, stops)
+	}
+}
+
+func TestEnsureStartedAndStopBackendKeepListening(t *testing.T) {
+	b := newFake(echo)
+	h := start(t, b, Options{})
+	ctx := context.Background()
+	if err := h.a.EnsureStarted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.a.State() != Running {
+		t.Fatalf("state = %s; want running without any connection", h.a.State())
+	}
+	if err := h.a.StopBackend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c := h.dial(t)
+	defer func() { _ = c.Close() }()
+	if err := roundTrip(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	if starts, stops := b.counts(); starts != 2 || stops != 1 {
+		t.Fatalf("starts = %d, stops = %d; want the listener to start it again", starts, stops)
+	}
+}
+
+func TestCloseLeavesNoGoroutineBehind(t *testing.T) {
+	before := runtime.NumGoroutine()
+	b := newFake(echo)
+	port, err := FreePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	a, err := New(Options{Listen: []string{addr}, ReadyTimeout: time.Second, Idle: time.Hour}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ran := make(chan error, 1)
+	go func() { ran <- a.Run(ctx) }()
+	h := harness{a: a, addr: addr}
+	conns := []*net.TCPConn{h.dial(t), h.dial(t), h.dial(t)}
+	for _, c := range conns {
+		if err := roundTrip(c, "ping"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancel()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range conns {
+		expectClosed(t, c)
+		_ = c.Close()
+	}
+	if _, stops := b.counts(); stops != 1 {
+		t.Fatalf("stops = %d; want Close to stop the backend", stops)
+	}
+	eventually(t, "every goroutine to exit", func() bool { return runtime.NumGoroutine() <= before })
+}
+
+func TestNewFailsWhenThePortIsTaken(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	if _, err := New(Options{Listen: []string{ln.Addr().String()}, ReadyTimeout: time.Second}, newFake(echo)); err == nil {
+		t.Fatal("New bound a port that is already taken")
+	}
+}
