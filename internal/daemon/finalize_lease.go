@@ -120,6 +120,7 @@ func (st *State) leaseFinalize(parent context.Context, wtPath string) *finalizeL
 	parent = progress.With(parent, func() { st.leaseProgressed(wtPath) })
 	l := &finalizeLease{st: st, wtPath: wtPath, parent: parent}
 	l.renew()
+	st.wakeWatchdog()
 	return l
 }
 

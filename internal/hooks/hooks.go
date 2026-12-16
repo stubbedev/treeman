@@ -172,27 +172,9 @@ func (l launch) spawnAndWait(ctx context.Context) (RunOutcome, error) {
 		return out, err
 	}
 	out.Groups = make([]GroupOutcome, 0, len(l.entries))
-	procs := make([]*procgroup.Group, 0, len(l.entries))
-	for i, entry := range l.entries {
-		if len(entry.Run) == 0 {
-			continue
-		}
-		logPath := l.trigger.LogPath(l.logDir, i)
-		cmdStr, err := renderAction(ctx, entry, l.cwd)
-		if err != nil {
-			return out, err
-		}
-		g, err := spawnDetached(cmdStr, l.cwd, logPath, env, l.wait)
-		if err != nil {
-			return out, err
-		}
-		procs = append(procs, g)
-		out.Groups = append(out.Groups, GroupOutcome{
-			Command:         cmdStr,
-			PID:             g.PID(),
-			LogPath:         logPath,
-			ContinueOnError: entry.ContinueOnError,
-		})
+	procs, err := l.spawnAll(ctx, env, &out)
+	if err != nil {
+		return out, errors.Join(err, abandon(procs, out.Groups))
 	}
 	if !l.wait {
 		return out, nil
@@ -203,6 +185,40 @@ func (l launch) spawnAndWait(ctx context.Context) (RunOutcome, error) {
 			out.Groups[idx].StderrTail = lastBytes(out.Groups[idx].LogBody, 4096)
 		}
 	})
+}
+
+func (l launch) spawnAll(ctx context.Context, env []string, out *RunOutcome) ([]*procgroup.Group, error) {
+	procs := make([]*procgroup.Group, 0, len(l.entries))
+	for i, entry := range l.entries {
+		if len(entry.Run) == 0 {
+			continue
+		}
+		logPath := l.trigger.LogPath(l.logDir, i)
+		cmdStr, err := renderAction(ctx, entry, l.cwd)
+		if err != nil {
+			return procs, err
+		}
+		g, err := spawnDetached(cmdStr, l.cwd, logPath, env, l.wait)
+		if err != nil {
+			return procs, err
+		}
+		procs = append(procs, g)
+		out.Groups = append(out.Groups, GroupOutcome{
+			Command:         cmdStr,
+			PID:             g.PID(),
+			LogPath:         logPath,
+			ContinueOnError: entry.ContinueOnError,
+		})
+	}
+	return procs, nil
+}
+
+func abandon(procs []*procgroup.Group, groups []GroupOutcome) error {
+	stopErr := stopRunning(procs, groups)
+	for i, g := range procs {
+		collectExit(g, &groups[i])
+	}
+	return stopErr
 }
 
 // FirstFailureError returns a descriptive error for the first group in
@@ -259,12 +275,12 @@ func lastBytes(b []byte, n int) string {
 }
 
 // renderAction turns one Action into a single shell string. Steps
-// chain with ` && ` so a failure short-circuits the rest. The
-// action's cwd applies group-wide:
+// chain through config.ChainCommands so a failure short-circuits the
+// rest. The action's cwd applies group-wide:
 //
-//   - Host execution:  `( cd <cwd> && <step1> && <step2> )`
-//   - Container exec:  `<engine> exec [-w cwd] <id> sh -c '<step1>'
-//     && <engine> exec [-w cwd] <id> sh -c '<step2>'`
+//   - Host execution:  `( cd <cwd> && <step1> ) && ( cd <cwd> && <step2> )`
+//   - Container exec:  `( <engine> exec [-w cwd] <id> sh -c '<step1>' )
+//     && ( <engine> exec [-w cwd] <id> sh -c '<step2>' )`
 //
 // `defaultCwd` is the worktree root — used when the action's `cwd`
 // is empty on the host path. In the container path the absence of
@@ -278,11 +294,11 @@ func renderAction(ctx context.Context, a config.Action, defaultCwd string) (stri
 		if cwd == "" {
 			cwd = defaultCwd
 		}
-		parts := make([]string, 0, len(a.Run))
+		steps := make([]string, 0, len(a.Run))
 		for _, step := range a.Run {
-			parts = append(parts, "( cd "+shellSingleQuote(cwd)+" && "+step+" )")
+			steps = append(steps, "cd "+shellSingleQuote(cwd)+" && "+step)
 		}
-		return strings.Join(parts, " && "), nil
+		return config.ChainCommands(steps), nil
 	}
 	opts := containerip.FromRef(a.ContainerRef, 0)
 	engine := opts.EngineBin()
@@ -299,7 +315,7 @@ func renderAction(ctx context.Context, a config.Action, defaultCwd string) (stri
 		args = append(args, id, "sh", "-c", step)
 		parts = append(parts, shellJoin(append([]string{engine}, args...)))
 	}
-	return strings.Join(parts, " && "), nil
+	return config.ChainCommands(parts), nil
 }
 
 func shellJoin(argv []string) string {

@@ -33,11 +33,7 @@ func waitGroups(ctx context.Context, procs []*procgroup.Group, groups []GroupOut
 				stopErr = stopRunning(procs[idx:], groups[idx:])
 			}
 		}
-		code, err := g.Wait()
-		if err != nil {
-			slog.Warn("hook group ended abnormally", "cmd", groups[idx].Command, "err", err)
-		}
-		groups[idx].ExitCode = code
+		collectExit(g, &groups[idx])
 		afterExit(idx)
 		progress.Report(ctx)
 	}
@@ -45,6 +41,14 @@ func waitGroups(ctx context.Context, procs []*procgroup.Group, groups []GroupOut
 		return nil
 	}
 	return errors.Join(fmt.Errorf("hooks stopped: %w", context.Cause(ctx)), stopErr)
+}
+
+func collectExit(g *procgroup.Group, group *GroupOutcome) {
+	code, err := g.Wait()
+	if err != nil {
+		slog.Warn("hook group ended abnormally", "cmd", group.Command, "err", err)
+	}
+	group.ExitCode = code
 }
 
 func stopRunning(procs []*procgroup.Group, groups []GroupOutcome) error {

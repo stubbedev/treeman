@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/stubbedev/treeman/internal/db/reachability"
@@ -106,12 +107,14 @@ func retryHint(r store.CreateRetry) string {
 // engine-unreachable retry stays due, probed on every tick, until its
 // probe window closes.
 func retryDue(p store.PendingCreateRetry, now time.Time) bool {
-	elapsed := now.Sub(time.UnixMilli(p.Failure.Ts))
-	delay := createRetryDelay(p.Retry.Attempt)
-	if elapsed < delay {
-		return false
+	return now.Sub(time.UnixMilli(p.Failure.Ts)) >= createRetryDelay(p.Retry.Attempt) && retryLive(p, now)
+}
+
+func retryLive(p store.PendingCreateRetry, now time.Time) bool {
+	if p.Retry.Cause != store.RetryEngineUnreachable {
+		return true
 	}
-	return p.Retry.Cause != store.RetryEngineUnreachable || elapsed < delay+createRetryProbeWindow
+	return now.Sub(time.UnixMilli(p.Failure.Ts)) < createRetryDelay(p.Retry.Attempt)+createRetryProbeWindow
 }
 
 // sweepCreateRetries re-runs the finalize of every active worktree whose
@@ -127,10 +130,11 @@ func sweepCreateRetries(ctx context.Context, st *State) (pending bool) {
 		slog.Warn("create-retry sweep: list failed creates", "err", err)
 		return true
 	}
-	for _, p := range dueCreateRetries(retries, time.Now(), st.createRetryBlocked) {
+	now := time.Now()
+	for _, p := range dueCreateRetries(retries, now, st.createRetryBlocked) {
 		launchCreateRetry(st, p)
 	}
-	return len(retries) > 0
+	return slices.ContainsFunc(retries, func(p store.PendingCreateRetry) bool { return retryLive(p, now) })
 }
 
 // dueCreateRetries keeps the pending retries whose back-off elapsed at

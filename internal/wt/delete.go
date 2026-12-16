@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/gitenv"
@@ -241,21 +240,14 @@ func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, en
 	}()
 	runTrigger := func(trigger hooks.Trigger) {
 		actions := trigger.Actions(&cfg.Hooks)
-		if len(actions) == 0 {
-			return
-		}
-		started := hooks.EmitHookStart(ctx, st, repoID, id.WtID, trigger, len(actions))
-		var (
-			out     hooks.RunOutcome
-			hookErr error
-		)
+		var hookErr error
 		if gone {
-			out, hookErr = hooks.RunHooksOrphan(ctx, trigger, actions, repoRoot, wtPath, id.Slug.Value,
-				hooks.OrphanLogDir(repoRoot, id.Slug.Value), id.IsMain, env, true)
+			_, _, hookErr = hooks.RunOrphanTrigger(ctx, st, repoID, id.WtID, trigger, actions, repoRoot, wtPath, id.Slug.Value,
+				hooks.OrphanLogDir(repoRoot, id.Slug.Value), id.IsMain, env)
 		} else {
-			out, hookErr = hooks.RunHooks(ctx, trigger, actions, repoRoot, wtPath, id.Slug.Value, id.IsMain, env, true)
+			_, _, hookErr = hooks.RunTrigger(ctx, st, repoID, id.WtID, trigger, actions,
+				repoRoot, wtPath, id.Slug.Value, id.IsMain, env)
 		}
-		hooks.PersistOutcome(ctx, st, repoID, id.WtID, trigger, started, time.Now().UnixMilli(), out)
 		if hookErr != nil {
 			sink.Warn("%s hooks failed for %s (teardown continues): %v", trigger, wtPath, hookErr)
 		}

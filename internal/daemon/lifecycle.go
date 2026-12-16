@@ -488,17 +488,10 @@ func teardownOrphan(ctx context.Context, st *State, repoPath, wtPath string) (er
 	// XDG_STATE_HOME instead of the (deleted) worktree.
 	logDir := hooks.OrphanLogDir(repoPath, row.Slug)
 	runOrphan := func(trigger hooks.Trigger) {
-		actions := trigger.Actions(&cfg.Hooks)
-		if len(actions) == 0 {
-			return
+		if _, _, err := hooks.RunOrphanTrigger(ctx, st.Store, repoID, row.ID, trigger, trigger.Actions(&cfg.Hooks),
+			repoPath, wtPath, row.Slug, logDir, row.IsMain, map[string]string{}); err != nil {
+			slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", trigger, "wt", wtPath, "err", err)
 		}
-		started := hooks.EmitHookStart(ctx, st.Store, repoID, row.ID, trigger, len(actions))
-		out, runErr := hooks.RunHooksOrphan(ctx, trigger, actions,
-			repoPath, wtPath, row.Slug, logDir, row.IsMain, map[string]string{}, true)
-		if runErr != nil {
-			slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", trigger, "wt", wtPath, "err", runErr)
-		}
-		hooks.PersistOutcome(ctx, st.Store, repoID, row.ID, trigger, started, nowMillis(), out)
 	}
 	runOrphan(hooks.DeleteBeforeEngines)
 	if err := ctx.Err(); err != nil {

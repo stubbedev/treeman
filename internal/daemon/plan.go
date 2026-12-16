@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/stubbedev/treeman/internal/atomicfile"
 	"github.com/stubbedev/treeman/internal/config"
@@ -324,13 +323,10 @@ func runTaskHookRun(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if err != nil {
 		return nil, fmt.Errorf("run_plan hook_run: %w", err)
 	}
-	entries := trigger.Actions(&id.cfg.Hooks)
-	started := hooks.EmitHookStart(ctx, st.Store, id.repoID, id.wtID, trigger, len(entries))
-	out, runErr := hooks.RunHooks(ctx, trigger, entries, task.RepoPath,
-		task.WorktreePath, id.sl.Value, id.isMain, task.InheritedEnv, true)
-	hooks.PersistOutcome(ctx, st.Store, id.repoID, id.wtID, trigger, started, time.Now().UnixMilli(), out)
-	if runErr != nil {
-		return nil, runErr
+	out, _, err := hooks.RunTrigger(ctx, st.Store, id.repoID, id.wtID, trigger, trigger.Actions(&id.cfg.Hooks),
+		task.RepoPath, task.WorktreePath, id.sl.Value, id.isMain, task.InheritedEnv)
+	if err != nil {
+		return nil, err
 	}
 	return json.Marshal(map[string]any{"phase": trigger, "outcome": out})
 }

@@ -2059,7 +2059,7 @@ func (s *Step) UnmarshalYAML(node *yaml.Node) error {
 		if err != nil {
 			return err
 		}
-		rest.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: chainRun(cmds)}
+		rest.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ChainCommands(cmds)}
 	}
 	type alias Step
 	return rest.Decode((*alias)(s))
@@ -2070,7 +2070,7 @@ func (Step) JSONSchemaExtend(s *jsonschema.Schema) {
 	s.Properties.Set("run", runSchema(run.Description))
 }
 
-func chainRun(cmds []string) string {
+func ChainCommands(cmds []string) string {
 	if len(cmds) == 1 {
 		return cmds[0]
 	}

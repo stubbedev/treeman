@@ -262,7 +262,6 @@ func finalizeWorktree(
 	}
 	summary := &hooks.Summary{}
 	lease = st.leaseFinalize(context.WithValue(ctx, hookSummaryKey{}, summary), wtRoot)
-	st.wakeWatchdog()
 	defer lease.end()
 	ctx = lease.ctx
 
@@ -600,7 +599,8 @@ func applyFinalizePatches(
 // create-before-engines actions → engine prepare →
 // create-after-engines actions → the afterSetup triggers' actions,
 // each on the lease's current work context. An afterSetup failure is
-// logged and recorded with its runs, never returned. Each phase boundary is a cancellation checkpoint: when a
+// logged and recorded with its runs, never returned, unless the work was
+// cancelled while it ran. Each phase boundary is a cancellation checkpoint: when a
 // concurrent TeardownWorktree fires `cancel`, the next check writes a
 // worktree:create:cancel event and returns (done=true, nil) so the
 // caller stops short of starting the watcher / emitting the done
@@ -663,11 +663,19 @@ func runFinalizeSetupPipeline(
 		return haltedDuringHooks(ctx, st, "after-setup", repoID, wtID, err)
 	}
 	for _, trigger := range afterSetup {
-		if err := runTriggerActions(ctx, st, trigger,
-			&cfg.Hooks, repoRoot, wtRoot, sl.Value,
-			isMain, repoID, wtID, inheritedEnv); err != nil {
-			slog.Warn("after-setup actions", "trigger", trigger, "wt", wtRoot, "err", err)
+		if stop, err := stopBefore(ctx, st, trigger.String()+" hooks", repoID, wtID, nil); stop {
+			return err == nil, err
 		}
+		err := runTriggerActions(ctx, st, trigger,
+			&cfg.Hooks, repoRoot, wtRoot, sl.Value,
+			isMain, repoID, wtID, inheritedEnv)
+		if err == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return haltedDuringHooks(ctx, st, "completion", repoID, wtID, err)
+		}
+		slog.Warn("after-setup actions", "trigger", trigger, "wt", wtRoot, "err", err)
 	}
 	return false, nil
 }
@@ -975,7 +983,6 @@ func FinalizeWorktreeForWatch(
 	}
 	summary := &hooks.Summary{}
 	lease = st.leaseFinalize(context.WithValue(ctx, hookSummaryKey{}, summary), wtRoot)
-	st.wakeWatchdog()
 	defer lease.end()
 	ctx = lease.ctx
 
