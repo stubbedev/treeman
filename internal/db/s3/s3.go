@@ -236,6 +236,7 @@ type objRef struct {
 	key       string
 	versionID *string // versioned delete only; nil otherwise
 	size      int64   // copy only (multipart threshold)
+	etag      string
 }
 
 // pageLister lists ONE page under (prefix, token) with Delimiter="/",
@@ -284,7 +285,7 @@ func (d *Driver) listV2Page(bucket string) pageLister {
 		}
 		objs := make([]objRef, 0, len(out.Contents))
 		for _, o := range out.Contents {
-			objs = append(objs, objRef{key: aws.ToString(o.Key), size: aws.ToInt64(o.Size)})
+			objs = append(objs, objRef{key: aws.ToString(o.Key), size: aws.ToInt64(o.Size), etag: aws.ToString(o.ETag)})
 		}
 		children := commonPrefixes(out.CommonPrefixes)
 		if out.IsTruncated == nil || !*out.IsTruncated {

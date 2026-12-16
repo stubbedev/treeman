@@ -236,9 +236,29 @@ func sampleMissingRows(ctx context.Context, drv nsDriver, ns string, srcSample m
 	return false, ""
 }
 
+type namespaceMover interface {
+	Move(ctx context.Context, active, durable string) error
+}
+
+var (
+	errMoveUnsupported = errors.New("the namespace cannot be moved, only copied")
+	errMoveStranded    = errors.New("the data now lives in the durable copy, but the move did not finish")
+)
+
 // ─── per-engine adapters ────────────────────────────────────
 
 type mysqlNS struct{ d *dbmysql.Driver }
+
+func (a mysqlNS) Move(ctx context.Context, active, durable string) error {
+	err := a.d.MoveDatabase(ctx, active, durable)
+	if _, ok := errors.AsType[*dbmysql.CrossSchemaForeignKeyError](err); ok {
+		return fmt.Errorf("%w: %w", errMoveUnsupported, err)
+	}
+	if _, ok := errors.AsType[*dbmysql.IncompleteMoveError](err); ok {
+		return fmt.Errorf("%w: %w", errMoveStranded, err)
+	}
+	return err
+}
 
 func (a mysqlNS) Exists(ctx context.Context, ns string) (bool, error) {
 	return a.d.DatabaseExists(ctx, ns)
@@ -505,11 +525,7 @@ func (a s3NS) DropDurable(ctx context.Context, durable string) error {
 }
 
 func (a s3NS) Watermark(ctx context.Context, ns string) (string, error) {
-	// S3 exposes no sound, cheap per-bucket write counter (object count
-	// nets to zero across offsetting put/delete; LastModified scans the
-	// whole bucket). Decline to skip captures — correctness over a
-	// micro-optimisation.
-	return "", nil
+	return a.d.WriteWatermark(ctx, ns)
 }
 
 // branchScopeFor reports the scope + canonical engine label for a
@@ -941,14 +957,13 @@ func (a branchScopedArgs) swapBranch(ctx context.Context, active, old, branch st
 	// Lever 1: skip capturing old → durable(old) when `active` provably
 	// still mirrors that durable copy. Sound because the watermark is a
 	// monotonic write counter — an unchanged value cannot hide a write.
-	redundant, err := a.captureRedundant(ctx, active, old)
+	w := a.worktreeEngine()
+	redundant, err := w.captureRedundant(ctx, active, old)
 	if err != nil {
 		return "", err
 	}
 	if redundant {
-		a.event(ctx, store.EvtBranchCaptureSkip,
-			fmt.Sprintf("engine=%s active=%s branch=%s capture skipped (no writes since resume)", a.eng.engine, active, old),
-			map[string]string{"old_branch": old})
+		w.captureSkipped(ctx, active, old)
 	} else if err := a.captureDurable(ctx, active, old); err != nil {
 		return "", fmt.Errorf("capture old branch %q: %w", old, err)
 	}
@@ -1001,29 +1016,52 @@ func captureSkippable(prevClean, durableExists bool, prevWM, curWM string) bool 
 	return prevClean && durableExists && curWM != "" && curWM == prevWM
 }
 
-// captureRedundant probes the live state to decide whether swapBranch may
-// skip capturing `active` into durable(old). Any probe error falls back to
+type worktreeEngine struct {
+	eng        *branchEngine
+	st         *store.Store
+	repoID     int64
+	worktreeID int64
+}
+
+func (a branchScopedArgs) worktreeEngine() worktreeEngine {
+	return worktreeEngine{eng: a.eng, st: a.st, repoID: a.repoID, worktreeID: a.worktreeID}
+}
+
+// captureRedundant probes the live state to decide whether `active` may
+// skip being captured into durable(old). Any probe error falls back to
 // "not redundant" (capture), so a transient failure never risks data loss.
-func (a branchScopedArgs) captureRedundant(ctx context.Context, active, old string) (bool, error) {
-	prevClean, prevWM, ok, err := a.st.GetActiveBranchClean(ctx, a.worktreeID, active)
+func (w worktreeEngine) captureRedundant(ctx context.Context, active, old string) (bool, error) {
+	prevClean, prevWM, ok, err := w.st.GetActiveBranchClean(ctx, w.worktreeID, active)
 	if err != nil {
 		return false, fmt.Errorf("read the clean marker of %s: %w", active, err)
 	}
 	if !ok || !prevClean {
 		return false, nil
 	}
-	dur := a.eng.durable(active, old)
-	durExists, err := a.eng.drv.Exists(ctx, dur)
+	dur := w.eng.durable(active, old)
+	durExists, err := w.eng.drv.Exists(ctx, dur)
 	if err == nil {
 		var curWM string
-		if curWM, err = a.eng.drv.Watermark(ctx, active); err == nil {
+		if curWM, err = w.eng.drv.Watermark(ctx, active); err == nil {
 			return captureSkippable(prevClean, durExists, prevWM, curWM), nil
 		}
 	}
-	a.warn(ctx, store.EvtBranchVerifyWarn,
-		fmt.Sprintf("engine=%s active=%s branch=%s could not prove the capture redundant (%v); capturing", a.eng.engine, active, old, err),
+	w.writeEvent(ctx, store.LevelWarn, store.EvtBranchVerifyWarn,
+		fmt.Sprintf("engine=%s active=%s branch=%s could not prove the capture redundant (%v); capturing", w.eng.engine, active, old, err),
 		map[string]string{"durable": dur, "branch": old, "error": err.Error()})
 	return false, nil
+}
+
+func (w worktreeEngine) captureSkipped(ctx context.Context, active, branch string) {
+	w.writeEvent(ctx, store.LevelInfo, store.EvtBranchCaptureSkip,
+		fmt.Sprintf("engine=%s active=%s branch=%s capture skipped (no writes since resume)", w.eng.engine, active, branch),
+		map[string]string{"old_branch": branch})
+}
+
+func (w worktreeEngine) writeEvent(ctx context.Context, level, typ, msg string, extra map[string]string) {
+	fields := map[string]string{"engine": w.eng.engine, "mode": "branch_scoped"}
+	maps.Copy(fields, extra)
+	_ = w.st.WriteEvent(ctx, level, typ, msg, w.repoID, w.worktreeID, "", 0, fields)
 }
 
 // recordClean writes the lever-1 bookkeeping at the end of a prepare:
@@ -1601,9 +1639,7 @@ func (a branchScopedArgs) warn(ctx context.Context, typ, msg string, extra map[s
 }
 
 func (a branchScopedArgs) writeEvent(ctx context.Context, level, typ, msg string, extra map[string]string) {
-	fields := map[string]string{"engine": a.eng.engine, "mode": "branch_scoped"}
-	maps.Copy(fields, extra)
-	_ = a.st.WriteEvent(ctx, level, typ, msg, a.repoID, a.worktreeID, "", 0, fields)
+	a.worktreeEngine().writeEvent(ctx, level, typ, msg, extra)
 }
 
 // captureDurable captures `active` into `branch`'s durable copy and records
@@ -1655,29 +1691,73 @@ func captureTracked(
 	return nil
 }
 
-// captureBranchScopedOnTeardown snapshots a worktree's current active
-// namespace into the current branch's durable copy before the worktree
-// is deleted, so re-creating it (or another worktree that later swaps to
-// the same branch) can resume. Best-effort: a failure must not block
-// teardown. The active namespace itself is dropped by the normal
-// teardown path afterward.
-func captureBranchScopedOnTeardown(ctx context.Context, eng *branchEngine, st *store.Store, repoID, worktreeID int64, active string) error {
-	branch, ok, err := st.GetActiveBranch(ctx, worktreeID, active)
+func (w worktreeEngine) preserveOnTeardown(ctx context.Context, active string) (bool, error) {
+	branch, ok, err := w.st.GetActiveBranch(ctx, w.worktreeID, active)
 	if err != nil || !ok || branch == "" {
-		return err
+		return false, err
 	}
-	exists, err := eng.drv.Exists(ctx, active)
+	exists, err := w.eng.drv.Exists(ctx, active)
 	if err != nil || !exists {
-		return err
+		return false, err
 	}
-	return captureTracked(ctx, eng, st, store.BranchDurableRow{
-		RepoID:      repoID,
-		WorktreeID:  worktreeID,
-		Engine:      eng.engine,
+	redundant, err := w.captureRedundant(ctx, active, branch)
+	if err != nil {
+		return false, err
+	}
+	if redundant {
+		w.captureSkipped(ctx, active, branch)
+		return false, nil
+	}
+	row := store.BranchDurableRow{
+		RepoID:      w.repoID,
+		WorktreeID:  w.worktreeID,
+		Engine:      w.eng.engine,
 		DBKey:       active,
 		Branch:      branch,
-		DurableName: eng.durable(active, branch),
-	}, captureVerified)
+		DurableName: w.eng.durable(active, branch),
+	}
+	if mover, ok := w.eng.drv.(namespaceMover); ok {
+		moved, err := w.moveTracked(ctx, mover, row)
+		if !errors.Is(err, errMoveUnsupported) {
+			return moved, err
+		}
+		w.writeEvent(ctx, store.LevelInfo, store.EvtBranchVerifyWarn,
+			fmt.Sprintf("engine=%s active=%s branch=%s cannot be moved (%v); copying it instead", w.eng.engine, active, branch, err),
+			map[string]string{"durable": row.DurableName, "branch": branch, "error": err.Error()})
+	}
+	return false, captureTracked(ctx, w.eng, w.st, row, captureVerified)
+}
+
+func (w worktreeEngine) moveTracked(ctx context.Context, mover namespaceMover, row store.BranchDurableRow) (bool, error) {
+	moved := false
+	var stranded error
+	err := captureTracked(ctx, w.eng, w.st, row, func(ctx context.Context, drv nsDriver, active, durable string) error {
+		srcSample, sampled := sampleRows(ctx, drv, active)
+		if err := mover.Move(ctx, active, durable); err != nil {
+			if !errors.Is(err, errMoveStranded) {
+				return err
+			}
+			moved, stranded = true, err
+			return nil
+		}
+		moved = true
+		if !sampled || !sampleHasRows(srcSample) {
+			return nil
+		}
+		if bad, why := sampleMissingRows(ctx, drv, durable, srcSample); bad {
+			stranded = fmt.Errorf("move %s → %s verified EMPTY (%s); kept it as the only copy of the data, investigate the engine",
+				active, durable, why)
+		}
+		return nil
+	})
+	if err == nil || !moved || stranded != nil {
+		return moved, errors.Join(err, stranded)
+	}
+	if berr := mover.Move(ctx, row.DurableName, row.DBKey); berr != nil {
+		return true, errors.Join(err, fmt.Errorf("move %s back into %s after its durable copy could not be recorded: %w",
+			row.DurableName, row.DBKey, berr))
+	}
+	return false, err
 }
 
 // teardownBranchScoped handles `wt delete` for one branch_scoped
@@ -1728,20 +1808,31 @@ func teardownBranchScoped(
 }
 
 func teardownActive(ctx context.Context, eng *branchEngine, st *store.Store, repoID, worktreeID int64, active string) error {
-	if capErr := captureBranchScopedOnTeardown(ctx, eng, st, repoID, worktreeID, active); capErr != nil {
+	w := worktreeEngine{eng: eng, st: st, repoID: repoID, worktreeID: worktreeID}
+	moved, capErr := w.preserveOnTeardown(ctx, active)
+	if capErr != nil {
 		_ = st.WriteEvent(ctx, store.LevelError, store.EvtBranchCaptureError,
-			fmt.Sprintf("%s: capture of %s before teardown failed, keeping it: %v", eng.engine, active, capErr),
+			fmt.Sprintf("%s: capture of %s before teardown failed (moved=%t): %v", eng.engine, active, moved, capErr),
 			repoID, worktreeID, "", 0, map[string]string{"engine": eng.engine, "active": active, "error": capErr.Error()})
-		return fmt.Errorf("capture %s into its durable copy before dropping it: %w", active, capErr)
+		if !moved {
+			return fmt.Errorf("capture %s into its durable copy before dropping it: %w", active, capErr)
+		}
+		return errors.Join(
+			fmt.Errorf("move %s into its durable copy: %w", active, capErr),
+			clearActiveMarkers(ctx, st, worktreeID, active))
 	}
-	if err := eng.drv.Drop(ctx, active); err != nil {
-		return err
+	verb := "moved"
+	if !moved {
+		verb = "dropped"
+		if err := eng.drv.Drop(ctx, active); err != nil {
+			return err
+		}
 	}
 	if err := clearActiveMarkers(ctx, st, worktreeID, active); err != nil {
 		return err
 	}
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtDBDrop,
-		fmt.Sprintf("%s: dropped active %s (branch_scoped; durable copies kept)", eng.engine, active),
+		fmt.Sprintf("%s: %s active %s (branch_scoped; durable copies kept)", eng.engine, verb, active),
 		repoID, worktreeID, "", 0, map[string]any{"engine": eng.engine, "active": active})
 	return nil
 }
@@ -2002,16 +2093,13 @@ func saveActiveNamespace(
 	}
 	dur := eng.durable(active, branch)
 	out.Durable = dur
-	prevClean, prevWM, hasClean, cerr := st.GetActiveBranchClean(ctx, worktreeID, active)
-	if cerr != nil {
-		return out, fmt.Errorf("read the clean marker of %s: %w", active, cerr)
+	redundant, err := worktreeEngine{eng: eng, st: st, repoID: repoID, worktreeID: worktreeID}.captureRedundant(ctx, active, branch)
+	if err != nil {
+		return out, err
 	}
-	if hasClean {
-		durExists, _ := eng.drv.Exists(ctx, dur)
-		if w, werr := eng.drv.Watermark(ctx, active); werr == nil && captureSkippable(prevClean, durExists, prevWM, w) {
-			out.Skipped = "unchanged since last capture (watermark match)"
-			return out, nil
-		}
+	if redundant {
+		out.Skipped = "unchanged since last capture (watermark match)"
+		return out, nil
 	}
 	if err := captureTracked(ctx, eng, st, store.BranchDurableRow{
 		RepoID:      repoID,

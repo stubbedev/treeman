@@ -715,51 +715,7 @@ func (d *Driver) cloneViews(ctx context.Context, source, template string) error 
 	if _, err := conn.ExecContext(ctx, "USE "+qtemplate); err != nil {
 		return fmt.Errorf("USE %s: %w", qtemplate, err)
 	}
-	for len(defs) > 0 {
-		var pending []viewDef
-		var lastErr error
-		for _, def := range defs {
-			if err := createView(ctx, conn, def); err != nil {
-				if !isNoSuchTable(err) {
-					return fmt.Errorf("recreate view %s in %s: %w", def.name, qtemplate, err)
-				}
-				pending, lastErr = append(pending, def), err
-			}
-		}
-		if len(pending) == len(defs) {
-			return fmt.Errorf("recreate views in %s: %d left with unresolvable dependencies: %w", qtemplate, len(pending), lastErr)
-		}
-		defs = pending
-	}
-	return nil
-}
-
-type viewDef struct{ name, create, charset, collation string }
-
-func showCreateView(ctx context.Context, conn *sql.Conn, name string) (viewDef, error) {
-	qv, err := ident.QuoteMySQL(name)
-	if err != nil {
-		return viewDef{}, err
-	}
-	def := viewDef{name: name}
-	var gotName string
-	if err := conn.QueryRowContext(ctx, "SHOW CREATE VIEW "+qv).Scan(&gotName, &def.create, &def.charset, &def.collation); err != nil {
-		return viewDef{}, fmt.Errorf("SHOW CREATE VIEW %s: %w", qv, err)
-	}
-	return def, nil
-}
-
-func createView(ctx context.Context, conn *sql.Conn, def viewDef) error {
-	if _, err := conn.ExecContext(
-		ctx,
-		"SET SESSION character_set_client = ?, collation_connection = ?",
-		def.charset,
-		def.collation,
-	); err != nil {
-		return fmt.Errorf("set view charset %s/%s: %w", def.charset, def.collation, err)
-	}
-	_, err := conn.ExecContext(ctx, def.create)
-	return err
+	return replayViews(ctx, conn, qtemplate, defs)
 }
 
 // isNoSuchTable reports MySQL's ER_NO_SUCH_TABLE: a view's dependency
@@ -786,6 +742,10 @@ func hasErrorNumber(err error, numbers ...uint16) bool {
 // clause itself, and each trigger is created under its original
 // sql_mode (as mysqldump does) so body semantics don't shift.
 func (d *Driver) cloneTriggers(ctx context.Context, source, template string) error {
+	names, err := d.triggerNamesInFiringOrder(ctx, source)
+	if err != nil || len(names) == 0 {
+		return err
+	}
 	qsource, err := ident.QuoteMySQL(source)
 	if err != nil {
 		return err
@@ -794,30 +754,6 @@ func (d *Driver) cloneTriggers(ctx context.Context, source, template string) err
 	if err != nil {
 		return err
 	}
-	rows, err := d.DB.QueryContext(ctx, `
-		SELECT CONVERT(TRIGGER_NAME USING utf8mb4)
-		FROM information_schema.TRIGGERS
-		WHERE TRIGGER_SCHEMA = ?
-		ORDER BY EVENT_OBJECT_TABLE, EVENT_MANIPULATION, ACTION_TIMING, ACTION_ORDER`, source)
-	if err != nil {
-		return fmt.Errorf("list triggers for %s: %w", qsource, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var names []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return err
-		}
-		names = append(names, n)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(names) == 0 {
-		return nil
-	}
-
 	conn, releaseConn, err := sessionConn(ctx, d.DB)
 	if err != nil {
 		return err
@@ -827,71 +763,15 @@ func (d *Driver) cloneTriggers(ctx context.Context, source, template string) err
 		return fmt.Errorf("USE %s: %w", qtemplate, err)
 	}
 	for _, name := range names {
-		mode, stmt, err := showCreateTrigger(ctx, conn, qsource, name)
+		def, err := showTrigger(ctx, conn, qsource, name)
 		if err != nil {
 			return err
 		}
-		if _, err := conn.ExecContext(ctx, "SET SESSION sql_mode = ?", mode); err != nil {
-			return fmt.Errorf("set sql_mode for trigger %s: %w", name, err)
-		}
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("recreate trigger %s on %s: %w", name, qtemplate, err)
+		if err := replayStored(ctx, conn, qtemplate, def); err != nil {
+			return err
 		}
 	}
 	return nil
-}
-
-// showCreateTrigger returns (sql_mode, original CREATE statement) for
-// qsource.name. Scans SHOW CREATE TRIGGER by column position — column 2
-// is sql_mode, column 3 the statement — discarding the rest, so the
-// 6-vs-7 column difference across server versions doesn't matter. The
-// statement references its table unqualified, so the caller must have
-// USE'd the destination database before executing it.
-func showCreateTrigger(ctx context.Context, conn *sql.Conn, qsource, name string) (mode, stmt string, err error) {
-	qt, err := ident.QuoteMySQL(name)
-	if err != nil {
-		return "", "", err
-	}
-	rows, err := conn.QueryContext(ctx, "SHOW CREATE TRIGGER "+qsource+"."+qt)
-	if err != nil {
-		return "", "", fmt.Errorf("SHOW CREATE TRIGGER %s.%s: %w", qsource, qt, err)
-	}
-	defer func() { _ = rows.Close() }()
-	cols, err := rows.Columns()
-	if err != nil {
-		return "", "", err
-	}
-	if len(cols) < 3 {
-		return "", "", fmt.Errorf("SHOW CREATE TRIGGER %s.%s: %d columns, want >= 3", qsource, qt, len(cols))
-	}
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return "", "", err
-		}
-		return "", "", fmt.Errorf("SHOW CREATE TRIGGER %s.%s: empty result", qsource, qt)
-	}
-	vals := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
-	}
-	if err := rows.Scan(ptrs...); err != nil {
-		return "", "", err
-	}
-	return rawString(vals[1]), rawString(vals[2]), nil
-}
-
-// rawString renders a Scan-into-any value (string or []byte from the
-// text protocol) as a string.
-func rawString(v any) string {
-	switch s := v.(type) {
-	case string:
-		return s
-	case []byte:
-		return string(s)
-	default:
-		return fmt.Sprint(s)
-	}
 }
 
 // mysqlCloneFanout caps how many table copies run in parallel inside

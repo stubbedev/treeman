@@ -1227,3 +1227,164 @@ func TestSeedFromBaseSnapshotInheritsFingerprint(t *testing.T) {
 	}
 	f.assertMigratedFP("feature/x", "fp-A")
 }
+
+type movingNS struct {
+	*fakeNS
+	moves   int
+	moveErr error
+}
+
+func (m *movingNS) Move(_ context.Context, active, durable string) error {
+	if m.moveErr != nil && !errors.Is(m.moveErr, errMoveStranded) {
+		return m.moveErr
+	}
+	m.moves++
+	m.data[durable] = m.data[active]
+	delete(m.data, active)
+	return m.moveErr
+}
+
+func (f *bsFixture) teardown() error {
+	f.t.Helper()
+	return teardownActive(context.Background(), f.eng, f.st, f.repoID, f.worktreeID, f.active)
+}
+
+func (f *bsFixture) assertNoMarker() {
+	f.t.Helper()
+	if got, ok, err := f.st.GetActiveBranch(context.Background(), f.worktreeID, f.active); err != nil || ok {
+		f.t.Fatalf("active-branch marker = %q (ok=%t, err=%v), want none", got, ok, err)
+	}
+}
+
+func TestTeardownSkipsCaptureOfUnchangedData(t *testing.T) {
+	f := newBSFixture(t)
+	f.set(f.active, map[string]string{"d": "1"})
+	f.run("develop")
+	calls := f.fake.captureCalls
+
+	if err := f.teardown(); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.captureCalls != calls {
+		t.Fatalf("teardown of unchanged data copied it: captureCalls %d → %d", calls, f.fake.captureCalls)
+	}
+	if f.eventCount(store.EvtBranchCaptureSkip) != 1 {
+		t.Fatalf("want one %s event, got %d", store.EvtBranchCaptureSkip, f.eventCount(store.EvtBranchCaptureSkip))
+	}
+	if dd := f.fake.data[f.durable("develop")]; dd["d"] != "1" {
+		t.Fatalf("durable(develop) after a skipped teardown capture = %v, want it intact", dd)
+	}
+	if _, ok := f.fake.data[f.active]; ok {
+		t.Fatal("teardown kept the active namespace")
+	}
+	f.assertNoMarker()
+}
+
+func TestTeardownCapturesWrittenData(t *testing.T) {
+	f := newBSFixture(t)
+	f.set(f.active, map[string]string{"d": "1"})
+	f.run("develop")
+	f.write(f.active, "x", "2")
+	calls := f.fake.captureCalls
+
+	if err := f.teardown(); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.captureCalls != calls+1 {
+		t.Fatalf("teardown of written data must capture it: captureCalls %d → %d", calls, f.fake.captureCalls)
+	}
+	if dd := f.fake.data[f.durable("develop")]; dd["x"] != "2" {
+		t.Fatalf("durable(develop) = %v, want the write captured", dd)
+	}
+}
+
+func TestTeardownMovesWrittenDataAndResumesIt(t *testing.T) {
+	f := newBSFixture(t)
+	mover := &movingNS{fakeNS: f.fake}
+	f.eng.drv = mover
+	f.set(f.active, map[string]string{"d": "1"})
+	f.run("develop")
+	f.write(f.active, "x", "2")
+	calls := f.fake.captureCalls
+
+	if err := f.teardown(); err != nil {
+		t.Fatal(err)
+	}
+	if mover.moves != 1 || f.fake.captureCalls != calls {
+		t.Fatalf("teardown must move instead of copy: moves=%d captureCalls %d → %d", mover.moves, calls, f.fake.captureCalls)
+	}
+	if _, ok := f.fake.data[f.active]; ok {
+		t.Fatal("the moved active namespace still exists")
+	}
+	f.assertNoMarker()
+	rows, err := f.st.ListBranchDurables(context.Background(), f.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].DurableName != f.durable("develop") {
+		t.Fatalf("tracked durables = %+v, want the moved durable(develop)", rows)
+	}
+
+	out := f.run("develop")
+	if out.Decision != "seed:resume" {
+		t.Fatalf("decision after re-creating = %q, want seed:resume", out.Decision)
+	}
+	f.assertActive("d", "x")
+}
+
+func TestTeardownFallsBackToCopyWhenTheNamespaceCannotBeMoved(t *testing.T) {
+	f := newBSFixture(t)
+	mover := &movingNS{fakeNS: f.fake, moveErr: fmt.Errorf("%w: cross-schema foreign key", errMoveUnsupported)}
+	f.eng.drv = mover
+	f.set(f.active, map[string]string{"d": "1"})
+	f.run("develop")
+	f.write(f.active, "x", "2")
+	calls := f.fake.captureCalls
+
+	if err := f.teardown(); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.captureCalls != calls+1 {
+		t.Fatalf("an unmovable namespace must be copied: captureCalls %d → %d", calls, f.fake.captureCalls)
+	}
+	if dd := f.fake.data[f.durable("develop")]; dd["x"] != "2" {
+		t.Fatalf("durable(develop) = %v, want the copied write", dd)
+	}
+	if _, ok := f.fake.data[f.active]; ok {
+		t.Fatal("the copied active namespace was not dropped")
+	}
+}
+
+func TestTeardownKeepsActiveWhenTheMoveFails(t *testing.T) {
+	f := newBSFixture(t)
+	f.eng.drv = &movingNS{fakeNS: f.fake, moveErr: errors.New("RENAME TABLE: lock wait timeout")}
+	f.set(f.active, map[string]string{"d": "1"})
+	f.run("develop")
+	f.write(f.active, "x", "2")
+
+	if err := f.teardown(); err == nil {
+		t.Fatal("a failed move must fail the teardown")
+	}
+	f.assertActive("d", "x")
+	f.assertMarker("develop")
+}
+
+func TestTeardownRecordsAStrandedMove(t *testing.T) {
+	f := newBSFixture(t)
+	f.eng.drv = &movingNS{fakeNS: f.fake, moveErr: fmt.Errorf("%w: drop the emptied source", errMoveStranded)}
+	f.set(f.active, map[string]string{"d": "1"})
+	f.run("develop")
+	f.write(f.active, "x", "2")
+
+	if err := f.teardown(); !errors.Is(err, errMoveStranded) {
+		t.Fatalf("teardown = %v, want the stranded-move error", err)
+	}
+	rows, err := f.st.ListBranchDurables(context.Background(), f.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the durable holding the only copy must stay tracked, got %+v", rows)
+	}
+	f.assertNoMarker()
+}
