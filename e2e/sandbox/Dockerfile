@@ -25,6 +25,7 @@ RUN apk add --no-cache \
         php85-xml \
         php85-xmlwriter \
         redis \
+        util-linux \
         xz \
         zstd
 
