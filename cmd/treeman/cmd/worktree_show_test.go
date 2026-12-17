@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/ports"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -93,5 +95,35 @@ func TestPrepareSummary(t *testing.T) {
 	}
 	if strings.Contains(out, "9s") {
 		t.Errorf("older run leaked into summary:\n%s", out)
+	}
+}
+
+func TestWorktreeHeaderShowsMainWorktreePorts(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	repoID, err := st.EnsureRepo(ctx, "/tmp/repo", "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainID, err := st.EnsureMainWorktree(ctx, repoID, "/tmp/repo", "main_main", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Ports: map[string]config.PortSpec{
+		"web": {Range: config.PortRange{Min: 8001, Max: 8100}, Main: 8000},
+	}}
+	if _, err := ports.New().Allocate(ctx, st, cfg, repoID, mainID); err != nil {
+		t.Fatal(err)
+	}
+	out, err := worktreeHeader(ctx, st, worktreeRow{ID: mainID, Slug: "main_main", Branch: "main", Path: "/tmp/repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "ports:  web=8000") {
+		t.Fatalf("main worktree header missing its ports:\n%s", out)
 	}
 }

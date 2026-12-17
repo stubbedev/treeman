@@ -311,3 +311,158 @@ func max16(a, b uint16) uint16 {
 	}
 	return b
 }
+
+func twoFreePorts(t *testing.T) (uint16, uint16) {
+	t.Helper()
+	first, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	second, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	a, ok := first.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener addr %T is not TCP", first.Addr())
+	}
+	b, ok := second.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener addr %T is not TCP", second.Addr())
+	}
+	return uint16(a.Port), uint16(b.Port) //nolint:gosec // ports from live TCP listeners are 0-65535
+}
+
+func TestMainWorktreeGetsDeclaredMainPortsOnly(t *testing.T) {
+	ctx := context.Background()
+	st, repoID, _ := openStore(t)
+	mainID, err := st.EnsureMainWorktree(ctx, repoID, "/repos/test", "main_test", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	firstAddr, ok := first.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener addr %T is not TCP", first.Addr())
+	}
+	a := uint16(firstAddr.Port) //nolint:gosec // port from a live TCP listener
+	b := pickFreePort(t)
+	cfg := &config.Config{
+		Ports: map[string]config.PortSpec{
+			"assets": {Range: config.PortRange{Min: 1, Max: 1}},
+			"web":    {Range: config.PortRange{Min: 1, Max: 1}, Main: a},
+			"ws":     {Range: config.PortRange{Min: 1, Max: 1}, Main: b},
+		},
+	}
+	allocs, err := New().Allocate(ctx, st, cfg, repoID, mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]uint16{}
+	for _, al := range allocs {
+		got[al.Name] = al.Port
+	}
+	if len(allocs) != 2 || got["web"] != a || got["ws"] != b {
+		t.Fatalf("main allocations = %+v, want web=%d ws=%d without assets", allocs, a, b)
+	}
+	rows, err := st.LoadWorktreePorts(ctx, mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows["web"] != a || rows["ws"] != b {
+		t.Fatalf("main port rows = %v, want web=%d ws=%d", rows, a, b)
+	}
+	if _, ok := rows["assets"]; ok {
+		t.Fatal("a slot without main must yield no row")
+	}
+}
+
+func TestLinkedWorktreeIsNeverAllocatedAReposMainPort(t *testing.T) {
+	ctx := context.Background()
+	st, repoID, linkedID := openStore(t)
+	mainID, err := st.EnsureMainWorktree(ctx, repoID, "/repos/test", "main_test", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := pickFreePort(t)
+	mainCfg := &config.Config{
+		Ports: map[string]config.PortSpec{
+			"web": {Range: config.PortRange{Min: 1, Max: 1}, Main: port},
+		},
+	}
+	if _, err := New().Allocate(ctx, st, mainCfg, repoID, mainID); err != nil {
+		t.Fatal(err)
+	}
+	linkedCfg := &config.Config{
+		Ports: map[string]config.PortSpec{
+			"web": {Range: config.PortRange{Min: port, Max: port}},
+		},
+	}
+	if _, err := New().Allocate(ctx, st, linkedCfg, repoID, linkedID); !errors.Is(err, ErrExhausted) {
+		t.Fatalf("linked worktree allocation = %v, want ErrExhausted for the main port", err)
+	}
+	otherRepoID, err := st.EnsureRepo(ctx, "/repos/other", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherWtID, err := st.EnsureWorktree(ctx, otherRepoID, "/repos/other/.worktrees/x", "x", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New().Allocate(ctx, st, linkedCfg, otherRepoID, otherWtID); !errors.Is(err, ErrExhausted) {
+		t.Fatalf("another repo's linked worktree allocation = %v, want ErrExhausted for the main port", err)
+	}
+}
+
+func TestSyncMainUpdatesAndReleasesMainPorts(t *testing.T) {
+	ctx := context.Background()
+	st, repoID, _ := openStore(t)
+	mainID, err := st.EnsureMainWorktree(ctx, repoID, "/repos/test", "main_test", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPort, newPort := twoFreePorts(t)
+	cfg := &config.Config{
+		Ports: map[string]config.PortSpec{
+			"web": {Range: config.PortRange{Min: 1, Max: 1}, Main: oldPort},
+		},
+	}
+	if _, err := New().Allocate(ctx, st, cfg, repoID, mainID); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Ports["web"] = config.PortSpec{Range: config.PortRange{Min: 1, Max: 1}, Main: newPort}
+	if _, err := SyncMain(ctx, st, cfg, repoID, mainID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.LoadWorktreePorts(ctx, mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows["web"] != newPort {
+		t.Fatalf("main port rows after change = %v, want web=%d", rows, newPort)
+	}
+	held, err := st.ListHeldPorts(ctx, oldPort, oldPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 0 {
+		t.Fatalf("old main port %d is still held: %v", oldPort, held)
+	}
+	cfg.Ports["web"] = config.PortSpec{Range: config.PortRange{Min: 1, Max: 1}}
+	if _, err := SyncMain(ctx, st, cfg, repoID, mainID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = st.LoadWorktreePorts(ctx, mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("rows after removing main = %v, want none", rows)
+	}
+}

@@ -453,3 +453,26 @@ hooks:
 		t.Errorf("3rd action: %#v", a)
 	}
 }
+
+func TestParsePortSpecMain(t *testing.T) {
+	cfg, err := Parse([]byte(`
+ports:
+  web:
+    range: [8001, 8100]
+    main: 8000
+  ws: [6001, 6100]
+`), "c.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Ports["web"].Main; got != 8000 {
+		t.Errorf("web main = %d, want 8000", got)
+	}
+	if got := cfg.Ports["ws"].Main; got != 0 {
+		t.Errorf("ws main = %d, want 0", got)
+	}
+	_, err = Parse([]byte("ports:\n  web: {range: [8001, 8100], main: 0}\n"), "c.yaml")
+	if err == nil || !strings.Contains(err.Error(), "main must be a non-zero port") {
+		t.Errorf("main: 0 error = %v, want non-zero rejection", err)
+	}
+}

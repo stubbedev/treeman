@@ -1126,16 +1126,19 @@ func (c SnapshotsConfig) ResolvedCapPerRepo() uint32 {
 
 // PortSpec — one entry in the top-level `ports:` block. Declares the
 // inclusive `[min, max]` TCP port range treeman will allocate from
-// when assigning this slot to a new worktree. Treeman picks the
-// first free port in the range that is both (a) not bound by an
-// active TCP listener on `127.0.0.1` and (b) not already recorded
-// in the `worktree_ports` table for another live worktree.
+// when assigning this slot to a new worktree, and optionally the
+// fixed port the main worktree uses. Treeman picks the first free
+// port in the range that is both (a) not bound by an active TCP
+// listener on `127.0.0.1` and (b) not already recorded in the
+// `worktree_ports` table for another live worktree. Main ports are
+// used as declared and need not be free when recorded.
 //
 // YAML shape:
 //
 //	ports:
 //	  octane:
 //	    range: [8000, 8999]
+//	    main: 8000
 //	  webpack:
 //	    range: [3000, 3999]
 //
@@ -1147,6 +1150,10 @@ type PortSpec struct {
 	// Range is the inclusive [min, max] port range. Min and max must
 	// satisfy 1 ≤ min ≤ max ≤ 65535. Required.
 	Range PortRange `yaml:"range"`
+
+	// Main is the fixed port the main worktree uses for this slot. It
+	// must be outside Range and unique across slots.
+	Main uint16 `yaml:"main,omitempty"`
 }
 
 // PortRange is an inclusive `[min, max]` port range.
@@ -1155,14 +1162,22 @@ type PortRange struct {
 	Max uint16
 }
 
-// UnmarshalYAML accepts either the structured `{range: [min, max]}`
+// UnmarshalYAML accepts either the structured `{range: [min, max], main: port}`
 // form or the shorthand `[min, max]` two-element sequence.
 func (p *PortSpec) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.SequenceNode:
 		return p.Range.UnmarshalYAML(node)
 	case yaml.MappingNode:
-		return node.Decode((*plainPortSpec)(p))
+		if err := node.Decode((*plainPortSpec)(p)); err != nil {
+			return err
+		}
+		for key := range mappingPairs(node) {
+			if key.Value == "main" && p.Main == 0 {
+				return fmt.Errorf("port spec (line %d): main must be a non-zero port", key.Line)
+			}
+		}
+		return nil
 	default:
 		return fmt.Errorf("port spec (line %d): want a mapping or [min, max] sequence", node.Line)
 	}
@@ -1205,6 +1220,12 @@ func (PortSpec) JSONSchema() *jsonschema.Schema {
 	}
 	props := orderedmap.New[string, *jsonschema.Schema]()
 	props.Set("range", rangeSchema)
+	props.Set("main", &jsonschema.Schema{
+		Type:        "integer",
+		Minimum:     json.Number("1"),
+		Maximum:     json.Number("65535"),
+		Description: "Fixed TCP port for the main worktree; must be outside range and unique across slots.",
+	})
 	return &jsonschema.Schema{
 		OneOf: []*jsonschema.Schema{
 			rangeSchema,
@@ -1216,7 +1237,7 @@ func (PortSpec) JSONSchema() *jsonschema.Schema {
 				Description:          "Structured port-spec mapping.",
 			},
 		},
-		Description: "Per-worktree port slot: an inclusive [min, max] range. Shorthand `[min, max]` is accepted; the long form is `{range: [min, max]}`.",
+		Description: "Per-worktree port slot: an inclusive [min, max] range and an optional fixed main worktree port. Shorthand `[min, max]` is accepted; the long form is `{range: [min, max], main: port}`.",
 	}
 }
 

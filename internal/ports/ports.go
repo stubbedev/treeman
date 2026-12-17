@@ -69,7 +69,8 @@ func New() Allocator { return defaultAllocator{} }
 type defaultAllocator struct{}
 
 // Allocate walks every declared port slot in alphabetical order and
-// reserves a free port per slot.
+// reserves a free port per slot. For the main worktree it records each
+// slot's declared main port instead and skips slots without one.
 //
 // Idempotent: a slot the worktree already holds is left untouched and
 // its existing port is returned as-is. This lets the call run on every
@@ -88,6 +89,13 @@ func (defaultAllocator) Allocate(
 	if len(slots) == 0 {
 		return nil, nil
 	}
+	row, err := st.ActiveWorktreeByID(ctx, worktreeID)
+	if err != nil {
+		return nil, fmt.Errorf("read worktree %d to allocate its ports: %w", worktreeID, err)
+	}
+	if row.IsMain {
+		return SyncMain(ctx, st, cfg, repoID, worktreeID)
+	}
 	existing, err := st.LoadWorktreePorts(ctx, worktreeID)
 	if err != nil {
 		return nil, err
@@ -102,26 +110,116 @@ func (defaultAllocator) Allocate(
 		spec := cfg.Ports[name]
 		port, reused, err := allocateOne(ctx, st, repoID, worktreeID, name, spec)
 		if err != nil {
-			// Roll back only the slots this call added — ports the
-			// worktree already held must survive a partial-allocation
-			// failure (e.g. a newly-declared slot whose range is full).
-			allocErr := fmt.Errorf("allocate port %q: %w", name, err)
-			for _, n := range allocatedThisCall {
-				if relErr := st.ReleaseWorktreePort(ctx, worktreeID, n); relErr != nil {
-					allocErr = errors.Join(allocErr, fmt.Errorf("roll back port slot %q of worktree %d: %w", n, worktreeID, relErr))
-				}
-			}
-			return nil, allocErr
+			return rollbackPorts(ctx, st, worktreeID, allocatedThisCall, fmt.Errorf("allocate port %q: %w", name, err))
 		}
-		// A reused slot was written by a concurrent allocate pass, not
-		// this one — leave it out of the rollback set so a later failure
-		// can't delete the other pass's row.
 		if !reused {
 			allocatedThisCall = append(allocatedThisCall, name)
 		}
 		out = append(out, Allocation{Name: name, Port: port})
 	}
 	return out, nil
+}
+
+// SyncMain makes the main worktree's port rows match the declared main
+// ports: changing a slot releases its old row before recording the new
+// one, a slot without a main port holds none, and slots no longer
+// declared are released. Main ports are recorded without the free-port
+// probe because the developer's own server may be listening on them.
+func SyncMain(
+	ctx context.Context,
+	st *store.Store,
+	cfg *config.Config,
+	repoID, worktreeID int64,
+) ([]Allocation, error) {
+	slots := cfg.PortSlotNames()
+	desired := cfg.MainPorts()
+	existing, err := st.LoadWorktreePorts(ctx, worktreeID)
+	if err != nil {
+		return nil, fmt.Errorf("read the ports of main worktree %d: %w", worktreeID, err)
+	}
+	removed := make(map[string]uint16)
+	for _, name := range store.SortedSlotNames(existing) {
+		if desired[name] == existing[name] {
+			continue
+		}
+		if err := st.ReleaseWorktreePort(ctx, worktreeID, name); err != nil {
+			return rollbackMainPorts(ctx, st, repoID, worktreeID, nil, removed,
+				fmt.Errorf("release old main port slot %q of worktree %d: %w", name, worktreeID, err))
+		}
+		removed[name] = existing[name]
+	}
+	out := make([]Allocation, 0, len(desired))
+	var allocatedThisCall []string
+	for _, name := range slots {
+		port, ok := desired[name]
+		if !ok {
+			continue
+		}
+		if existing[name] == port {
+			out = append(out, Allocation{Name: name, Port: port})
+			continue
+		}
+		switch err := st.AllocateWorktreePort(ctx, repoID, worktreeID, name, port); {
+		case err == nil:
+			allocatedThisCall = append(allocatedThisCall, name)
+			out = append(out, Allocation{Name: name, Port: port})
+		case errors.Is(err, store.ErrSlotHeld):
+			held, herr := st.LookupWorktreePort(ctx, worktreeID, name)
+			if herr != nil {
+				return rollbackMainPorts(ctx, st, repoID, worktreeID, allocatedThisCall, removed,
+					fmt.Errorf("look up main port slot %q of worktree %d after a concurrent allocation: %w", name, worktreeID, herr))
+			}
+			if held == 0 {
+				return rollbackMainPorts(ctx, st, repoID, worktreeID, allocatedThisCall, removed,
+					fmt.Errorf("main port slot %q of worktree %d vanished after a concurrent allocation", name, worktreeID))
+			}
+			out = append(out, Allocation{Name: name, Port: held})
+		case errors.Is(err, store.ErrPortInUse):
+			return rollbackMainPorts(ctx, st, repoID, worktreeID, allocatedThisCall, removed,
+				fmt.Errorf("allocate main port %q: port %d is already held by another worktree", name, port))
+		default:
+			return rollbackMainPorts(ctx, st, repoID, worktreeID, allocatedThisCall, removed,
+				fmt.Errorf("allocate main port %q: %w", name, err))
+		}
+	}
+	return out, nil
+}
+
+func rollbackMainPorts(
+	ctx context.Context,
+	st *store.Store,
+	repoID, worktreeID int64,
+	allocated []string,
+	removed map[string]uint16,
+	cause error,
+) ([]Allocation, error) {
+	_, cause = rollbackPorts(ctx, st, worktreeID, allocated, cause)
+	for _, name := range store.SortedSlotNames(removed) {
+		switch err := st.AllocateWorktreePort(ctx, repoID, worktreeID, name, removed[name]); {
+		case err == nil, errors.Is(err, store.ErrSlotHeld):
+		default:
+			cause = errors.Join(cause, fmt.Errorf(
+				"restore main port slot %q (%d) of worktree %d: %w",
+				name, removed[name], worktreeID, err,
+			))
+		}
+	}
+	return nil, cause
+}
+
+func rollbackPorts(
+	ctx context.Context,
+	st *store.Store,
+	worktreeID int64,
+	allocated []string,
+	cause error,
+) ([]Allocation, error) {
+	for _, name := range allocated {
+		if err := st.ReleaseWorktreePort(ctx, worktreeID, name); err != nil {
+			cause = errors.Join(cause, fmt.Errorf("roll back port slot %q of worktree %d: %w", name, worktreeID, err))
+		}
+	}
+	return nil, cause
 }
 
 // allocateOne reserves one free port for (repoID, worktreeID, name)

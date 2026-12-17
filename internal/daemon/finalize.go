@@ -421,9 +421,9 @@ func finalizeWorktree(
 	// external `git worktree add` reaches finalize via the lifecycle
 	// watcher with no ports yet, so without this its patches/hooks would
 	// see empty port values. Allocate is idempotent — a no-op when the
-	// CLI already filled every slot. Skipped for the main worktree
-	// (same rationale as patches: it IS the canonical clone).
-	if len(cfg.Ports) > 0 && !isMain {
+	// CLI already filled every slot. For the main worktree it records
+	// the declared main ports and skips slots without one.
+	if len(cfg.Ports) > 0 {
 		allocatePortsWithEvents(ctx, st, &cfg, wtRoot, repoID, wtID)
 	}
 	st.privateServers.reconcile(ctx, privateWorktree{
@@ -594,10 +594,10 @@ func bringInWithEvents(
 }
 
 // allocatePortsWithEvents allocates the configured port slots for a
-// non-main worktree, emitting wt_port_alloc on success (with the
-// slot→port map) or wt_port_alloc_error on failure. Idempotent — a
-// no-op when the CLI already filled every slot. Extracted from
-// FinalizeWorktree to keep that function under the complexity gate.
+// worktree, emitting wt_port_alloc on success (with the slot→port
+// map) or wt_port_alloc_error on failure. Idempotent — a no-op when
+// the CLI already filled every slot. Extracted from FinalizeWorktree
+// to keep that function under the complexity gate.
 func allocatePortsWithEvents(
 	ctx context.Context,
 	st *State,

@@ -973,9 +973,9 @@ func WithStores(
 }
 
 // stepContext is the context the steps of worktreeID's stores render
-// their env in: its slug, its allocated ports and every store at the
-// address its configured connection serves it, since a step builds the
-// store itself rather than reaching a private server that serves it.
+// their env in: its slug, its ports and every store at the address its
+// configured connection serves it, since a step builds the store itself
+// rather than reaching a private server that serves it.
 func stepContext(
 	ctx context.Context,
 	cfg *config.Config,
@@ -984,14 +984,11 @@ func stepContext(
 	st *store.Store,
 	worktreeID int64,
 ) (template.Context, error) {
-	var ports map[string]uint16
-	if st != nil {
-		var err error
-		if ports, err = st.LoadWorktreePorts(ctx, worktreeID); err != nil {
-			return template.Context{}, fmt.Errorf("read the ports of worktree %d: %w", worktreeID, err)
-		}
+	portMap, err := worktreePorts(ctx, cfg, st, worktreeID)
+	if err != nil {
+		return template.Context{}, err
 	}
-	return WithStores(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(ports), worktreePath, nil, 0)
+	return WithStores(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(portMap), worktreePath, nil, 0)
 }
 
 // PrivateServerHost is the address treemand listens on for a
@@ -1013,8 +1010,9 @@ func privateStoreRef(d config.StoreConfig, tplCtx template.Context) (template.St
 }
 
 // PatchContext is the context the patches of worktreeID render in: its
-// slug, its allocated ports and every store, with each private store at
-// the loopback address of the worktree's port slot.
+// slug, its ports (the main worktree's declared main ports, or a linked
+// worktree's allocated ports) and every store, with each private store
+// at the loopback address of the worktree's port slot.
 func PatchContext(
 	ctx context.Context,
 	cfg *config.Config,
@@ -1023,11 +1021,32 @@ func PatchContext(
 	st *store.Store,
 	worktreeID int64,
 ) (template.Context, error) {
-	ports, err := st.LoadWorktreePorts(ctx, worktreeID)
+	portMap, err := worktreePorts(ctx, cfg, st, worktreeID)
 	if err != nil {
-		return template.Context{}, fmt.Errorf("read the ports of worktree %d: %w", worktreeID, err)
+		return template.Context{}, err
 	}
-	return WithStores(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(ports), worktreePath, st, worktreeID)
+	return WithStores(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(portMap), worktreePath, st, worktreeID)
+}
+
+// worktreePorts is the slot→port map worktreeID renders `{port.<slot>}`
+// from: the main worktree's declared main ports, or a linked worktree's
+// allocated ports.
+func worktreePorts(ctx context.Context, cfg *config.Config, st *store.Store, worktreeID int64) (map[string]uint16, error) {
+	if st == nil {
+		return nil, nil
+	}
+	row, err := st.ActiveWorktreeByID(ctx, worktreeID)
+	if err != nil {
+		return nil, fmt.Errorf("read worktree %d to resolve its ports: %w", worktreeID, err)
+	}
+	if row.IsMain {
+		return cfg.MainPorts(), nil
+	}
+	portMap, err := st.LoadWorktreePorts(ctx, worktreeID)
+	if err != nil {
+		return nil, fmt.Errorf("read the ports of worktree %d: %w", worktreeID, err)
+	}
+	return portMap, nil
 }
 
 func renderStore(

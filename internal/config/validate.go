@@ -64,8 +64,18 @@ func (c *Config) Validate() error {
 		errs = appendIfErr(errs, c.validateMain(path, d))
 	}
 
-	for name, spec := range c.Ports {
+	seenMain := make(map[uint16]string, len(c.Ports))
+	for _, name := range c.PortSlotNames() {
+		spec := c.Ports[name]
 		errs = appendIfErr(errs, validatePortSlot(name, spec))
+		if spec.Main == 0 {
+			continue
+		}
+		if other, dup := seenMain[spec.Main]; dup {
+			errs = append(errs, fmt.Errorf("ports.%s: main %d is already the main port of ports.%s", name, spec.Main, other))
+			continue
+		}
+		seenMain[spec.Main] = name
 	}
 
 	for _, path := range slices.Sorted(maps.Keys(c.Files)) {
@@ -113,6 +123,18 @@ func (c *Config) PortSlotNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// MainPorts returns the fixed ports the main worktree uses, keyed by
+// slot name. Slots without a main port are omitted.
+func (c *Config) MainPorts() map[string]uint16 {
+	ports := make(map[string]uint16, len(c.Ports))
+	for name, spec := range c.Ports {
+		if spec.Main != 0 {
+			ports[name] = spec.Main
+		}
+	}
+	return ports
 }
 
 // IDPattern is what a store id and a port slot name match, so each
@@ -226,6 +248,9 @@ func validatePortSlot(name string, spec PortSpec) error {
 	}
 	if spec.Range.Min > spec.Range.Max {
 		return fmt.Errorf("ports[%s]: range invalid (min %d > max %d)", name, spec.Range.Min, spec.Range.Max)
+	}
+	if spec.Main != 0 && spec.Main >= spec.Range.Min && spec.Main <= spec.Range.Max {
+		return fmt.Errorf("ports.%s: main %d is inside range [%d, %d]", name, spec.Main, spec.Range.Min, spec.Range.Max)
 	}
 	return nil
 }

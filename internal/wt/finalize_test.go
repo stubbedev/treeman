@@ -318,3 +318,36 @@ func TestRunLocalFinalizeWarnsOnContinueOnErrorHook(t *testing.T) {
 		t.Fatalf("end event does not name the failed hook: %q", last.Message)
 	}
 }
+
+func TestRunLocalFinalizeRecordsMainWorktreePorts(t *testing.T) {
+	withoutDaemon(t)
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "tm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	repo := t.TempDir()
+	repoID, err := st.EnsureRepo(ctx, repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainID, err := st.EnsureMainWorktree(ctx, repoID, repo, "main_repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Ports: map[string]config.PortSpec{
+		"web": {Range: config.PortRange{Min: 8001, Max: 8100}, Main: 18000},
+	}}
+	if err := RunLocalFinalize(ctx, cfg, repo, repo, slug.Slug{Value: "main_repo"},
+		true, st, repoID, mainID, nil, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.LoadWorktreePorts(ctx, mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows["web"] != 18000 {
+		t.Fatalf("main port rows = %v, want web=18000", rows)
+	}
+}

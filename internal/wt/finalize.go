@@ -101,8 +101,8 @@ func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (setupFinis
 	// Materialize links/copies + render patches before hooks fire (a
 	// before-engines hook may read the copied/patched `.env`). The daemon
 	// path does this in FinalizeWorktree; this mirror covers the detached
-	// child / `wt finalize --local` fallback. Skipped for the main
-	// worktree (src == dst), matching the daemon.
+	// child / `wt finalize --local` fallback. Links, copies and patches
+	// are skipped for the main worktree (src == dst), matching the daemon.
 	if !r.isMain {
 		links, err := LinkPaths(ctx, r.cfg, r.repoRoot, r.wtPath)
 		if err != nil {
@@ -114,9 +114,11 @@ func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (setupFinis
 		if err := BringInFiles(ctx, r.repoRoot, r.wtPath, r.cfg.CopyPaths(), "copy", r.sink); err != nil {
 			return false, err
 		}
-		if _, err := ports.New().Allocate(ctx, r.st, r.cfg, r.repoID, r.wtID); err != nil {
-			return false, fmt.Errorf("allocate ports for %s: %w", r.wtPath, err)
-		}
+	}
+	if _, err := ports.New().Allocate(ctx, r.st, r.cfg, r.repoID, r.wtID); err != nil {
+		return false, fmt.Errorf("allocate ports for %s: %w", r.wtPath, err)
+	}
+	if !r.isMain {
 		tplCtx, err := prepare.PatchContext(ctx, r.cfg, r.sl, r.wtPath, r.st, r.wtID)
 		if err != nil {
 			return false, fmt.Errorf("build the patch context of %s: %w", r.wtPath, err)

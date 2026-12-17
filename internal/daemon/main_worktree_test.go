@@ -124,3 +124,44 @@ func TestEnrollMainWorktreeEnableDisableRoundTrip(t *testing.T) {
 		t.Errorf("re-enable should reuse row id %d, got %d", id, id3)
 	}
 }
+
+func TestFinalizeRecordsTheMainWorktreesPorts(t *testing.T) {
+	requireGitAutofetch(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TREEMAN_CONFIG", "")
+	ctx := context.Background()
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitRun(t, "", "init", "-q", "-b", "main", repo)
+	gitRun(t, repo, "config", "user.email", "t@t")
+	gitRun(t, repo, "config", "user.name", "t")
+	cfgBody := "auto_fetch:\n  enabled: false\nmain_worktree:\n  enabled: true\nports:\n  web:\n    range: [8001, 8100]\n    main: 18000\n"
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfgBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-q", "-m", "init")
+	st := newTestState(t)
+	t.Cleanup(func() { st.UnregisterWtWatcher(repo) })
+	if err := FinalizeWorktree(ctx, st, repo, repo, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	repoID, err := st.Store.LookupRepoID(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := st.Store.LookupMainWorktree(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.ID == 0 {
+		t.Fatal("finalize did not enroll the main worktree")
+	}
+	rows, err := st.Store.LoadWorktreePorts(ctx, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows["web"] != 18000 {
+		t.Fatalf("main port rows = %v, want web=18000", rows)
+	}
+}

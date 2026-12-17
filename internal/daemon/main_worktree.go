@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/stubbedev/treeman/internal/ports"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
@@ -61,6 +62,9 @@ func EnrollMainWorktree(ctx context.Context, st *State, repoPath string) (int64,
 		if err := st.Store.MarkWorktreeDeleted(ctx, existing.ID); err != nil {
 			return 0, fmt.Errorf("mark main deleted: %w", err)
 		}
+		if err := st.Store.ReleaseWorktreePorts(ctx, existing.ID); err != nil {
+			return 0, fmt.Errorf("release main worktree ports: %w", err)
+		}
 		// Preempt any in-flight FinalizeWorktree against the repo root
 		// before we tear the row down. Without this a finalize that's
 		// halfway through prepare can still write per-branch DBs and
@@ -85,6 +89,9 @@ func EnrollMainWorktree(ctx context.Context, st *State, repoPath string) (int64,
 	id, err := st.Store.EnsureMainWorktree(ctx, repoID, repoPath, sl.Value, branch)
 	if err != nil {
 		return 0, fmt.Errorf("ensure main wt: %w", err)
+	}
+	if _, err := ports.SyncMain(ctx, st.Store, &cfg, repoID, id); err != nil {
+		return 0, fmt.Errorf("reserve the main worktree's ports: %w", err)
 	}
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtMainEnroll,
 		"main worktree row upserted",

@@ -542,6 +542,18 @@ enabled, because the repo root's `.env` is not patched. The main
 worktree uses the store's own `workers` and `fanout`, with worker names
 derived from `main` (`app_test_1`, …).
 
+A port slot can declare the main worktree's fixed port next to the
+range for linked worktrees. The main port must lie outside the range
+and be unique across slots; `{port.<slot>}` resolves to it in the main
+worktree, and a slot without `main` is a render error there.
+
+```yaml
+ports:
+  web:    {range: [8001, 8100], main: 8000}
+  assets: {range: [3001, 3100], main: 3000}
+  ws:     [6002, 6100]
+```
+
 Flip on with `treeman main enable` — this patches `.treeman.yaml`,
 asks the daemon to reload, then dispatches a finalize against the
 repo root so `create-*` hooks run immediately. Reverse with

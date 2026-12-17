@@ -950,7 +950,7 @@ _Allowed: `auto`, `notify-send`, `osascript`, `none`_
 
 ### PortSpec
 
-Per-worktree port slot: an inclusive [min, max] range. Shorthand `[min, max]` is accepted; the long form is `{range: [min, max]}`.
+Per-worktree port slot: an inclusive [min, max] range and an optional fixed main worktree port. Shorthand `[min, max]` is accepted; the long form is `{range: [min, max], main: port}`.
 
 ### PostgresConn
 

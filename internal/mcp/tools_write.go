@@ -1398,6 +1398,20 @@ func repairPorts(ctx context.Context, st *store.Store, cfg *config.Config, repoI
 	if len(slots) == 0 {
 		return repairAction{Action: "ports", Status: "skipped", Detail: "no port slots configured"}
 	}
+	row, err := st.ActiveWorktreeByID(ctx, wtID)
+	if err != nil {
+		return repairAction{Action: "ports", Status: "fail", Detail: err.Error()}
+	}
+	if row.IsMain {
+		mainPorts := cfg.MainPorts()
+		slots = make([]string, 0, len(mainPorts))
+		for name := range mainPorts {
+			slots = append(slots, name)
+		}
+		if len(slots) == 0 {
+			return repairAction{Action: "ports", Status: "skipped", Detail: "no main port slots configured"}
+		}
+	}
 	existing, err := st.LoadWorktreePorts(ctx, wtID)
 	if err != nil {
 		return repairAction{Action: "ports", Status: "fail", Detail: err.Error()}

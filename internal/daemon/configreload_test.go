@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -232,5 +233,89 @@ func TestReloadKeepsTheWatcherOfAWorktreeWithABadConfig(t *testing.T) {
 	}
 	if evs := f.reloadErrors(t); len(evs) != 1 || !strings.Contains(evs[0].Message, f.wt) {
 		t.Fatalf("error events = %+v, want one naming the worktree", evs)
+	}
+}
+
+func TestReloadUpdatesTheMainWorktreePortRows(t *testing.T) {
+	f := newReloadFixture(t)
+	ctx := context.Background()
+	repoID, err := f.st.Store.EnsureRepo(ctx, f.repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join(f.repo, ".treeman.yaml"), `
+main_worktree:
+  enabled: true
+ports:
+  web:
+    range: [8001, 8050]
+    main: 8000
+  assets:
+    range: [3001, 3100]
+    main: 3000
+`)
+	resolve.InvalidateConfigCache()
+	if err := f.cr.ReloadRepo(ctx, f.repo); err != nil {
+		t.Fatal(err)
+	}
+	row, err := f.st.Store.LookupMainWorktree(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.ID == 0 {
+		t.Fatal("reload did not enroll the main worktree")
+	}
+	rows, err := f.st.Store.LoadWorktreePorts(ctx, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows["web"] != 8000 || rows["assets"] != 3000 {
+		t.Fatalf("main ports = %v, want web=8000 assets=3000", rows)
+	}
+	f.write(t, filepath.Join(f.repo, ".treeman.yaml"), `
+main_worktree:
+  enabled: true
+ports:
+  web:
+    range: [8001, 8050]
+    main: 8060
+  assets: [3001, 3100]
+`)
+	resolve.InvalidateConfigCache()
+	if err := f.cr.ReloadRepo(ctx, f.repo); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.st.Store.LoadWorktreePorts(ctx, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows["web"] != 8060 {
+		t.Fatalf("main ports after change = %v, want web=8060 only", rows)
+	}
+	held, err := f.st.Store.ListHeldPorts(ctx, 8000, 8000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 0 {
+		t.Fatalf("old main port 8000 still held: %v", held)
+	}
+	f.write(t, filepath.Join(f.repo, ".treeman.yaml"), `
+main_worktree:
+  enabled: false
+ports:
+  web:
+    range: [8001, 8050]
+    main: 8060
+`)
+	resolve.InvalidateConfigCache()
+	if err := f.cr.ReloadRepo(ctx, f.repo); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.st.Store.LoadWorktreePorts(ctx, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("main ports after disabling = %v, want none", rows)
 	}
 }

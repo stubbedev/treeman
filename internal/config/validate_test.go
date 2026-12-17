@@ -268,6 +268,33 @@ func TestValidate(t *testing.T) {
 			want: "must be non-zero",
 		},
 		{
+			name: "port main outside its range is valid",
+			cfg: Config{
+				Ports: map[string]PortSpec{
+					"web":    {Range: PortRange{Min: 8001, Max: 8100}, Main: 8000},
+					"assets": {Range: PortRange{Min: 3001, Max: 3100}, Main: 3000},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "port main inside its range rejected",
+			cfg: Config{
+				Ports: map[string]PortSpec{"web": {Range: PortRange{Min: 8001, Max: 8100}, Main: 8050}},
+			},
+			want: "ports.web: main 8050 is inside range [8001, 8100]",
+		},
+		{
+			name: "port main shared by two slots rejected",
+			cfg: Config{
+				Ports: map[string]PortSpec{
+					"assets": {Range: PortRange{Min: 3001, Max: 3100}, Main: 8000},
+					"web":    {Range: PortRange{Min: 8001, Max: 8100}, Main: 8000},
+				},
+			},
+			want: "ports.web: main 8000 is already the main port of ports.assets",
+		},
+		{
 			name: "patch may reference declared port slot",
 			cfg: Config{
 				Ports: map[string]PortSpec{"octane": {Range: PortRange{Min: 8000, Max: 8999}}},
