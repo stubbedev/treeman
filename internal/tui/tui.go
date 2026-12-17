@@ -21,6 +21,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/mattn/go-isatty"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/ui"
 )
 
@@ -36,9 +37,9 @@ var ErrCanceled = errors.New("tui: canceled")
 // ErrAborted first and bail out entirely.
 var ErrAborted = fmt.Errorf("esc: %w", ErrCanceled)
 
-// ErrNotTTY is returned when there's no terminal to drive the picker.
-// Callers fall back to non-interactive behaviour or abort with a hint.
-var ErrNotTTY = errors.New("interactive picker needs a terminal (pass arguments instead when scripting)")
+// ErrNotTTY is returned by ViewContent when there's no terminal to
+// drive the viewer; callers fall back to plain output.
+var ErrNotTTY = errors.New("the viewer needs a terminal")
 
 // Action is an extra key binding on a picker (e.g. Ctrl+X in the log
 // view). When its key is pressed the picker exits with Result.Action
@@ -52,6 +53,11 @@ type Action struct {
 
 // Options configure a picker run.
 type Options struct {
+	// Argument names the command-line argument the picker stands in
+	// for, e.g. "<branch>": without a terminal the picker fails with a
+	// usage error saying that argument is required. Empty when the
+	// picker is the command itself, which then just needs a terminal.
+	Argument   string
 	Prompt     string   // what Enter does, e.g. "switch/create" (footer hint)
 	Query      string   // initial filter text
 	Height     int      // max visible rows (0 → $TREEMAN_PICKER_HEIGHT, else 10)
@@ -112,6 +118,32 @@ func isTTY(f *os.File) bool {
 	return isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd())
 }
 
+// RequireTerminal returns a usage error when no picker can run. A
+// command that is interactive by nature calls it before doing anything
+// else.
+func RequireTerminal() error {
+	return requireTerminalFor("")
+}
+
+// requireTerminalFor is RequireTerminal for a picker standing in for
+// argument.
+func requireTerminalFor(argument string) error {
+	if Interactive() {
+		return nil
+	}
+	return notInteractive(argument)
+}
+
+// notInteractive is the usage error of a picker that cannot run: it
+// names the argument to pass instead, or says the command needs a
+// terminal when the picker stands in for no argument.
+func notInteractive(argument string) error {
+	if argument == "" {
+		return clierr.Usagef("needs a terminal")
+	}
+	return clierr.Usagef("%s is required when not running in a terminal", argument)
+}
+
 // Select runs a single-select picker and returns the chosen item's
 // original index, the final query text, and any error. Index is -1
 // with a nil error when the list was non-empty but nothing matched the
@@ -132,8 +164,8 @@ func run(items []string, opts Options) (Result, error) {
 	if len(opts.Values) != 0 && len(opts.Values) != len(items) {
 		return Result{Canceled: true}, fmt.Errorf("tui: Values (%d) must match items (%d) 1:1", len(opts.Values), len(items))
 	}
-	if !Interactive() {
-		return Result{Canceled: true}, ErrNotTTY
+	if err := requireTerminalFor(opts.Argument); err != nil {
+		return Result{Canceled: true}, err
 	}
 	// Styling keys off stdout by default, but the picker renders to
 	// stderr — and stdout is often a $() capture (the cd shims).

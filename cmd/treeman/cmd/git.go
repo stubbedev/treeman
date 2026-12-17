@@ -36,21 +36,21 @@ func GitCmd() *cli.Command {
 		Commands: []*cli.Command{
 			gitCommit(),
 			gitPush(),
-			gitAdd(),
+			needsTerminal(gitAdd()),
 			gitDiff(),
 			gitStatus(),
 			gitPull(),
 			gitFetch(),
 			gitStash(),
 			gitWipe(),
-			gitLog(),
+			needsTerminal(gitLog()),
 			gitSwitch(),
 			gitAmend(),
 			gitUndo(),
-			gitDiscard(),
-			gitBranchDelete(),
+			needsTerminal(gitDiscard()),
+			needsTerminal(gitBranchDelete()),
 			gitSyncBranch(),
-			gitFixup(),
+			needsTerminal(gitFixup()),
 		},
 	}
 }
@@ -114,19 +114,19 @@ func gitCommit() *cli.Command {
 
 			// No terminal (script / agent): the args ARE the message —
 			// commit directly, same ticket-prefix treatment, no TUI.
-			if !tui.Interactive() {
-				msg := strings.Join(c.Args().Slice(), " ")
-				if msg == "" {
-					return errors.New("no terminal for the message prompt — pass the message as arguments")
-				}
-				return runGit(ctx, dir, "commit", "-m", gitx.ApplyTicketPrefix(msg, prefix))
+			if !tui.Interactive() && c.NArg() > 0 {
+				return runGit(ctx, dir, "commit", "-m", gitx.ApplyTicketPrefix(strings.Join(c.Args().Slice(), " "), prefix))
 			}
 
 			label := "commit message"
 			if prefix != "" {
 				label = "commit message [" + prefix + "]"
 			}
-			msg, err := tui.Input(tui.InputOptions{Prompt: label, Initial: strings.Join(c.Args().Slice(), " ")})
+			msg, err := tui.Input(tui.InputOptions{
+				Argument: "<message>",
+				Prompt:   label,
+				Initial:  strings.Join(c.Args().Slice(), " "),
+			})
 			if errors.Is(err, tui.ErrCanceled) {
 				return nil
 			}
@@ -177,14 +177,16 @@ func gitPush() *cli.Command {
 				return errors.New("detached HEAD; nothing to push")
 			}
 			if reason := gitx.ProtectedPush(branch, gpProtectedGlobs(ctx, dir)); reason != "" {
-				if !ui.ConfirmAutoYes("Push: " + reason + " — continue?") {
-					return nil
+				confirmed, err := ui.Confirm("Push: "+reason+" — continue?", ui.AnswerYes)
+				if err != nil || !confirmed {
+					return err
 				}
 			}
 			// Divergence: upstream ahead → push will be rejected without --force.
 			if n, _ := gitcmd.String(ctx, dir, "rev-list", "--count", "HEAD..@{u}"); n != "" && n != "0" {
-				if !ui.ConfirmAutoYes(fmt.Sprintf("Push: upstream is ahead by %s commit(s) — continue?", n)) {
-					return nil
+				confirmed, err := ui.Confirm(fmt.Sprintf("Push: upstream is ahead by %s commit(s) — continue?", n), ui.AnswerYes)
+				if err != nil || !confirmed {
+					return err
 				}
 			}
 			return runGit(ctx, dir, "push", "-u", "origin", branch)
@@ -340,7 +342,7 @@ func gitDiff() *cli.Command {
 			}
 			target := c.Args().First()
 			if target == "" && c.Bool("pick") {
-				target, err = pickBranch(dir, "diff against")
+				target, err = pickBranch(dir, tui.Options{Argument: branchArgument, Prompt: "diff against"})
 				if err != nil {
 					return err
 				}
@@ -432,7 +434,7 @@ func gitPull() *cli.Command {
 				return runGit(ctx, dir, "pull", "origin", base)
 			}
 			if c.Bool("pick") {
-				branch, err := pickBranch(dir, "select branch to pull from origin")
+				branch, err := pickBranch(dir, tui.Options{Prompt: "select branch to pull from origin"})
 				if err != nil || branch == "" {
 					return err
 				}
@@ -520,11 +522,14 @@ func gitStash() *cli.Command {
 					}
 					lines := strings.Split(list, "\n")
 					res, err := tui.Select(lines, tui.Options{Prompt: "pop stash"})
-					if errors.Is(err, tui.ErrCanceled) || res.Index < 0 {
+					if errors.Is(err, tui.ErrCanceled) {
 						return nil
 					}
 					if err != nil {
 						return err
+					}
+					if res.Index < 0 {
+						return nil
 					}
 					ref, _, _ := strings.Cut(lines[res.Index], ":")
 					return runGit(ctx, dir, "stash", "pop", ref)
@@ -533,10 +538,7 @@ func gitStash() *cli.Command {
 			{
 				Name:  "clear",
 				Usage: "drop the entire stash stack (with confirmation)",
-				Flags: []cli.Flag{
-					repoFlag(),
-					&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "assume yes (non-interactive)"},
-				},
+				Flags: []cli.Flag{repoFlag()},
 				Action: func(ctx context.Context, c *cli.Command) error {
 					dir, err := gitWorkdir(c)
 					if err != nil {
@@ -548,8 +550,9 @@ func gitStash() *cli.Command {
 						return nil
 					}
 					n := len(strings.Split(list, "\n"))
-					if !c.Bool("yes") && !ui.ConfirmYes(fmt.Sprintf("Drop all %d stash(es)?", n)) {
-						return nil
+					confirmed, err := ui.Confirm(fmt.Sprintf("Drop all %d stash(es)?", n), ui.AnswerYes)
+					if err != nil || !confirmed {
+						return err
 					}
 					return runGit(ctx, dir, "stash", "clear")
 				},
@@ -574,7 +577,6 @@ func gitWipe() *cli.Command {
 		Flags: []cli.Flag{
 			repoFlag(),
 			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}},
-			&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "assume yes (non-interactive)"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir(c)
@@ -582,8 +584,9 @@ func gitWipe() *cli.Command {
 				return err
 			}
 			if c.Bool("all") {
-				if !c.Bool("yes") && !ui.ConfirmYes("Wipe working changes + entire stash stack?") {
-					return nil
+				confirmed, err := ui.Confirm("Wipe working changes + entire stash stack?", ui.AnswerYes)
+				if err != nil || !confirmed {
+					return err
 				}
 				if err := gitcmd.Run(ctx, dir, "stash", "push", "-u"); err != nil {
 					return err
@@ -597,8 +600,9 @@ func gitWipe() *cli.Command {
 			if !dirty {
 				return nil
 			}
-			if !c.Bool("yes") && !ui.ConfirmYes("Wipe non-pushed changes on local branch?") {
-				return nil
+			confirmed, err := ui.Confirm("Wipe non-pushed changes on local branch?", ui.AnswerYes)
+			if err != nil || !confirmed {
+				return err
 			}
 			wiped, err := wipeChanges(ctx, dir)
 			if err != nil {

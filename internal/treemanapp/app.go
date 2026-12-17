@@ -8,10 +8,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/cmd/treeman/cmd"
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/version"
@@ -23,7 +25,37 @@ import (
 func New() *cli.Command {
 	root := newTree()
 	rejectStrayArgs(root)
+	nameCommandInUsageErrors(root)
 	return root
+}
+
+// nameCommandInUsageErrors makes every command's usage error say which
+// command was misused and how it is invoked, so the code that detects
+// the misuse (a picker without a terminal, an unanswerable
+// confirmation) needs no knowledge of the command running it.
+func nameCommandInUsageErrors(c *cli.Command) {
+	for _, sub := range c.Commands {
+		nameCommandInUsageErrors(sub)
+	}
+	if c.Action == nil {
+		return
+	}
+	action := c.Action
+	c.Action = func(ctx context.Context, cmd *cli.Command) error {
+		return clierr.InCommand(action(ctx, cmd), cmd.FullName(), usageLine(cmd))
+	}
+}
+
+// usageLine is the one-line synopsis of c.
+func usageLine(c *cli.Command) string {
+	parts := []string{c.FullName()}
+	if len(c.VisibleFlags()) > 0 {
+		parts = append(parts, "[options]")
+	}
+	if c.ArgsUsage != "" {
+		parts = append(parts, c.ArgsUsage)
+	}
+	return strings.Join(parts, " ")
 }
 
 // rejectStrayArgs makes every leaf command that declares no positional
@@ -68,6 +100,11 @@ func newTree() *cli.Command {
 			&cli.StringFlag{Name: "config", Usage: "user-global config file (overrides TREEMAN_CONFIG)"},
 			&cli.StringFlag{Name: "color", Value: "auto", Usage: "when to colorize output: auto | always | never (NO_COLOR beats always)"},
 			&cli.BoolFlag{
+				Name:    ui.YesFlagName,
+				Aliases: []string{"y"},
+				Usage:   "answer yes to every confirmation, saying on stderr what was assumed; without it a confirmation needs a terminal",
+			},
+			&cli.BoolFlag{
 				Name:  "require-daemon",
 				Usage: "fail instead of falling back to in-process execution when treemand is unreachable (or set TREEMAN_REQUIRE_DAEMON=1)",
 			},
@@ -76,6 +113,7 @@ func newTree() *cli.Command {
 			if err := ui.SetColorMode(c.String("color")); err != nil {
 				return ctx, err
 			}
+			ui.SetAssumeYes(c.Bool(ui.YesFlagName))
 			cmd.SetStrictDaemon(c.Bool("require-daemon") || os.Getenv("TREEMAN_REQUIRE_DAEMON") == "1")
 			var err error
 			restoreConfig, err = config.ConfigureGlobalPath(c.String("config"))

@@ -75,7 +75,6 @@ prints the plan and reclaimable bytes without touching anything.`,
 			},
 			&cli.StringFlag{Name: "stale", Usage: "duration without activity after which caches are reclaimed (e.g. 30d; '' disables)"},
 			&cli.BoolFlag{Name: "dry-run", Usage: "print the plan + reclaimable bytes; change nothing"},
-			&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "skip the confirmation prompt"},
 		},
 		Action: runWorktreeGc,
 	}
@@ -118,22 +117,25 @@ func runWorktreeGc(ctx context.Context, c *cli.Command) error {
 	}
 
 	var total int64
+	plan := make([]string, 0, len(cands)+1)
 	for _, cand := range cands {
-		ui.Plain("%s  %-6s  %s  %s  %s",
-			ui.Cyan(cand.action),
-			gcStaleLabel(cand.lastEventMs),
-			ui.Dim(humanBytes(cand.bytes)),
-			cand.row.Branch,
-			ui.Dim(cand.row.Path))
+		plan = append(plan, fmt.Sprintf("%s  %-6s  %s  %s  %s",
+			cand.action, gcStaleLabel(cand.lastEventMs), humanBytes(cand.bytes), cand.row.Branch, cand.row.Path))
 		total += cand.bytes
 	}
-	ui.Plain("")
-	ui.Info("reclaimable: %s across %d worktree(s) (%d skipped)", humanBytes(total), len(cands), skipped)
+	plan = append(plan, fmt.Sprintf("reclaimable: %s across %d worktree(s) (%d skipped)", humanBytes(total), len(cands), skipped))
 
 	if c.Bool("dry-run") {
+		for _, line := range plan {
+			ui.Plain("%s", line)
+		}
 		return nil
 	}
-	if !c.Bool("yes") && !ui.ConfirmYes(fmt.Sprintf("Reclaim %s?", humanBytes(total))) {
+	confirmed, err := ui.Confirm(fmt.Sprintf("Reclaim %s?", humanBytes(total)), ui.AnswerYes, plan...)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
 		PrintInfo("aborted: nothing touched")
 		return nil
 	}

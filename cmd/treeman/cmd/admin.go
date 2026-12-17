@@ -109,7 +109,6 @@ Examples:
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "repo path; defaults to current cwd's repo root"},
 			&cli.BoolFlag{Name: "force", Aliases: []string{"f"}, Usage: "remove even when active worktrees exist"},
-			&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "skip the confirmation prompt"},
 			&cli.BoolFlag{Name: "json"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -118,10 +117,12 @@ Examples:
 				return err
 			}
 			force := c.Bool("force")
-			if !c.Bool("yes") && !c.Bool("json") {
-				if !ui.Confirm(fmt.Sprintf("remove %s from the treeman registry?", repoRoot)) {
-					return errors.New("aborted")
-				}
+			confirmed, err := ui.Confirm(fmt.Sprintf("remove %s from the treeman registry?", repoRoot), ui.AnswerNo)
+			if err != nil {
+				return err
+			}
+			if !confirmed {
+				return errors.New("aborted")
 			}
 
 			// Daemon path first — preferred so live watchers stop in

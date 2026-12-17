@@ -62,7 +62,8 @@ var shellIntegrationSection = strings.Join([]string{
 	"| Code | Meaning |",
 	"|---|---|",
 	"| 0 | Command succeeded — including informational results like `daemon status` reporting the daemon down (a status, not a failure) |",
-	"| 1 | Command failed: bad arguments, unreachable engine, denied confirmation, any hard error |",
+	"| 1 | Command failed: unreachable engine, denied confirmation, any hard error |",
+	"| 2 | Usage: a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |",
 	"| 3 | Daemon unavailable — only from `treeman daemon status --fail-if-down` (or `--json` with the flag): a CI gate signal distinct from 1, so \"daemon down\" never reads as \"command broken\" |",
 	"",
 	"`--json` output shape is part of the same contract: a failing command's\nJSON (when any) lands on stdout, human diagnostics on stderr. `daemon\nstatus --json` always emits a JSON object with a `status` field of\n`running`, `not-running`, or `protocol-mismatch`.",
@@ -76,6 +77,9 @@ func main() {
 	b.WriteString("# CLI reference\n\n")
 	b.WriteString("Auto-generated from the `treeman` binary's command tree.\n")
 	b.WriteString("Run `just sync-docs` after touching any subcommand to refresh.\n\n")
+	b.WriteString("## Global flags\n\n")
+	b.WriteString("Valid on every command, before or after the subcommand.\n\n")
+	renderFlags(&b, visibleFlags(app))
 	b.WriteString("## Commands\n\n")
 
 	for _, sub := range app.Commands {
@@ -111,30 +115,7 @@ func renderCommand(b *strings.Builder, c *cli.Command, parents []string) {
 		fmt.Fprintf(b, "```\n%s\n```\n\n", strings.TrimSpace(c.Description))
 	}
 
-	flags := visibleFlags(c)
-	if len(flags) > 0 {
-		b.WriteString("| Flag | Usage |\n|---|---|\n")
-		for _, f := range flags {
-			names := f.Names()
-			sort.Slice(names, func(i, j int) bool { return len(names[i]) < len(names[j]) })
-			label := ""
-			var labelSb67 strings.Builder
-			for i, n := range names {
-				if i > 0 {
-					labelSb67.WriteString(", ")
-				}
-				if len(n) == 1 {
-					labelSb67.WriteString("`-" + n + "`")
-				} else {
-					labelSb67.WriteString("`--" + n + "`")
-				}
-			}
-			label += labelSb67.String()
-			usage := flagUsage(f)
-			fmt.Fprintf(b, "| %s | %s |\n", label, escapePipes(usage))
-		}
-		b.WriteString("\n")
-	}
+	renderFlags(b, visibleFlags(c))
 
 	for _, sub := range c.Commands {
 		if sub.Hidden {
@@ -142,6 +123,29 @@ func renderCommand(b *strings.Builder, c *cli.Command, parents []string) {
 		}
 		renderCommand(b, sub, full)
 	}
+}
+
+// renderFlags writes the flag table of flags, nothing when there are
+// none.
+func renderFlags(b *strings.Builder, flags []cli.Flag) {
+	if len(flags) == 0 {
+		return
+	}
+	b.WriteString("| Flag | Usage |\n|---|---|\n")
+	for _, f := range flags {
+		names := f.Names()
+		sort.Slice(names, func(i, j int) bool { return len(names[i]) < len(names[j]) })
+		labels := make([]string, len(names))
+		for i, n := range names {
+			if len(n) == 1 {
+				labels[i] = "`-" + n + "`"
+			} else {
+				labels[i] = "`--" + n + "`"
+			}
+		}
+		fmt.Fprintf(b, "| %s | %s |\n", strings.Join(labels, ", "), escapePipes(flagUsage(f)))
+	}
+	b.WriteString("\n")
 }
 
 // visibleFlags returns user-facing flags only (drops `--help`).

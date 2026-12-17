@@ -12,8 +12,29 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
 )
+
+// The command-line arguments a picker stands in for, named in the usage
+// error it fails with when there is no terminal.
+const (
+	branchArgument   = "<branch>"
+	worktreeArgument = "<path-or-branch>"
+)
+
+// needsTerminal marks c as interactive by nature: without a terminal
+// it fails with a usage error before its action does anything.
+func needsTerminal(c *cli.Command) *cli.Command {
+	action := c.Action
+	c.Action = func(ctx context.Context, cmd *cli.Command) error {
+		if err := tui.RequireTerminal(); err != nil {
+			return err
+		}
+		return action(ctx, cmd)
+	}
+	return c
+}
 
 // DiscoverRepoRoot returns the MAIN repo root for `start`. When
 // `start` is inside a linked worktree, `gitenv.MainRoot` resolves

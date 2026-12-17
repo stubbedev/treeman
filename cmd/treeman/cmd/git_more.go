@@ -103,14 +103,18 @@ func gitDiscard() *cli.Command {
 				Prompt: "discard",
 				Header: "[M]odified / [D]eleted → restore   [A]dded → delete untracked",
 			})
-			if errors.Is(err, tui.ErrCanceled) || len(res.Indices) == 0 {
+			if errors.Is(err, tui.ErrCanceled) {
 				return nil
 			}
 			if err != nil {
 				return err
 			}
-			if !ui.Confirm("Discard changes on " + plural(len(res.Indices), "file", "files") + " (irreversible)?") {
+			if len(res.Indices) == 0 {
 				return nil
+			}
+			confirmed, err := ui.Confirm("Discard changes on "+plural(len(res.Indices), "file", "files")+" (irreversible)?", ui.AnswerNo)
+			if err != nil || !confirmed {
+				return err
 			}
 			for _, idx := range res.Indices {
 				r := rows[idx]
@@ -166,14 +170,18 @@ func gitBranchDelete() *cli.Command {
 			}
 			// Rows carry a dim " (merged)" marker; match the raw names.
 			res, err := tui.MultiSelect(items, tui.Options{Prompt: "delete branches", Values: names})
-			if errors.Is(err, tui.ErrCanceled) || len(res.Indices) == 0 {
+			if errors.Is(err, tui.ErrCanceled) {
 				return nil
 			}
 			if err != nil {
 				return err
 			}
-			if !ui.Confirm("Delete " + plural(len(res.Indices), "local branch", "local branches") + "?") {
+			if len(res.Indices) == 0 {
 				return nil
+			}
+			confirmed, err := ui.Confirm("Delete "+plural(len(res.Indices), "local branch", "local branches")+"?", ui.AnswerNo)
+			if err != nil || !confirmed {
+				return err
 			}
 			for _, idx := range res.Indices {
 				// -D (force): the user explicitly picked these, and the
@@ -245,11 +253,14 @@ func gitFixup() *cli.Command {
 			}
 			lines := strings.Split(out, "\n")
 			res, err := tui.Select(lines, tui.Options{Prompt: "fixup target"})
-			if errors.Is(err, tui.ErrCanceled) || res.Index < 0 {
+			if errors.Is(err, tui.ErrCanceled) {
 				return nil
 			}
 			if err != nil {
 				return err
+			}
+			if res.Index < 0 {
+				return nil
 			}
 			hash, _, _ := strings.Cut(lines[res.Index], " ")
 			if err := runGit(ctx, dir, "commit", "--fixup="+hash); err != nil {

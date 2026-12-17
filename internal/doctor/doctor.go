@@ -78,19 +78,28 @@ func Run(ctx context.Context, repoRoot string, repoErr error, cmds Commands) []R
 	)
 }
 
+// Confirm asks for consent to a fix. An error means nobody could
+// answer, and stops Fix before any fix runs.
+type Confirm func(prompt string) (bool, error)
+
 type FixOptions struct {
-	Confirm     func(prompt string) bool
+	Confirm     Confirm
 	LegacySweep bool
 }
 
-type fixer func(ctx context.Context, repoRoot string, cmds Commands, confirm func(prompt string) bool) (Result, error)
+// fixer remediates one check. consent, when set, is the question the
+// fix needs a yes to before it runs.
+type fixer struct {
+	consent func(repoRoot string) string
+	apply   func(ctx context.Context, repoRoot string, cmds Commands) (Result, error)
+}
 
 var fixers = map[string]fixer{
-	daemonCheck:    fixDaemon,
-	configCheck:    fixConfig,
-	schemaCheck:    fixSchema,
-	registryCheck:  fixRegistry,
-	snapshotsCheck: fixSnapshots,
+	daemonCheck:    {apply: fixDaemon},
+	configCheck:    {consent: configScaffoldConsent, apply: fixConfig},
+	schemaCheck:    {apply: fixSchema},
+	registryCheck:  {apply: fixRegistry},
+	snapshotsCheck: {apply: fixSnapshots},
 }
 
 func Fixable(name string) bool {
@@ -98,15 +107,37 @@ func Fixable(name string) bool {
 	return ok
 }
 
-func Fix(ctx context.Context, repoRoot string, results []Result, cmds Commands, opts FixOptions) []Result {
+// Fix applies the fixer of every failing check. Every consent is asked
+// for first, so a question nobody can answer stops Fix before it has
+// changed anything.
+func Fix(ctx context.Context, repoRoot string, results []Result, cmds Commands, opts FixOptions) ([]Result, error) {
+	declined := make([]string, len(results))
+	for i, r := range results {
+		fix, ok := pendingFix(r)
+		if !ok || fix.consent == nil {
+			continue
+		}
+		question := fix.consent(repoRoot)
+		confirmed, err := opts.Confirm(question)
+		if err != nil {
+			return nil, err
+		}
+		if !confirmed {
+			declined[i] = question
+		}
+	}
 	out := make([]Result, len(results), len(results)+1)
 	for i, r := range results {
 		out[i] = r
-		fix, ok := fixers[r.Name]
-		if !ok || r.Status == StatusOK || r.Status == StatusSkip {
+		fix, ok := pendingFix(r)
+		if !ok {
 			continue
 		}
-		fixed, err := fix(ctx, repoRoot, cmds, opts.Confirm)
+		if declined[i] != "" {
+			out[i].Hint = fmt.Sprintf("%s%s not confirmed (confirm with %s)", fixFailedPrefix, declined[i], cmds.Confirm)
+			continue
+		}
+		fixed, err := fix.apply(ctx, repoRoot, cmds)
 		if err != nil {
 			out[i].Hint = fixFailedPrefix + err.Error()
 			continue
@@ -116,21 +147,36 @@ func Fix(ctx context.Context, repoRoot string, results []Result, cmds Commands, 
 	if opts.LegacySweep {
 		out = append(out, legacySweep(ctx, repoRoot))
 	}
-	return out
+	return out, nil
 }
 
-func fixDaemon(ctx context.Context, _ string, cmds Commands, _ func(string) bool) (Result, error) {
+// pendingFix returns the fixer for r when r is a check that failed and
+// has one.
+func pendingFix(r Result) (fixer, bool) {
+	fix, ok := fixers[r.Name]
+	if !ok || r.Status == StatusOK || r.Status == StatusSkip {
+		return fixer{}, false
+	}
+	return fix, true
+}
+
+func fixDaemon(ctx context.Context, _ string, cmds Commands) (Result, error) {
 	if err := wt.EnsureDaemon(ctx); err != nil {
 		return Result{}, fmt.Errorf("%w (restart with: %s)", err, cmds.DaemonRestart)
 	}
 	return checkDaemon(ctx, cmds), nil
 }
 
-func fixConfig(_ context.Context, repoRoot string, cmds Commands, confirm func(string) bool) (Result, error) {
-	path := filepath.Join(repoRoot, ".treeman.yaml")
-	if !confirm("scaffold " + path + "?") {
-		return Result{}, fmt.Errorf("scaffold %s: not confirmed (confirm with %s)", path, cmds.Confirm)
-	}
+func configScaffoldConsent(repoRoot string) string {
+	return "scaffold " + configPath(repoRoot) + "?"
+}
+
+func configPath(repoRoot string) string {
+	return filepath.Join(repoRoot, ".treeman.yaml")
+}
+
+func fixConfig(_ context.Context, repoRoot string, cmds Commands) (Result, error) {
+	path := configPath(repoRoot)
 	reg, err := initgen.ScaffoldRegistry()
 	if err != nil {
 		return Result{}, fmt.Errorf("scaffold %s: %w", path, err)
@@ -141,14 +187,14 @@ func fixConfig(_ context.Context, repoRoot string, cmds Commands, confirm func(s
 	return checkConfig(repoRoot, cmds), nil
 }
 
-func fixSchema(_ context.Context, repoRoot string, cmds Commands, _ func(string) bool) (Result, error) {
+func fixSchema(_ context.Context, repoRoot string, cmds Commands) (Result, error) {
 	if _, _, err := schema.Install(repoRoot, schema.TargetRepo); err != nil {
 		return Result{}, fmt.Errorf("install the schema into %s: %w", repoRoot, err)
 	}
 	return checkSchema(repoRoot, cmds), nil
 }
 
-func fixRegistry(ctx context.Context, repoRoot string, _ Commands, _ func(string) bool) (Result, error) {
+func fixRegistry(ctx context.Context, repoRoot string, _ Commands) (Result, error) {
 	st, err := openStore(ctx)
 	if err != nil {
 		return Result{}, err
@@ -161,7 +207,7 @@ func fixRegistry(ctx context.Context, repoRoot string, _ Commands, _ func(string
 	return checkRegistry(ctx, repoRoot), nil
 }
 
-func fixSnapshots(ctx context.Context, repoRoot string, cmds Commands, _ func(string) bool) (Result, error) {
+func fixSnapshots(ctx context.Context, repoRoot string, cmds Commands) (Result, error) {
 	if err := dropOrphanTemplates(ctx, repoRoot); err != nil {
 		return Result{}, err
 	}
@@ -220,7 +266,7 @@ func daemonUnreachableDetail() string {
 }
 
 func checkConfig(repoRoot string, cmds Commands) Result {
-	p := filepath.Join(repoRoot, ".treeman.yaml")
+	p := configPath(repoRoot)
 	if _, err := os.Stat(p); err != nil {
 		return Result{
 			Name:   configCheck,

@@ -51,16 +51,16 @@ func TestGitSurface(t *testing.T) {
 		}
 	})
 
-	t.Run("commit non-TTY without args errors with hint", func(t *testing.T) {
+	t.Run("commit non-TTY without args is a usage error naming the message", func(t *testing.T) {
 		repo := newGitRepo(t)
 		write(t, repo, "f.txt", "x\n")
 		mustGit(t, repo, "add", "-A")
 		res := e.run(t, repo, "git", "commit")
-		if res.err == nil {
-			t.Fatal("expected error without a TTY or args")
+		if code := exitCode(res.err); code != usageExit {
+			t.Fatalf("exit = %d, want %d\nstderr:\n%s", code, usageExit, res.stderr)
 		}
-		if !strings.Contains(res.stderr, "pass the message") {
-			t.Errorf("stderr missing hint:\n%s", res.stderr)
+		if !strings.Contains(res.stderr, "<message> is required when not running in a terminal") {
+			t.Errorf("stderr does not name the missing message:\n%s", res.stderr)
 		}
 	})
 
@@ -138,14 +138,14 @@ func TestGitSurface(t *testing.T) {
 		repo := newGitRepo(t)
 		write(t, repo, "junk.txt", "x\n")
 		// Non-TTY must NOT auto-proceed on a destructive prompt — the
-		// session has no one to answer, so it refuses with the --yes hint
-		// and leaves the tree untouched.
+		// session has no one to answer, so it fails as a usage error
+		// naming --yes and leaves the tree untouched.
 		res := e.run(t, repo, "git", "wipe")
-		if res.err != nil {
-			t.Fatalf("git wipe (refused): %v\nstderr:\n%s", res.err, res.stderr)
+		if code := exitCode(res.err); code != usageExit {
+			t.Fatalf("git wipe (refused): exit = %d, want %d\nstderr:\n%s", code, usageExit, res.stderr)
 		}
-		if !strings.Contains(res.stdout+res.stderr, "--yes") {
-			t.Errorf("refused wipe should hint at --yes:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
+		if !strings.Contains(res.stderr, "pass --yes") {
+			t.Errorf("refused wipe should name --yes:\nstderr:\n%s", res.stderr)
 		}
 		if st := strings.TrimSpace(gitOut(t, repo, "status", "--porcelain")); st == "" {
 			t.Fatal("refused wipe must not discard changes")

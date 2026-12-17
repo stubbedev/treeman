@@ -13,6 +13,7 @@ import (
 
 // InputOptions configure a single-line text prompt.
 type InputOptions struct {
+	Argument    string // the argument the prompt stands in for; see Options.Argument
 	Prompt      string // hint text, e.g. "commit message"
 	Initial     string // pre-filled value
 	Placeholder string
@@ -23,8 +24,8 @@ type InputOptions struct {
 // Ctrl+C / Esc returns ErrCanceled. UI renders to stderr, keys from
 // stdin, matching the pickers.
 func Input(opts InputOptions) (string, error) {
-	if !Interactive() {
-		return "", ErrNotTTY
+	if err := requireTerminalFor(opts.Argument); err != nil {
+		return "", err
 	}
 	ui.EnableColorForStderr()
 	m := &inputModel{ti: newLineEditor(opts.Initial, opts.Placeholder), label: opts.Prompt}

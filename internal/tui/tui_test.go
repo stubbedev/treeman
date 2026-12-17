@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/stubbedev/treeman/internal/clierr"
 )
 
 // key builds a KeyMsg the model's Update understands. Multi-char
@@ -380,5 +382,24 @@ func TestPastedTextFiltersLikeTypedText(t *testing.T) {
 	}
 	if len(m.filtered) != 1 || m.items[m.filtered[0]] != "beta" {
 		t.Errorf("rows after pasting bet = %v, want only beta", m.filtered)
+	}
+}
+
+func TestNotInteractiveIsAUsageError(t *testing.T) {
+	cases := []struct {
+		argument string
+		want     string
+	}{
+		{"<branch>", "<branch> is required when not running in a terminal"},
+		{"", "needs a terminal"},
+	}
+	for _, tc := range cases {
+		err := notInteractive(tc.argument)
+		if err.Error() != tc.want {
+			t.Errorf("notInteractive(%q) = %q, want %q", tc.argument, err, tc.want)
+		}
+		if clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
+			t.Errorf("notInteractive(%q) exit code = %d, want the usage code", tc.argument, clierr.ExitCode(err))
+		}
 	}
 }

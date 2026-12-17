@@ -19,6 +19,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/prepare"
@@ -123,7 +124,7 @@ func worktreeActionPicker(ctx context.Context, c *cli.Command, repoRoot string) 
 			return nil
 		}
 		// Same flow as `wt delete <path>`: the root command carries no
-		// --force/--yes, so the confirmations still apply.
+		// --force, so the confirmations still apply.
 		return deleteWorktreeTarget(ctx, c, repoRoot, path, false)
 	case "show":
 		if path == "" {
@@ -441,7 +442,6 @@ Examples:
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.BoolFlag{Name: "force", Aliases: []string{"f"}},
-			&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "skip the confirmation prompt"},
 			&cli.BoolFlag{
 				Name:  "foreground",
 				Usage: "block until the daemon's teardown completes (worktree:delete:end); -f stays force, as in git",
@@ -502,10 +502,10 @@ Examples:
 			// Batch confirmation: with several targets, hoist the
 			// dirty/unpushed probes out of the per-target loop so N
 			// risky picks cost ONE question instead of N sequential
-			// ones (#77). --yes skips everything, as before.
+			// ones (#77).
 			preConfirmed := false
 			var declined []string
-			if len(targets) > 1 && !c.Bool("yes") {
+			if len(targets) > 1 && !c.Bool("dry-run") {
 				plan, err := confirmBatchDelete(ctx, repoRoot, targets)
 				if err != nil {
 					return err
@@ -623,11 +623,18 @@ func confirmBatchDelete(ctx context.Context, repoRoot string, targets []string) 
 	}
 	confirmed := true
 	if len(findings) > 0 {
-		_, _ = fmt.Fprintln(ui.Err, ui.Red(fmt.Sprintf("destroying %d worktree(s) with unregenerable state:", len(findings))))
-		for _, f := range findings {
-			_, _ = fmt.Fprintf(ui.Err, "  %s — %s\n", f.label, strings.Join(f.reasons, ", "))
+		details := make([]string, len(findings))
+		for i, f := range findings {
+			details[i] = f.label + " — " + strings.Join(f.reasons, ", ")
 		}
-		confirmed = ui.ConfirmYes(fmt.Sprintf("destroy these %d worktrees?", len(findings)))
+		var err error
+		confirmed, err = ui.Confirm(
+			"destroy "+plural(len(findings), "worktree", "worktrees")+" with unregenerable state?",
+			ui.AnswerYes,
+			details...)
+		if err != nil {
+			return batchDeletePlan{}, err
+		}
 	}
 	var plan batchDeletePlan
 	for i, target := range targets {
@@ -689,14 +696,17 @@ func deleteWorktreeTarget(ctx context.Context, c *cli.Command, repoRoot, target 
 	// regenerable. Only uncommitted changes / unpushed commits
 	// warrant a stop, and then as a default-yes warning naming
 	// the reason.
-	if !c.Bool("yes") && !preConfirmed {
+	if !preConfirmed {
 		reasons, err := deleteTargetRisks(ctx, wtPath)
 		if err != nil {
 			return fmt.Errorf("delete target %s: %w", target, err)
 		}
 		if len(reasons) > 0 {
-			q := fmt.Sprintf("Worktree %s has %s — destroy?", wtPath, strings.Join(reasons, ", "))
-			if !ui.ConfirmYes(q) {
+			confirmed, err := ui.Confirm(fmt.Sprintf("Worktree %s has %s — destroy?", wtPath, strings.Join(reasons, ", ")), ui.AnswerYes)
+			if err != nil {
+				return err
+			}
+			if !confirmed {
 				return errDeleteDeclined([]string{wtPath})
 			}
 		}
@@ -1692,12 +1702,10 @@ func wtBack() *cli.Command {
 			// Delegate to wt delete to keep teardown logic in one
 			// place. Errors are surfaced on stderr; we don't exit
 			// non-zero because the caller already changed directory.
-			// --yes is passed: wt back has already verified the
-			// worktree is clean / not ahead of upstream above, and
-			// the caller has already cd'd to repoRoot so an
-			// interactive prompt would arrive after the cd and
-			// confuse the user.
-			argv := []string{"delete", "--yes", wtRoot, "--repo", repoRoot}
+			// wt back has already verified the worktree is clean and
+			// not ahead of upstream above, so delete has nothing to
+			// confirm.
+			argv := []string{"delete", wtRoot, "--repo", repoRoot}
 			if c.Bool("force") {
 				argv = append(argv, "--force")
 			}
@@ -1820,7 +1828,7 @@ which may check out in the main repo). To always land in a worktree, use
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.NArg() < 1 {
-				return errors.New("usage: treeman worktree go <name-or-branch>")
+				return clierr.Usagef("%s is required", c.ArgsUsage)
 			}
 			target := c.Args().First()
 			repoRoot, err := resolveRepo(c.String("repo"))

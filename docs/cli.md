@@ -3,6 +3,17 @@
 Auto-generated from the `treeman` binary's command tree.
 Run `just sync-docs` after touching any subcommand to refresh.
 
+## Global flags
+
+Valid on every command, before or after the subcommand.
+
+| Flag | Usage |
+|---|---|
+| `--config` | user-global config file (overrides TREEMAN_CONFIG) |
+| `--color` | when to colorize output: auto \| always \| never (NO_COLOR beats always) |
+| `-y`, `--yes` | answer yes to every confirmation, saying on stderr what was assumed; without it a confirmation needs a terminal |
+| `--require-daemon` | fail instead of falling back to in-process execution when treemand is unreachable (or set TREEMAN_REQUIRE_DAEMON=1) |
+
 ## Commands
 
 ### `treeman worktree`
@@ -74,7 +85,6 @@ Examples:
 |---|---|
 | `-r`, `--repo` |  |
 | `-f`, `--force` |  |
-| `-y`, `--yes` | skip the confirmation prompt |
 | `--foreground` | block until the daemon's teardown completes (worktree:delete:end); -f stays force, as in git |
 | `--dry-run` | resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere |
 | `--detached` |  |
@@ -249,7 +259,6 @@ prints the plan and reclaimable bytes without touching anything.
 | `--merged` | delete worktrees whose branch is merged into the default branch (or =<ref>) |
 | `--stale` | duration without activity after which caches are reclaimed (e.g. 30d; '' disables) |
 | `--dry-run` | print the plan + reclaimable bytes; change nothing |
-| `-y`, `--yes` | skip the confirmation prompt |
 
 ### `treeman git`
 
@@ -340,7 +349,6 @@ drop the entire stash stack (with confirmation)
 | Flag | Usage |
 |---|---|
 | `-r`, `--repo` | worktree/repo dir (default: cwd) |
-| `-y`, `--yes` | assume yes (non-interactive) |
 
 ### `treeman git wipe`
 
@@ -350,7 +358,6 @@ wipe local changes (stash + drop; --all also clears the stash stack)
 |---|---|
 | `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `-a`, `--all` |  |
-| `-y`, `--yes` | assume yes (non-interactive) |
 
 ### `treeman git log`
 
@@ -849,10 +856,6 @@ install + enable the treemand auto-start unit (systemd user service on Linux, la
 
 remove the treemand auto-start unit
 
-| Flag | Usage |
-|---|---|
-| `-y`, `--yes` | skip the confirmation prompt |
-
 ### `treeman frameworks`
 
 framework detection
@@ -879,7 +882,7 @@ print the slug treeman derives for a worktree
 | `--json` |  |
 | `--global` | scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml |
 | `--engine` | comma-separated engines to activate in databases: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework |
-| `--interactive` | pick engines from a terminal picker instead of --engine (declines gracefully when stdin is not a TTY) |
+| `--interactive` | pick engines from a terminal picker instead of --engine (needs a terminal) |
 
 ### `treeman doctor`
 
@@ -889,7 +892,6 @@ health-check the local treeman setup
 |---|---|
 | `--json` | emit one JSON line per check |
 | `--fix` | auto-apply remediations: `daemon` (start via daemonctl), `config` (scaffold after confirm), `schema` (install), `registry` (repair), `snapshots` (drop orphans); re-runs the probe so the printed result reflects the post-fix state |
-| `--yes` | with --fix: answer yes to fix-time confirms (e.g. the config scaffold) |
 | `--legacy-sweep` | with --fix: also list every template, durable, mysql restore-stage and test-clone namespace on each engine once to drop the leftovers created before treeman recorded pending creates and record the test clones of existing worktrees (reads the whole server; never runs otherwise) |
 
 ### `treeman registry`
@@ -943,7 +945,6 @@ Examples:
 |---|---|
 | `-r`, `--repo` | repo path; defaults to current cwd's repo root |
 | `-f`, `--force` | remove even when active worktrees exist |
-| `-y`, `--yes` | skip the confirmation prompt |
 | `--json` |  |
 
 ### `treeman snapshots`
@@ -1050,7 +1051,8 @@ Scripts can rely on the following process exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | Command succeeded — including informational results like `daemon status` reporting the daemon down (a status, not a failure) |
-| 1 | Command failed: bad arguments, unreachable engine, denied confirmation, any hard error |
+| 1 | Command failed: unreachable engine, denied confirmation, any hard error |
+| 2 | Usage: a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |
 | 3 | Daemon unavailable — only from `treeman daemon status --fail-if-down` (or `--json` with the flag): a CI gate signal distinct from 1, so "daemon down" never reads as "command broken" |
 
 `--json` output shape is part of the same contract: a failing command's

@@ -226,10 +226,13 @@ func doctorTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in doctorIn) (*m
 	if !in.Fix {
 		return nil, doctorOut{Results: results}, nil
 	}
-	results = doctor.Fix(ctx, repoRoot, results, doctorCommands, doctor.FixOptions{
-		Confirm:     func(string) bool { return in.Yes },
+	results, err := doctor.Fix(ctx, repoRoot, results, doctorCommands, doctor.FixOptions{
+		Confirm:     func(string) (bool, error) { return in.Yes, nil },
 		LegacySweep: in.LegacySweep,
 	})
+	if err != nil {
+		return nil, doctorOut{}, err
+	}
 	return nil, doctorOut{Results: results, Fixed: true}, nil
 }
 

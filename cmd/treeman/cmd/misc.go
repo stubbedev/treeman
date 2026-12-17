@@ -1096,11 +1096,8 @@ func DaemonCmd() *cli.Command {
 				Action: daemonInstall,
 			},
 			{
-				Name:  "uninstall",
-				Usage: "remove the treemand auto-start unit",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "skip the confirmation prompt"},
-				},
+				Name:   "uninstall",
+				Usage:  "remove the treemand auto-start unit",
 				Action: daemonUninstall,
 			},
 		},
@@ -1273,11 +1270,13 @@ func daemonInstall(ctx context.Context, c *cli.Command) error {
 	}
 }
 
-func daemonUninstall(ctx context.Context, c *cli.Command) error {
-	if !c.Bool("yes") {
-		if !ui.Confirm("remove the treemand systemd/launchd auto-start unit?") {
-			return errors.New("aborted")
-		}
+func daemonUninstall(ctx context.Context, _ *cli.Command) error {
+	confirmed, err := ui.Confirm("remove the treemand systemd/launchd auto-start unit?", ui.AnswerNo)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		return errors.New("aborted")
 	}
 	switch runtime.GOOS {
 	case "darwin":
@@ -1524,12 +1523,12 @@ func InitCmd() *cli.Command {
 				Usage: "scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml",
 			},
 			&cli.StringFlag{
-				Name:  "engine",
+				Name:  initEngineFlag,
 				Usage: "comma-separated engines to activate in databases: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework",
 			},
 			&cli.BoolFlag{
 				Name:  "interactive",
-				Usage: "pick engines from a terminal picker instead of --engine (declines gracefully when stdin is not a TTY)",
+				Usage: "pick engines from a terminal picker instead of --engine (needs a terminal)",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -1562,12 +1561,7 @@ func initRepoAction(c *cli.Command) error {
 	}
 	detected := reg.DetectAll(cwd)
 	engines := enginesForScaffold(c)
-	if c.Bool("interactive") && len(engines) == 0 && !tui.Interactive() {
-		// A non-interactive --interactive (CI, piped stdin) must
-		// not wedge on the picker: degrade to the plain scaffold.
-		PrintWarn("--interactive needs a terminal — scaffolding without engine selection")
-	}
-	if c.Bool("interactive") && tui.Interactive() && len(engines) == 0 {
+	if c.Bool("interactive") && len(engines) == 0 {
 		if engines, err = pickEngines(); err != nil {
 			return err
 		}
@@ -1660,9 +1654,13 @@ func guardSubdirInit(cwd string) error {
 	return nil
 }
 
+// initEngineFlag names the `init` flag that activates engines without
+// the picker.
+const initEngineFlag = "engine"
+
 // enginesForScaffold parses --engine (comma-separated, trimmed).
 func enginesForScaffold(c *cli.Command) []string {
-	raw := c.String("engine")
+	raw := c.String(initEngineFlag)
 	if raw == "" {
 		return nil
 	}
@@ -1687,10 +1685,10 @@ func pickEngines() ([]string, error) {
 		"elasticsearch — Elasticsearch / OpenSearch",
 	}
 	values := []string{"mysql", "postgres", "mongodb", "redis", "elasticsearch"}
-	res, err := tui.Select(items, tui.Options{
-		Prompt: "engines to activate in databases: (space marks, enter confirms, esc = none)",
-		Values: values,
-		Multi:  true,
+	res, err := tui.MultiSelect(items, tui.Options{
+		Argument: "--" + initEngineFlag,
+		Prompt:   "engines to activate in databases: (tab marks, enter confirms, esc = none)",
+		Values:   values,
 	})
 	switch {
 	case errors.Is(err, tui.ErrAborted), errors.Is(err, tui.ErrCanceled):

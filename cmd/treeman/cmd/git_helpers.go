@@ -65,12 +65,12 @@ func allBranches(dir string) []string {
 // pickBranch shows a branch picker. Returns the selected branch, the
 // typed text when nothing matched (caller decides what a new name
 // means), or "" on cancel.
-func pickBranch(dir, prompt string) (string, error) {
+func pickBranch(dir string, opts tui.Options) (string, error) {
 	branches := allBranches(dir)
 	if len(branches) == 0 {
 		return "", nil
 	}
-	res, err := tui.Select(branches, tui.Options{Prompt: prompt})
+	res, err := tui.Select(branches, opts)
 	if errors.Is(err, tui.ErrCanceled) {
 		return "", nil
 	}
@@ -314,11 +314,6 @@ func runSwitch(ctx context.Context, c *cli.Command, route switchRoute) error {
 		return err
 	}
 	if !known {
-		if !tui.Interactive() {
-			return fmt.Errorf(
-				"no branch %q — pass a prefixed name (feature/%s) to create it, or run interactively for the wizard",
-				branch, branch)
-		}
 		return wizardThenRoute(ctx, repoRoot, branch, opts, route)
 	}
 	return route(ctx, repoRoot, branch, opts)
@@ -351,7 +346,7 @@ func switchInteractive(ctx context.Context, repoRoot string, opts spawnOpts, rou
 	// Rows are decorated (markers, paths); the fuzzy filter matches the
 	// raw branch names in parallel Values.
 	res, err := selectWithMarkers(ctx, tui.Select, menu.worktrees, menu.branches,
-		tui.Options{Prompt: "switch/create", CancelHint: "wizard", Values: targets})
+		tui.Options{Argument: branchArgument, Prompt: "switch/create", CancelHint: "wizard", Values: targets})
 	switch {
 	case errors.Is(err, tui.ErrAborted):
 		return nil // Esc — quit the whole command, no wizard
@@ -525,7 +520,7 @@ var prefixChoices = []string{"feature", "bugfix", "hotfix"}
 // through gitx.Handleize. Returns ("","",nil) on cancel.
 func branchWizard(ctx context.Context, repoRoot, initial string) (name, base string, err error) {
 	if initial == "" {
-		initial, err = tui.Input(tui.InputOptions{Prompt: "branch name [Ticket: ABC-1234 | Tag: 4.3.21]"})
+		initial, err = tui.Input(tui.InputOptions{Argument: branchArgument, Prompt: "branch name [Ticket: ABC-1234 | Tag: 4.3.21]"})
 		if errors.Is(err, tui.ErrCanceled) {
 			return "", "", nil
 		}
@@ -544,17 +539,23 @@ func branchWizard(ctx context.Context, repoRoot, initial string) (name, base str
 		return "release/" + initial, defaultBranch(ctx, repoRoot), nil
 	}
 
-	pres, err := tui.Select(prefixChoices, tui.Options{Prompt: "select prefix"})
-	if errors.Is(err, tui.ErrCanceled) || pres.Index < 0 {
+	pres, err := tui.Select(prefixChoices, tui.Options{
+		Argument: fmt.Sprintf("a branch name with a prefix (%s/%s)", prefixChoices[0], initial),
+		Prompt:   "select prefix",
+	})
+	if errors.Is(err, tui.ErrCanceled) {
 		return "", "", nil
 	}
 	if err != nil {
 		return "", "", err
 	}
+	if pres.Index < 0 {
+		return "", "", nil
+	}
 	prefix := prefixChoices[pres.Index]
 
 	if prefix == "hotfix" {
-		base, err = pickBranch(repoRoot, "select base branch for hotfix")
+		base, err = pickBranch(repoRoot, tui.Options{Prompt: "select base branch for hotfix"})
 		if err != nil || base == "" {
 			return "", "", err
 		}
@@ -625,12 +626,15 @@ func pickWorktrees(ctx context.Context, repoRoot, prompt string) ([]string, erro
 			return branch + markers + "  " + ui.SymArrow + "  " + p
 		}}
 	}
-	res, err := selectWithMarkers(ctx, tui.MultiSelect, rows, nil, tui.Options{Prompt: prompt})
-	if errors.Is(err, tui.ErrCanceled) || len(res.Indices) == 0 {
+	res, err := selectWithMarkers(ctx, tui.MultiSelect, rows, nil, tui.Options{Argument: worktreeArgument, Prompt: prompt})
+	if errors.Is(err, tui.ErrCanceled) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(res.Indices) == 0 {
+		return nil, nil
 	}
 	picked := make([]string, 0, len(res.Indices))
 	for _, i := range res.Indices {

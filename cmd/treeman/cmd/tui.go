@@ -33,12 +33,9 @@ func tuiCmd() *cli.Command {
 		Name:  "tui",
 		Usage: "full-screen dashboard: worktrees + live daemon events (needs a TTY)",
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if !tui.Interactive() {
-				ui.Hint(
-					"%s",
-					"treeman tui needs a terminal — when piping use `worktree list`, `logs tail --follow` and `daemon state` instead",
-				)
-				return tui.ErrNotTTY
+			if err := tui.RequireTerminal(); err != nil {
+				ui.Hint("%s", "when piping use `worktree list`, `logs tail --follow` and `daemon state` instead")
+				return err
 			}
 			return runDashboard(ctx)
 		},

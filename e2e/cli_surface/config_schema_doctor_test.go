@@ -564,8 +564,8 @@ func keys(m map[string]any) []string {
 // TestDoctorFixScaffoldsConfig pins the #80 config fix: `doctor --fix`
 // in a repo without a .treeman.yaml scaffolds one (with --yes, since
 // the e2e runs non-interactively) and the re-run config check lands ok.
-// Without --yes, the confirm refuses on non-TTY stdin and the file is
-// NOT written.
+// Without --yes, the confirm fails as a usage error on non-TTY stdin
+// and the file is NOT written.
 func TestDoctorFixScaffoldsConfig(t *testing.T) {
 	t.Run("--yes scaffolds and re-checks ok", func(t *testing.T) {
 		repo := newGitRepo(t)
@@ -586,18 +586,18 @@ func TestDoctorFixScaffoldsConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("non-TTY without --yes declines and writes nothing", func(t *testing.T) {
+	t.Run("non-TTY without --yes is a usage error and writes nothing", func(t *testing.T) {
 		repo := newGitRepo(t)
 		e := newEnv(t)
 		res := e.run(t, repo, "doctor", "--fix", "--json")
-		if res.err != nil {
-			t.Fatalf("doctor --fix: %v", res.err)
+		if code := exitCode(res.err); code != usageExit {
+			t.Fatalf("doctor --fix: exit = %d, want %d\nstderr:\n%s", code, usageExit, res.stderr)
 		}
 		if _, err := os.Stat(filepath.Join(repo, ".treeman.yaml")); err == nil {
 			t.Errorf("confirm refused on non-TTY stdin; no scaffold should be written")
 		}
-		if !strings.Contains(res.stdout, `"name":"config","status":"warn"`) {
-			t.Errorf("config check should still warn when the fix was declined:\n%s", res.stdout)
+		if !strings.Contains(res.stderr, "scaffold "+filepath.Join(repo, ".treeman.yaml")) {
+			t.Errorf("the usage error should name what needed confirming:\n%s", res.stderr)
 		}
 	})
 }

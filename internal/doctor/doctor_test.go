@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -110,10 +111,13 @@ func TestFixDispatchesOnlyFixableChecks(t *testing.T) {
 		{Name: schemaCheck, Status: StatusOK, Detail: "fine"},
 	}
 	asked := ""
-	out := Fix(context.Background(), repo, in, testCommands, FixOptions{Confirm: func(prompt string) bool {
+	out, err := Fix(context.Background(), repo, in, testCommands, FixOptions{Confirm: func(prompt string) (bool, error) {
 		asked = prompt
-		return false
+		return false, nil
 	}})
+	if err != nil {
+		t.Fatalf("Fix: %v", err)
+	}
 	if !strings.Contains(asked, filepath.Join(repo, ".treeman.yaml")) {
 		t.Errorf("config fix asked %q; want consent naming the file it scaffolds", asked)
 	}
@@ -129,4 +133,39 @@ func TestFixDispatchesOnlyFixableChecks(t *testing.T) {
 	if Fixable(hooksCheck) || !Fixable(snapshotsCheck) {
 		t.Error("Fixable must report exactly the checks Fix dispatches")
 	}
+}
+
+func TestFixStopsWhenNobodyCanConfirm(t *testing.T) {
+	repo := isolate(t)
+	unanswerable := errors.New("confirmation required")
+	in := []Result{
+		{Name: schemaCheck, Status: StatusWarn, Detail: "missing"},
+		{Name: configCheck, Status: StatusWarn, Detail: "missing"},
+	}
+	before := repoEntries(t, repo)
+	out, err := Fix(context.Background(), repo, in, testCommands, FixOptions{Confirm: func(string) (bool, error) {
+		return false, unanswerable
+	}})
+	if !errors.Is(err, unanswerable) {
+		t.Fatalf("Fix err = %v, want the confirmation error", err)
+	}
+	if out != nil {
+		t.Errorf("Fix returned results %+v alongside the confirmation error", out)
+	}
+	if after := repoEntries(t, repo); !slices.Equal(before, after) {
+		t.Errorf("Fix changed the repo before asking for consent: %v -> %v", before, after)
+	}
+}
+
+func repoEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	var names []string
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		names = append(names, path)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("list %s: %v", dir, err)
+	}
+	return names
 }
