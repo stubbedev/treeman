@@ -106,7 +106,9 @@ dormant. A branch switch re-runs setup only in a worktree that has been
 set up.
 
 Deletion mirrors it: `delete-before-engines` hooks, database drops,
-`delete-after-engines` hooks, `git worktree remove`. `checkout` hooks
+`delete-after-engines` hooks, `git worktree remove`. A dormant worktree
+has nothing to undo, so its delete is the checkout removal alone: no
+hook, no engine connection, no lifecycle slot. `checkout` hooks
 fire on a branch switch, once the finalize it re-runs has restored the
 new branch's branch_scoped data; `reset-after-engines` hooks fire after
 `treeman db reset` has re-seeded; `file-change` hooks fire when a
@@ -136,7 +138,8 @@ inputs with fsnotify, fetches upstream on a timer (`auto_fetch`),
 sweeps old snapshots and logs, and serialises work per worktree. At
 most `daemon.lifecycle_slots` setups and deletes (default 3) run at
 once across every repo; the rest wait in the `queued` state. A create
-that leaves its worktree dormant takes no slot. The
+that leaves its worktree dormant, and the delete of a dormant worktree,
+take no slot. The
 `treeman` CLI and the MCP server talk to it over a unix socket that only
 the owning user can connect to.
 

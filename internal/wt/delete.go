@@ -231,11 +231,17 @@ func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, en
 			sink.Warn("%s hooks failed for %s (teardown continues): %v", trigger, wtPath, hookErr)
 		}
 	}
-	runTrigger(hooks.DeleteBeforeEngines)
-	if err := prepare.TeardownDatabases(ctx, &cfg, id.Slug.Value, repoID, id.WtID, st, nil); err != nil {
-		sink.Warn("dropping the databases of %s failed; the daemon retries it on its next sweep: %v", wtPath, err)
+	setUp, err := st.WorktreeSetUp(ctx, id.WtID)
+	if err != nil {
+		return fmt.Errorf("teardown of %s: %w", wtPath, err)
 	}
-	runTrigger(hooks.DeleteAfterEngines)
+	if setUp {
+		runTrigger(hooks.DeleteBeforeEngines)
+		if err := prepare.TeardownDatabases(ctx, &cfg, id.Slug.Value, repoID, id.WtID, st, nil); err != nil {
+			sink.Warn("dropping the databases of %s failed; the daemon retries it on its next sweep: %v", wtPath, err)
+		}
+		runTrigger(hooks.DeleteAfterEngines)
+	}
 	if !gone {
 		if err := gitcmd.RunPiped(ctx, repoRoot, os.Stderr, os.Stderr, "worktree", "remove", "--force", wtPath); err != nil && !force {
 			return fmt.Errorf("git worktree remove %s: %w", wtPath, err)

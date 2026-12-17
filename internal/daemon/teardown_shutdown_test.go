@@ -119,6 +119,9 @@ func TestOrphanTeardownStoppedByShutdownRecordsNoFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.Store.MarkWorktreeSetUp(t.Context(), wtID); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, shutdown := context.WithCancel(t.Context())
 	done := make(chan error, 1)

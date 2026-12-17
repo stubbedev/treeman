@@ -1199,8 +1199,11 @@ func rePrepareForWatch(
 }
 
 // TeardownWorktree mirrors FinalizeWorktree for `treeman worktree delete`.
-// Runs teardown hooks + DB teardown + worktree removal. All in the
-// daemon's runtime so the CLI returns immediately.
+// A worktree that was set up runs its teardown hooks and DB teardown
+// under a lifecycle slot before its checkout is removed. A dormant one
+// ran no setup hook and holds no engine state, so its teardown is the
+// checkout removal alone: no slot, no hooks, no engine connection. All
+// in the daemon's runtime so the CLI returns immediately.
 //
 // Mutex scope: the per-repo teardown mutex is held ONLY across the
 // git operations that touch the shared <common>/worktrees/ admin
@@ -1282,17 +1285,11 @@ func TeardownWorktree(
 		slog.Info("teardown: orphan recovery — row deleted but working tree on disk",
 			"wt", wtRoot, "id", row.ID)
 	}
-	wtID := row.ID
-
-	releaseSlot, err := st.acquireTeardownSlot(ctx, store.EvtWorktreeDeleteQueued, repoID, wtID, wtRoot)
+	setUp, err := st.Store.WorktreeSetUp(ctx, row.ID)
 	if err != nil {
-		return err
+		return fmt.Errorf("teardown of %s: %w", wtRoot, err)
 	}
-	defer releaseSlot()
-
-	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeDeleteStart,
-		"daemon-detached teardown hooks + db teardown + git remove beginning",
-		repoID, wtID, "", 0, triggerPayload(ctx))
+	req := teardownRequest{repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID, row: row, force: force}
 	defer func() {
 		if err == nil {
 			return
@@ -1302,22 +1299,67 @@ func TeardownWorktree(
 			return
 		}
 		_ = st.Store.WriteEvent(context.WithoutCancel(ctx), store.LevelError, store.EvtWorktreeDeleteError,
-			err.Error(), repoID, wtID, "", 0, map[string]string{"worktree_path": wtRoot})
+			err.Error(), repoID, row.ID, "", 0, map[string]string{"worktree_path": wtRoot})
 	}()
-
-	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, wtRoot)
-	if err != nil {
-		return fmt.Errorf("load config for teardown of %s: %w", wtRoot, err)
+	if !setUp {
+		return teardownDormantWorktree(ctx, st, req)
 	}
-	worktreesRoot := worktreesRootOf(cfg.Worktrees.Root, repoRoot)
+	return teardownSetUpWorktree(ctx, st, req, inheritedEnv)
+}
 
-	if err := runTeardownBeforeRemoval(ctx, st, &cfg, repoRoot, wtRoot, row, repoID, inheritedEnv); err != nil {
+// teardownRequest names the worktree a teardown removes and how.
+type teardownRequest struct {
+	repoRoot, wtRoot string
+	repoID           int64
+	row              store.WorktreeRow
+	force            bool
+}
+
+func (r teardownRequest) writeStart(ctx context.Context, st *State, message string) {
+	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeDeleteStart,
+		message, r.repoID, r.row.ID, "", 0, triggerPayload(ctx))
+}
+
+func (r teardownRequest) loadConfig() (config.Config, error) {
+	cfg, err := resolve.LoadResolvedForWorktree(r.repoRoot, r.wtRoot)
+	if err != nil {
+		return config.Config{}, fmt.Errorf("load config for teardown of %s: %w", r.wtRoot, err)
+	}
+	return cfg, nil
+}
+
+func teardownDormantWorktree(ctx context.Context, st *State, req teardownRequest) error {
+	req.writeStart(ctx, st, "dormant worktree: checkout removal beginning")
+	cfg, err := req.loadConfig()
+	if err != nil {
 		return err
 	}
+	return st.removeCheckout(ctx, req, worktreesRootOf(cfg.Worktrees.Root, req.repoRoot))
+}
 
-	// From here on the checkout is being removed: finish the removal
-	// and its bookkeeping even if shutdown starts meanwhile, so git,
-	// the trash and the registry never disagree. Shutdown waits for it.
+func teardownSetUpWorktree(ctx context.Context, st *State, req teardownRequest, inheritedEnv map[string]string) error {
+	releaseSlot, err := st.acquireTeardownSlot(ctx, store.EvtWorktreeDeleteQueued, req.repoID, req.row.ID, req.wtRoot)
+	if err != nil {
+		return err
+	}
+	defer releaseSlot()
+
+	req.writeStart(ctx, st, "daemon-detached teardown hooks + db teardown + git remove beginning")
+	cfg, err := req.loadConfig()
+	if err != nil {
+		return err
+	}
+	if err := runTeardownBeforeRemoval(ctx, st, &cfg, req, inheritedEnv); err != nil {
+		return err
+	}
+	return st.removeCheckout(ctx, req, worktreesRootOf(cfg.Worktrees.Root, req.repoRoot))
+}
+
+// removeCheckout renames the checkout into the trash, releases its
+// ports, marks its row deleted and ends the delete. Once it starts it
+// finishes even if shutdown starts meanwhile, so git, the trash and the
+// registry never disagree; shutdown waits for it.
+func (st *State) removeCheckout(ctx context.Context, req teardownRequest, worktreesRoot string) error {
 	ctx = context.WithoutCancel(ctx)
 
 	// Acquire the per-repo mutex only for the git operations — they
@@ -1325,12 +1367,12 @@ func TeardownWorktree(
 	// parallel-safe.
 	var trashPath string
 	var removeErr error
-	st.withRepoTeardown(repoPath, func() {
-		trashPath, removeErr = removeWorktreeViaTrash(ctx, repoRoot, wtRoot, worktreesRoot, force)
-		pruneEmptyParentsBelow(wtRoot, worktreesRoot)
+	st.withRepoTeardown(req.repoRoot, func() {
+		trashPath, removeErr = removeWorktreeViaTrash(ctx, req.repoRoot, req.wtRoot, worktreesRoot, req.force)
+		pruneEmptyParentsBelow(req.wtRoot, worktreesRoot)
 	})
 
-	if removeErr != nil && !force {
+	if removeErr != nil && !req.force {
 		return fmt.Errorf("worktree remove: %w (pass --force to override)", removeErr)
 	}
 
@@ -1339,19 +1381,19 @@ func TeardownWorktree(
 	// not enough: the row still holds its port (one row per port), so
 	// the freed port silently climbs out of the range. Mirror the CLI
 	// inline path.
-	if err := st.Store.ReleaseWorktreePorts(ctx, wtID); err != nil {
-		slog.Warn("release worktree ports (freed ports stay blocked for reallocation)", "wt", wtRoot, "err", err)
+	if err := st.Store.ReleaseWorktreePorts(ctx, req.row.ID); err != nil {
+		slog.Warn("release worktree ports (freed ports stay blocked for reallocation)", "wt", req.wtRoot, "err", err)
 	}
 
 	if trashPath != "" {
-		scheduleBackgroundReap(st, repoRoot, trashPath)
+		scheduleBackgroundReap(st, req.repoRoot, trashPath)
 	}
-	if err := st.Store.MarkWorktreeDeleted(ctx, wtID); err != nil {
-		return fmt.Errorf("mark worktree %s deleted in the registry: %w", wtRoot, err)
+	if err := st.Store.MarkWorktreeDeleted(ctx, req.row.ID); err != nil {
+		return fmt.Errorf("mark worktree %s deleted in the registry: %w", req.wtRoot, err)
 	}
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeDeleteEnd,
 		"daemon-detached teardown complete",
-		repoID, wtID, "", 0, nil)
+		req.repoID, req.row.ID, "", 0, nil)
 	return nil
 }
 
@@ -1365,28 +1407,27 @@ func runTeardownBeforeRemoval(
 	ctx context.Context,
 	st *State,
 	cfg *config.Config,
-	repoRoot, wtRoot string,
-	row store.WorktreeRow,
-	repoID int64,
+	req teardownRequest,
 	inheritedEnv map[string]string,
 ) error {
+	row := req.row
 	_ = runTriggerActions(ctx, st, hooks.DeleteBeforeEngines,
-		&cfg.Hooks, repoRoot, wtRoot, row.Slug,
-		row.IsMain, repoID, row.ID, inheritedEnv)
+		&cfg.Hooks, req.repoRoot, req.wtRoot, row.Slug,
+		row.IsMain, req.repoID, row.ID, inheritedEnv)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if len(cfg.Databases) > 0 {
-		if err := teardownDatabasesWithHeartbeat(ctx, cfg, row.Slug, repoID, row.ID, st.Store, st.cloneSlots); err != nil {
-			slog.Warn("teardown DB drop", "wt", wtRoot, "err", err)
+		if err := teardownDatabasesWithHeartbeat(ctx, cfg, row.Slug, req.repoID, row.ID, st.Store, st.cloneSlots); err != nil {
+			slog.Warn("teardown DB drop", "wt", req.wtRoot, "err", err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	_ = runTriggerActions(ctx, st, hooks.DeleteAfterEngines,
-		&cfg.Hooks, repoRoot, wtRoot, row.Slug,
-		row.IsMain, repoID, row.ID, inheritedEnv)
+		&cfg.Hooks, req.repoRoot, req.wtRoot, row.Slug,
+		row.IsMain, req.repoID, row.ID, inheritedEnv)
 	return ctx.Err()
 }
 

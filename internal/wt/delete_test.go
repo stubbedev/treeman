@@ -2,6 +2,7 @@ package wt
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/testsock"
 )
 
 func TestDeleteValidation(t *testing.T) {
@@ -192,5 +194,81 @@ func TestDeleteRefusesWhenItCannotTellWhetherATeardownIsRunning(t *testing.T) {
 	}
 	if inFlight, err := teardownInFlight(ctx, repoRoot, wtPath); err == nil {
 		t.Fatalf("teardownInFlight on an unreadable event log = %v, nil; want the error, not \"no teardown running\"", inFlight)
+	}
+}
+
+func TestInlineTeardownRunsHooksAndEnginesOnlyForASetUpWorktree(t *testing.T) {
+	ctx := context.Background()
+	st := withTempStore(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitRunT(t, "", "init", "-q", "-b", "main", repo)
+	gitRunT(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	markers := t.TempDir()
+	cfg := fmt.Sprintf(`connections:
+  mysql:
+    host: 127.0.0.1
+    port: %d
+    user: root
+databases:
+  - engine: mysql
+    name_template: tm_{slug}
+hooks:
+  delete-before-engines:
+    - run: 'touch %s/"$TREEMAN_SLUG"'
+`, testsock.ClosedLoopbackPort(t), markers)
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repoID, err := st.EnsureRepo(ctx, repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := func(name string) (string, int64) {
+		t.Helper()
+		path := filepath.Join(repo, ".worktrees", name)
+		gitRunT(t, repo, "worktree", "add", "-q", "-b", name, path)
+		id, err := st.EnsureWorktree(ctx, repoID, path, name, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path, id
+	}
+
+	dormant, dormantID := register("dormant")
+	if err := inlineTeardown(ctx, repo, dormant, false, nil, NoopSink{}); err != nil {
+		t.Fatalf("in-process teardown of a dormant worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(markers, "dormant")); !os.IsNotExist(err) {
+		t.Fatalf("a dormant worktree's teardown must run no delete hook, marker stat err = %v", err)
+	}
+	evs, err := st.QueryEvents(ctx, store.EventFilter{
+		WorktreeID: dormantID,
+		EventTypes: []string{store.EvtHooksStart, store.EvtDBTeardownProgress, store.EvtDBDrop},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 0 {
+		t.Fatalf("a dormant worktree's teardown must run no hook and touch no engine, got %+v", evs)
+	}
+	if pending, err := st.ListPendingTeardowns(ctx, repoID); err != nil || len(pending) != 0 {
+		t.Fatalf("a dormant worktree's teardown must leave no engine cleanup pending, got %+v (err %v)", pending, err)
+	}
+
+	setUp, setUpID := register("setup")
+	if err := st.MarkWorktreeSetUp(ctx, setUpID); err != nil {
+		t.Fatal(err)
+	}
+	if err := inlineTeardown(ctx, repo, setUp, false, nil, NoopSink{}); err != nil {
+		t.Fatalf("in-process teardown of a set-up worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(markers, "setup")); err != nil {
+		t.Fatalf("a set-up worktree's teardown must run its delete hooks: %v", err)
+	}
+	if pending, err := st.ListPendingTeardowns(ctx, repoID); err != nil || len(pending) != 1 || pending[0].WorktreeID != setUpID {
+		t.Fatalf("a set-up worktree's teardown must try its engines and leave the failed drop for the retry sweep, got %+v (err %v)",
+			pending, err)
 	}
 }

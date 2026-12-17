@@ -224,7 +224,8 @@ hooks. It runs for a dormant worktree when you ask for it
 (`treeman worktree finalize`). Once a worktree has
 been set up, a branch switch re-runs setup as before; in a dormant
 worktree a branch switch only re-applies links, copies, ports and
-patches, and an edited input has no database to rebuild.
+patches, and an edited input has no database to rebuild. Deleting a
+dormant worktree runs no delete hook and connects to no engine.
 
 `worktrees.setup: on-create` restores eager setup: every new worktree
 runs its setup right after it is created. The main worktree is always

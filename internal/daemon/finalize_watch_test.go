@@ -39,6 +39,13 @@ func newWatchWorktree(t *testing.T, migrate string) (st *State, repo, wt string)
 
 func newWatchWorktreeWithConfig(t *testing.T, cfg string) (st *State, repo, wt string) {
 	t.Helper()
+	st, repo, wt = newUnregisteredWorktreeWithConfig(t, cfg)
+	registerSetUpWorktree(t, st, repo, wt)
+	return st, repo, wt
+}
+
+func newUnregisteredWorktreeWithConfig(t *testing.T, cfg string) (st *State, repo, wt string) {
+	t.Helper()
 	requireGitAutofetch(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -50,7 +57,6 @@ func newWatchWorktreeWithConfig(t *testing.T, cfg string) (st *State, repo, wt s
 	writeRepoConfig(t, repo, cfg)
 	wt = filepath.Join(repo, ".worktrees", "feat")
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "feat", wt)
-	registerSetUpWorktree(t, st, repo, wt)
 	return st, repo, wt
 }
 

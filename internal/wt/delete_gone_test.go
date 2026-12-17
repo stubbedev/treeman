@@ -36,7 +36,11 @@ func TestInlineDeleteOfWorktreeWhoseDirectoryIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	const registered = "wt_registered"
-	if _, err := st.EnsureWorktree(ctx, repoID, wtPath, registered, "gone"); err != nil {
+	wtID, err := st.EnsureWorktree(ctx, repoID, wtPath, registered, "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkWorktreeSetUp(ctx, wtID); err != nil {
 		t.Fatal(err)
 	}
 

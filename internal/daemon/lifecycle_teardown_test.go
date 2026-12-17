@@ -60,14 +60,7 @@ func TestTeardownOrphanDoesNotLockRepoDuringEngineDrop(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoPath, ".treeman.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	repoID, err := st.Store.EnsureRepo(ctx, repoPath, "repo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wtID, err := st.Store.EnsureWorktree(ctx, repoID, wtPath, "orphan", "feature")
-	if err != nil {
-		t.Fatal(err)
-	}
+	wtID := registerSetUpWorktree(t, st, repoPath, wtPath)
 	done := make(chan error, 1)
 	go func() { done <- teardownOrphan(ctx, st, repoPath, wtPath) }()
 	defer func() {
@@ -124,12 +117,13 @@ func TestTeardownOrphanClearsInFlightOnEarlyReturn(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("TREEMAN_CONFIG", "")
 	for _, tc := range []struct {
-		name    string
-		cfg     string
-		wantErr bool
+		name       string
+		cfg        string
+		registered bool
+		wantErr    bool
 	}{
 		{name: "unregistered", cfg: "{}\n"},
-		{name: "invalid-config", cfg: "databases: [", wantErr: true},
+		{name: "invalid-config", cfg: "databases: [", registered: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newTestState(t)
@@ -137,6 +131,9 @@ func TestTeardownOrphanClearsInFlightOnEarlyReturn(t *testing.T) {
 			wtPath := filepath.Join(repoPath, "gone")
 			if err := os.WriteFile(filepath.Join(repoPath, ".treeman.yaml"), []byte(tc.cfg), 0o600); err != nil {
 				t.Fatal(err)
+			}
+			if tc.registered {
+				registerSetUpWorktree(t, st, repoPath, wtPath)
 			}
 			err := teardownOrphan(t.Context(), st, repoPath, wtPath)
 			if (err != nil) != tc.wantErr {

@@ -1086,6 +1086,8 @@ Triggers (all optional — omit any you don't need):
   - delete-after-engines — during `worktree delete`, AFTER DB drop +
     git worktree remove. External notifications (Slack, CDN
     purge) that should announce only once the data is gone.
+    Both delete triggers undo setup, so the delete of a dormant
+    worktree (never set up) runs neither.
   - checkout — fires when the HEAD watcher sees a branch
     switch inside an existing worktree, as the last step of the
     finalize that switch re-runs: after engine prepare has

@@ -157,12 +157,20 @@ hooks:
 	waitFor(t, filepath.Join(touchstones, "04_after_delete"), 10*time.Second)
 }
 
-// TestDormantWorktreeIsSetUpOnFirstUse drives a linked worktree through
-// the dormant lifecycle against a real engine: the create tail leaves it
-// dormant (no hooks, no database), the setup `worktree go` dispatches
-// makes it ready, and a later branch switch runs the full pipeline
-// again because the worktree is now set up.
-func TestDormantWorktreeIsSetUpOnFirstUse(t *testing.T) {
+type dormantFixture struct {
+	ctx              context.Context
+	st               *store.Store
+	state            *daemon.State
+	repoRoot, wtPath string
+	repoID, wtID     int64
+	env              map[string]string
+	git              func(dir string, args ...string)
+}
+
+// newDormantFixture registers a linked worktree of a fresh repo whose
+// config points at the suite's MySQL and adds extraYAML.
+func newDormantFixture(t *testing.T, extraYAML string) dormantFixture {
+	t.Helper()
 	harness.SkipIfNoDocker(t)
 	composeDir := harness.MustAbs(".")
 	t.Cleanup(harness.ComposeUp(t, composeDir))
@@ -202,10 +210,7 @@ connections:
 databases:
   - engine: mysql
     name_template: tm_dormant_{slug}
-hooks:
-  create-before-engines:
-    - run: "echo before >> setup-ran"
-`
+` + extraYAML
 	if err := os.WriteFile(filepath.Join(repoRoot, ".treeman.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +227,7 @@ hooks:
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 	daemonState := daemon.NewState(ctx, st, config.DefaultLifecycleSlots)
 	repoID, err := st.EnsureRepo(ctx, repoRoot, "repo")
 	if err != nil {
@@ -233,6 +238,25 @@ hooks:
 		t.Fatal(err)
 	}
 	env := map[string]string{"PATH": os.Getenv("PATH"), "MYSQL_E2E_PW": "rootpw"}
+	return dormantFixture{
+		ctx: ctx, st: st, state: daemonState, repoRoot: repoRoot, wtPath: wtPath,
+		repoID: repoID, wtID: wtID, env: env, git: git,
+	}
+}
+
+// TestDormantWorktreeIsSetUpOnFirstUse drives a linked worktree through
+// the dormant lifecycle against a real engine: the create tail leaves it
+// dormant (no hooks, no database), the setup `worktree go` dispatches
+// makes it ready, and a later branch switch runs the full pipeline
+// again because the worktree is now set up.
+func TestDormantWorktreeIsSetUpOnFirstUse(t *testing.T) {
+	f := newDormantFixture(t, `
+hooks:
+  create-before-engines:
+    - run: "echo before >> setup-ran"
+`)
+	ctx, st, daemonState, repoRoot, wtPath, wtID, env := f.ctx, f.st, f.state, f.repoRoot, f.wtPath, f.wtID, f.env
+	git := f.git
 	assertState := func(want string) {
 		t.Helper()
 		st.FlushEvents(ctx)
@@ -290,4 +314,60 @@ func waitFor(t *testing.T, path string, timeout time.Duration) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Errorf("touchstone never appeared: %s", path)
+}
+
+// TestDormantWorktreeDeleteIsACheckoutRemoval deletes a worktree that
+// was never set up: no delete hook runs, no engine is touched, the
+// delete finishes well under a second and the same path can be
+// re-created at once.
+func TestDormantWorktreeDeleteIsACheckoutRemoval(t *testing.T) {
+	f := newDormantFixture(t, `
+hooks:
+  delete-before-engines:
+    - run: "touch ../../delete-hook-ran"
+  delete-after-engines:
+    - run: "touch ../../delete-hook-ran"
+`)
+	if err := daemon.FinalizeWorktree(f.ctx, f.state, f.repoRoot, f.wtPath, f.env, false); err != nil {
+		t.Fatalf("create tail: %v", err)
+	}
+
+	started := time.Now()
+	if err := daemon.TeardownWorktree(f.ctx, f.state, f.repoRoot, f.wtPath, false, f.env); err != nil {
+		t.Fatalf("delete of a dormant worktree: %v", err)
+	}
+	if took := time.Since(started); took >= time.Second {
+		t.Fatalf("delete of a dormant worktree took %s, want well under a second", took)
+	}
+
+	if _, err := os.Stat(filepath.Join(f.repoRoot, "delete-hook-ran")); !os.IsNotExist(err) {
+		t.Fatalf("a dormant worktree's delete must run no delete hook, marker stat err = %v", err)
+	}
+	f.st.FlushEvents(f.ctx)
+	evs, err := f.st.QueryEvents(f.ctx, store.EventFilter{
+		WorktreeID: f.wtID,
+		EventTypes: []string{store.EvtWorktreeDeleteQueued, store.EvtHooksStart, store.EvtDBTeardownProgress, store.EvtDBDrop},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 0 {
+		t.Fatalf("a dormant worktree's delete must take no slot, run no hook and touch no engine, got %+v", evs)
+	}
+	pending, err := f.st.ListPendingTeardowns(f.ctx, f.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("a dormant worktree's delete must leave no engine cleanup pending, got %+v", pending)
+	}
+
+	f.git(f.repoRoot, "worktree", "add", "-q", f.wtPath, "feat")
+	if _, err := f.st.EnsureWorktree(f.ctx, f.repoID, f.wtPath, "feat", "feat"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = daemon.TeardownWorktree(f.ctx, f.state, f.repoRoot, f.wtPath, true, f.env) })
+	if err := daemon.FinalizeWorktree(f.ctx, f.state, f.repoRoot, f.wtPath, f.env, false); err != nil {
+		t.Fatalf("re-create on the freed path: %v", err)
+	}
 }

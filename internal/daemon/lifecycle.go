@@ -429,20 +429,17 @@ func (lw *LifecycleWatcher) reapUnstamped(
 }
 
 // teardownOrphan is the "working tree already gone" variant of
-// TeardownWorktree. Runs teardown hooks (NOT teardown — the tree
-// is gone) cwd'd into the repo root, drops the per-worktree
-// databases, and marks the row deleted. Does NOT call `git worktree
-// remove` — git already did.
+// TeardownWorktree. For a worktree that was set up it runs the delete
+// hooks cwd'd into the repo root (the tree is gone) and drops the
+// per-worktree databases under a lifecycle slot; a dormant one has
+// neither to undo. Either way it releases the ports and marks the row
+// deleted. Does NOT call `git worktree remove` — git already did.
 func teardownOrphan(ctx context.Context, st *State, repoPath, wtPath string) (err error) {
 	if !st.MarkTeardownInFlight(wtPath) {
 		return nil
 	}
 	defer st.UnmarkTeardownInFlight(wtPath)
 
-	cfg, err := resolve.LoadResolved(repoPath)
-	if err != nil {
-		return err
-	}
 	// Branch/slug from the deleted tree are no longer derivable
 	// from the filesystem. Pull the slug from the DB row that the
 	// lifecycle CREATE path stamped earlier.
@@ -461,16 +458,11 @@ func teardownOrphan(ctx context.Context, st *State, repoPath, wtPath string) (er
 	if row.Deleted {
 		return nil
 	}
-
-	releaseSlot, err := st.acquireTeardownSlot(ctx, store.EvtWorktreeReapQueued, repoID, row.ID, wtPath)
+	setUp, err := st.Store.WorktreeSetUp(ctx, row.ID)
 	if err != nil {
-		return err
+		return fmt.Errorf("orphan teardown of %s: %w", wtPath, err)
 	}
-	defer releaseSlot()
-
-	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeReapStart,
-		"lifecycle watcher: teardown hooks + db teardown beginning",
-		repoID, row.ID, "", 0, nil)
+	o := orphanTeardown{repoRoot: repoPath, wtPath: wtPath, repoID: repoID, row: row}
 	defer func() {
 		if err == nil {
 			return
@@ -482,15 +474,45 @@ func teardownOrphan(ctx context.Context, st *State, repoPath, wtPath string) (er
 		_ = st.Store.WriteEvent(context.WithoutCancel(ctx), store.LevelError, store.EvtWorktreeReapError,
 			err.Error(), repoID, row.ID, "", 0, map[string]string{"worktree_path": wtPath})
 	}()
+	if !setUp {
+		o.writeStart(ctx, st, "lifecycle watcher: dormant worktree, forgetting it")
+		return o.forget(ctx, st)
+	}
+	return teardownSetUpOrphan(ctx, st, o)
+}
+
+// orphanTeardown names the worktree an orphan teardown forgets.
+type orphanTeardown struct {
+	repoRoot, wtPath string
+	repoID           int64
+	row              store.WorktreeRow
+}
+
+func (o orphanTeardown) writeStart(ctx context.Context, st *State, message string) {
+	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeReapStart, message, o.repoID, o.row.ID, "", 0, nil)
+}
+
+func teardownSetUpOrphan(ctx context.Context, st *State, o orphanTeardown) error {
+	releaseSlot, err := st.acquireTeardownSlot(ctx, store.EvtWorktreeReapQueued, o.repoID, o.row.ID, o.wtPath)
+	if err != nil {
+		return err
+	}
+	defer releaseSlot()
+
+	o.writeStart(ctx, st, "lifecycle watcher: teardown hooks + db teardown beginning")
+	cfg, err := resolve.LoadResolved(o.repoRoot)
+	if err != nil {
+		return fmt.Errorf("load config for the orphan teardown of %s: %w", o.wtPath, err)
+	}
 
 	// Orphan teardown — the working tree is gone, so we run
 	// before-engines + after-engines hooks against a log dir under
 	// XDG_STATE_HOME instead of the (deleted) worktree.
-	logDir := hooks.OrphanLogDir(repoPath, row.Slug)
+	logDir := hooks.OrphanLogDir(o.repoRoot, o.row.Slug)
 	runOrphan := func(trigger hooks.Trigger) {
-		if _, _, err := hooks.RunOrphanTrigger(ctx, st.Store, repoID, row.ID, trigger, trigger.Actions(&cfg.Hooks),
-			repoPath, wtPath, row.Slug, logDir, row.IsMain, map[string]string{}); err != nil {
-			slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", trigger, "wt", wtPath, "err", err)
+		if _, _, err := hooks.RunOrphanTrigger(ctx, st.Store, o.repoID, o.row.ID, trigger, trigger.Actions(&cfg.Hooks),
+			o.repoRoot, o.wtPath, o.row.Slug, logDir, o.row.IsMain, map[string]string{}); err != nil {
+			slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", trigger, "wt", o.wtPath, "err", err)
 		}
 	}
 	runOrphan(hooks.DeleteBeforeEngines)
@@ -503,8 +525,8 @@ func teardownOrphan(ctx context.Context, st *State, repoPath, wtPath string) (er
 		// fully-dropped state. The lifecycle goroutine already runs
 		// detached from the originating fsnotify event, so the cost
 		// stays off the user's CLI hot path.
-		if err := teardownDatabasesWithHeartbeat(ctx, &cfg, row.Slug, repoID, row.ID, st.Store, st.cloneSlots); err != nil {
-			slog.Warn("lifecycle teardown DB drop", "wt", wtPath, "err", err)
+		if err := teardownDatabasesWithHeartbeat(ctx, &cfg, o.row.Slug, o.repoID, o.row.ID, st.Store, st.cloneSlots); err != nil {
+			slog.Warn("lifecycle teardown DB drop", "wt", o.wtPath, "err", err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -514,22 +536,28 @@ func teardownOrphan(ctx context.Context, st *State, repoPath, wtPath string) (er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return o.forget(ctx, st)
+}
+
+// forget releases the orphan's ports and marks its row deleted. Once
+// it starts it finishes even if shutdown starts meanwhile.
+func (o orphanTeardown) forget(ctx context.Context, st *State) error {
 	ctx = context.WithoutCancel(ctx)
 
 	// Physically release the port reservations,
 	// same as the CLI delete path. A bare MarkWorktreeDeleted leaves the
 	// worktree_ports rows in place; the unique index on (repo_id, name,
 	// port) then blocks the next worktree from re-using the freed port.
-	if err := st.Store.ReleaseWorktreePorts(ctx, row.ID); err != nil {
-		slog.Warn("release worktree ports (freed ports stay blocked for reallocation)", "wt", wtPath, "err", err)
+	if err := st.Store.ReleaseWorktreePorts(ctx, o.row.ID); err != nil {
+		slog.Warn("release worktree ports (freed ports stay blocked for reallocation)", "wt", o.wtPath, "err", err)
 	}
 
-	if err := st.Store.MarkWorktreeDeleted(ctx, row.ID); err != nil {
-		return err
+	if err := st.Store.MarkWorktreeDeleted(ctx, o.row.ID); err != nil {
+		return fmt.Errorf("mark orphaned worktree %s deleted in the registry: %w", o.wtPath, err)
 	}
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeReapEnd,
-		"lifecycle watcher: teardown + db teardown complete",
-		repoID, row.ID, "", 0, nil)
+		"lifecycle watcher: teardown complete",
+		o.repoID, o.row.ID, "", 0, nil)
 	return nil
 }
 
