@@ -28,14 +28,14 @@ function tm --description 'treeman cd shim'
       if test $status -ne 0
         return $status
       end
-      cd -- "$main"
+      cd -- "$main"; or return
     case '*'
       set target (treeman go $argv)
       if test $status -ne 0
         return $status
       end
       if test -n "$target"
-        cd -- "$target"
+        cd -- "$target"; or return
       end
   end
 end

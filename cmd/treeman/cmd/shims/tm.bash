@@ -19,13 +19,13 @@ tm() {
       main=$(treeman go main) || return $?
       target=$(treeman go .) || return $?
       (builtin cd -- "$main" && treeman worktree delete "$target" "$@") || return $?
-      cd -- "$main"
+      cd -- "$main" || return
       ;;
     *)
       local target
       target=$(treeman go "$@") || return $?
       if [ -n "$target" ]; then
-        cd -- "$target"
+        cd -- "$target" || return
       fi
       ;;
   esac

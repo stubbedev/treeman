@@ -70,6 +70,9 @@ func awaitAnswer(ctx context.Context, timeout time.Duration) error {
 		}
 		select {
 		case <-ctx.Done():
+			if !errors.Is(err, rpc.ErrDaemonUnreachable) {
+				err = fmt.Errorf("%w: %w", rpc.ErrDaemonUnreachable, err)
+			}
 			return fmt.Errorf("treemand did not answer on its socket within %s: %w", timeout, err)
 		case <-ticker.C:
 		}

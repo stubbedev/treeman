@@ -93,12 +93,13 @@ func TestSIGHUPReloadsConfig(t *testing.T) {
 
 	// Initial config: watches globA.
 	yamlInitial := `
-worktrees: { root: .worktrees }
+worktrees: { root: .worktrees, setup: on-create }
 debounce_ms: 100
 stores:
-  mysql:
-    engine: mysql
-    name: irrelevant_{slug}
+  data:
+    engine: sqlite
+    name: "irrelevant_{slug}.db"
+    dump: seed.sql
     inputs:
       - { glob: "globA/*", label: a }
 hooks:
@@ -110,6 +111,7 @@ hooks:
 		t.Fatal(err)
 	}
 	mustWriteFile(t, filepath.Join(mainRepo, "seed.txt"), "x")
+	mustWriteFile(t, filepath.Join(mainRepo, "seed.sql"), "CREATE TABLE t (x INT);")
 	mustGit(t, mainRepo, "add", "-A")
 	mustGit(t, mainRepo, "commit", "-q", "-m", "init")
 
@@ -122,8 +124,8 @@ hooks:
 	// per-worktree fsnotify watcher on `wt create` — it only does
 	// so at startup or via config-reload. SIGHUP once to bring the
 	// watcher up against the initial config.
-	out := runTreeman(t, binDir, mainRepo, "worktree", "create", "feature/sighup")
-	t.Logf("wt create output:\n%s", out)
+	out := runTreeman(t, binDir, mainRepo, "worktree", "create", "feature/sighup", "--wait")
+	t.Logf("worktree create output:\n%s", out)
 	wtPath := filepath.Join(mainRepo, ".worktrees", "feature/sighup")
 	harness.WaitForReady(t, "wt-created", 15*time.Second, func() error {
 		if _, err := os.Stat(wtPath); err != nil {
@@ -144,12 +146,13 @@ hooks:
 
 	// Now rewrite the config to watch globB instead of globA.
 	yamlUpdated := `
-worktrees: { root: .worktrees }
+worktrees: { root: .worktrees, setup: on-create }
 debounce_ms: 100
 stores:
-  mysql:
-    engine: mysql
-    name: irrelevant_{slug}
+  data:
+    engine: sqlite
+    name: "irrelevant_{slug}.db"
+    dump: seed.sql
     inputs:
       - { glob: "globB/*", label: b }
 hooks:
