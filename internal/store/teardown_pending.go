@@ -1,15 +1,36 @@
 package store
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
 
-// PendingTeardown is a deleted worktree whose database teardown failed
-// and has not succeeded since.
+// EngineCleanupPending is the teardown_error of a deleted worktree whose
+// engine cleanup has not run yet: its namespaces may still exist and its
+// delete-after-engines hooks have not run. A teardown records it before
+// the checkout goes, so a cleanup cut off by a crash or a shutdown stays
+// in the retry queue.
+const EngineCleanupPending = "engine cleanup pending"
+
+// PendingTeardown is a deleted worktree whose engine cleanup is still
+// outstanding: it has not run yet, or it failed and has not succeeded
+// since.
 type PendingTeardown struct {
 	WorktreeID int64
 	RepoID     int64
 	Path       string
 	Slug       string
+	IsMain     bool
 	Error      string
+}
+
+// HooksOwed reports whether the worktree's delete-after-engines hooks
+// have yet to run: no cleanup attempt has finished since its checkout
+// was removed.
+func (p PendingTeardown) HooksOwed() bool {
+	return p.Error == EngineCleanupPending
 }
 
 // SetTeardownError records that dropping the worktree's databases
@@ -20,6 +41,15 @@ func (s *Store) SetTeardownError(ctx context.Context, worktreeID int64, msg stri
 	return err
 }
 
+// MarkEngineCleanupPending records that the worktree's engine cleanup
+// is owed, before its checkout is removed.
+func (s *Store) MarkEngineCleanupPending(ctx context.Context, worktreeID int64) error {
+	if err := s.SetTeardownError(ctx, worktreeID, EngineCleanupPending); err != nil {
+		return fmt.Errorf("mark the engine cleanup of worktree %d pending: %w", worktreeID, err)
+	}
+	return nil
+}
+
 // ClearTeardownError marks the worktree's database teardown as done.
 func (s *Store) ClearTeardownError(ctx context.Context, worktreeID int64) error {
 	_, err := s.DB.ExecContext(ctx,
@@ -27,19 +57,52 @@ func (s *Store) ClearTeardownError(ctx context.Context, worktreeID int64) error 
 	return err
 }
 
+// TeardownPending reports whether the worktree's engine cleanup is
+// still outstanding.
+func (s *Store) TeardownPending(ctx context.Context, worktreeID int64) (bool, error) {
+	var pending bool
+	err := s.DB.QueryRowContext(ctx,
+		"SELECT teardown_error IS NOT NULL FROM worktrees WHERE id = ?", worktreeID).Scan(&pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("read the pending engine cleanup of worktree %d: no such worktree", worktreeID)
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the pending engine cleanup of worktree %d: %w", worktreeID, err)
+	}
+	return pending, nil
+}
+
+// liveSlugHolder is a SQL predicate fragment that holds when a live
+// worktree of the repo at repoIDExpr has the slug at slugExpr. Its
+// namespaces are that worktree's, so no cleanup may drop them.
+func liveSlugHolder(repoIDExpr, slugExpr string) string {
+	return `EXISTS (
+			SELECT 1 FROM worktrees l
+			WHERE l.slug = ` + slugExpr + ` AND l.repo_id = ` + repoIDExpr + ` AND l.deleted_at IS NULL)`
+}
+
+// SlugHeldByLiveWorktree reports whether a live worktree of repoID has
+// slug.
+func (s *Store) SlugHeldByLiveWorktree(ctx context.Context, repoID int64, slug string) (bool, error) {
+	var held bool
+	if err := s.DB.QueryRowContext(ctx, "SELECT "+liveSlugHolder("?", "?"), slug, repoID).Scan(&held); err != nil {
+		return false, fmt.Errorf("check whether a live worktree of repo %d has slug %s: %w", repoID, slug, err)
+	}
+	return held, nil
+}
+
 // ListPendingTeardowns returns repoID's deleted worktrees whose
-// database teardown is still outstanding, oldest first. A worktree
+// engine cleanup is still outstanding, oldest first. A worktree
 // whose slug a live worktree has since taken is left out: its
 // namespaces belong to the live one now, and dropping them would wipe
 // its data.
 func (s *Store) ListPendingTeardowns(ctx context.Context, repoID int64) ([]PendingTeardown, error) {
+	//nolint:gosec // only compile-time column names are concatenated; values are parameterized
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT w.id, w.repo_id, w.path, w.slug, w.teardown_error
+		SELECT w.id, w.repo_id, w.path, w.slug, w.is_main, w.teardown_error
 		FROM worktrees w
 		WHERE w.repo_id = ? AND w.teardown_error IS NOT NULL AND w.deleted_at IS NOT NULL
-		  AND NOT EXISTS (
-			SELECT 1 FROM worktrees l
-			WHERE l.slug = w.slug AND l.repo_id = w.repo_id AND l.deleted_at IS NULL)
+		  AND NOT `+liveSlugHolder("w.repo_id", "w.slug")+`
 		ORDER BY w.id`, repoID)
 	if err != nil {
 		return nil, err
@@ -48,7 +111,7 @@ func (s *Store) ListPendingTeardowns(ctx context.Context, repoID int64) ([]Pendi
 	var out []PendingTeardown
 	for rows.Next() {
 		var p PendingTeardown
-		if err := rows.Scan(&p.WorktreeID, &p.RepoID, &p.Path, &p.Slug, &p.Error); err != nil {
+		if err := rows.Scan(&p.WorktreeID, &p.RepoID, &p.Path, &p.Slug, &p.IsMain, &p.Error); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

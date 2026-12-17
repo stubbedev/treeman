@@ -7,14 +7,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 func blockedOrphanDropHandler(entered, release chan struct{}, drops *atomic.Int32) http.HandlerFunc {
@@ -36,7 +34,7 @@ func blockedOrphanDropHandler(entered, release chan struct{}, drops *atomic.Int3
 	}
 }
 
-func TestTeardownOrphanDoesNotLockRepoDuringEngineDrop(t *testing.T) {
+func TestOrphanEngineDropRunsInTheBackgroundWithoutTheRepoLock(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("TREEMAN_CONFIG", "")
@@ -61,55 +59,44 @@ func TestTeardownOrphanDoesNotLockRepoDuringEngineDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	wtID := registerSetUpWorktree(t, st, repoPath, wtPath)
-	done := make(chan error, 1)
-	go func() { done <- teardownOrphan(ctx, st, repoPath, wtPath) }()
-	defer func() {
-		unblock()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("orphan teardown: %v", err)
-			}
-		case <-ctx.Done():
-			t.Error("orphan teardown did not finish")
-		}
-		if st.IsTeardownInFlight(wtPath) {
-			t.Error("orphan remained in flight after teardown")
-		}
-	}()
-	select {
-	case <-entered:
-	case <-ctx.Done():
-		t.Fatal("engine drop was not reached")
+	repoID, err := st.Store.LookupRepoID(ctx, repoPath)
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	if err := teardownOrphan(ctx, st, repoPath, wtPath); err != nil {
+		t.Fatalf("orphan teardown: %v", err)
+	}
+	if st.IsTeardownInFlight(wtPath) {
+		t.Fatal("the orphan teardown must not stay in flight while its engines are cleaned")
+	}
+	assertRowDeleted(t, st, repoID, wtID, true)
+	if evs := lifecycleEvents(t, st, wtID, store.EvtWorktreeReapEnd); len(evs) != 1 {
+		t.Fatalf("the orphan must be forgotten before its engines are cleaned, got reap:end %+v", evs)
+	}
+	waitEngineDrop(t, entered)
 	mu := st.repoTeardownLock(repoPath)
 	if !mu.TryLock() {
 		t.Fatal("orphan engine drop holds the repo mutex needed by unrelated worktree removal")
 	}
 	mu.Unlock()
-	resp := Dispatch(ctx, st, make(chan struct{}, 1), rpc.Request{Method: rpc.MethodDaemonState})
-	if resp.State == nil || !slices.Contains(resp.State.InFlightTeardowns, wtPath) {
-		t.Fatal("daemon state omits the in-flight orphan reap")
+	if err := teardownOrphan(ctx, st, repoPath, wtPath); err != nil {
+		t.Fatalf("duplicate orphan teardown: %v", err)
 	}
-	duplicate := make(chan error, 1)
-	go func() { duplicate <- teardownOrphan(ctx, st, repoPath, wtPath) }()
-	select {
-	case err := <-duplicate:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("duplicate orphan teardown did not return")
+
+	unblock()
+	if held := st.WaitEngineCleanupsDrained(ctx); len(held) != 0 {
+		t.Fatalf("engine cleanup did not finish: %v", held)
 	}
 	if drops.Load() != 1 {
 		t.Fatalf("engine drops = %d, want 1", drops.Load())
 	}
-	if !st.IsTeardownInFlight(wtPath) {
-		t.Fatal("duplicate orphan teardown cleared the original in-flight marker")
-	}
 	events, err := st.Store.QueryEvents(ctx, store.EventFilter{WorktreeID: wtID, EventTypes: []string{store.EvtDBTeardownProgress}})
 	if err != nil || len(events) == 0 {
 		t.Fatalf("missing engine drop progress: events=%v err=%v", events, err)
+	}
+	if pending, err := st.Store.TeardownPending(ctx, wtID); err != nil || pending {
+		t.Fatalf("a finished engine cleanup must leave nothing pending: pending=%v err=%v", pending, err)
 	}
 }
 

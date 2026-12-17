@@ -4,38 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-func blockingDropConfig(t *testing.T) (cfg string, entered, release chan struct{}) {
-	t.Helper()
-	entered = make(chan struct{})
-	release = make(chan struct{})
-	var drops atomic.Int32
-	server := httptest.NewServer(blockedOrphanDropHandler(entered, release, &drops))
-	t.Cleanup(server.Close)
-	cfg = fmt.Sprintf(
-		"auto_fetch:\n  enabled: false\nconnections:\n  elasticsearch:\n    url: %s\nstores:\n  search:\n    engine: elasticsearch\n    name: '{slug}_'\n",
-		server.URL,
-	)
-	return cfg, entered, release
-}
-
-func waitClosed(t *testing.T, ch chan struct{}, what string) {
+func waitEngineDrop(t *testing.T, entered chan struct{}) {
 	t.Helper()
 	select {
-	case <-ch:
+	case <-entered:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("%s was not reached", what)
+		t.Fatal("the engine drop was not reached")
 	}
 }
 
@@ -48,14 +32,24 @@ func lifecycleEvents(t *testing.T, st *State, wtID int64, types ...string) []sto
 	return evs
 }
 
+// blockOnceHookConfig is a config whose delete-before-engines hook
+// blocks the first time it runs, after creating started, and returns at
+// once on every later run.
+func blockOnceHookConfig(t *testing.T) (cfg, started string) {
+	t.Helper()
+	started = filepath.Join(t.TempDir(), "hook-started")
+	cfg = fmt.Sprintf(
+		"auto_fetch:\n  enabled: false\nhooks:\n  delete-before-engines:\n    - run: 'if [ ! -e %[1]s ]; then touch %[1]s; sleep 300; fi'\n",
+		started,
+	)
+	return cfg, started
+}
+
 func TestTeardownStoppedByShutdownKeepsTheCheckoutAndIsResumedAtBoot(t *testing.T) {
-	cfg, entered, release := blockingDropConfig(t)
-	st, repo, wt := newWatchWorktreeWithConfig(t, cfg)
-	repoID, err := st.Store.EnsureRepo(t.Context(), repo, "repo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wtID, err := st.Store.EnsureWorktree(t.Context(), repoID, wt, "feat", "feat")
+	cfg, started := blockOnceHookConfig(t)
+	st, repo, wt := newUnregisteredWorktreeWithConfig(t, cfg)
+	wtID := registerSetUpWorktree(t, st, repo, wt)
+	repoID, err := st.Store.LookupRepoID(t.Context(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +57,7 @@ func TestTeardownStoppedByShutdownKeepsTheCheckoutAndIsResumedAtBoot(t *testing.
 	ctx, shutdown := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- TeardownWorktree(ctx, st, repo, wt, false, nil) }()
-	waitClosed(t, entered, "engine drop")
+	waitForFile(t, started)
 	shutdown()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("a teardown stopped by shutdown must return the cancellation, got %v", err)
@@ -86,7 +80,6 @@ func TestTeardownStoppedByShutdownKeepsTheCheckoutAndIsResumedAtBoot(t *testing.
 		t.Fatalf("the stopped teardown must stay open for the boot sweep, pending = %+v", pending)
 	}
 
-	close(release)
 	SweepInterruptedTeardowns(t.Context(), st)
 	if pending, err := st.Store.ListInterruptedTeardowns(t.Context()); err != nil || len(pending) != 0 {
 		t.Fatalf("the boot sweep must finish the stopped teardown, pending = %+v, err = %v", pending, err)
@@ -102,8 +95,7 @@ func TestTeardownStoppedByShutdownKeepsTheCheckoutAndIsResumedAtBoot(t *testing.
 }
 
 func TestOrphanTeardownStoppedByShutdownRecordsNoFailure(t *testing.T) {
-	cfg, entered, release := blockingDropConfig(t)
-	defer close(release)
+	cfg, started := blockOnceHookConfig(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("TREEMAN_CONFIG", "")
@@ -111,22 +103,16 @@ func TestOrphanTeardownStoppedByShutdownRecordsNoFailure(t *testing.T) {
 	repo := t.TempDir()
 	writeRepoConfig(t, repo, cfg)
 	wt := filepath.Join(repo, "gone")
-	repoID, err := st.Store.EnsureRepo(t.Context(), repo, "repo")
+	wtID := registerSetUpWorktree(t, st, repo, wt)
+	repoID, err := st.Store.LookupRepoID(t.Context(), repo)
 	if err != nil {
-		t.Fatal(err)
-	}
-	wtID, err := st.Store.EnsureWorktree(t.Context(), repoID, wt, "orphan", "feature")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Store.MarkWorktreeSetUp(t.Context(), wtID); err != nil {
 		t.Fatal(err)
 	}
 
 	ctx, shutdown := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- teardownOrphan(ctx, st, repo, wt) }()
-	waitClosed(t, entered, "engine drop")
+	waitForFile(t, started)
 	shutdown()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("an orphan teardown stopped by shutdown must return the cancellation, got %v", err)

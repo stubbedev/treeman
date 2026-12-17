@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -271,5 +272,67 @@ hooks:
 	if pending, err := st.ListPendingTeardowns(ctx, repoID); err != nil || len(pending) != 1 || pending[0].WorktreeID != setUpID {
 		t.Fatalf("a set-up worktree's teardown must try its engines and leave the failed drop for the retry sweep, got %+v (err %v)",
 			pending, err)
+	}
+}
+
+func TestInlineTeardownRunsTheAfterHooksFromTheRepoRootOnceTheCheckoutIsGone(t *testing.T) {
+	ctx := context.Background()
+	st := withTempStore(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitRunT(t, "", "init", "-q", "-b", "main", repo)
+	gitRunT(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	hookLog := filepath.Join(t.TempDir(), "hooks.log")
+	cfg := fmt.Sprintf(`connections:
+  mysql:
+    host: 127.0.0.1
+    port: %d
+    user: root
+stores:
+  mysql:
+    engine: mysql
+    name: tm_{slug}
+hooks:
+  delete-before-engines:
+    - run: 'if [ -d "$TREEMAN_WORKTREE" ]; then echo before:checkout >> %[2]s; else echo before:gone >> %[2]s; fi'
+  delete-after-engines:
+    - run: 'if [ -d "$TREEMAN_WORKTREE" ]; then echo after:checkout >> %[2]s; else echo after:gone >> %[2]s; fi; echo "after:$(pwd)" >> %[2]s'
+`, testsock.ClosedLoopbackPort(t), hookLog)
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repoID, err := st.EnsureRepo(ctx, repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtPath := filepath.Join(repo, ".worktrees", "feat")
+	gitRunT(t, repo, "worktree", "add", "-q", "-b", "feat", wtPath)
+	wtID, err := st.EnsureWorktree(ctx, repoID, wtPath, "feat", "feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkWorktreeSetUp(ctx, wtID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := inlineTeardown(ctx, repo, wtPath, false, nil, NoopSink{}); err != nil {
+		t.Fatalf("in-process teardown: %v", err)
+	}
+
+	b, err := os.ReadFile(hookLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"before:checkout", "after:gone", "after:" + repo}
+	if got := strings.Fields(string(b)); !slices.Equal(got, want) {
+		t.Fatalf("hook view = %v, want %v", got, want)
+	}
+	pending, err := st.ListPendingTeardowns(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].HooksOwed() {
+		t.Fatalf("the failed drop must stay for the retry sweep with its hooks already run, got %+v", pending)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
+	"github.com/stubbedev/treeman/internal/enginecleanup"
 	"github.com/stubbedev/treeman/internal/fspath"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/resolve"
@@ -430,10 +431,10 @@ func (lw *LifecycleWatcher) reapUnstamped(
 
 // teardownOrphan is the "working tree already gone" variant of
 // TeardownWorktree. For a worktree that was set up it runs the delete
-// hooks cwd'd into the repo root (the tree is gone) and drops the
-// per-worktree databases under a lifecycle slot; a dormant one has
-// neither to undo. Either way it releases the ports and marks the row
-// deleted. Does NOT call `git worktree remove` — git already did.
+// hooks cwd'd into the repo root (the tree is gone) and leaves the
+// per-worktree databases to a background engine cleanup; a dormant one
+// has neither to undo. Either way it releases the ports and marks the
+// row deleted. Does NOT call `git worktree remove` — git already did.
 func teardownOrphan(ctx context.Context, st *State, repoPath, wtPath string) (err error) {
 	if !st.MarkTeardownInFlight(wtPath) {
 		return nil
@@ -492,51 +493,30 @@ func (o orphanTeardown) writeStart(ctx context.Context, st *State, message strin
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeReapStart, message, o.repoID, o.row.ID, "", 0, nil)
 }
 
+// teardownSetUpOrphan runs the delete-before-engines hooks from the
+// repo root (the tree is gone), forgets the worktree and leaves its
+// engines to a background cleanup under a lifecycle slot.
 func teardownSetUpOrphan(ctx context.Context, st *State, o orphanTeardown) error {
-	releaseSlot, err := st.acquireTeardownSlot(ctx, store.EvtWorktreeReapQueued, o.repoID, o.row.ID, o.wtPath)
-	if err != nil {
-		return err
-	}
-	defer releaseSlot()
-
-	o.writeStart(ctx, st, "lifecycle watcher: teardown hooks + db teardown beginning")
+	o.writeStart(ctx, st, "lifecycle watcher: delete hooks beginning; engine cleanup follows in the background")
 	cfg, err := resolve.LoadResolved(o.repoRoot)
 	if err != nil {
 		return fmt.Errorf("load config for the orphan teardown of %s: %w", o.wtPath, err)
 	}
+	target := o.cleanupTarget()
+	if err := enginecleanup.RunOrphanHooks(ctx, st.Store, &cfg.Hooks, hooks.DeleteBeforeEngines, target); err != nil {
+		slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", hooks.DeleteBeforeEngines, "wt", o.wtPath, "err", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return st.retireThenClean(ctx, &cfg, target, func() error { return o.forget(ctx, st) })
+}
 
-	// Orphan teardown — the working tree is gone, so we run
-	// before-engines + after-engines hooks against a log dir under
-	// XDG_STATE_HOME instead of the (deleted) worktree.
-	logDir := hooks.OrphanLogDir(o.repoRoot, o.row.Slug)
-	runOrphan := func(trigger hooks.Trigger) {
-		if _, _, err := hooks.RunOrphanTrigger(ctx, st.Store, o.repoID, o.row.ID, trigger, trigger.Actions(&cfg.Hooks),
-			o.repoRoot, o.wtPath, o.row.Slug, logDir, o.row.IsMain, map[string]string{}); err != nil {
-			slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", trigger, "wt", o.wtPath, "err", err)
-		}
+func (o orphanTeardown) cleanupTarget() enginecleanup.Target {
+	return enginecleanup.Target{
+		RepoRoot: o.repoRoot, WtPath: o.wtPath, Slug: o.row.Slug,
+		RepoID: o.repoID, WtID: o.row.ID, IsMain: o.row.IsMain, Env: map[string]string{},
 	}
-	runOrphan(hooks.DeleteBeforeEngines)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if len(cfg.Stores) > 0 {
-		// Inline drop so delete-after-engines actions observe a
-		// fully-dropped state. The lifecycle goroutine already runs
-		// detached from the originating fsnotify event, so the cost
-		// stays off the user's CLI hot path.
-		if err := teardownDatabasesWithHeartbeat(ctx, &cfg, o.row.Slug, o.repoID, o.row.ID, st.Store, st.cloneSlots); err != nil {
-			slog.Warn("lifecycle teardown DB drop", "wt", o.wtPath, "err", err)
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	runOrphan(hooks.DeleteAfterEngines)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return o.forget(ctx, st)
 }
 
 // forget releases the orphan's ports and marks its row deleted. Once

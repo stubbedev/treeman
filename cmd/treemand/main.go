@@ -228,9 +228,10 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	// lifecycle is infrastructure, not user policy.
 	resumeLifecycleWatchers(ctx, s, st)
 
-	// Finish teardowns the previous daemon was stopped in the middle
-	// of. Off the boot path: a resumed engine drop can take minutes.
-	safego.Go(lblTeardownResume, "", func() { daemon.SweepInterruptedTeardowns(st.BgCtx, st) })
+	// Finish teardowns and engine cleanups the previous daemon was
+	// stopped in the middle of. Off the boot path: a resumed engine
+	// drop can take minutes.
+	safego.Go(lblTeardownResume, "", func() { resumeTeardowns(st) })
 
 	// Re-enter prepare for worktrees a private mysqld was serving, so a
 	// catch-up the previous daemon was killed in the middle of resumes
@@ -287,11 +288,22 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	return nil
 }
 
+// resumeTeardowns finishes the teardowns the previous daemon stopped in
+// the middle of, then the engine cleanups it left pending; a resumed
+// teardown starts its own cleanup, which the retry leaves alone.
+func resumeTeardowns(st *daemon.State) {
+	daemon.SweepInterruptedTeardowns(st.BgCtx, st)
+	daemon.RetryPendingTeardowns(st.BgCtx, st)
+}
+
 func drainInFlight(st *daemon.State) {
 	drainCtx, cancelDrain := context.WithTimeout(context.Background(), shutdownDrainTimeout)
 	defer cancelDrain()
 	if stuck := st.WaitTeardownsDrained(drainCtx); len(stuck) > 0 {
 		slog.Error("teardowns still running at shutdown; the next daemon start resumes them", "worktrees", stuck)
+	}
+	if stuck := st.WaitEngineCleanupsDrained(drainCtx); len(stuck) > 0 {
+		slog.Error("engine cleanups still running at shutdown; the next daemon start resumes them", "worktrees", stuck)
 	}
 	if stuck := st.WaitFinalizesDrained(drainCtx); len(stuck) > 0 {
 		slog.Error("finalizes still running at shutdown; the next daemon start fails them for an automatic re-run", "worktrees", stuck)
@@ -302,10 +314,12 @@ func drainInFlight(st *daemon.State) {
 }
 
 // shutdownDrainTimeout bounds how long shutdown waits for in-flight
-// teardowns, finalizes and their background restore-stage drops to
-// reach a stopping point (an interrupted finalize records itself as
-// failed for an automatic re-run) before the store closes under them;
-// it stays well inside systemd's default 90s stop timeout.
+// teardowns, engine cleanups, finalizes and their background
+// restore-stage drops to reach a stopping point (an interrupted
+// finalize records itself as failed for an automatic re-run, an
+// interrupted engine cleanup stays pending for the retry sweep) before
+// the store closes under them; it stays well inside systemd's default
+// 90s stop timeout.
 const shutdownDrainTimeout = 30 * time.Second
 
 // resumeRepoWatchers re-spawns per-repo watchers on boot via the same

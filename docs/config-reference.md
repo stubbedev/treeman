@@ -763,11 +763,15 @@ Triggers (all optional — omit any you don't need):
   - create-after-engines — during `worktree create`, after engine
     prepare. Use when actions need a populated database
     (cache warming, seed verification).
-  - delete-before-engines — during `worktree delete`, BEFORE DB
-    drop. Graceful shutdown: drain queues, docker compose stop.
-  - delete-after-engines — during `worktree delete`, AFTER DB drop +
-    git worktree remove. External notifications (Slack, CDN
-    purge) that should announce only once the data is gone.
+  - delete-before-engines — during `worktree delete`, in the
+    checkout, before it is removed and before any DB drop.
+    Graceful shutdown: drain queues, docker compose stop.
+  - delete-after-engines — after `worktree delete` has removed the
+    checkout, once the background engine cleanup has dropped the
+    DBs. The checkout is gone, so actions run with the repo root
+    as cwd; TREEMAN_WORKTREE and TREEMAN_SLUG still name the
+    deleted worktree. External notifications (Slack, CDN purge)
+    that should announce only once the data is gone.
     Both delete triggers undo setup, so the delete of a dormant
     worktree (never set up) runs neither.
   - checkout — fires when the HEAD watcher sees a branch
@@ -806,12 +810,14 @@ OnCreateAfterEngines — actions fire after engine prepare completes.
 
 #### `delete-before-engines` *(array of [Action](#action))*
 
-OnDeleteBeforeEngines — actions fire before DB drop on delete.
+OnDeleteBeforeEngines — actions fire in the checkout on delete,
+before it is removed and before any DB drop.
 
 #### `delete-after-engines` *(array of [Action](#action))*
 
-OnDeleteAfterEngines — actions fire after DB drop + worktree
-remove on delete.
+OnDeleteAfterEngines — actions fire on delete once the checkout
+is removed and the background engine cleanup has dropped the
+DBs, with the repo root as cwd.
 
 #### `checkout` *(array of [Action](#action))*
 

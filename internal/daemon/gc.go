@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/snapshot"
@@ -57,42 +58,16 @@ func SnapshotGCLoop(ctx context.Context, st *State) {
 }
 
 func runGCSweep(ctx context.Context, st *State) {
-	paths, err := st.Store.ListRepoPaths(ctx)
-	if err != nil {
-		slog.Warn("snapshot_gc enumerate repos", "err", err)
-		return
-	}
-	// Per-repo cap eviction first — keeps the cache shape sane
-	// regardless of size / age. Errors are logged and continued so
-	// one bad repo doesn't block GC for the rest. Lookups stay
-	// read-only (a GC tick must not be the thing that creates repo
-	// rows) and repos evict in parallel — each repo drives its own
-	// engines, and the drops inside are conn-cached + bounded (#55).
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(4)
-	for _, p := range paths {
-		repoID, err := st.Store.LookupRepoID(ctx, p)
-		if err != nil || repoID == 0 {
-			continue
+	forEachRepoConfig(ctx, st, func(ctx context.Context, repo registeredRepo) {
+		retryPendingTeardowns(ctx, st, repo)
+		// A finalize may be about to resume one of the expired
+		// durables; the next sweep catches up.
+		if len(st.SnapshotInFlightFinalizes()) == 0 {
+			prepare.ReapExpiredDurables(ctx, repo.cfg, st.Store, repo.id, time.Now())
 		}
-		cfg, err := resolve.LoadResolved(p)
-		if err != nil {
-			slog.Warn("snapshot_gc load cfg", "repo", p, "err", err)
-			continue
-		}
-		g.Go(func() error {
-			retryPendingTeardowns(gctx, st, &cfg, repoID)
-			// A finalize may be about to resume one of the expired
-			// durables; the next sweep catches up.
-			if len(st.SnapshotInFlightFinalizes()) == 0 {
-				prepare.ReapExpiredDurables(gctx, &cfg, st.Store, repoID, time.Now())
-			}
-			snapshot.EvictExcess(gctx, &cfg, st.Store, repoID)
-			snapshot.EvictExcessMysqlTemplates(gctx, &cfg, st.Store, repoID)
-			return nil
-		})
-	}
-	_ = g.Wait()
+		snapshot.EvictExcess(ctx, repo.cfg, st.Store, repo.id)
+		snapshot.EvictExcessMysqlTemplates(ctx, repo.cfg, st.Store, repo.id)
+	})
 	// Global age + size sweeps — driven by the global config so the
 	// limits are user-wide, not per-repo.
 	globalCfg, err := resolve.LoadResolved("")
@@ -104,4 +79,43 @@ func runGCSweep(ctx context.Context, st *State) {
 	snapshot.SweepBySize(ctx, &globalCfg, st.Store)
 	snapshot.SweepBySource(ctx, &globalCfg, st.Store)
 	snapshot.SweepMysqlTemplatesByAge(ctx, &globalCfg, st.Store, time.Now())
+}
+
+// forEachRepoConfig runs fn for every registered repo with its layered
+// config. Errors are logged and the repo skipped so one bad repo
+// doesn't block the rest. Lookups stay read-only (a sweep must not be
+// the thing that creates repo rows) and repos run in parallel: each
+// repo drives its own engines, and the drops inside are conn-cached +
+// bounded (#55).
+func forEachRepoConfig(ctx context.Context, st *State, fn func(context.Context, registeredRepo)) {
+	paths, err := st.Store.ListRepoPaths(ctx)
+	if err != nil {
+		slog.Warn("enumerate repos", "err", err)
+		return
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(4)
+	for _, p := range paths {
+		repoID, err := st.Store.LookupRepoID(ctx, p)
+		if err != nil || repoID == 0 {
+			continue
+		}
+		cfg, err := resolve.LoadResolved(p)
+		if err != nil {
+			slog.Warn("load repo config", "repo", p, "err", err)
+			continue
+		}
+		g.Go(func() error {
+			fn(gctx, registeredRepo{root: p, id: repoID, cfg: &cfg})
+			return nil
+		})
+	}
+	_ = g.Wait()
+}
+
+// registeredRepo is a registered repo with its layered config.
+type registeredRepo struct {
+	root string
+	id   int64
+	cfg  *config.Config
 }

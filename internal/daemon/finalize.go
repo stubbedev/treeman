@@ -13,6 +13,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/reachability"
+	"github.com/stubbedev/treeman/internal/enginecleanup"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/hooks"
@@ -859,15 +860,6 @@ func preemptFinalize(ctx context.Context, st *State, wtRoot string) {
 	}
 }
 
-// acquireTeardownSlot takes a lifecycle slot for the teardown of
-// wtPath, recording queuedEvent when it has to wait for one.
-func (st *State) acquireTeardownSlot(ctx context.Context, queuedEvent string, repoID, wtID int64, wtPath string) (func(), error) {
-	return st.lifecycleSlots.acquire(ctx, func() {
-		_ = st.Store.WriteEvent(ctx, store.LevelInfo, queuedEvent, st.lifecycleSlots.queuedMessage(),
-			repoID, wtID, "", 0, queuedPayload(ctx, wtPath))
-	})
-}
-
 // reportFinalizeQueued records that the finalize of wtRoot waits for a
 // lifecycle slot, unless its worktree already reads as queued (the
 // detached finalize RPC reports it at submission).
@@ -1225,19 +1217,18 @@ func rePrepareForWatch(
 }
 
 // TeardownWorktree mirrors FinalizeWorktree for `treeman worktree delete`.
-// A worktree that was set up runs its teardown hooks and DB teardown
-// under a lifecycle slot before its checkout is removed. A dormant one
-// ran no setup hook and holds no engine state, so its teardown is the
-// checkout removal alone: no slot, no hooks, no engine connection. All
-// in the daemon's runtime so the CLI returns immediately.
+// A worktree that was set up runs its delete-before-engines hooks, then
+// its checkout is removed and the delete ends; its engine cleanup (the
+// namespace drops and the delete-after-engines hooks) follows in the
+// background under a lifecycle slot. A dormant one ran no setup hook
+// and holds no engine state, so its teardown is the checkout removal
+// alone. Neither takes a slot before the checkout is gone. All in the
+// daemon's runtime so the CLI returns immediately.
 //
 // Mutex scope: the per-repo teardown mutex is held ONLY across the
 // git operations that touch the shared <common>/worktrees/ admin
-// directory. Teardown hooks and DROP DATABASE are per-worktree
-// work — running them in parallel for two simultaneous teardowns of
-// the same repo is fine, and shrinking the mutex window lets a
-// second `gwtd` start its teardown/DB drops without waiting for the
-// first's rm to finish.
+// directory. Delete hooks and engine cleanups are per-worktree work,
+// so two simultaneous teardowns of the same repo run them in parallel.
 //
 // Heavy rm-rf is offloaded to a background reaper: the worktree is
 // atomically renamed into a trash directory on the same filesystem
@@ -1363,22 +1354,33 @@ func teardownDormantWorktree(ctx context.Context, st *State, req teardownRequest
 	return st.removeCheckout(ctx, req, worktreesRootOf(cfg.Worktrees.Root, req.repoRoot))
 }
 
+// teardownSetUpWorktree runs the delete-before-engines hooks in the
+// checkout, removes it and leaves the engines to a background cleanup
+// under a lifecycle slot: the path and the ports are free as soon as
+// the hooks have run.
 func teardownSetUpWorktree(ctx context.Context, st *State, req teardownRequest, inheritedEnv map[string]string) error {
-	releaseSlot, err := st.acquireTeardownSlot(ctx, store.EvtWorktreeDeleteQueued, req.repoID, req.row.ID, req.wtRoot)
-	if err != nil {
-		return err
-	}
-	defer releaseSlot()
-
-	req.writeStart(ctx, st, "daemon-detached teardown hooks + db teardown + git remove beginning")
+	req.writeStart(ctx, st, "delete hooks + checkout removal beginning; engine cleanup follows in the background")
 	cfg, err := req.loadConfig()
 	if err != nil {
 		return err
 	}
-	if err := runTeardownBeforeRemoval(ctx, st, &cfg, req, inheritedEnv); err != nil {
+	row := req.row
+	_ = runTriggerActions(ctx, st, hooks.DeleteBeforeEngines,
+		&cfg.Hooks, req.repoRoot, req.wtRoot, row.Slug,
+		row.IsMain, req.repoID, row.ID, inheritedEnv)
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return st.removeCheckout(ctx, req, worktreesRootOf(cfg.Worktrees.Root, req.repoRoot))
+	return st.retireThenClean(ctx, &cfg, req.cleanupTarget(inheritedEnv), func() error {
+		return st.removeCheckout(ctx, req, worktreesRootOf(cfg.Worktrees.Root, req.repoRoot))
+	})
+}
+
+func (r teardownRequest) cleanupTarget(env map[string]string) enginecleanup.Target {
+	return enginecleanup.Target{
+		RepoRoot: r.repoRoot, WtPath: r.wtRoot, Slug: r.row.Slug,
+		RepoID: r.repoID, WtID: r.row.ID, IsMain: r.row.IsMain, Env: env,
+	}
 }
 
 // removeCheckout renames the checkout into the trash, releases its
@@ -1421,40 +1423,6 @@ func (st *State) removeCheckout(ctx context.Context, req teardownRequest, worktr
 		"daemon-detached teardown complete",
 		req.repoID, req.row.ID, "", 0, nil)
 	return nil
-}
-
-// runTeardownBeforeRemoval runs the three steps that precede removing
-// the checkout: delete-before-engines actions → engine drop (inline +
-// synchronous so post-engine actions can observe the drop) →
-// delete-after-engines actions. Drop failures are logged but don't
-// abort the rest; a cancelled ctx does, before anything irreversible
-// happens to the checkout.
-func runTeardownBeforeRemoval(
-	ctx context.Context,
-	st *State,
-	cfg *config.Config,
-	req teardownRequest,
-	inheritedEnv map[string]string,
-) error {
-	row := req.row
-	_ = runTriggerActions(ctx, st, hooks.DeleteBeforeEngines,
-		&cfg.Hooks, req.repoRoot, req.wtRoot, row.Slug,
-		row.IsMain, req.repoID, row.ID, inheritedEnv)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if len(cfg.Stores) > 0 {
-		if err := teardownDatabasesWithHeartbeat(ctx, cfg, row.Slug, req.repoID, row.ID, st.Store, st.cloneSlots); err != nil {
-			slog.Warn("teardown DB drop", "wt", req.wtRoot, "err", err)
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	_ = runTriggerActions(ctx, st, hooks.DeleteAfterEngines,
-		&cfg.Hooks, req.repoRoot, req.wtRoot, row.Slug,
-		row.IsMain, req.repoID, row.ID, inheritedEnv)
-	return ctx.Err()
 }
 
 // worktreesRootOf resolves the configured worktrees.root (default

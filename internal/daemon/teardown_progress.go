@@ -10,7 +10,7 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-func teardownDatabasesWithHeartbeat(
+func dropDatabasesWithHeartbeat(
 	ctx context.Context,
 	cfg *config.Config,
 	sl string,
@@ -18,9 +18,12 @@ func teardownDatabasesWithHeartbeat(
 	st *store.Store,
 	slots *prepare.CloneSlots,
 ) error {
+	if len(cfg.Stores) == 0 {
+		return prepare.DropDatabases(ctx, cfg, sl, repoID, worktreeID, st, slots)
+	}
 	stop := startTeardownHeartbeat(ctx, st, repoID, worktreeID, sl, 30*time.Second)
 	defer stop()
-	return prepare.TeardownDatabases(ctx, cfg, sl, repoID, worktreeID, st, slots)
+	return prepare.DropDatabases(ctx, cfg, sl, repoID, worktreeID, st, slots)
 }
 
 func startTeardownHeartbeat(

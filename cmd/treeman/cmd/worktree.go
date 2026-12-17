@@ -480,7 +480,7 @@ Examples:
 			&cli.BoolFlag{Name: "force", Aliases: []string{"f"}},
 			&cli.BoolFlag{
 				Name:  "foreground",
-				Usage: "block until the daemon's teardown completes (worktree:delete:end); -f stays force, as in git",
+				Usage: "block until the daemon's teardown completes, its background engine cleanup included; -f stays force, as in git",
 			},
 			&cli.BoolFlag{
 				Name:  "dry-run",
@@ -803,7 +803,8 @@ func deleteWorktreeTarget(ctx context.Context, opts deleteOptions, target wt.Che
 		Detached: opts.detached,
 	}
 	// --foreground: anchor a teardown poll BEFORE dispatch (the row may
-	// be marked deleted mid-teardown), then block on worktree:delete:end.
+	// be marked deleted mid-teardown), then block until the teardown and
+	// its engine cleanup are done.
 	if opts.foreground {
 		return nil, deleteForeground(ctx, req)
 	}
@@ -812,9 +813,9 @@ func deleteWorktreeTarget(ctx context.Context, opts deleteOptions, target wt.Che
 }
 
 // deleteForeground implements `wt delete --foreground` (#50): dispatch
-// the teardown, then block until the daemon emits worktree:delete:end
-// for the row (or the in-process teardown already finished before the
-// poll started — the pre-dispatch anchor sees the terminal event
+// the teardown, then block until pollTeardown sees it complete, engine
+// cleanup included (or the in-process teardown already finished before
+// the poll started — the pre-dispatch anchor sees the terminal event
 // either way).
 func deleteForeground(ctx context.Context, req wt.DeleteRequest) error {
 	out := ui.OutputFrom(ctx)
@@ -844,10 +845,12 @@ func deleteForeground(ctx context.Context, req wt.DeleteRequest) error {
 	return pollTeardown(ctx, st, row, anchor, time.Now().Add(10*time.Minute))
 }
 
-// pollTeardown blocks until the daemon emits worktree:delete:end or
-// worktree:delete:error for the row anchored at `anchor` — the delete
-// twin of pollFinalize. A spinner with elapsed/last-progress renders on
-// a TTY; piped stderr stays silent.
+// pollTeardown blocks until the teardown of the row anchored at
+// `anchor` is complete: worktree:delete:end has removed the checkout and
+// the background engine cleanup has cleared the row's teardown_error.
+// worktree:delete:error, or a db:teardown:error once the checkout is
+// gone, fails it. The delete twin of pollFinalize. A spinner with the
+// elapsed time renders on a TTY; piped stderr stays silent.
 func pollTeardown(ctx context.Context, st *store.Store, row store.WorktreeRow, anchor int64, deadline time.Time) error {
 	out := ui.OutputFrom(ctx)
 	defer out.ClearLive()
@@ -861,27 +864,14 @@ func pollTeardown(ctx context.Context, st *store.Store, row store.WorktreeRow, a
 			return ctx.Err()
 		case <-tick.C:
 		}
-		rows, err := st.QueryEvents(ctx, store.EventFilter{
-			WorktreeID:  row.ID,
-			EventTypes:  []string{store.EvtWorktreeDeleteEnd, store.EvtWorktreeDeleteError},
-			SinceMs:     anchor,
-			OldestFirst: true,
-			Limit:       50,
-		})
+		done, err := teardownDone(ctx, st, row, anchor)
 		if err != nil {
 			return err
 		}
-		for _, e := range rows {
-			switch e.EventType {
-			case store.EvtWorktreeDeleteEnd:
-				out.ClearLive()
-				out.Success("torn down: %s", row.Path)
-				return nil
-			case store.EvtWorktreeDeleteError:
-				if e.Level == store.LevelError {
-					return fmt.Errorf("teardown failed: %s", e.Message)
-				}
-			}
+		if done {
+			out.ClearLive()
+			out.Success("torn down: %s", row.Path)
+			return nil
 		}
 		if time.Now().After(deadline) {
 			return clierr.Classify(clierr.KindTimeout, fmt.Errorf("timed out waiting for teardown of %s", row.Path))
@@ -893,6 +883,46 @@ func pollTeardown(ctx context.Context, st *store.Store, row store.WorktreeRow, a
 			frame++
 		}
 	}
+}
+
+// teardownDone reads how far the teardown of row anchored at anchor has
+// come: done once its checkout is removed and no engine cleanup is
+// pending, an error once either step failed.
+func teardownDone(ctx context.Context, st *store.Store, row store.WorktreeRow, anchor int64) (bool, error) {
+	rows, err := st.QueryEvents(ctx, store.EventFilter{
+		WorktreeID:  row.ID,
+		EventTypes:  []string{store.EvtWorktreeDeleteEnd, store.EvtWorktreeDeleteError, store.EvtDBTeardownError},
+		SinceMs:     anchor,
+		OldestFirst: true,
+		Limit:       50,
+	})
+	if err != nil {
+		return false, err
+	}
+	removed := false
+	for _, e := range rows {
+		switch e.EventType {
+		case store.EvtWorktreeDeleteEnd:
+			removed = true
+		case store.EvtWorktreeDeleteError:
+			if e.Level == store.LevelError {
+				return false, fmt.Errorf("teardown failed: %s", e.Message)
+			}
+		case store.EvtDBTeardownError:
+			if removed {
+				return false, fmt.Errorf("checkout of %s removed, but its engine cleanup failed (the daemon retries it): %s",
+					row.Path, e.Message)
+			}
+		}
+	}
+	if !removed {
+		return false, nil
+	}
+	pending, err := st.TeardownPending(ctx, row.ID)
+	if err != nil {
+		return false, err
+	}
+	return !pending, nil
 }
 
 // refuseDeletingCurrentWorktree errors when the shell's cwd is inside

@@ -66,6 +66,7 @@ that emits it.
 | `db:drop` | `store.EvtDBDrop` |
 | `db:reset` | `store.EvtDBReset` |
 | `db:save` | `store.EvtDBSave` |
+| `db:teardown:queued` | `store.EvtDBTeardownQueued` |
 | `db:teardown:skip` | `store.EvtDBTeardownSkip` |
 | `db:teardown:error` | `store.EvtDBTeardownError` |
 | `db:teardown:progress` | `store.EvtDBTeardownProgress` |

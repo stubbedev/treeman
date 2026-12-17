@@ -118,13 +118,16 @@ stores:
 	// ── 2. Teardown → source + clones DROPPED, template SURVIVES ──
 	if err := daemon.TeardownWorktree(ctx, state, repoRoot, repoRoot, true, env); err != nil {
 		// `git worktree remove` will fail against our fake .git
-		// layout — that's downstream of the DB drop step, so ignore.
+		// layout; the engine cleanup still runs, so ignore it.
 		if !strings.Contains(err.Error(), "git") &&
 			!strings.Contains(err.Error(), "worktree remove") {
 			t.Fatalf("teardown: %v", err)
 		}
 	}
 
+	if held := state.WaitEngineCleanupsDrained(ctx); len(held) != 0 {
+		t.Fatalf("engine cleanup did not finish: %v", held)
+	}
 	allDBs2 := listDatabases(t)
 	if has(allDBs2, source) {
 		t.Errorf("source DB %s still exists after teardown", source)

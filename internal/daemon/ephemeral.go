@@ -18,6 +18,7 @@ import (
 	"github.com/stubbedev/treeman/internal/db/containerip"
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/prepare"
+	"github.com/stubbedev/treeman/internal/progress"
 	"github.com/stubbedev/treeman/internal/runid"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
@@ -26,7 +27,10 @@ import (
 
 // prepareLinked runs prepare.RunFiltered for a worktree under its
 // engine-prepare lock, so it never collides with another prepare of the
-// same source databases (issue #28). On a linked
+// same source databases (issue #28). It first waits for the engine
+// cleanup of a deleted worktree on the same slug still dropping, so a
+// re-created worktree neither builds over namespaces being dropped nor
+// resumes a branch_scoped durable before its capture is done. On a linked
 // worktree a store with `server: private` may be served by a
 // private mysqld instead of waiting for the shared server: the patches
 // are then re-rendered to point at it, and its catch-up starts in the
@@ -53,6 +57,10 @@ func (st *State) prepareLinked(
 			served[storeID] = srv
 		}
 	}
+	if err := st.WaitEngineCleanup(ctx, repoID, sl.Value); err != nil {
+		return nil, fmt.Errorf("prepare %s: %w", wtRoot, err)
+	}
+	progress.Report(ctx)
 	var (
 		outs []prepare.Outcome
 		err  error

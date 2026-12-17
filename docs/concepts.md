@@ -105,10 +105,18 @@ create` without `--setup`, or by a script that never visits it stays
 dormant. A branch switch re-runs setup only in a worktree that has been
 set up.
 
-Deletion mirrors it: `delete-before-engines` hooks, database drops,
-`delete-after-engines` hooks, `git worktree remove`. A dormant worktree
-has nothing to undo, so its delete is the checkout removal alone: no
-hook, no engine connection, no lifecycle slot. `checkout` hooks
+Deletion mirrors it: `delete-before-engines` hooks in the checkout,
+then the checkout removal, which frees the path and the ports and ends
+the delete. The database drops and the `delete-after-engines` hooks
+follow as a background engine cleanup under a lifecycle slot; the hooks
+run with the repo root as cwd, since the checkout is gone. Re-creating
+the same branch meanwhile is fine: its prepare waits for the cleanup to
+finish, so a `per: branch` store resumes the data the deleted
+worktree captured. `treeman worktree delete --foreground` returns once
+the cleanup is done too. A cleanup a daemon restart cut off resumes
+when the daemon starts again. A dormant worktree has nothing to undo,
+so its delete is the checkout removal alone: no hook, no engine
+connection, no lifecycle slot. `checkout` hooks
 fire on a branch switch, once the finalize it re-runs has restored the
 new branch's per-branch data; `reset-after-engines` hooks fire after
 `treeman db reset` has re-seeded; `file-change` hooks fire when a

@@ -192,7 +192,7 @@ Examples:
 | Flag | Usage |
 |---|---|
 | `-f`, `--force` |  |
-| `--foreground` | block until the daemon's teardown completes (worktree:delete:end); -f stays force, as in git |
+| `--foreground` | block until the daemon's teardown completes, its background engine cleanup included; -f stays force, as in git |
 | `--dry-run` | resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere |
 | `--detached` |  |
 

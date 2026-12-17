@@ -51,6 +51,7 @@ const (
 	EvtDBDrop             = "db:drop"
 	EvtDBReset            = "db:reset"
 	EvtDBSave             = "db:save"
+	EvtDBTeardownQueued   = "db:teardown:queued"
 	EvtDBTeardownSkip     = "db:teardown:skip"
 	EvtDBTeardownError    = "db:teardown:error"
 	EvtDBTeardownProgress = "db:teardown:progress"

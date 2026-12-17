@@ -10,12 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/enginecleanup"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -163,7 +164,12 @@ func pathsEqual(a, b string) bool {
 
 // inlineTeardown runs the full teardown sequence locally without
 // dispatching to the daemon. Used by the explicit `--detached` mode
-// and as the automatic fallback when the daemon is unreachable.
+// and as the automatic fallback when the daemon is unreachable. With
+// no daemon to hand the engine cleanup to, it runs it synchronously,
+// in the daemon's order: delete-before-engines hooks, checkout removal,
+// engine drops, delete-after-engines hooks from the repo root. The
+// cleanup is recorded as pending with the row's deletion, so one this
+// process does not finish is the daemon's to retry.
 func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, env map[string]string, sink Sink) (err error) {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
@@ -173,86 +179,143 @@ func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, en
 	if err != nil {
 		return err
 	}
-	// A worktree whose directory is already gone (removed by hand, then
-	// `worktree prune`) has no identity left on disk, and ResolveIdentity
-	// refuses a path that is not a linked worktree. Like the daemon's
-	// teardownOrphan, take it from the registry row, run the hooks from
-	// the repo root with their logs under XDG_STATE_HOME, and skip the
-	// git removal: there is no worktree left to remove.
-	_, statErr := os.Stat(wtPath)
-	gone := errors.Is(statErr, fs.ErrNotExist)
-	var (
-		repoID int64
-		id     Identity
-	)
-	if gone {
-		row, lookupErr := st.LookupWorktreeByPath(ctx, wtPath)
-		if lookupErr != nil {
-			return fmt.Errorf("look up the registry row of %s: %w", wtPath, lookupErr)
-		}
-		if row.ID == 0 || row.Deleted {
-			return nil
-		}
-		repoID = row.RepoID
-		id = Identity{Slug: slug.Slug{Value: row.Slug}, WtID: row.ID, Branch: row.Branch, IsMain: row.IsMain}
-	} else {
-		repoID, err = st.EnsureRepo(ctx, repoRoot, filepath.Base(repoRoot))
-		if err != nil {
-			return fmt.Errorf("register repo %s for the teardown of %s: %w", repoRoot, wtPath, err)
-		}
-		branch := gitenv.DetectBranch(ctx, wtPath)
-		id, err = ResolveIdentity(ctx, st, &cfg, repoRoot, wtPath, branch, repoID)
-		if err != nil {
-			return err
-		}
+	target, found, err := teardownTarget(ctx, st, &cfg, repoRoot, wtPath, env)
+	if err != nil || !found {
+		return err
 	}
+	repoID, wtID := target.RepoID, target.WtID
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeDeleteStart,
-		"in-process teardown hooks + db teardown + git remove beginning", repoID, id.WtID, "", 0, nil)
+		"in-process delete hooks + checkout removal + engine cleanup beginning", repoID, wtID, "", 0, nil)
 	defer func() {
 		if err != nil {
 			_ = st.WriteEvent(context.WithoutCancel(ctx), store.LevelError, store.EvtWorktreeDeleteError,
-				err.Error(), repoID, id.WtID, "", 0, map[string]string{"worktree_path": wtPath})
+				err.Error(), repoID, wtID, "", 0, map[string]string{"worktree_path": wtPath})
 			return
 		}
 		_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeDeleteEnd,
-			"in-process teardown complete", repoID, id.WtID, "", 0, nil)
+			"in-process teardown complete", repoID, wtID, "", 0, nil)
 	}()
-	runTrigger := func(trigger hooks.Trigger) {
-		actions := trigger.Actions(&cfg.Hooks)
-		var hookErr error
-		if gone {
-			_, _, hookErr = hooks.RunOrphanTrigger(ctx, st, repoID, id.WtID, trigger, actions, repoRoot, wtPath, id.Slug.Value,
-				hooks.OrphanLogDir(repoRoot, id.Slug.Value), id.IsMain, env)
-		} else {
-			_, _, hookErr = hooks.RunTrigger(ctx, st, repoID, id.WtID, trigger, actions,
-				repoRoot, wtPath, id.Slug.Value, id.IsMain, env)
-		}
-		if hookErr != nil {
-			sink.Warn("%s hooks failed for %s (teardown continues): %v", trigger, wtPath, hookErr)
-		}
-	}
-	setUp, err := st.WorktreeSetUp(ctx, id.WtID)
+	setUp, err := st.WorktreeSetUp(ctx, wtID)
 	if err != nil {
 		return fmt.Errorf("teardown of %s: %w", wtPath, err)
 	}
 	if setUp {
-		runTrigger(hooks.DeleteBeforeEngines)
-		if err := prepare.TeardownDatabases(ctx, &cfg, id.Slug.Value, repoID, id.WtID, st, nil); err != nil {
-			sink.Warn("dropping the databases of %s failed; the daemon retries it on its next sweep: %v", wtPath, err)
+		if err := runDeleteBeforeEngines(ctx, st, &cfg.Hooks, target); err != nil {
+			sink.Warn("%s hooks failed for %s (teardown continues): %v", hooks.DeleteBeforeEngines, wtPath, err)
 		}
-		runTrigger(hooks.DeleteAfterEngines)
 	}
-	if !gone {
-		if err := gitcmd.RunPiped(ctx, repoRoot, os.Stderr, os.Stderr, "worktree", "remove", "--force", wtPath); err != nil && !force {
-			return fmt.Errorf("git worktree remove %s: %w", wtPath, err)
-		}
-		RemoveWorktreeTree(wtPath, WorktreesRoot(cfg, repoRoot))
+	if err := removeCheckout(ctx, cfg, repoRoot, wtPath, force); err != nil {
+		return err
 	}
-	if err := st.ReleaseWorktreePorts(ctx, id.WtID); err != nil {
+	if err := st.ReleaseWorktreePorts(ctx, wtID); err != nil {
 		sink.Warn("releasing the ports of %s failed; they stay reserved: %v", wtPath, err)
 	}
-	if err := st.MarkWorktreeDeleted(ctx, id.WtID); err != nil {
+	cleanup := setUp && enginecleanup.Due(&cfg)
+	if cleanup {
+		if err := st.MarkEngineCleanupPending(ctx, wtID); err != nil {
+			return err
+		}
+	}
+	if err := st.MarkWorktreeDeleted(ctx, wtID); err != nil {
 		return fmt.Errorf("mark worktree %s deleted: %w", wtPath, err)
 	}
+	if !cleanup {
+		return nil
+	}
+	if err := enginecleanup.Run(ctx, st, &cfg, target, func(ctx context.Context) error {
+		return prepare.DropDatabases(ctx, &cfg, target.Slug, repoID, wtID, st, nil)
+	}); err != nil {
+		sink.Warn("the engine cleanup of %s failed; the daemon retries it on its next sweep: %v", wtPath, err)
+	}
 	return nil
+}
+
+// teardownTarget resolves what the teardown of wtPath acts on. A
+// worktree whose directory is already gone (removed by hand, then
+// `worktree prune`) has no identity left on disk, and ResolveIdentity
+// refuses a path that is not a linked worktree. Like the daemon's
+// teardownOrphan, take it from the registry row then; false when no
+// live row has it and there is nothing to tear down.
+func teardownTarget(
+	ctx context.Context,
+	st *store.Store,
+	cfg *config.Config,
+	repoRoot, wtPath string,
+	env map[string]string,
+) (enginecleanup.Target, bool, error) {
+	if _, err := os.Stat(wtPath); errors.Is(err, fs.ErrNotExist) {
+		return registeredTarget(ctx, st, repoRoot, wtPath, env)
+	}
+	t, err := checkoutTarget(ctx, st, cfg, repoRoot, wtPath, env)
+	return t, err == nil, err
+}
+
+// removeCheckout removes the checkout at wtPath unless it is already
+// gone. With force a failing `git worktree remove` does not stop the
+// teardown.
+func removeCheckout(ctx context.Context, cfg config.Config, repoRoot, wtPath string, force bool) error {
+	if _, err := os.Stat(wtPath); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := gitcmd.RunPiped(ctx, repoRoot, os.Stderr, os.Stderr, "worktree", "remove", "--force", wtPath); err != nil && !force {
+		return fmt.Errorf("git worktree remove %s: %w", wtPath, err)
+	}
+	RemoveWorktreeTree(wtPath, WorktreesRoot(cfg, repoRoot))
+	return nil
+}
+
+// runDeleteBeforeEngines runs t's delete-before-engines hooks in its
+// checkout, or from the repo root when the checkout is already gone.
+func runDeleteBeforeEngines(ctx context.Context, st *store.Store, h *config.HooksConfig, t enginecleanup.Target) error {
+	trigger := hooks.DeleteBeforeEngines
+	if _, err := os.Stat(t.WtPath); errors.Is(err, fs.ErrNotExist) {
+		return enginecleanup.RunOrphanHooks(ctx, st, h, trigger, t)
+	}
+	_, _, err := hooks.RunTrigger(ctx, st, t.RepoID, t.WtID, trigger, trigger.Actions(h),
+		t.RepoRoot, t.WtPath, t.Slug, t.IsMain, t.Env)
+	return err
+}
+
+// registeredTarget is the teardown target of a worktree whose directory
+// is gone, taken from its registry row; false when no live row has it.
+func registeredTarget(
+	ctx context.Context,
+	st *store.Store,
+	repoRoot, wtPath string,
+	env map[string]string,
+) (enginecleanup.Target, bool, error) {
+	row, err := st.LookupWorktreeByPath(ctx, wtPath)
+	if err != nil {
+		return enginecleanup.Target{}, false, fmt.Errorf("look up the registry row of %s: %w", wtPath, err)
+	}
+	if row.ID == 0 || row.Deleted {
+		return enginecleanup.Target{}, false, nil
+	}
+	return enginecleanup.Target{
+		RepoRoot: repoRoot, WtPath: wtPath, Slug: row.Slug,
+		RepoID: row.RepoID, WtID: row.ID, IsMain: row.IsMain, Env: env, HooksOwed: true,
+	}, true, nil
+}
+
+// checkoutTarget is the teardown target of the checkout at wtPath,
+// resolved from the checkout itself.
+func checkoutTarget(
+	ctx context.Context,
+	st *store.Store,
+	cfg *config.Config,
+	repoRoot, wtPath string,
+	env map[string]string,
+) (enginecleanup.Target, error) {
+	repoID, err := st.EnsureRepo(ctx, repoRoot, filepath.Base(repoRoot))
+	if err != nil {
+		return enginecleanup.Target{}, fmt.Errorf("register repo %s for the teardown of %s: %w", repoRoot, wtPath, err)
+	}
+	id, err := ResolveIdentity(ctx, st, cfg, repoRoot, wtPath, gitenv.DetectBranch(ctx, wtPath), repoID)
+	if err != nil {
+		return enginecleanup.Target{}, err
+	}
+	return enginecleanup.Target{
+		RepoRoot: repoRoot, WtPath: wtPath, Slug: id.Slug.Value,
+		RepoID: repoID, WtID: id.WtID, IsMain: id.IsMain, Env: env, HooksOwed: true,
+	}, nil
 }

@@ -97,6 +97,8 @@ type State struct {
 
 	backgroundDrops *adoptedDrops
 
+	engineCleanups *engineCleanups
+
 	// catchUps cancels the ephemeral-server catch-ups running for a
 	// worktree path, keyed by container, so a teardown can stop them.
 	catchUpMu sync.Mutex
@@ -250,6 +252,7 @@ func NewState(bg context.Context, s *store.Store, lifecycleSlots uint) *State {
 		syncRefsDigest:    map[string]string{},
 		watchdogWake:      make(chan struct{}, 1),
 		backgroundDrops:   newAdoptedDrops(),
+		engineCleanups:    newEngineCleanups(),
 	}
 }
 
@@ -585,6 +588,7 @@ const (
 	lblWorktreeFinalize  = "worktree:finalize"
 	lblWorktreeReap      = "worktree:reap"
 	lblWorktreeReapDrain = "worktree:reap:drain"
+	lblEngineCleanup     = "worktree:engine-cleanup"
 	lblTeardownResume    = "worktree:teardown:resume"
 	lblHeadFinalize      = "head:finalize"
 	lblHeadSync          = "head:sync"

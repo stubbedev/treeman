@@ -51,8 +51,18 @@ func newTestState(t *testing.T) *State {
 	if err != nil {
 		t.Fatalf("store open: %v", err)
 	}
-	t.Cleanup(func() { _ = s.Close() })
-	return NewState(ctx, s, config.DefaultLifecycleSlots)
+	bg, stop := context.WithCancel(ctx)
+	st := NewState(bg, s, config.DefaultLifecycleSlots)
+	t.Cleanup(func() {
+		stop()
+		drain, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if held := st.WaitEngineCleanupsDrained(drain); len(held) > 0 {
+			t.Errorf("engine cleanups still held at the end of the test: %v", held)
+		}
+		_ = s.Close()
+	})
+	return st
 }
 
 func writeGlobalConfig(t *testing.T, cfgDir, body string) {

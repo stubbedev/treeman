@@ -14,8 +14,7 @@ import (
 )
 
 var engineTeardownEvents = []string{
-	store.EvtWorktreeDeleteQueued,
-	store.EvtWorktreeReapQueued,
+	store.EvtDBTeardownQueued,
 	store.EvtHooksStart,
 	store.EvtDBTeardownProgress,
 	store.EvtDBDrop,
@@ -123,6 +122,9 @@ hooks:
 
 	if err := TeardownWorktree(t.Context(), st, repo, wt, false, nil); err != nil {
 		t.Fatalf("teardown of a set-up worktree: %v", err)
+	}
+	if held := st.WaitEngineCleanupsDrained(t.Context()); len(held) != 0 {
+		t.Fatalf("engine cleanup did not finish: %v", held)
 	}
 
 	if drops.Load() == 0 {

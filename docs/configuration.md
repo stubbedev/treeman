@@ -274,6 +274,14 @@ Worktree creation is async-dispatched: the CLI returns a queued result,
 while the daemon waits for each hook phase before proceeding to the next
 lifecycle phase.
 
+`delete-before-engines` runs in the checkout before it is removed.
+`delete-after-engines` runs after the checkout is gone, once the
+background engine cleanup has dropped the worktree's databases, so its
+actions run with the repo root as cwd and their logs go under
+`$XDG_STATE_HOME/treeman/lifecycle-logs/`, as for a worktree removed
+with plain `git worktree remove`. `TREEMAN_WORKTREE` and `TREEMAN_SLUG`
+still name the deleted worktree.
+
 ### Flushing caches after a branch switch or reset
 
 A `per: branch` store keeps the same active name (`app_<slug>`)

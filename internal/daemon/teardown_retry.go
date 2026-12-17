@@ -4,51 +4,79 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/prepare"
+	"github.com/stubbedev/treeman/internal/enginecleanup"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-// retryPendingTeardowns re-runs the database teardown of every deleted
-// worktree in repoID whose earlier teardown failed (a server at its
+// RetryPendingTeardowns runs retryPendingTeardowns for every registered
+// repo, so an engine cleanup the previous daemon was stopped in the
+// middle of resumes at boot instead of at the first GC tick.
+func RetryPendingTeardowns(ctx context.Context, st *State) {
+	forEachRepoConfig(ctx, st, func(ctx context.Context, repo registeredRepo) {
+		retryPendingTeardowns(ctx, st, repo)
+	})
+}
+
+// retryPendingTeardowns re-runs the engine cleanup of every deleted
+// worktree in the repo whose cleanup has not finished: one a crash or a
+// shutdown cut off, or one whose drop failed (a server at its
 // connection limit, an engine that was down). Teardown is idempotent,
-// so namespaces the first attempt did drop are no-ops. A success clears
-// the worktree's teardown_error; a failure keeps it for the next sweep.
-// Only the databases are retried: the worktree's hooks already ran and
-// its checkout is gone.
-func retryPendingTeardowns(ctx context.Context, st *State, cfg *config.Config, repoID int64) {
-	if len(cfg.Stores) == 0 {
-		return
-	}
-	pending, err := st.Store.ListPendingTeardowns(ctx, repoID)
+// so namespaces an earlier attempt did drop are no-ops. A success
+// clears the worktree's teardown_error; a failure keeps it for the next
+// sweep. The delete-after-engines hooks run only when no earlier
+// attempt finished; the checkout is gone either way.
+func retryPendingTeardowns(ctx context.Context, st *State, repo registeredRepo) {
+	pending, err := st.Store.ListPendingTeardowns(ctx, repo.id)
 	if err != nil {
-		slog.Warn("teardown retry: list pending", "repo_id", repoID, "err", err)
+		slog.Warn("teardown retry: list pending", "repo_id", repo.id, "err", err)
 		return
 	}
 	for _, p := range pending {
 		if ctx.Err() != nil {
 			return
 		}
-		retryTeardown(ctx, st, cfg, p)
+		retryTeardown(ctx, st, repo, p)
 	}
 }
 
-func retryTeardown(ctx context.Context, st *State, cfg *config.Config, p store.PendingTeardown) {
-	if !st.MarkTeardownInFlight(p.Path) {
+func retryTeardown(ctx context.Context, st *State, repo registeredRepo, p store.PendingTeardown) {
+	t := enginecleanup.Target{
+		RepoRoot: repo.root, WtPath: p.Path, Slug: p.Slug,
+		RepoID: p.RepoID, WtID: p.WorktreeID, IsMain: p.IsMain, HooksOwed: p.HooksOwed(),
+	}
+	c, ok := st.engineCleanups.claimIdle(keyOf(t), t.WtPath)
+	if !ok {
 		return
 	}
-	defer st.UnmarkTeardownInFlight(p.Path)
-
-	err := prepare.TeardownDatabases(ctx, cfg, p.Slug, p.RepoID, p.WorktreeID, st.Store, st.cloneSlots)
+	defer st.engineCleanups.release(c)
 	payload := map[string]string{"slug": p.Slug, "previous_error": p.Error}
-	if err != nil {
+	warn := func(err error) {
 		payload["error"] = err.Error()
 		_ = st.Store.WriteEvent(ctx, store.LevelWarn, store.EvtDBTeardownRetry,
-			"retried database teardown of deleted worktree "+p.Path+"; still failing: "+err.Error(),
+			"retried the engine cleanup of deleted worktree "+p.Path+"; still failing: "+err.Error(),
 			p.RepoID, p.WorktreeID, "", 0, payload)
+	}
+	if t.HooksOwed {
+		env, err := st.Store.LoadInheritedEnv(ctx, p.WorktreeID)
+		if err != nil {
+			warn(err)
+			return
+		}
+		t.Env = env
+	}
+	running, err := st.beginCleanup(ctx, c, t)
+	if err != nil {
+		warn(err)
+		return
+	}
+	if !running {
+		return
+	}
+	if err := st.cleanEngines(ctx, repo.cfg, t); err != nil {
+		warn(err)
 		return
 	}
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtDBTeardownRetry,
-		"retried database teardown of deleted worktree "+p.Path+"; databases dropped",
+		"retried the engine cleanup of deleted worktree "+p.Path+"; databases dropped",
 		p.RepoID, p.WorktreeID, "", 0, payload)
 }
