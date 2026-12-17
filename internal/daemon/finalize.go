@@ -160,7 +160,7 @@ func FinalizeWorktree(
 
 // SetUpWorktree is FinalizeWorktree for an explicit request to set the
 // worktree up now (`worktree finalize`, `worktree create --setup`, the
-// first `worktree go`, a prepare or db reset of a dormant worktree): it
+// first `treeman go`, a prepare or db reset of a dormant worktree): it
 // runs the setup pipeline whether or not setup is due. When another
 // finalize of the worktree is running it waits for that run to end
 // rather than being dropped, since the running one may only do

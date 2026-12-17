@@ -4,7 +4,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # The files `sync-docs` writes.
-generated_docs := "docs/cli.md docs/cli-json.md docs/config-reference.md docs/mcp-tools.md docs/events.md docs/frameworks.md docs/rpc-reference.md"
+generated_docs := "docs/cli.md docs/cli-json.md docs/config-reference.md docs/mcp-tools.md docs/events.md docs/frameworks.md docs/rpc-reference.md contrib/tm.zsh contrib/tm.bash contrib/tm.fish"
 
 # Default — list recipes.
 default:
@@ -184,6 +184,9 @@ sync-docs:
     go run ./cmd/treeman-gen-events-docs docs/events.md
     go run ./cmd/treeman-gen-frameworks-docs docs/frameworks.md
     go run ./cmd/treeman-gen-rpc-docs docs/rpc-reference.md
+    go run ./cmd/treeman shell-init zsh > contrib/tm.zsh
+    go run ./cmd/treeman shell-init bash > contrib/tm.bash
+    go run ./cmd/treeman shell-init fish > contrib/tm.fish
     if [ -n "$(git status --porcelain {{ generated_docs }})" ]; then
         echo "sync-docs: regenerated generated docs"
     else

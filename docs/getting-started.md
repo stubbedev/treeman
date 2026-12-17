@@ -91,7 +91,7 @@ treeman worktree create PROJ-123
 #   copies .env, links node_modules, patches env files (all under files:)
 #   the worktree is dormant: no create hooks, no databases yet
 
-cd "$(treeman worktree go PROJ-123)"
+cd "$(treeman go PROJ-123)"
 #   first use: daemon runs create hooks → prepare (ensure → dump → migrate → snapshot → test clones)
 treeman worktree show PROJ-123     # identity, ports and stores
 
@@ -101,7 +101,7 @@ treeman worktree env PROJ-123            # the TREEMAN_* environment hooks recei
 treeman worktree logs              # event log for the current worktree
 
 treeman worktree delete PROJ-123   # delete hooks → drop databases → git worktree remove
-cd "$(treeman worktree back --remove)"   # back to the main checkout, removing this worktree if clean
+cd "$(treeman go main)"                    # back to the main checkout
 ```
 
 `worktree create` returns as soon as the work is dispatched, and leaves

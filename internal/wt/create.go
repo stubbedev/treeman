@@ -255,7 +255,7 @@ func resolveCreateTail(
 		return result, false, nil
 	}
 	// Frontload the patch phase. The caller's shell gets control the
-	// moment Create returns (`gwt` cd's straight into the worktree), so
+	// moment Create returns (the shell shim cd's straight into the worktree), so
 	// leaving patches to the daemon tail means an interactive `git
 	// status` can catch the file mid-flight: patched bytes on disk,
 	// filter not yet wired, index stat cache not yet refreshed — i.e. a

@@ -17,7 +17,7 @@ func TestRunPlanCarriesRequesterToTasks(t *testing.T) {
 		seen <- triggerPayload(ctx)
 		return nil, nil
 	})
-	requester := &rpc.Requester{PID: 4242, PPID: 4241, Command: "treeman worktree back --remove --force"}
+	requester := &rpc.Requester{PID: 4242, PPID: 4241, Command: "treeman worktree delete --yes --force"}
 	req := rpc.Plan(true, rpc.One(rpc.Task{Type: "__t_trigger"}))
 	req.RunPlan.Requester = requester
 

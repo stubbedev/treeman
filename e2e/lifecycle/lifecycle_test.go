@@ -261,7 +261,7 @@ connections:
 
 // TestDormantWorktreeIsSetUpOnFirstUse drives a linked worktree through
 // the dormant lifecycle against a real engine: the create tail leaves it
-// dormant (no hooks, no database), the setup `worktree go` dispatches
+// dormant (no hooks, no database), the setup `treeman go` dispatches
 // makes it ready, and a later branch switch runs the full pipeline
 // again because the worktree is now set up.
 func TestDormantWorktreeIsSetUpOnFirstUse(t *testing.T) {

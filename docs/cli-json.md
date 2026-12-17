@@ -6,6 +6,10 @@ conventions are in [the output contract](cli.md#output-contract).
 
 ## Commands
 
+### treeman go
+
+[Destination](#destination).
+
 ### treeman worktree create
 
 [Worktree](#worktree).
@@ -56,22 +60,6 @@ With `--hooks`: array of [HookRun](#hookrun).
 
 [Worktree](#worktree).
 
-### treeman worktree back
-
-[Destination](#destination).
-
-### treeman worktree prev
-
-[Destination](#destination).
-
-### treeman worktree go
-
-[Destination](#destination).
-
-### treeman worktree switch
-
-[Destination](#destination).
-
 ### treeman worktree prune
 
 [Prune](#prune).
@@ -79,10 +67,6 @@ With `--hooks`: array of [HookRun](#hookrun).
 ### treeman worktree gc
 
 [Reclaim](#reclaim).
-
-### treeman git switch
-
-[Destination](#destination).
 
 ### treeman repos
 

@@ -20,12 +20,15 @@ import (
 const (
 	worktreeArgUsage  = "[worktree]"
 	worktreesArgUsage = "[worktree...]"
+	goArgUsage        = "<worktree|branch>"
 )
 
 // TakesWorktree reports whether c names a worktree as an argument, so
 // the generated reference can point it at the selector rules.
 func TakesWorktree(c *cli.Command) bool {
-	return strings.HasSuffix(c.ArgsUsage, worktreeArgUsage) || strings.HasSuffix(c.ArgsUsage, worktreesArgUsage)
+	return c.ArgsUsage == goArgUsage ||
+		strings.HasSuffix(c.ArgsUsage, worktreeArgUsage) ||
+		strings.HasSuffix(c.ArgsUsage, worktreesArgUsage)
 }
 
 // repoFilterFlagName is the flag that narrows a command spanning every

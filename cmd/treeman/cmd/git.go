@@ -22,7 +22,6 @@ import (
 	"github.com/stubbedev/treeman/internal/gitx"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // GitCmd — `treeman git <verb>`. Ports the git workflow that used to
@@ -34,7 +33,7 @@ import (
 func GitCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "git",
-		Usage: "git workflow helpers (commit, push, add, diff, log, stash, switch)",
+		Usage: "git workflow helpers (commit, push, add, diff, log, stash)",
 		Commands: []*cli.Command{
 			gitCommit(),
 			gitPush(),
@@ -46,7 +45,6 @@ func GitCmd() *cli.Command {
 			gitStash(),
 			gitWipe(),
 			needsTerminal(gitLog()),
-			gitSwitch(),
 			gitAmend(),
 			gitUndo(),
 			needsTerminal(gitDiscard()),
@@ -705,21 +703,6 @@ func gitLog() *cli.Command {
 			}
 		},
 	}
-}
-
-// gitSwitch — `treeman git switch` (was gcb). Checkout-or-create a
-// branch with worktree-aware routing (reuses goCheckout). Prints the
-// destination path on stdout for the shell `cd` shim; a bare invocation
-// with no branch runs the interactive picker + wizard (see wt switch).
-func gitSwitch() *cli.Command {
-	return withResult[cliout.Destination](&cli.Command{
-		Name:          "switch",
-		Usage:         "checkout or create a branch, worktree-aware (prints dest path for cd)",
-		ArgsUsage:     "[branch]",
-		Flags:         switchFlags(),
-		ShellComplete: branchArgComplete,
-		Action:        switchAction,
-	})
 }
 
 // copyClipboard writes s to the system clipboard via whichever tool is

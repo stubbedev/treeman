@@ -234,6 +234,7 @@ func newTree() *cli.Command {
 			return nil
 		},
 		Commands: []*cli.Command{
+			cmd.GoCmd(),
 			cmd.WorktreeCmd(),
 			cmd.GitCmd(),
 			cmd.ReposCmd(),
@@ -258,6 +259,7 @@ func newTree() *cli.Command {
 			cmd.NotifyCmd(),
 			cmd.PatchFilterCmd(),
 			cmd.TuiCmd(),
+			cmd.ShellInitCmd(),
 		},
 	}
 }

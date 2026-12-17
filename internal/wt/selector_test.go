@@ -75,6 +75,30 @@ func (f selectorFixture) scope(t *testing.T, cwd string) Scope {
 	return scope
 }
 
+func TestIsNameSelector(t *testing.T) {
+	for _, tc := range []struct {
+		s    string
+		want bool
+	}{
+		{"feature/x", true},
+		{"slug", true},
+		{"", false},
+		{".", false},
+		{"-", false},
+		{"main", false},
+		{"#12", false},
+		{"/tmp/wt", false},
+		{"./wt", false},
+		{"../wt", false},
+		{"~/wt", false},
+		{"#bad", false},
+	} {
+		if got := IsNameSelector(tc.s); got != tc.want {
+			t.Errorf("IsNameSelector(%q) = %v, want %v", tc.s, got, tc.want)
+		}
+	}
+}
+
 func TestResolveSelectorTable(t *testing.T) {
 	f := newSelectorFixture(t)
 	ctx := context.Background()

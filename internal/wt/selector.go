@@ -124,6 +124,13 @@ func parseSelector(s, cwd string) (selector, error) {
 	return sel, nil
 }
 
+// IsNameSelector reports whether s is parsed as a worktree name (branch,
+// slug or directory basename), not one of the special words, an id or a path.
+func IsNameSelector(s string) bool {
+	sel, err := parseSelector(s, "")
+	return err == nil && sel.kind == byName
+}
+
 // NoMatchError is a selector that names no registered worktree.
 type NoMatchError struct {
 	Selector string

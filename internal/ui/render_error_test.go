@@ -27,12 +27,12 @@ func render(err error) string {
 func TestRenderErrorOutput(t *testing.T) {
 	t.Run("backticked command becomes a run hint", func(t *testing.T) {
 		serr := render(
-			errors.New(`refusing to delete the worktree you're in — use ` + "`" + `cd "$(treeman worktree back --remove)"` + "`"),
+			errors.New(`refusing to delete the worktree you're in — use ` + "`" + `tm rm` + "`"),
 		)
 		if !strings.Contains(serr, "✗") && !strings.Contains(serr, "refusing to delete the worktree you're in") {
 			t.Errorf("error line missing:\n%s", serr)
 		}
-		if !strings.Contains(serr, `run: cd "$(treeman worktree back --remove)"`) {
+		if !strings.Contains(serr, `run: tm rm`) {
 			t.Errorf("run hint missing:\n%s", serr)
 		}
 	})

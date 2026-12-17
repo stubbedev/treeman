@@ -94,59 +94,6 @@ func validRef(ctx context.Context, repoRoot, name string) bool {
 	return gitcmd.RunOptional(ctx, repoRoot, "check-ref-format", "refs/heads/"+name) == nil
 }
 
-// switchRoute lands a chosen branch somewhere and prints the
-// destination path on stdout. Two policies, one per switch command:
-// checkoutRoute (`git switch`, the zsh gcb — may check out in place)
-// and worktreeRoute (`worktree switch`, the zsh gwt — always a
-// worktree).
-type switchRoute func(ctx context.Context, repoRoot, branch string, opts spawnOpts) error
-
-// spawnOpts are the create knobs shared by every path that may spawn a
-// worktree for a branch.
-type spawnOpts struct {
-	from    string
-	noFetch bool
-	wait    waitSpec
-}
-
-// switchFlags is the flag set both switch commands share (runSwitch
-// reads exactly these).
-func switchFlags() []cli.Flag {
-	return append([]cli.Flag{
-		&cli.StringFlag{Name: "from", Usage: "base branch when creating"},
-		&cli.BoolFlag{Name: "no-fetch", Usage: "skip the pre-checkout fetch"},
-	}, waitFlags()...)
-}
-
-// checkoutRoute — the `git switch` policy (was gcb): branch live in a
-// worktree → its path; main clean → checkout in main; main dirty →
-// new worktree; else checkout in place.
-func checkoutRoute(ctx context.Context, repoRoot, branch string, opts spawnOpts) error {
-	return goCheckout(ctx, repoRoot, branch, true, opts)
-}
-
-// worktreeRoute — the `worktree switch` policy (was gwt): the branch
-// ALWAYS lands in a worktree. Existing worktree → its path; otherwise
-// create/attach one via the full wt-create flow (status + ports on
-// stderr; stdout stays the bare path for the cd shim). Never checks
-// out in the main repo — a local branch with no worktree gets a linked
-// worktree, not a `git checkout` that moves main off its branch.
-func worktreeRoute(ctx context.Context, repoRoot, branch string, opts spawnOpts) error {
-	path, ok, err := liveWorktreeForBranch(ctx, repoRoot, branch)
-	if err != nil {
-		return err
-	}
-	if ok {
-		return landExisting(ctx, repoRoot, path)
-	}
-	// Remote-only branch: seed the worktree from its remote tip, not
-	// the repo default (create's pre-fetch resolves it to origin/<b>).
-	if opts.from == "" && !wt.RefExistsLocal(ctx, repoRoot, branch) && wt.RefExistsRemote(ctx, repoRoot, branch) {
-		opts.from = branch
-	}
-	return goSpawnWorktree(ctx, repoRoot, branch, opts)
-}
-
 // liveWorktreeForBranch finds the worktree holding `branch`, preferring
 // the registry but falling back to `git worktree list` — a worktree
 // added outside treeman still exists and must win over a create
@@ -281,83 +228,6 @@ func isGitWorktreeDir(ctx context.Context, repoRoot, path string) bool {
 		}
 	}
 	return false
-}
-
-// switchAction is the `git switch` handler; `worktree switch` runs the
-// same runSwitch UX with worktreeRoute.
-func switchAction(ctx context.Context, c *cli.Command) error {
-	return runSwitch(ctx, c, checkoutRoute)
-}
-
-func runSwitch(ctx context.Context, c *cli.Command, route switchRoute) error {
-	wait, err := waitFrom(c)
-	if err != nil {
-		return err
-	}
-	repoRoot, err := resolveRepo()
-	if err != nil {
-		return err
-	}
-	branch := c.Args().First()
-	opts := spawnOpts{from: c.String("from"), noFetch: c.Bool("no-fetch"), wait: wait}
-	if branch == "" {
-		return switchInteractive(ctx, repoRoot, opts, route)
-	}
-	// zsh contract: an unknown BARE name goes through the branch wizard
-	// (prefix convention + handleize) instead of silently creating a
-	// branch literally named "typo". Names carrying a "/" are taken
-	// as-is — the user already chose a prefix.
-	if strings.Contains(branch, "/") {
-		return route(ctx, repoRoot, branch, opts)
-	}
-	known, err := branchKnown(ctx, repoRoot, branch)
-	if err != nil {
-		return err
-	}
-	if !known {
-		return wizardThenRoute(ctx, repoRoot, branch, opts, route)
-	}
-	return route(ctx, repoRoot, branch, opts)
-}
-
-// branchKnown reports whether `branch` resolves to anything switchable:
-// a local ref, a remote ref, or a live registered worktree.
-func branchKnown(ctx context.Context, repoRoot, branch string) (bool, error) {
-	if wt.RefExistsLocal(ctx, repoRoot, branch) || wt.RefExistsRemote(ctx, repoRoot, branch) {
-		return true, nil
-	}
-	_, ok, err := registryWorktreeForBranch(ctx, repoRoot, branch)
-	return ok, err
-}
-
-// switchInteractive drives the no-arg switch path. It shows live
-// worktrees first (newest-commit-first, with * dirty / ! unpushed
-// markers and their path), then the unoccupied branches; or type a new
-// name / Ctrl+C to enter the branch wizard. The selection lands via
-// `route`, which prints the destination path for the shell `cd` shim.
-func switchInteractive(ctx context.Context, repoRoot string, opts spawnOpts, route switchRoute) error {
-	menu, err := buildSwitchMenu(ctx, repoRoot)
-	if err != nil {
-		return err
-	}
-	targets := menu.targets
-	if len(targets) == 0 {
-		return wizardThenRoute(ctx, repoRoot, "", opts, route)
-	}
-	// Rows are decorated (markers, paths); the fuzzy filter matches the
-	// raw branch names in parallel Values.
-	res, err := selectWithMarkers(ctx, tui.Select, menu.worktrees, menu.branches,
-		tui.Options{Argument: branchArgument, Prompt: "switch/create", CancelHint: "wizard", Values: targets})
-	switch {
-	case errors.Is(err, tui.ErrAborted):
-		return nil // Esc — quit the whole command, no wizard
-	case errors.Is(err, tui.ErrCanceled), err == nil && res.Index < 0:
-		return wizardThenRoute(ctx, repoRoot, res.Query, opts, route)
-	case err != nil:
-		return err
-	default:
-		return route(ctx, repoRoot, targets[res.Index], opts)
-	}
 }
 
 // switchMenu is the switch picker's content: `[worktree] <branch>
@@ -498,18 +368,6 @@ func worktreeMarkers(ctx context.Context, path string) string {
 		return " " + m
 	}
 	return ""
-}
-
-// wizardThenRoute runs the branch wizard and, if it yields a name,
-// lands it via `route` off the wizard's base. A cancelled wizard is a
-// silent no-op.
-func wizardThenRoute(ctx context.Context, repoRoot, initial string, opts spawnOpts, route switchRoute) error {
-	name, base, err := branchWizard(ctx, repoRoot, initial)
-	if err != nil || name == "" {
-		return err
-	}
-	opts.from = base
-	return route(ctx, repoRoot, name, opts)
 }
 
 // prefixChoices is the fixed branch-prefix menu.

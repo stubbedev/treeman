@@ -85,12 +85,48 @@ with their paths. A name is never read as a path. `prepare`, `db`,
 `hook run`, `worktree finalize` and `worktree delete` also accept a
 directory (or `main`) whose checkout is not registered yet.
 
+`treeman go <worktree|branch>` takes the same selector and creates the
+branch's worktree when nothing matches; `--no-create` fails with exit 4
+instead.
+
 Run a command for another repo, or from outside one, with the global
 `-C <dir>`, as with git. `--repo` remains only where it filters a
 command that spans every registered repo (`status`, `worktree list`,
 `worktree gc`, `logs purge`, `daemon reload`).
 
 ## Commands
+
+### `treeman go`
+
+print the directory of a worktree or branch, creating its worktree if needed
+
+Usage: `treeman go <worktree|branch>`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+```
+Prints the directory to cd into on stdout and nothing else.
+The argument is a worktree selector: a branch, slug, directory basename,
+path, #id, "-" for the previous worktree, or "main" for the main
+worktree. When nothing matches and the argument is a valid branch name,
+the branch's worktree is created and its path printed. treeman go never
+checks a branch out in the main worktree; use git switch there. --wait
+blocks until the worktree's setup has finished, failing when it failed.
+
+Examples:
+  cd "$(treeman go feature/x)"
+  cd "$(treeman go -)"
+  cd "$(treeman go main)"
+```
+
+`--json`: see [treeman go](cli-json.md#treeman-go).
+
+| Flag | Usage |
+|---|---|
+| `--from` | base branch when creating a new worktree |
+| `--no-create` | fail instead of creating a worktree when nothing matches |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree`
 
@@ -108,7 +144,7 @@ Usage: `treeman worktree create <branch>`
 Creates a linked worktree, patches the env files, registers it
 in SQLite, then hands the rest to the daemon: links, copies and ports.
 The worktree stays dormant (no setup hooks, no databases) until it is
-first used: `treeman worktree go` into it, `treeman prepare`,
+first used: `treeman go` into it, `treeman prepare`,
 `treeman db reset` or `treeman worktree finalize` sets it up.
 --setup sets it up right away instead. Default is dispatch-and-return;
 --wait subscribes to the run's events and blocks until finalize
@@ -335,62 +371,6 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman worktree back`
-
-print main repo path (with --remove, drop current worktree if clean)
-
-`--json`: see [treeman worktree back](cli-json.md#treeman-worktree-back).
-
-| Flag | Usage |
-|---|---|
-| `--remove` | delete current worktree if clean, fully pushed and not in use by another process |
-| `--force` | with --remove: pass --force to delete |
-
-### `treeman worktree prev`
-
-print previously-visited worktree (registry-tracked; cross-shell)
-
-`--json`: see [treeman worktree prev](cli-json.md#treeman-worktree-prev).
-
-### `treeman worktree go`
-
-resolve/create/checkout a worktree by name or branch (use as cd "$(treeman worktree go …)")
-
-Usage: `treeman worktree go <name-or-branch>`
-
-```
-The navigation primitive: pure path resolution by default, --create to
-spawn the worktree, --checkout for full branch routing (the `git switch` policy,
-which may check out in the main repo). To always land in a worktree, use
-`worktree switch`.
-```
-
-`--json`: see [treeman worktree go](cli-json.md#treeman-worktree-go).
-
-| Flag | Usage |
-|---|---|
-| `--create` | create the worktree if nothing matches |
-| `--checkout` | git checkout the branch (auto-routes main vs new worktree) instead of pure path resolution |
-| `--from` | base branch (with --create/--checkout) |
-| `--no-fetch` | skip the pre-checkout `git fetch origin <base>` |
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
-### `treeman worktree switch`
-
-switch to or create a branch's worktree — never checks out in the main repo (prints dest path for cd)
-
-Usage: `treeman worktree switch [branch]`
-
-`--json`: see [treeman worktree switch](cli-json.md#treeman-worktree-switch).
-
-| Flag | Usage |
-|---|---|
-| `--from` | base branch when creating |
-| `--no-fetch` | skip the pre-checkout fetch |
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
 ### `treeman worktree prune`
 
 prune worktrees whose directory is gone (git worktree prune + registry reconcile)
@@ -437,7 +417,7 @@ prints the plan and reclaimable bytes without touching anything.
 
 ### `treeman git`
 
-git workflow helpers (commit, push, add, diff, log, stash, switch)
+git workflow helpers (commit, push, add, diff, log, stash)
 
 ### `treeman git commit`
 
@@ -517,21 +497,6 @@ Usage: `treeman git log [filter words...]`
 | Flag | Usage |
 |---|---|
 | `-n`, `--limit` | number of commits to load |
-
-### `treeman git switch`
-
-checkout or create a branch, worktree-aware (prints dest path for cd)
-
-Usage: `treeman git switch [branch]`
-
-`--json`: see [treeman git switch](cli-json.md#treeman-git-switch).
-
-| Flag | Usage |
-|---|---|
-| `--from` | base branch when creating |
-| `--no-fetch` | skip the pre-checkout fetch |
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman git amend`
 
@@ -1198,6 +1163,31 @@ the opt-in. Use --backend to probe a specific sender.
 
 full-screen dashboard: worktrees + live daemon events (needs a TTY)
 
+### `treeman shell-init`
+
+print the `tm` shell shim for zsh, bash or fish
+
+Usage: `treeman shell-init <shell>`
+
+```
+Prints a shell function that wraps treeman go, so the shell can cd to
+the directory it prints. Load it from the binary so it can never be older
+than the binary:
+
+  zsh:  eval "$(treeman shell-init zsh)"
+  bash: eval "$(treeman shell-init bash)"
+  fish: treeman shell-init fish | source
+
+The same shims are checked in under contrib/ and regenerated by
+`just sync-docs`.
+
+tm <worktree|branch>   cd to the worktree (creating it if needed)
+tm -                   cd to the previously visited worktree
+tm main                cd to the main worktree
+tm rm                  delete the current worktree, then cd to the main worktree
+tm ls                  list worktrees
+```
+
 
 ## Shell integration
 
@@ -1214,23 +1204,24 @@ their slugs:
 
 ### cd helpers
 
-`worktree go` and `worktree back` print resolved paths on stdout, so a
-shell function can `cd` for you. Ready-made shims per shell:
+`treeman go` prints the directory to `cd` into on stdout and nothing else.
+Load the `tm` shim from the binary so it can never be older than the binary:
 
-| Shell | File | Install |
-|---|---|---|
-| zsh | `contrib/tm.zsh` | `source /path/to/treeman/contrib/tm.zsh` in `~/.zshrc` |
-| bash | `contrib/tm.bash` | `source /path/to/treeman/contrib/tm.bash` in `~/.bashrc` |
-| fish | `contrib/tm.fish` | `source /path/to/treeman/contrib/tm.fish` in `config.fish` |
+    eval "$(treeman shell-init zsh)"    # zsh
+    eval "$(treeman shell-init bash)"   # bash
+    treeman shell-init fish | source    # fish
+
+The same shims live in `contrib/tm.zsh`, `contrib/tm.bash` and
+`contrib/tm.fish`, regenerated by `just sync-docs` from the source
+`treeman shell-init` embeds.
 
 All three expose the same `tm` usage matrix:
 
-    tm proj-123          # cd into existing worktree (or report missing)
-    tm proj-123 -c       # create + cd to new worktree
-    tm new proj-123      # same as `tm proj-123 -c`
-    tm -                 # cd back to main repo
-    tm - --remove        # cd back + drop current worktree if clean
-    tm list              # passthrough to `treeman worktree list`
+    tm <worktree|branch>  # cd to the worktree (creating it if needed)
+    tm -                  # cd to the previously visited worktree
+    tm main               # cd to the main worktree
+    tm rm                 # delete the current worktree, then cd to main
+    tm ls                 # list worktrees (treeman worktree list)
 
 ## Exit codes
 

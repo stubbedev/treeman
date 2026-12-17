@@ -1237,7 +1237,7 @@ func (s *Store) LoadInheritedEnvByPath(ctx context.Context, worktreePath string)
 
 // TouchWorktreeVisited stamps `last_visited_at = now` on the worktree
 // row. Called by `wt go` and any other path that
-// represents a user-driven move into a worktree. Used by `wt prev`
+// represents a user-driven move into a worktree. Used by `treeman go -`
 // + `wt list --sort=visited` to surface recency.
 func (s *Store) TouchWorktreeVisited(ctx context.Context, id int64) error {
 	if id <= 0 {

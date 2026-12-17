@@ -122,7 +122,7 @@ func DisableColor() {
 
 // EnableColorForStderr turns styling on when stderr is a terminal, for
 // interactive TUIs that render to stderr while stdout is captured by a
-// shell substitution (`cd "$(treeman worktree switch)"`). The default
+// shell substitution (`cd "$(treeman go …)"`). The default
 // detection keys off stdout, which is a pipe in exactly that case.
 // NO_COLOR, TERM=dumb and --color=never still win.
 func EnableColorForStderr() {

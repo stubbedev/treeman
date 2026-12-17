@@ -5,7 +5,7 @@
 //
 // Rendering goes to stderr and key input is read from the TTY, so a
 // command can drive a picker while still printing its real result
-// (e.g. a worktree path for `cd "$(treeman worktree switch …)"`) cleanly on
+// (e.g. a worktree path for `cd "$(treeman go …)"`) cleanly on
 // stdout — exactly how fzf behaves.
 package tui
 
@@ -119,6 +119,12 @@ func isTTY(f *os.File) bool {
 // else.
 func RequireTerminal() error {
 	return requireTerminalFor("")
+}
+
+// RequireTerminalFor is RequireTerminal for a picker standing in for
+// argument.
+func RequireTerminalFor(argument string) error {
+	return requireTerminalFor(argument)
 }
 
 // requireTerminalFor is RequireTerminal for a picker standing in for

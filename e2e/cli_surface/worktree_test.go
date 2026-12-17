@@ -248,79 +248,6 @@ func TestWtShow(t *testing.T) {
 	})
 }
 
-// ── treeman wt go / back / prev ──────────────────────────────────
-
-func TestWtGoAndBack(t *testing.T) {
-	e := newEnv(t)
-	repo, wtA, _ := makeWorktreeFixture(t, e)
-
-	t.Run("wt go by name prints path on stdout", func(t *testing.T) {
-		res := e.run(t, repo, "worktree", "go", "feat_a")
-		if res.err != nil {
-			t.Fatalf("wt go: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		if strings.TrimSpace(res.stdout) != wtA {
-			t.Errorf("wt go stdout = %q, want %q", strings.TrimSpace(res.stdout), wtA)
-		}
-	})
-
-	t.Run("wt go unknown name errors", func(t *testing.T) {
-		res := e.run(t, repo, "worktree", "go", "ghost")
-		if res.err == nil {
-			t.Errorf("expected error for unknown name, got stdout:\n%s", res.stdout)
-		}
-	})
-
-	t.Run("wt back from worktree prints main repo path", func(t *testing.T) {
-		res := e.run(t, wtA, "worktree", "back")
-		if res.err != nil {
-			t.Fatalf("wt back: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		// In a non-git linked-worktree (fixture path is just a dir
-		// under the main repo), "back" resolves through repo-root
-		// discovery → the main repo path.
-		if !strings.Contains(strings.TrimSpace(res.stdout), repo) {
-			t.Errorf("wt back stdout %q should contain repo root %q",
-				strings.TrimSpace(res.stdout), repo)
-		}
-	})
-}
-
-func TestWtGoResolveByBranch(t *testing.T) {
-	e := newEnv(t)
-	repo, wtA, _ := makeWorktreeFixture(t, e)
-
-	t.Run("by branch returns worktree path", func(t *testing.T) {
-		res := e.run(t, repo, "worktree", "go", "feature/a")
-		if res.err != nil {
-			t.Fatalf("wt go: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		if strings.TrimSpace(res.stdout) != wtA {
-			t.Errorf("wt go = %q, want %q", strings.TrimSpace(res.stdout), wtA)
-		}
-	})
-
-	t.Run("unknown branch exits nonzero", func(t *testing.T) {
-		res := e.run(t, repo, "worktree", "go", "no/such/branch")
-		if res.err == nil {
-			t.Errorf("expected nonzero exit, got stdout:\n%s", res.stdout)
-		}
-	})
-}
-
-func TestWtPrev(t *testing.T) {
-	e := newEnv(t)
-	repo, _, _ := makeWorktreeFixture(t, e)
-
-	// With no prior visits there's no "previous" worktree; the command
-	// should exit non-zero rather than print a blank path the shell
-	// would `cd` into.
-	res := e.run(t, repo, "worktree", "prev")
-	if res.err == nil && strings.TrimSpace(res.stdout) != "" {
-		t.Errorf("expected nonzero exit when no prev worktree, got stdout %q", res.stdout)
-	}
-}
-
 // ── treeman wt register / unregister ─────────────────────────────
 
 func TestWtRegisterUnregister(t *testing.T) {
@@ -686,75 +613,6 @@ func TestWtDeleteBatchRemovesStaleTarget(t *testing.T) {
 	}
 }
 
-// TestWtSwitchAlwaysLandsInWorktree pins the zsh `gwt` contract that
-// #91 broke (#117): `worktree switch` lands in the branch's worktree —
-// the existing one, else a new linked worktree — and never checks out
-// in the main checkout. `go --checkout` (the gcb policy) still agrees
-// with it when the branch already has a worktree.
-func TestWtSwitchAlwaysLandsInWorktree(t *testing.T) {
-	repo := newGitRepo(t)
-	e := newEnv(t)
-	t.Cleanup(func() { stopDaemon(t, e) })
-	writeConfig(t, repo, "worktrees:\n  root: .worktrees\n")
-	wtA := filepath.Join(repo, ".worktrees", "feat_a")
-	mustGit(t, repo, "worktree", "add", "-b", "feature/a", wtA, "HEAD")
-	res := e.run(t, wtA, "worktree", "register", "--branch", "feature/a")
-	if res.err != nil {
-		t.Fatalf("register: %v\nstderr:\n%s", res.err, res.stderr)
-	}
-
-	t.Run("existing worktree: switch and go --checkout print its path", func(t *testing.T) {
-		viaSwitch := e.run(t, repo, "worktree", "switch", "feature/a")
-		viaGo := e.run(t, repo, "worktree", "go", "--checkout", "feature/a")
-		if viaSwitch.err != nil {
-			t.Fatalf("switch: %v\nstderr:\n%s", viaSwitch.err, viaSwitch.stderr)
-		}
-		if viaGo.err != nil {
-			t.Fatalf("go --checkout: %v\nstderr:\n%s", viaGo.err, viaGo.stderr)
-		}
-		if got := strings.TrimSpace(viaSwitch.stdout); got != wtA {
-			t.Errorf("switch stdout = %q, want %q", got, wtA)
-		}
-		if strings.TrimSpace(viaSwitch.stdout) != strings.TrimSpace(viaGo.stdout) {
-			t.Errorf("switch and go --checkout diverge:\nswitch: %q\ngo:     %q", viaSwitch.stdout, viaGo.stdout)
-		}
-	})
-
-	t.Run("local branch without worktree gets a linked worktree", func(t *testing.T) {
-		mustGit(t, repo, "branch", "feature/b")
-		res := e.run(t, repo, "worktree", "switch", "feature/b")
-		if res.err != nil {
-			t.Fatalf("switch: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		dest := strings.TrimSpace(res.stdout)
-		if dest == repo || dest == "" {
-			t.Fatalf("switch stdout = %q — must be a linked worktree, not the main checkout", dest)
-		}
-		if b := strings.TrimSpace(gitOut(t, repo, "branch", "--show-current")); b != "main" {
-			t.Errorf("main checkout moved to %q — switch must never check out in main", b)
-		}
-		if b := strings.TrimSpace(gitOut(t, dest, "branch", "--show-current")); b != "feature/b" {
-			t.Errorf("worktree %s is on %q, want feature/b", dest, b)
-		}
-	})
-
-	t.Run("help lists switch with its own policy", func(t *testing.T) {
-		res := e.run(t, repo, "worktree", "--help")
-		if res.err != nil {
-			t.Fatalf("worktree --help: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		out := res.stdout + res.stderr
-		if !strings.Contains(out, "never checks out in the main repo") {
-			t.Errorf("switch entry missing from help:\n%s", out)
-		}
-		if !strings.Contains(out, "worktree go") {
-			t.Errorf("go entry missing from help:\n%s", out)
-		}
-	})
-}
-
-// ── treeman wt alias ──────────────────────────────────────────
-
 func TestWtAlias(t *testing.T) {
 	t.Run("alias routes identically to the full spelling", func(t *testing.T) {
 		repo := newGitRepo(t)
@@ -825,12 +683,12 @@ func TestWtCreateWaitSurfacesFailure(t *testing.T) {
 	}
 }
 
-// TestSwitchSurfacesSetupFailure pins issue #129: a create whose setup
-// hook fails must not look like a success. `switch --wait` blocks
-// until setup ends and exits non-zero naming the hook, without handing
-// the cd shim a path; a later plain switch into that worktree warns on
-// stderr; and a create with --wait only reports ready once its hooks ran.
-func TestSwitchSurfacesSetupFailure(t *testing.T) {
+// TestGoSurfacesSetupFailure pins issue #129: a create whose setup
+// hook fails must not look like a success. `go --wait` blocks until
+// setup ends and exits non-zero naming the hook, without handing the cd
+// shim a path; a later plain go into that worktree warns on stderr; and
+// a create with --wait only reports ready once its hooks ran.
+func TestGoSurfacesSetupFailure(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
 	t.Cleanup(func() { stopDaemon(t, e) })
@@ -845,30 +703,30 @@ setup:
     run: "touch setup-ran"
 `)
 
-	failed := e.run(t, repo, "worktree", "switch", "feature/x", "--wait")
+	failed := e.run(t, repo, "go", "feature/x", "--wait")
 	if failed.err == nil {
-		t.Fatalf("switch --wait with a failing hook exited 0\nstdout:\n%s\nstderr:\n%s", failed.stdout, failed.stderr)
+		t.Fatalf("go --wait with a failing hook exited 0\nstdout:\n%s\nstderr:\n%s", failed.stdout, failed.stderr)
 	}
 	if !strings.Contains(failed.stderr, "setup") {
 		t.Errorf("failure does not name the hook:\n%s", failed.stderr)
 	}
 	if strings.TrimSpace(failed.stdout) != "" {
-		t.Errorf("failed switch --wait printed a path for the cd shim: %q", failed.stdout)
+		t.Errorf("failed go --wait printed a path for the cd shim: %q", failed.stdout)
 	}
 	wtX := filepath.Join(repo, ".worktrees", "feature", "x")
 	if _, err := os.Stat(wtX); err != nil {
 		t.Fatalf("checkout of the failed create is gone: %v", err)
 	}
 
-	again := e.run(t, repo, "worktree", "switch", "feature/x")
+	again := e.run(t, repo, "go", "feature/x")
 	if again.err != nil {
-		t.Fatalf("switch into the existing worktree: %v\nstderr:\n%s", again.err, again.stderr)
+		t.Fatalf("go into the existing worktree: %v\nstderr:\n%s", again.err, again.stderr)
 	}
 	if got := strings.TrimSpace(again.stdout); got != wtX {
-		t.Errorf("switch stdout = %q, want %q", got, wtX)
+		t.Errorf("go stdout = %q, want %q", got, wtX)
 	}
 	if !strings.Contains(again.stderr, "last setup of") || !strings.Contains(again.stderr, "setup") {
-		t.Errorf("switch into a failed worktree did not warn:\n%s", again.stderr)
+		t.Errorf("go into a failed worktree did not warn:\n%s", again.stderr)
 	}
 
 	if err := os.WriteFile(gate, nil, 0o644); err != nil {

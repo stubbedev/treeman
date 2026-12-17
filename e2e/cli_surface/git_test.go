@@ -64,44 +64,6 @@ func TestGitSurface(t *testing.T) {
 		}
 	})
 
-	t.Run("switch existing branch prints path and checks out", func(t *testing.T) {
-		repo := newGitRepo(t)
-		mustGit(t, repo, "branch", "other")
-		res := e.run(t, repo, "git", "switch", "other")
-		if res.err != nil {
-			t.Fatalf("git switch: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		// stdout must be exactly the destination path (the cd contract).
-		if got := strings.TrimSpace(res.stdout); got != repo {
-			t.Errorf("stdout = %q, want repo path %q", got, repo)
-		}
-		if b := strings.TrimSpace(gitOut(t, repo, "branch", "--show-current")); b != "other" {
-			t.Errorf("branch = %q, want other", b)
-		}
-	})
-
-	t.Run("switch new branch creates it", func(t *testing.T) {
-		repo := newGitRepo(t)
-		res := e.run(t, repo, "git", "switch", "feature/fresh")
-		if res.err != nil {
-			t.Fatalf("git switch: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		if b := strings.TrimSpace(gitOut(t, repo, "branch", "--show-current")); b != "feature/fresh" {
-			t.Errorf("branch = %q, want feature/fresh", b)
-		}
-	})
-
-	t.Run("switch no-arg without TTY errors", func(t *testing.T) {
-		repo := newGitRepo(t)
-		res := e.run(t, repo, "git", "switch")
-		if res.err == nil {
-			t.Fatal("expected error: picker needs a terminal")
-		}
-		if !strings.Contains(res.stderr, "terminal") {
-			t.Errorf("stderr missing terminal hint:\n%s", res.stderr)
-		}
-	})
-
 	t.Run("diff guards", func(t *testing.T) {
 		repo := newGitRepo(t)
 		if res := e.run(t, repo, "git", "diff"); res.err != nil {

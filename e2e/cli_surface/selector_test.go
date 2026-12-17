@@ -61,6 +61,7 @@ func TestEveryWorktreeCommandTakesTheSameSelector(t *testing.T) {
 		// worktree is the one the shell stands in.
 		refusedInside string
 	}{
+		{"go", func(s string) []string { return []string{"go", s} }, wtA, ""},
 		{"worktree show", func(s string) []string { return []string{"worktree", "show", s, "--json"} }, `"slug":"feat_a"`, ""},
 		{"worktree logs", func(s string) []string { return []string{"worktree", "logs", s, "--json"} }, "seeded for feat_a", ""},
 		{"logs tail -w", func(s string) []string { return []string{"logs", "tail", "-w", s, "--json"} }, "seeded for feat_a", ""},

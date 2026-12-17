@@ -96,7 +96,7 @@ on first use:
 |---|---|
 | `treeman worktree finalize` | explicit request |
 | `treeman worktree create --setup` | explicit request at create |
-| `treeman worktree go` / `switch` / `prev`, and the `git switch` routes into a worktree | a person is about to work there; setup starts in the background and the `cd` happens at once |
+| `treeman go` (any selector: branch, `-`, `main`, a path) | a person is about to work there; setup starts in the background and the `cd` happens at once |
 | `treeman prepare`, `treeman db reset` (CLI and MCP) | they need databases; dependencies are installed first |
 
 `worktrees.setup: on-create` sets every new worktree up right away
@@ -127,7 +127,7 @@ each worktree as one of:
 
 | State | Meaning |
 |---|---|
-| `dormant` | checked out, setup not run yet; it runs on first use (`treeman worktree go`, `prepare`, `finalize`) |
+| `dormant` | checked out, setup not run yet; it runs on first use (`treeman go`, `prepare`, `finalize`) |
 | `queued` | a create or delete is waiting for one of the daemon's `daemon.lifecycle_slots` (default 3) |
 | `preparing` | create is running |
 | `ready` | the last create or prepare succeeded |

@@ -49,7 +49,7 @@ cd ~/code/my-app
 treeman init                 # write a .treeman.yaml for this repo
 treeman daemon install       # start the daemon now and at login
 treeman worktree create PROJ-123
-cd "$(treeman worktree go PROJ-123)"
+cd "$(treeman go PROJ-123)"
 ```
 
 ## Documentation

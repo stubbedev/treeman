@@ -183,19 +183,9 @@ func TestNoTerminalNeverPrompts(t *testing.T) {
 			},
 		},
 		{
-			"worktree go without a name", f.repo,
-			[]string{"worktree", "go"},
-			[]string{"treeman worktree go: <name-or-branch> is required", "usage: treeman worktree go"},
-		},
-		{
-			"git switch picker", f.repo,
-			[]string{"git", "switch"},
-			[]string{"treeman git switch: <branch> is required when not running in a terminal", "usage: treeman git switch"},
-		},
-		{
-			"git switch branch wizard", f.repo,
-			[]string{"git", "switch", "newthing"},
-			[]string{"treeman git switch: a branch name with a prefix (feature/newthing) is required when not running in a terminal"},
+			"go without a name", f.repo,
+			[]string{"go"},
+			[]string{"treeman go: <worktree|branch> is required when not running in a terminal", "usage: treeman go"},
 		},
 		{"git stash pop picker", f.repo, []string{"git", "stash", "pop"}, []string{"treeman git stash pop: " + needsTerminal}},
 		{
