@@ -112,10 +112,10 @@ const (
 	FinalizeEngines
 )
 
-// FinalizePhaseOf is the phase a finalize was in: engines once it
-// entered engine prepare, setup before.
-func FinalizePhaseOf(enginesTouched bool) FinalizePhase {
-	if enginesTouched {
+// FinalizePhaseOf is the phase a finalize was in: engines once its
+// setup (through the create-before-engines hooks) finished, setup before.
+func FinalizePhaseOf(setupFinished bool) FinalizePhase {
+	if setupFinished {
 		return FinalizeEngines
 	}
 	return FinalizeSetup
@@ -133,10 +133,6 @@ func (p FinalizePhase) EventPhase() string {
 // finalize got: a hook run starting (phase = its trigger) and a
 // database's prepare starting.
 var FinalizeProgressEventTypes = []string{EvtHooksStart, EvtPrepareStart}
-
-func FinalizeFailurePhase(enginesTouched bool) string {
-	return FinalizePhaseOf(enginesTouched).EventPhase()
-}
 
 func FailedBeforeEngines(last Event) bool {
 	return last.EventType == EvtWorktreeCreateError && last.Level == LevelError && last.Phase == PhaseBeforeEngines

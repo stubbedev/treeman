@@ -50,10 +50,10 @@ func RunLocalFinalize(
 		cfg: cfg, repoRoot: repoRoot, wtPath: wtPath, sl: sl, isMain: isMain,
 		st: st, repoID: repoID, wtID: wtID, env: env, sink: sink,
 	}
-	enginesTouched, err := run.steps(ctx, skipPrepare)
+	setupFinished, err := run.steps(ctx, skipPrepare)
 	if err != nil {
 		_ = st.WriteEvent(context.WithoutCancel(ctx), store.LevelError, store.EvtWorktreeCreateError,
-			err.Error(), repoID, wtID, store.FinalizeFailurePhase(enginesTouched), 0, nil)
+			err.Error(), repoID, wtID, store.FinalizePhaseOf(setupFinished).EventPhase(), 0, nil)
 		return err
 	}
 	run.summary.Emit(ctx, st, repoID, wtID, "local setup + prepare complete")
@@ -88,7 +88,7 @@ func (r *localFinalize) runTrigger(ctx context.Context, trigger hooks.Trigger) e
 	return nil
 }
 
-func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (enginesTouched bool, err error) {
+func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (setupFinished bool, err error) {
 	// Materialize links/copies + render patches before hooks fire (a
 	// before-engines hook may read the copied/patched `.env`). The daemon
 	// path does this in FinalizeWorktree; this mirror covers the detached
@@ -120,7 +120,7 @@ func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (enginesTou
 		return false, err
 	}
 	if skipPrepare || len(r.cfg.Databases) == 0 {
-		return false, r.runTrigger(ctx, hooks.CreateAfterEngines)
+		return true, r.runTrigger(ctx, hooks.CreateAfterEngines)
 	}
 	outs, err := prepare.Run(ctx, r.cfg, r.wtPath, r.sl, r.st, r.repoID, r.wtID, r.env)
 	for _, o := range outs {

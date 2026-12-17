@@ -39,24 +39,27 @@ func TestPipelineEnginesTouchedGate(t *testing.T) {
 		},
 	}
 
-	touched := false
+	var progress finalizeProgress
 	if _, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, wtRoot), st, &cfg, repoRoot, wtRoot, sl,
-		false, repoID, wtID, nil, false, nil, &touched); err == nil {
+		false, repoID, wtID, nil, false, nil, &progress); err == nil {
 		t.Fatal("expected the failing create-before-engines hook to abort the pipeline")
 	}
-	if touched {
+	if progress.enginesTouched {
 		t.Error("enginesTouched = true after a pre-prepare failure; recovery would drop healthy databases")
+	}
+	if progress.setupFinished {
+		t.Error("setupFinished = true after a create-before-engines failure; the failure would not gate later prepares")
 	}
 
 	// Same config with a passing hook: prepare is entered (it no-ops on
 	// the missing connections block), so the flag flips.
 	cfg.Hooks.OnCreateBeforeEngines = []config.Action{{Run: []string{"true"}}}
-	touched = false
+	progress = finalizeProgress{}
 	if _, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, wtRoot), st, &cfg, repoRoot, wtRoot, sl,
-		false, repoID, wtID, nil, false, nil, &touched); err != nil {
+		false, repoID, wtID, nil, false, nil, &progress); err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
-	if !touched {
+	if !progress.enginesTouched {
 		t.Error("enginesTouched = false after prepare ran; a half-applied prepare would not be recovered")
 	}
 }
@@ -92,12 +95,12 @@ func TestPipelineSkipPrepareGate(t *testing.T) {
 		},
 	}
 
-	touched := false
+	var progress finalizeProgress
 	if _, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, wtRoot), st, &cfg, repoRoot, wtRoot, sl,
-		false, repoID, wtID, nil, true, nil, &touched); err != nil {
+		false, repoID, wtID, nil, true, nil, &progress); err != nil {
 		t.Fatalf("pipeline: %v", err)
 	}
-	if touched {
+	if progress.enginesTouched {
 		t.Error("prepare ran under skip_prepare; the throwaway checkout got an engine fanout")
 	}
 }

@@ -54,7 +54,7 @@ func TestPipelineContinueOnError(t *testing.T) {
 					OnCreateAfterEngines: []config.Action{{Run: []string{"test -f deps-ready && touch post-ran"}}},
 				},
 			}
-			touched := false
+			var progress finalizeProgress
 			done, err := runFinalizeSetupPipeline(
 				st.leaseFinalize(ctx, root),
 				st,
@@ -68,14 +68,14 @@ func TestPipelineContinueOnError(t *testing.T) {
 				nil,
 				tc.skipPrepare,
 				nil,
-				&touched,
+				&progress,
 			)
 			wantSuccess := tc.optional && !tc.requiredFailure
 			if (err == nil) != wantSuccess || done {
 				t.Fatalf("done=%v err=%v", done, err)
 			}
-			if touched != (wantSuccess && !tc.skipPrepare) {
-				t.Fatalf("enginesTouched = %v", touched)
+			if progress.enginesTouched != (wantSuccess && !tc.skipPrepare) {
+				t.Fatalf("enginesTouched = %v", progress.enginesTouched)
 			}
 			_, postErr := os.Stat(filepath.Join(root, "post-ran"))
 			if (postErr == nil) != wantSuccess {

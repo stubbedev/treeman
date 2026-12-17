@@ -74,8 +74,16 @@ func newFinalizeFixture(t *testing.T) finalizeFixture {
 }
 
 func (f finalizeFixture) run(ctx context.Context, cfg *config.Config, sink Sink) error {
+	return f.finalize(ctx, cfg, false, sink)
+}
+
+func (f finalizeFixture) runSkippingPrepare(ctx context.Context, cfg *config.Config) error {
+	return f.finalize(ctx, cfg, true, nil)
+}
+
+func (f finalizeFixture) finalize(ctx context.Context, cfg *config.Config, skipPrepare bool, sink Sink) error {
 	return RunLocalFinalize(ctx, cfg, f.wt, f.wt, slug.Slug{Value: "wtslug", Source: slug.SourceTicket},
-		true, f.st, f.repoID, f.wtID, nil, false, sink)
+		true, f.st, f.repoID, f.wtID, nil, skipPrepare, sink)
 }
 
 // TestRunLocalFinalizeFailsOnPrepareError: a database that fails to
@@ -243,6 +251,52 @@ func TestRunLocalFinalizeFailsOnBeforeEnginesHook(t *testing.T) {
 	last := f.latestStateEvent(t)
 	if last.EventType != store.EvtWorktreeCreateError || last.Phase != store.PhaseBeforeEngines {
 		t.Fatalf("latest state event = %+v, want %s in phase %s", last, store.EvtWorktreeCreateError, store.PhaseBeforeEngines)
+	}
+}
+
+func TestRunLocalFinalizeRecordsAfterEnginesFailureWithoutPrepare(t *testing.T) {
+	failing := config.HooksConfig{OnCreateAfterEngines: []config.Action{{Run: []string{"exit 4"}}}}
+	cases := []struct {
+		name string
+		run  func(finalizeFixture, *config.Config) error
+		cfg  *config.Config
+	}{
+		{
+			name: "no stores",
+			run:  func(f finalizeFixture, cfg *config.Config) error { return f.run(context.Background(), cfg, nil) },
+			cfg:  &config.Config{Hooks: failing},
+		},
+		{
+			name: "skip prepare",
+			run: func(f finalizeFixture, cfg *config.Config) error {
+				return f.runSkippingPrepare(context.Background(), cfg)
+			},
+			cfg: &config.Config{
+				Databases: []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: "data/ok_{slug}.db"}},
+				Hooks:     failing,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFinalizeFixture(t)
+			err := tc.run(f, tc.cfg)
+			if err == nil || !strings.Contains(err.Error(), hooks.CreateAfterEngines.String()) {
+				t.Fatalf("err = %v, want the create-after-engines hook failure", err)
+			}
+			last := f.latestStateEvent(t)
+			if last.EventType != store.EvtWorktreeCreateError || last.Phase != store.FinalizeEngines.EventPhase() {
+				t.Fatalf(
+					"latest state event = %+v, want %s in phase %q",
+					last,
+					store.EvtWorktreeCreateError,
+					store.FinalizeEngines.EventPhase(),
+				)
+			}
+			if _, failed, err := f.st.SetupFailure(context.Background(), f.wtID); err != nil || failed {
+				t.Fatalf("SetupFailure = (%v, %v), want no setup failure once the setup hooks finished", failed, err)
+			}
+		})
 	}
 }
 

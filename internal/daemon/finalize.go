@@ -57,6 +57,11 @@ type finalizeFailure struct {
 	err            error
 }
 
+type finalizeProgress struct {
+	setupFinished  bool
+	enginesTouched bool
+}
+
 // recordFinalizeFailure is FinalizeWorktree's terminal-failure tail:
 // recover the engine namespaces (when prepare actually ran) and write
 // the worktree:create:error event that flips the row out of `preparing`
@@ -190,17 +195,9 @@ func finalizeWorktree(
 		termRepoID int64
 		termWtID   int64
 		termSlug   string
-		// enginesTouched flips true the moment prepare.Run is entered —
-		// the ONLY point from which engine state can be half-applied.
-		// The terminal defer gates its recovery drops on this so a
-		// failure BEFORE prepare (create-before-engines hook, bring-in,
-		// checkout wait) never tears down databases it didn't touch:
-		// on an already-prepared worktree those DBs are healthy, and
-		// dropping them turns the documented `worktree finalize` retry
-		// into a rebuild-from-nothing (#21).
-		enginesTouched bool
-		release        func()
-		lease          *finalizeLease
+		progress   finalizeProgress
+		release    func()
+		lease      *finalizeLease
 	)
 	defer func() {
 		if release != nil {
@@ -221,8 +218,8 @@ func finalizeWorktree(
 			slugVal:        termSlug,
 			repoID:         termRepoID,
 			wtID:           termWtID,
-			enginesTouched: enginesTouched,
-			phase:          store.FinalizePhaseOf(enginesTouched),
+			enginesTouched: progress.enginesTouched,
+			phase:          store.FinalizePhaseOf(progress.setupFinished),
 			err:            err,
 		})
 	}()
@@ -398,7 +395,7 @@ func finalizeWorktree(
 	// concurrent TeardownWorktree fires `cancel` via CancelFinalize,
 	// and the next check bails before prepare creates databases.
 	done, err := runFinalizeSetupPipeline(lease, st, &cfg, repoRoot, wtRoot, sl,
-		isMain, repoID, wtID, inheritedEnv, skipPrepare, afterSetup, &enginesTouched)
+		isMain, repoID, wtID, inheritedEnv, skipPrepare, afterSetup, &progress)
 	if err != nil {
 		return err
 	}
@@ -608,9 +605,11 @@ func applyFinalizePatches(
 // from FinalizeWorktree to keep that function under the
 // cyclomatic-complexity gate.
 //
-// enginesTouched is set to true the moment prepare.Run is entered, so
-// the caller's terminal defer knows whether engine state could be
-// half-applied and thus whether recovery drops are warranted (#21).
+// progress.setupFinished is set once the create-before-engines hooks
+// finish, so the caller's terminal defer records the failure phase;
+// progress.enginesTouched the moment prepare.Run is entered, so it knows
+// whether engine state could be half-applied and thus whether recovery
+// drops are warranted (#21).
 func runFinalizeSetupPipeline(
 	lease *finalizeLease,
 	st *State,
@@ -622,7 +621,7 @@ func runFinalizeSetupPipeline(
 	inheritedEnv map[string]string,
 	skipPrepare bool,
 	afterSetup []hooks.Trigger,
-	enginesTouched *bool,
+	progress *finalizeProgress,
 ) (done bool, err error) {
 	ctx := lease.ctx
 	if stop, err := stopBefore(ctx, st, "pre-hooks", repoID, wtID, nil); stop {
@@ -636,12 +635,13 @@ func runFinalizeSetupPipeline(
 		}
 		return haltedDuringHooks(ctx, st, "prepare", repoID, wtID, err)
 	}
+	progress.setupFinished = true
 	if stop, err := stopBefore(ctx, st, "prepare", repoID, wtID, nil); stop {
 		return err == nil, err
 	}
 	var prepErr error
 	if !skipPrepare && len(cfg.Databases) > 0 {
-		*enginesTouched = true
+		progress.enginesTouched = true
 		// Serialise against a queued `prepare` / `db reset` task or a
 		// watcher re-prepare for this same worktree — they build the same
 		// source databases (issue #28).

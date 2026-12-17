@@ -92,10 +92,10 @@ func TestCheckoutActionsRunOnlyAfterPrepareCompletes(t *testing.T) {
 	release := holdWorktreePrepare(t, st, root)
 	done := make(chan error, 1)
 	go func() {
-		touched := false
+		var progress finalizeProgress
 		_, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, root), st, &cfg, repo, root,
 			slug.Slug{Value: "slug"}, false, repoID, wtID, nil, false,
-			[]hooks.Trigger{hooks.Checkout}, &touched)
+			[]hooks.Trigger{hooks.Checkout}, &progress)
 		done <- err
 	}()
 	waitForFile(t, filepath.Join(root, "before-ran"))
@@ -195,14 +195,43 @@ func TestAFailingCheckoutActionDoesNotFailTheFinalize(t *testing.T) {
 			OnCheckout: []config.Action{{Run: []string{"exit 3"}}},
 		},
 	}
-	touched := false
+	var progress finalizeProgress
 	done, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, root), st, &cfg, repo, root,
 		slug.Slug{Value: "slug"}, false, repoID, wtID, nil, true,
-		[]hooks.Trigger{hooks.Checkout}, &touched)
+		[]hooks.Trigger{hooks.Checkout}, &progress)
 	if err != nil || done {
 		t.Fatalf("pipeline = (done %v, %v), want it to carry on past a failing checkout action", done, err)
 	}
 	if got := hookRunPhases(ctx, t, st.Store, wtID); !slices.Contains(got, hooks.Checkout.String()) {
 		t.Fatalf("hook runs %v, want the failing checkout run recorded", got)
+	}
+}
+
+func TestFinalizeRecordsAfterEnginesFailureWithoutPrepare(t *testing.T) {
+	repo, wt := newHookRepo(t, "  create-before-engines:\n    - run: \"true\"\n  create-after-engines:\n    - run: exit 4\n")
+	st := newTestState(t)
+	ctx := t.Context()
+
+	if err := FinalizeWorktree(ctx, st, repo, wt, nil, true); err == nil {
+		t.Fatal("a failing create-after-engines hook must fail the finalize")
+	}
+	row, err := st.Store.LookupActiveWorktreeByPath(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure, failed, err := st.Store.SetupFailure(ctx, row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed {
+		t.Fatalf("SetupFailure reported %+v, want none once the setup hooks finished", failure)
+	}
+	if failure.EventType != store.EvtWorktreeCreateError || failure.Phase != store.FinalizeEngines.EventPhase() {
+		t.Fatalf(
+			"latest lifecycle op = %+v, want %s in phase %q",
+			failure,
+			store.EvtWorktreeCreateError,
+			store.FinalizeEngines.EventPhase(),
+		)
 	}
 }
