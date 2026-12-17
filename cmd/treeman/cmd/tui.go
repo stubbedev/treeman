@@ -138,7 +138,7 @@ func waitForEvent(ch <-chan rpc.EventEnvelope) tea.Cmd {
 
 func (d dashboard) loadRows() tea.Cmd {
 	return func() tea.Msg {
-		rows, err := loadWtRows(d.ctx, d.st, "", "id")
+		rows, err := loadWtRows(d.ctx, d.st, "")
 		return rowsMsg{rows: rows, err: err}
 	}
 }

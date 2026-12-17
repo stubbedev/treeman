@@ -88,7 +88,7 @@ func TestWorktreeStateReadsSurfaceQueryErrors(t *testing.T) {
 		t.Errorf("worktree show: a failed state query must fail naming the worktree, got %v", err)
 	}
 	rows := []wtRow{{ID: wtID, Path: "/tmp/repo/wt"}}
-	if err := enrichWtRows(ctx, st, rows, wtColumns{state: true}, false); err == nil {
-		t.Errorf("worktree list --with-state: a failed state query must fail, got state %q", rows[0].FinalState)
+	if err := enrichWtStates(ctx, st, rows); err == nil {
+		t.Errorf("worktree list state: a failed state query must fail, got state %q", rows[0].StateLabel)
 	}
 }

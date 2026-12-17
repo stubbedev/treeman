@@ -14,6 +14,8 @@ type Table struct {
 	rows     [][]string
 	gap      string
 	maxWidth int // 0 = no fitting (natural widths, may wrap)
+	pathCol  int
+	fitPath  bool
 }
 
 // NewTable builds a table with the given column headers. The first
@@ -31,10 +33,21 @@ func (t *Table) Row(cells ...string) {
 // SetWidth caps the table's total rendered width: when the natural
 // column widths would exceed w, the LAST column (the one carrying the
 // unbounded payload — PATH, COMMAND) shrinks and its cells are
-// truncated with an ellipsis instead of wrapping on narrow terminals.
+// truncated with an ellipsis instead of wrapping on narrow terminals,
+// unless SetPathColumn names a column to shrink from the left instead.
 // Returns the table for chaining.
 func (t *Table) SetWidth(w int) *Table {
 	t.maxWidth = w
+	return t
+}
+
+// SetPathColumn marks index as the path column: when the table would
+// exceed its width budget, that column shrinks and its cells lose
+// leading path segments (…/feature/checkout-redesign) instead of
+// trailing characters. Returns the table for chaining.
+func (t *Table) SetPathColumn(index int) *Table {
+	t.pathCol = index
+	t.fitPath = true
 	return t
 }
 
@@ -57,7 +70,7 @@ func (t *Table) Render(w io.Writer) {
 			}
 		}
 	}
-	widths, truncCol := t.fitWidths(widths)
+	widths, truncCol, truncLeft := t.fitWidths(widths)
 	// Header
 	for i, h := range t.headers {
 		writeCell(w, Bold(h), widths[i])
@@ -81,7 +94,11 @@ func (t *Table) Render(w io.Writer) {
 				continue
 			}
 			if i == truncCol {
-				cell = Truncate(cell, widths[i])
+				if truncLeft {
+					cell = shortenPathLeft(cell, widths[i])
+				} else {
+					cell = Truncate(cell, widths[i])
+				}
 			}
 			writeCell(w, cell, widths[i])
 			if i < len(row)-1 && i < len(widths)-1 {
@@ -92,13 +109,32 @@ func (t *Table) Render(w io.Writer) {
 	}
 }
 
-// fitWidths applies the SetWidth budget: shrink the last column to
-// the leftover room and mark it truncatable. Other columns keep
-// natural widths — their content is bounded (ids, phases, durations);
-// the last one carries the paths/commands that actually overflow.
-func (t *Table) fitWidths(widths []int) ([]int, int) {
+// fitWidths applies the SetWidth budget: shrink the marked path
+// column or the last column to the leftover room and mark it
+// truncatable. Other columns keep natural widths — their content is
+// bounded (ids, phases, durations).
+func (t *Table) fitWidths(widths []int) ([]int, int, bool) {
+	if t.maxWidth <= 0 || len(widths) == 0 {
+		return widths, -1, false
+	}
+	if t.fitPath && t.pathCol >= 0 && t.pathCol < len(widths) {
+		gaps := len(t.gap) * (len(widths) - 1)
+		fixed := 0
+		for i, wi := range widths {
+			if i != t.pathCol {
+				fixed += wi
+			}
+		}
+		avail := t.maxWidth - gaps - fixed
+		avail = max(avail, 4)
+		if avail < widths[t.pathCol] {
+			widths[t.pathCol] = avail
+			return widths, t.pathCol, true
+		}
+		return widths, -1, false
+	}
 	truncCol := -1
-	if t.maxWidth > 0 && len(widths) > 1 {
+	if len(widths) > 1 {
 		gaps := len(t.gap) * (len(widths) - 1)
 		fixed := 0
 		for _, wi := range widths[:len(widths)-1] {
@@ -111,7 +147,28 @@ func (t *Table) fitWidths(widths []int) ([]int, int) {
 			truncCol = len(widths) - 1
 		}
 	}
-	return widths, truncCol
+	return widths, truncCol, false
+}
+
+// shortenPathLeft fits path into w columns by dropping leading path
+// components when a slash boundary allows it, else by cutting from the
+// left; the result always starts with an ellipsis when shortened.
+func shortenPathLeft(path string, w int) string {
+	if Width(path) <= w {
+		return path
+	}
+	if w <= 1 {
+		return "…"
+	}
+	for i := range len(path) {
+		if path[i] != '/' {
+			continue
+		}
+		if 1+Width(path[i:]) <= w {
+			return "…" + path[i:]
+		}
+	}
+	return TruncateLeft(path, w)
 }
 
 // writeCell prints cell followed by enough trailing spaces to fill

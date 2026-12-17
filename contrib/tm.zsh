@@ -94,10 +94,9 @@ USAGE
 }
 
 # Completion: complete worktree names from `treeman worktree list`.
-# NO_COLOR=1 suppresses ANSI escapes so the SLUG column parses cleanly.
 _tm_complete() {
   local -a names
-  names=("${(@f)$(treeman worktree list --plain 2>/dev/null | cut -f3)}")
+  names=("${(@f)$(treeman worktree list --plain --columns slug 2>/dev/null)}")
   _describe 'worktree' names
 }
 compdef _tm_complete tm 2>/dev/null || true

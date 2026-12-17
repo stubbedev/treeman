@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1077,61 +1077,259 @@ func wtUnregister() *cli.Command {
 	})
 }
 
+const (
+	wtListDefaultColumns = colBranch + "," + colState + "," + colPorts + "," + colAge + "," + colPath
+
+	colBranch  = "branch"
+	colState   = "state"
+	colPorts   = "ports"
+	colAge     = "age"
+	colPath    = "path"
+	colSlug    = "slug"
+	colID      = "id"
+	colRepo    = "repo"
+	colStatus  = "status"
+	colSize    = "size"
+	colHead    = "head"
+	colVisited = "visited"
+)
+
 func wtList() *cli.Command {
 	return withResult[[]cliout.Worktree](&cli.Command{
 		Name:  "list",
 		Usage: "list active worktrees",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "with-state", Usage: "include a STATE column derived from the most recent finalize event"},
-			&cli.BoolFlag{
-				Name:  "with-status",
-				Usage: "include a STATUS column (clean/dirty/unpushed; forks git status + rev-list per row)",
+			&cli.StringFlag{
+				Name:  "columns",
+				Value: wtListDefaultColumns,
+				Usage: "comma-separated columns in display order: " + strings.Join(wtListColumnNames(), ", "),
 			},
-			&cli.BoolFlag{Name: "with-size", Usage: "include a SIZE column (on-disk bytes; runs du per row concurrently)"},
-			&cli.StringFlag{Name: "sort", Value: "id", Usage: "id | mtime (HEAD commit ts) | visited (last_visited_at)"},
-			repoFilterFlag("worktrees"),
+			&cli.StringSliceFlag{Name: "state", Usage: "only worktrees in this lifecycle state; repeatable"},
+			&cli.StringFlag{
+				Name:  "sort",
+				Value: "visited",
+				Usage: "branch | age (newest first) | visited (most recent first) | id",
+			},
+			&cli.StringFlag{Name: repoFilterFlagName, Usage: "only the worktrees of the repo at this path"},
+			&cli.BoolFlag{Name: "all", Usage: "list every registered repo (default: the cwd's repo when inside one, every repo otherwise)"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			out := ui.OutputFrom(ctx)
+			cols, err := selectWtListColumns(c.String("columns"))
+			if err != nil {
+				return err
+			}
 			st, err := openDefaultStore(ctx)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = st.Close() }()
-
-			all, err := loadWtRows(ctx, st, c.String(repoFilterFlagName), c.String("sort"))
+			scope, err := resolveWtListScope(ctx, st, c.String(repoFilterFlagName), c.Bool("all"))
 			if err != nil {
 				return err
 			}
-			cols := wtColumns{status: c.Bool("with-status"), state: c.Bool("with-state"), size: c.Bool("with-size")}
+			loadCols := cols
 			if out.Mode() == ui.ModeJSON {
-				cols = wtColumns{}
+				loadCols = nil
 			}
-			if err := enrichAndSortWtRows(ctx, st, all, c.String("sort"), cols); err != nil {
+			rows, err := loadWtList(ctx, st, scope, loadCols, c.StringSlice("state"), c.String("sort"), defaultWtListProbes())
+			if err != nil {
 				return err
 			}
-			if len(all) == 0 {
+			if len(rows) == 0 {
 				out.Info("no active worktrees")
 				out.Hint("%s", "create one with: treeman worktree create <branch>")
 			}
-			ids := make([]int64, len(all))
-			for i, r := range all {
-				ids[i] = r.ID
+			var objs []cliout.Worktree
+			if out.Mode() == ui.ModeJSON {
+				ids := make([]int64, len(rows))
+				for i, r := range rows {
+					ids[i] = r.ID
+				}
+				objs, err = wt.Objects(ctx, st, ids)
+				if err != nil {
+					return err
+				}
 			}
-			objs, err := wt.Objects(ctx, st, ids)
-			if err != nil {
-				return err
-			}
-			return out.Result(objs, func(io.Writer) { renderWtTable(out, all, cols) })
+			return out.Result(objs, func(io.Writer) { renderWtList(out, rows, cols) })
 		},
 	})
 }
 
-// wtColumns are the optional columns of `worktree list`.
-type wtColumns struct {
-	status bool
-	state  bool
-	size   bool
+type wtListNeeds uint8
+
+const (
+	wtNeedState wtListNeeds = 1 << iota
+	wtNeedPorts
+	wtNeedHead
+	wtNeedStatus
+	wtNeedSize
+)
+
+type wtListColumn struct {
+	name   string
+	header string
+	needs  wtListNeeds
+	cell   func(wtRow) string
+}
+
+var wtListColumns = []wtListColumn{
+	{name: colBranch, header: "BRANCH", cell: wtListBranchCell},
+	{name: colState, header: "STATE", needs: wtNeedState, cell: wtListStateCell},
+	{name: colPorts, header: "PORTS", needs: wtNeedPorts, cell: wtListPortsCell},
+	{name: colAge, header: "AGE", cell: func(r wtRow) string { return ui.Dim(lastLabel(0, r.CreatedAtMs)) }},
+	{name: colPath, header: "PATH", cell: func(r wtRow) string { return r.DisplayPath }},
+	{name: colSlug, header: "SLUG", cell: func(r wtRow) string { return ui.Cyan(r.Slug) }},
+	{name: colID, header: "ID", cell: func(r wtRow) string { return ui.Dim(strconv.FormatInt(r.ID, 10)) }},
+	{name: colRepo, header: "REPO", cell: func(r wtRow) string { return r.RepoPath }},
+	{name: colStatus, header: "STATUS", needs: wtNeedStatus, cell: wtListStatusCell},
+	{name: colSize, header: "SIZE", needs: wtNeedSize, cell: func(r wtRow) string { return ui.Dim(humanBytes(r.SizeBytes)) }},
+	{name: colHead, header: "HEAD", needs: wtNeedHead, cell: func(r wtRow) string { return ui.Dim(lastLabel(r.HeadTs, 0)) }},
+	{name: colVisited, header: "VISITED", cell: func(r wtRow) string { return ui.Dim(lastLabel(0, r.VisitedAtMs)) }},
+}
+
+func wtListColumnNames() []string {
+	names := make([]string, len(wtListColumns))
+	for i, c := range wtListColumns {
+		names[i] = c.name
+	}
+	return names
+}
+
+func selectWtListColumns(spec string) ([]wtListColumn, error) {
+	valid := wtListColumnNames()
+	out := make([]wtListColumn, 0, len(wtListColumns))
+	for raw := range strings.SplitSeq(spec, ",") {
+		name := strings.TrimSpace(raw)
+		i := slices.IndexFunc(wtListColumns, func(c wtListColumn) bool { return c.name == name })
+		if i < 0 {
+			return nil, clierr.Usagef("unknown --columns name %q (valid: %s)", name, strings.Join(valid, ", "))
+		}
+		out = append(out, wtListColumns[i])
+	}
+	return out, nil
+}
+
+func wtListNeedsForColumns(cols []wtListColumn) wtListNeeds {
+	var needs wtListNeeds
+	for _, c := range cols {
+		needs |= c.needs
+	}
+	return needs
+}
+
+func wtListBranchCell(r wtRow) string {
+	branch := r.Branch
+	if branch == "" {
+		branch = "-"
+	}
+	if r.IsMain {
+		return branch + " " + ui.Cyan("*")
+	}
+	return branch
+}
+
+func wtListStateCell(r wtRow) string {
+	label := r.StateLabel
+	if label == "" {
+		label = r.State
+	}
+	if strings.Contains(label, "warnings") {
+		return ui.Yellow(label)
+	}
+	return ui.Status(label)
+}
+
+func wtListPortsCell(r wtRow) string {
+	names := store.SortedSlotNames(r.Ports)
+	parts := make([]string, len(names))
+	for i, name := range names {
+		parts[i] = fmt.Sprintf("%s:%d", name, r.Ports[name])
+	}
+	return strings.Join(parts, " ")
+}
+
+func wtListStatusCell(r wtRow) string {
+	if r.StatusError != "" {
+		return ui.Yellow("?")
+	}
+	return colorStatus(r.Dirty, r.Unpushed)
+}
+
+type wtListScope struct {
+	repoPath   string
+	singleRepo bool
+}
+
+func resolveWtListScope(ctx context.Context, st *store.Store, repoFlag string, all bool) (wtListScope, error) {
+	if repoFlag != "" && all {
+		return wtListScope{}, clierr.Usagef("--%s and --all are mutually exclusive", repoFilterFlagName)
+	}
+	if repoFlag != "" {
+		root, err := absPath(repoFlag)
+		if err != nil {
+			return wtListScope{}, err
+		}
+		repoID, err := st.LookupRepoID(ctx, root)
+		if err != nil {
+			return wtListScope{}, fmt.Errorf("look up repo %s: %w", root, err)
+		}
+		if repoID == 0 {
+			return wtListScope{}, fmt.Errorf("no repo registered at %s", repoFlag)
+		}
+		return wtListScope{repoPath: root, singleRepo: true}, nil
+	}
+	if all {
+		return wtListScope{}, nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return wtListScope{}, fmt.Errorf("resolve the current directory to scope worktree list: %w", err)
+	}
+	root, err := gitenv.MainRoot(ctx, cwd)
+	if errors.Is(err, gitenv.ErrNoMainRoot) {
+		return wtListScope{}, nil
+	}
+	if err != nil {
+		return wtListScope{}, err
+	}
+	return wtListScope{repoPath: root, singleRepo: true}, nil
+}
+
+// wtRow is one row of the `treeman worktree list` table.
+type wtRow struct {
+	ID          int64
+	Slug        string
+	Branch      string
+	Path        string
+	DisplayPath string
+	RepoPath    string
+	IsMain      bool
+	CreatedAtMs int64
+	SetupAtMs   int64
+	VisitedAtMs int64
+	State       string
+	StateLabel  string
+	Ports       map[string]uint16
+	HeadTs      int64
+	StatusError string
+	Dirty       bool
+	Unpushed    bool
+	SizeBytes   int64
+}
+
+type wtListProbes struct {
+	status func(context.Context, *wtRow)
+	size   func(context.Context, string) int64
+	head   func(context.Context, []wtRow)
+}
+
+func defaultWtListProbes() wtListProbes {
+	return wtListProbes{
+		status: enrichRowStatus,
+		size:   treeBytes,
+		head:   fillHeadTimestamps,
+	}
 }
 
 // loadWtRows queries the active-worktree rows the list table (and the
@@ -1141,131 +1339,197 @@ type wtColumns struct {
 // predicate a tearing-down worktree lingers in the list for the whole
 // DB-drop + hooks window. Self-healing: a failed teardown lands
 // delete:error and the worktree reappears.
-func loadWtRows(ctx context.Context, st *store.Store, repoFilter, sortMode string) ([]wtRow, error) {
-	var (
-		args    []any
-		where   = "w.deleted_at IS NULL AND " + store.WorktreeNotTearingDown
-		orderBy string
-	)
-	if repoFilter != "" {
-		root, err := absPath(repoFilter)
-		if err != nil {
-			return nil, err
-		}
-		repoID, err := st.LookupRepoID(ctx, root)
-		if err != nil {
-			return nil, fmt.Errorf("look up repo %s: %w", root, err)
-		}
-		if repoID == 0 {
-			return nil, fmt.Errorf("no repo registered at %s", repoFilter)
-		}
-		where += " AND w.repo_id = ?"
-		args = append(args, repoID)
+func loadWtRows(ctx context.Context, st *store.Store, repoPath string) ([]wtRow, error) {
+	where := "w.deleted_at IS NULL AND " + store.WorktreeNotTearingDown
+	var args []any
+	if repoPath != "" {
+		where += " AND r.path = ? COLLATE NOCASE"
+		args = append(args, repoPath)
 	}
-	switch sortMode {
-	case "visited":
-		orderBy = "ORDER BY IFNULL(w.last_visited_at, 0) DESC, w.id"
-	case "mtime", "id", "":
-		orderBy = "ORDER BY w.id"
-	default:
-		return nil, clierr.Usagef("unknown --sort %q (id|mtime|visited)", sortMode)
-	}
-	//nolint:gosec // where/orderBy are fixed fragments; values are parameterized via args
-	q := `SELECT w.id, w.slug, COALESCE(w.branch,'-'), w.path, COALESCE(w.last_visited_at, 0), w.is_main, r.path
-		FROM worktrees w JOIN repos r ON r.id = w.repo_id WHERE ` + where + ` ` + orderBy
+	q := `SELECT w.id, w.slug, COALESCE(w.branch,''), w.path, COALESCE(w.last_visited_at, 0), w.created_at, COALESCE(w.setup_at, 0), w.is_main, r.path
+		FROM worktrees w JOIN repos r ON r.id = w.repo_id WHERE ` + where + ` ORDER BY w.id`
 	rows, err := st.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list active worktrees: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var all []wtRow
 	for rows.Next() {
 		var r wtRow
-		if err := rows.Scan(&r.ID, &r.Slug, &r.Branch, &r.Path, &r.VisitedTs, &r.IsMain, &r.RepoPath); err != nil {
-			return nil, err
+		if err := rows.Scan(
+			&r.ID, &r.Slug, &r.Branch, &r.Path, &r.VisitedAtMs, &r.CreatedAtMs, &r.SetupAtMs, &r.IsMain, &r.RepoPath,
+		); err != nil {
+			return nil, fmt.Errorf("scan an active worktree: %w", err)
 		}
 		all = append(all, r)
 	}
-	return all, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list active worktrees: %w", err)
+	}
+	return all, nil
 }
 
-// enrichAndSortWtRows fills the optional columns requested by the
-// list flags (state, status, HEAD ts, sizes) and applies the --sort
-// mode. Extracted from wtList's action to keep it under the
-// complexity gate.
-func enrichAndSortWtRows(ctx context.Context, st *store.Store, all []wtRow, sortMode string, cols wtColumns) error {
-	if err := enrichWtRows(ctx, st, all, cols, sortMode == "mtime" || cols.size); err != nil {
-		return err
+func loadWtList(
+	ctx context.Context,
+	st *store.Store,
+	scope wtListScope,
+	cols []wtListColumn,
+	stateFilters []string,
+	sortMode string,
+	probes wtListProbes,
+) ([]wtRow, error) {
+	rows, err := loadWtRows(ctx, st, scope.repoPath)
+	if err != nil {
+		return nil, err
 	}
-	if cols.size {
-		paths := make([]string, len(all))
-		for i := range all {
-			paths[i] = all[i].Path
-		}
-		sizes := worktreeSizes(ctx, paths)
-		for i := range all {
-			all[i].SizeBytes = sizes[i]
+	if err := sortWtRows(rows, sortMode); err != nil {
+		return nil, err
+	}
+	needs := wtListNeedsForColumns(cols)
+	if needs&wtNeedState != 0 || len(stateFilters) > 0 {
+		if err := enrichWtStates(ctx, st, rows); err != nil {
+			return nil, err
 		}
 	}
-	if sortMode == "mtime" {
-		sort.SliceStable(all, func(i, j int) bool { return all[i].HeadTs > all[j].HeadTs })
+	if len(stateFilters) > 0 {
+		rows = filterWtRowsByState(rows, stateFilters)
+	}
+	if err := enrichWtRows(ctx, st, rows, needs&^wtNeedState, probes); err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].DisplayPath = rows[i].Path
+	}
+	if scope.singleRepo {
+		if err := setWtDisplayPaths(rows); err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
+}
+
+func enrichWtStates(ctx context.Context, st *store.Store, rows []wtRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	latest, err := st.LatestWorktreeStates(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("read the setup state of %d worktrees: %w", len(rows), err)
+	}
+	for i := range rows {
+		last := latest[rows[i].ID]
+		rows[i].StateLabel = wt.StateLabel(last)
+		state, _ := store.DeriveWorktreeState(last)
+		rows[i].State = state
 	}
 	return nil
 }
 
-// wtRow is one row of the `treeman worktree list` table.
-type wtRow struct {
-	ID          int64
-	Slug        string
-	Branch      string
-	Path        string
-	RepoPath    string
-	IsMain      bool
-	HeadTs      int64
-	VisitedTs   int64
-	Status      string
-	StatusError string
-	Dirty       bool
-	Unpushed    bool
-	FinalState  string
-	SizeBytes   int64
+func enrichWtRows(ctx context.Context, st *store.Store, rows []wtRow, needs wtListNeeds, probes wtListProbes) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if needs&wtNeedState != 0 {
+		if err := enrichWtStates(ctx, st, rows); err != nil {
+			return err
+		}
+	}
+	if needs&wtNeedPorts != 0 {
+		ids := make([]int64, len(rows))
+		for i := range rows {
+			ids[i] = rows[i].ID
+		}
+		ports, err := st.WorktreePortsOf(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("read the ports of %d worktrees: %w", len(rows), err)
+		}
+		for i := range rows {
+			rows[i].Ports = ports[rows[i].ID]
+		}
+	}
+	if needs&wtNeedHead != 0 {
+		probes.head(ctx, rows)
+	}
+	if needs&wtNeedStatus != 0 {
+		parallelWtRows(ctx, len(rows), func(ctx context.Context, i int) {
+			probes.status(ctx, &rows[i])
+		})
+	}
+	if needs&wtNeedSize != 0 {
+		parallelWtRows(ctx, len(rows), func(ctx context.Context, i int) {
+			rows[i].SizeBytes = probes.size(ctx, rows[i].Path)
+		})
+	}
+	return nil
 }
 
-// enrichWtRows fills in per-row HEAD timestamp, git status and finalize
-// state, honoring which optional columns were requested.
-//
-// HEAD timestamps come from ONE `git for-each-ref refs/heads` per repo
-// (refs are shared across a repo's worktrees) instead of a git log fork
-// per row; dirty/unpushed probes fan out concurrently like the switch
-// menu; finalize states come from one batched events query instead of
-// one query per row.
-func enrichWtRows(ctx context.Context, st *store.Store, all []wtRow, cols wtColumns, needHeadTs bool) error {
-	if needHeadTs {
-		fillHeadTimestamps(ctx, all)
+func parallelWtRows(ctx context.Context, n int, probe func(context.Context, int)) {
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(8)
+	for i := range n {
+		g.Go(func() error {
+			probe(gctx, i)
+			return nil
+		})
 	}
-	if cols.state {
-		ids := make([]int64, len(all))
-		for i := range all {
-			ids[i] = all[i].ID
+	_ = g.Wait()
+}
+
+func filterWtRowsByState(rows []wtRow, states []string) []wtRow {
+	wanted := make(map[string]struct{}, len(states))
+	for _, s := range states {
+		wanted[strings.ToLower(s)] = struct{}{}
+	}
+	out := make([]wtRow, 0, len(rows))
+	for _, r := range rows {
+		if _, ok := wanted[strings.ToLower(r.State)]; ok {
+			out = append(out, r)
+			continue
 		}
-		latest, err := st.LatestWorktreeStates(ctx, ids)
+		if _, ok := wanted[strings.ToLower(r.StateLabel)]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func sortWtRows(rows []wtRow, sortMode string) error {
+	switch sortMode {
+	case "branch":
+		slices.SortStableFunc(rows, func(a, b wtRow) int {
+			return cmp.Or(
+				cmp.Compare(strings.ToLower(a.Branch), strings.ToLower(b.Branch)),
+				cmp.Compare(a.Branch, b.Branch),
+				cmp.Compare(a.ID, b.ID),
+			)
+		})
+	case "age":
+		slices.SortStableFunc(rows, func(a, b wtRow) int {
+			return cmp.Or(cmp.Compare(b.CreatedAtMs, a.CreatedAtMs), cmp.Compare(a.ID, b.ID))
+		})
+	case "visited":
+		slices.SortStableFunc(rows, func(a, b wtRow) int {
+			return cmp.Or(cmp.Compare(b.VisitedAtMs, a.VisitedAtMs), cmp.Compare(a.ID, b.ID))
+		})
+	case "id":
+		slices.SortStableFunc(rows, func(a, b wtRow) int { return cmp.Compare(a.ID, b.ID) })
+	default:
+		return clierr.Usagef("unknown --sort %q (branch|age|visited|id)", sortMode)
+	}
+	return nil
+}
+
+func setWtDisplayPaths(rows []wtRow) error {
+	for i := range rows {
+		rel, err := filepath.Rel(rows[i].RepoPath, rows[i].Path)
 		if err != nil {
-			return fmt.Errorf("read the setup state of %d worktrees: %w", len(ids), err)
+			return fmt.Errorf("make worktree path %s relative to repo %s: %w", rows[i].Path, rows[i].RepoPath, err)
 		}
-		for i := range all {
-			all[i].FinalState = finalizeStateLabel(latest[all[i].ID])
-		}
-	}
-	if cols.status {
-		g, gctx := errgroup.WithContext(ctx)
-		g.SetLimit(8)
-		for i := range all {
-			g.Go(func() error {
-				enrichRowStatus(gctx, &all[i])
-				return nil
-			})
-		}
-		_ = g.Wait()
+		rows[i].DisplayPath = rel
 	}
 	return nil
 }
@@ -1326,13 +1590,11 @@ func enrichRowStatus(ctx context.Context, r *wtRow) {
 	r.Unpushed = unpushed
 	switch {
 	case dErr != nil:
-		r.Status = "?"
 		r.StatusError = dErr.Error()
 	case uErr != nil:
-		r.Status = "?"
 		r.StatusError = uErr.Error()
 	default:
-		r.Status = statusLabel(dirty, unpushed)
+		r.StatusError = ""
 	}
 }
 
@@ -1351,53 +1613,29 @@ func mainCell(isMain bool) string {
 	return ui.Cyan("*")
 }
 
-// renderWtTable prints the `treeman worktree list` table.
-func renderWtTable(out *ui.Output, all []wtRow, cols wtColumns) {
-	anyMain := false
-	for _, r := range all {
-		anyMain = anyMain || r.IsMain
+// renderWtList prints the `treeman worktree list` table.
+func renderWtList(out *ui.Output, rows []wtRow, cols []wtListColumn) {
+	headers := make([]string, len(cols))
+	for i, c := range cols {
+		headers[i] = c.header
 	}
-	showMain := showMainColumn(out, anyMain)
-	headers := []string{"ID"}
-	if showMain {
-		headers = append(headers, "MAIN")
-	}
-	headers = append(headers, "SLUG", "BRANCH")
-	if cols.status {
-		headers = append(headers, "STATUS")
-	}
-	if cols.state {
-		headers = append(headers, "STATE")
-	}
-	if cols.size {
-		headers = append(headers, "SIZE")
-	}
-	headers = append(headers, "LAST", "PATH")
 	tbl := ui.NewTable(headers...)
-	for _, r := range all {
-		cells := []string{ui.Dim(strconv.FormatInt(r.ID, 10))}
-		if showMain {
-			cells = append(cells, mainCell(r.IsMain))
-		}
-		cells = append(cells, ui.Cyan(r.Slug), r.Branch)
-		if cols.status {
-			if r.StatusError != "" {
-				cells = append(cells, ui.Yellow("?"))
-			} else {
-				cells = append(cells, colorStatus(r.Dirty, r.Unpushed))
+	pathCol := -1
+	for _, r := range rows {
+		cells := make([]string, len(cols))
+		for i, c := range cols {
+			cells[i] = c.cell(r)
+			if c.name == colPath {
+				pathCol = i
 			}
 		}
-		if cols.state {
-			cells = append(cells, r.FinalState)
-		}
-		if cols.size {
-			cells = append(cells, ui.Dim(humanBytes(r.SizeBytes)))
-		}
-		cells = append(cells, ui.Dim(lastLabel(r.HeadTs, r.VisitedTs)), r.Path)
 		tbl.Row(cells...)
 	}
+	if pathCol >= 0 {
+		tbl.SetPathColumn(pathCol)
+	}
 	out.Table(tbl)
-	for _, r := range all {
+	for _, r := range rows {
 		if r.StatusError != "" {
 			out.Hint("STATUS '?' for %s: %s", r.Path, r.StatusError)
 		}
@@ -1426,18 +1664,6 @@ func worktreeDirty(ctx context.Context, path string) (bool, error) {
 	return gitenv.HasWorkingTreeChanges(ctx, path)
 }
 
-func statusLabel(dirty, unpushed bool) string {
-	switch {
-	case dirty && unpushed:
-		return "dirty+unpushed"
-	case dirty:
-		return "dirty"
-	case unpushed:
-		return "unpushed"
-	}
-	return "clean"
-}
-
 func colorStatus(dirty, unpushed bool) string {
 	switch {
 	case dirty && unpushed:
@@ -1450,10 +1676,10 @@ func colorStatus(dirty, unpushed bool) string {
 	return ui.Green("clean")
 }
 
-// lastLabel renders the most-recent-activity timestamp for the LAST
-// column. Prefers HEAD commit ts (set when sorting by mtime or in
-// JSON output); falls back to last_visited_at when only that is
-// populated; "—" when neither is known.
+// lastLabel renders the relative age of a timestamp for the table
+// columns and listings. Prefers the first non-zero unix timestamp in
+// seconds (headTs) when given, else visitedTs in unix milliseconds;
+// "—" when neither is known.
 func lastLabel(headTs, visitedTs int64) string {
 	ts := headTs
 	if ts == 0 {

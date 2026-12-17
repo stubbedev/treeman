@@ -114,17 +114,20 @@ func TestWtList(t *testing.T) {
 		}
 	})
 
-	t.Run("--with-state adds a state column", func(t *testing.T) {
+	t.Run("--columns selects and orders columns", func(t *testing.T) {
 		e := newEnv(t)
 		repo, _, _ := makeWorktreeFixture(t, e)
-		plain := e.run(t, repo, "worktree", "list")
-		res := e.run(t, repo, "worktree", "list", "--with-state")
-		if res.err != nil || plain.err != nil {
-			t.Fatalf("wt list --with-state: %v / %v\nstderr:\n%s", res.err, plain.err, res.stderr)
+		res := e.run(t, repo, "worktree", "list", "--columns", "path,branch")
+		if res.err != nil {
+			t.Fatalf("wt list --columns path,branch: %v\nstderr:\n%s", res.err, res.stderr)
 		}
-		fields := func(out string) int { return strings.Count(strings.SplitN(out, "\n", 2)[0], "\t") }
-		if fields(res.stdout) != fields(plain.stdout)+1 {
-			t.Errorf("expected one more column with --with-state:\n%s\nwithout:\n%s", res.stdout, plain.stdout)
+		for line := range strings.SplitSeq(strings.TrimSpace(res.stdout), "\n") {
+			if fields := strings.Count(line, "\t"); fields != 1 {
+				t.Errorf("--columns path,branch row has %d tabs, want 1: %q", fields, line)
+			}
+		}
+		if !strings.Contains(res.stdout, filepath.Join(".worktrees", "feat_a")+"\tfeature/a") {
+			t.Errorf("--columns path,branch did not print the relative path then branch:\n%s", res.stdout)
 		}
 	})
 

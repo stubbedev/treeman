@@ -693,17 +693,6 @@ func finalizeFailed(ev store.Event) bool {
 	return ev.EventType == store.EvtWorktreeCreateError && ev.Level == store.LevelError
 }
 
-// finalizeStateLabel renders the colored state token derived from the
-// newest lifecycle event.
-func finalizeStateLabel(last store.Event) string {
-	label := wt.StateLabel(last)
-	if label == "ready (warnings)" {
-		return ui.Yellow(label)
-	}
-	state, _ := store.DeriveWorktreeState(last)
-	return ui.Status(state)
-}
-
 // finalizeAnchor is the event that opened the worktree's newest
 // finalize — its create:queued, recorded when the detached finalize RPC
 // is accepted, or its create:start — or the zero Event when it has

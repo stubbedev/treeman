@@ -91,8 +91,7 @@ function tm --description 'treeman shim: cd to worktrees'
 end
 
 # Completion: complete worktree slugs from `treeman worktree list`.
-# NO_COLOR=1 suppresses ANSI escapes so the SLUG column parses cleanly.
 function __tm_complete_worktrees
-  treeman worktree list --plain 2>/dev/null | cut -f3
+  treeman worktree list --plain --columns slug 2>/dev/null
 end
 complete -c tm -f -a "(__tm_complete_worktrees)" -d "worktree"

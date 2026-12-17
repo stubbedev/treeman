@@ -132,3 +132,43 @@ func stripANSI(s string) string {
 	}
 	return out.String()
 }
+
+// TestTablePathColumnShortensFromLeft pins the PATH column contract:
+// when the table would exceed its budget, the marked path column loses
+// leading components (…/feature/checkout-redesign) wherever it sits,
+// and without overflow it is left untouched.
+func TestTablePathColumnShortensFromLeft(t *testing.T) {
+	tbl := NewTable("PATH", "BRANCH")
+	tbl.Row("/src/app/.worktrees/feature/checkout-redesign", "feature/checkout-redesign")
+	tbl.SetPathColumn(0).SetWidth(55)
+
+	var buf bytes.Buffer
+	tbl.Render(&buf)
+	for line := range strings.SplitSeq(strings.TrimSuffix(buf.String(), "\n"), "\n") {
+		if got := Width(line); got > 55 {
+			t.Errorf("rendered line is %d cols (budget 55): %q", got, line)
+		}
+	}
+	if !strings.Contains(buf.String(), "…/feature/checkout-redesign") {
+		t.Errorf("path was not shortened from the left:\n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "feature/checkout-redesign") {
+		t.Errorf("branch column changed:\n%s", buf.String())
+	}
+
+	var natural bytes.Buffer
+	tbl.SetWidth(200).Render(&natural)
+	if strings.Contains(natural.String(), "…") {
+		t.Errorf("path shortened despite fitting:\n%s", natural.String())
+	}
+}
+
+func TestTruncateLeft(t *testing.T) {
+	if got := TruncateLeft("short", 10); got != "short" {
+		t.Errorf("short string rewritten: %q", got)
+	}
+	got := TruncateLeft("0123456789abcdef", 10)
+	if Width(got) != 10 || !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, "f") {
+		t.Errorf("left cut wrong: %q (width %d)", got, Width(got))
+	}
+}

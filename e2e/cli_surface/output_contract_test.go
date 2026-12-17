@@ -106,7 +106,7 @@ func contractFixture(t *testing.T, e *env) (repo string, hookRunID int64) {
 func contractCases(hookRunID int64) []contractCase {
 	return []contractCase{
 		{args: []string{"worktree", "list"}},
-		{args: []string{"worktree", "list", "--with-state", "--with-status", "--with-size"}},
+		{args: []string{"worktree", "list", "--columns", "branch,state,ports,age,path,slug,id,repo,status,size,head,visited"}},
 		{args: []string{"worktree", "show", "feat_a"}},
 		{args: []string{"worktree", "get", "path", "feat_a"}},
 		{args: []string{"worktree", "env", "feat_a"}},

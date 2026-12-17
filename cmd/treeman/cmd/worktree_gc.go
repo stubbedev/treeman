@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/urfave/cli/v3"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/gitcmd"
@@ -496,20 +495,4 @@ func humanBytes(n int64) string {
 	default:
 		return fmt.Sprintf("%d B", n)
 	}
-}
-
-// worktreeSizes computes per-path on-disk sizes concurrently. Missing
-// paths report 0.
-func worktreeSizes(ctx context.Context, paths []string) []int64 {
-	sizes := make([]int64, len(paths))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
-	for i, p := range paths {
-		g.Go(func() error {
-			sizes[i] = treeBytes(gctx, p)
-			return nil
-		})
-	}
-	_ = g.Wait()
-	return sizes
 }

@@ -267,6 +267,22 @@ func Truncate(s string, w int) string {
 	return ansi.Truncate(s, w, "…")
 }
 
+// TruncateLeft cuts s to at most w display columns from the left,
+// keeping the tail and prefixing an ellipsis when anything was cut.
+// ANSI-aware, like Truncate.
+func TruncateLeft(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	if Width(s) <= w {
+		return s
+	}
+	if w == 1 {
+		return "…"
+	}
+	return ansi.TruncateLeft(s, Width(s)-(w-1), "…")
+}
+
 // fprintln writes msg + newline to w.
 func fprintln(w io.Writer, msg string) {
 	_, _ = fmt.Fprintln(w, msg)

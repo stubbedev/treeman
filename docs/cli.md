@@ -218,11 +218,11 @@ list active worktrees
 
 | Flag | Usage |
 |---|---|
-| `--with-state` | include a STATE column derived from the most recent finalize event |
-| `--with-status` | include a STATUS column (clean/dirty/unpushed; forks git status + rev-list per row) |
-| `--with-size` | include a SIZE column (on-disk bytes; runs du per row concurrently) |
-| `--sort` | id \| mtime (HEAD commit ts) \| visited (last_visited_at) |
-| `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
+| `--columns` | comma-separated columns in display order: branch, state, ports, age, path, slug, id, repo, status, size, head, visited |
+| `--state` | only worktrees in this lifecycle state; repeatable |
+| `--sort` | branch \| age (newest first) \| visited (most recent first) \| id |
+| `--repo` | only the worktrees of the repo at this path |
+| `--all` | list every registered repo (default: the cwd's repo when inside one, every repo otherwise) |
 
 ### `treeman worktree show`
 

@@ -88,11 +88,19 @@ func TestDeclinedBatchDeleteAtATerminal(t *testing.T) {
 
 	deadline := time.Now().Add(15 * time.Second)
 	for {
+		relDirty, err := filepath.Rel(f.repo, f.dirty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relClean, err := filepath.Rel(f.repo, f.clean)
+		if err != nil {
+			t.Fatal(err)
+		}
 		list := e.run(t, f.repo, "worktree", "list", "--plain")
-		if !strings.Contains(list.stdout, f.dirty) {
+		if !strings.Contains(list.stdout, relDirty) {
 			t.Fatalf("the declined worktree must stay registered:\n%s", list.stdout)
 		}
-		if !strings.Contains(list.stdout, f.clean) {
+		if !strings.Contains(list.stdout, relClean) {
 			break
 		}
 		if time.Now().After(deadline) {
