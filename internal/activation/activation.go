@@ -99,6 +99,7 @@ type Activator struct {
 	links    map[*link]struct{}
 	idle     *time.Timer
 	idleSeq  uint64
+	retiring bool
 	running  bool
 	closed   bool
 	events   []Event
@@ -222,6 +223,25 @@ func (a *Activator) StopBackend(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// Retire stops the running backend as soon as no connection is open:
+// at once when none is, else when the last one closes, without waiting
+// for the idle period. The next connection starts a new backend. It
+// reports whether open connections keep the backend running for now.
+func (a *Activator) Retire() bool {
+	a.mu.Lock()
+	held := false
+	if a.state == Running && !a.closed {
+		if len(a.links) == 0 {
+			a.stopAsyncLocked()
+		} else {
+			a.retiring = true
+			held = true
+		}
+	}
+	a.unlockEmit()
+	return held
 }
 
 func (a *Activator) BackendExited() {
@@ -537,6 +557,7 @@ func (a *Activator) beginStopLocked() (*instance, chan struct{}) {
 
 func (a *Activator) beginStopLockedWithErr(err error) chan struct{} {
 	a.cancelIdleLocked()
+	a.retiring = false
 	for l := range a.links {
 		if l.backend != nil {
 			l.close()
@@ -567,6 +588,10 @@ func (a *Activator) finishStop(ctx context.Context, inst *instance, done chan st
 }
 
 func (a *Activator) armIdleLocked() {
+	if a.retiring && a.state == Running && len(a.links) == 0 && !a.closed {
+		a.stopAsyncLocked()
+		return
+	}
 	if a.opts.Idle == 0 || a.state != Running || len(a.links) > 0 || a.idle != nil || a.closed {
 		return
 	}

@@ -707,3 +707,58 @@ func TestEventsArriveInOrderOneAtATime(t *testing.T) {
 		prev = e.To
 	}
 }
+
+func TestRetireStopsAnIdleBackendAtOnce(t *testing.T) {
+	b := newFake(echo)
+	h := start(t, b, Options{Idle: time.Hour})
+	c := h.dial(t)
+	if err := roundTrip(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	eventually(t, "the connection to close", func() bool { return h.a.Conns() == 0 })
+	if h.a.Retire() {
+		t.Fatal("Retire reported open connections; want none")
+	}
+	eventually(t, "the retired backend to stop", func() bool { return h.a.State() == Stopped })
+	if _, stops := b.counts(); stops != 1 {
+		t.Fatalf("stops = %d; want 1", stops)
+	}
+}
+
+func TestRetireWaitsForTheLastConnectionThenANewBackendServes(t *testing.T) {
+	b := newFake(echo)
+	h := start(t, b, Options{Idle: time.Hour})
+	first, second := h.dial(t), h.dial(t)
+	for _, c := range []*net.TCPConn{first, second} {
+		if err := roundTrip(c, "ping"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !h.a.Retire() {
+		t.Fatal("Retire reported no open connection; want two")
+	}
+	_ = first.Close()
+	eventually(t, "the first connection to close", func() bool { return h.a.Conns() == 1 })
+	if err := roundTrip(second, "still served"); err != nil {
+		t.Fatalf("the remaining connection lost its backend: %v", err)
+	}
+	if _, stops := b.counts(); stops != 0 {
+		t.Fatalf("stops = %d while a connection is open; want 0", stops)
+	}
+	_ = second.Close()
+	eventually(t, "the retired backend to stop", func() bool { return h.a.State() == Stopped })
+	third := h.dial(t)
+	defer func() { _ = third.Close() }()
+	if err := roundTrip(third, "fresh"); err != nil {
+		t.Fatal(err)
+	}
+	if starts, stops := b.counts(); starts != 2 || stops != 1 {
+		t.Fatalf("starts = %d, stops = %d; want 2 and 1", starts, stops)
+	}
+	_ = third.Close()
+	eventually(t, "the third connection to close", func() bool { return h.a.Conns() == 0 })
+	if h.a.State() != Running {
+		t.Fatalf("state = %s after the new backend's last connection closed; want it kept for the idle period", h.a.State())
+	}
+}
