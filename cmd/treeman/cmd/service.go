@@ -70,7 +70,7 @@ func serviceListCmd() *cli.Command {
 			docs := rpc.ServiceStatusesJSON(statuses)
 			out := ui.OutputFrom(ctx)
 			if len(docs) == 0 && out.Mode() != ui.ModeJSON {
-				out.Info("no services configured")
+				out.Notice("no services configured")
 			}
 			return out.Result(docs, func(io.Writer) { renderServiceTable(out, docs, all) })
 		},
@@ -122,7 +122,7 @@ func serviceActionCmd(name, usage, label string) *cli.Command {
 			docs := rpc.ServiceStatusesJSON(statuses)
 			out := ui.OutputFrom(ctx)
 			if len(docs) == 0 && out.Mode() != ui.ModeJSON {
-				out.Info("no services configured")
+				out.Notice("no services configured")
 			}
 			return out.Result(docs, func(io.Writer) { renderServiceTable(out, docs, false) })
 		},
@@ -192,7 +192,7 @@ func serviceLogsCmd() *cli.Command {
 				return nil
 			}
 			if out.Mode() != ui.ModeJSON {
-				out.Hint("following %s — ctrl+c to stop", logPath)
+				out.Tip("following %s — ctrl+c to stop", logPath)
 			}
 			return followServiceLog(ctx, out.Stdout(), logPath, c.Int(serviceLogLinesFlagName))
 		},

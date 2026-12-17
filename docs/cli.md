@@ -56,6 +56,10 @@ Flags follow GNU conventions: every flag has a long `--name` (a value
 as `--name value` or `--name=value`), common ones also a one-letter
 short option, and short options bundle (`-qf` is `-q -f`).
 
+On stderr a command prints its outcome, warnings and how to fix a
+failure; `--verbose` adds progress detail, tips and the detailed form
+of results that have one, and `--quiet` leaves only errors.
+
 | Flag | Usage |
 |---|---|
 | `-C`, `--directory` | run as if treeman was started in this directory instead of the current one (as git -C) |
@@ -65,6 +69,7 @@ short option, and short options bundle (`-qf` is `-q -f`).
 | `--json` | print the result as one JSON document (JSON Lines for a stream) and a failure as one JSON line on stderr |
 | `--plain` | print the result as plain text: tab-separated columns, no header, no colour, no truncation (the default when stdout is not a terminal) |
 | `-q`, `--quiet` | print no progress, status lines or hints on stderr; errors still print |
+| `-v`, `--verbose` | also print progress detail and tips on stderr, and the detailed form of results that have one |
 | `--require-daemon` | fail instead of falling back to in-process execution when treemand is unreachable (or set TREEMAN_REQUIRE_DAEMON=1) |
 
 ## Naming a worktree
@@ -1317,7 +1322,6 @@ See also: `treeman daemon start`, `treeman daemon install`.
 
 | Flag | Usage |
 |---|---|
-| `-v`, `--verbose` | print the live runtime snapshot instead of the status line (watchers, in-flight work, auto-fetch backoffs) |
 | `--fail-if-down` | exit 3 when the daemon is unreachable (or speaks the wrong protocol) instead of 0 |
 
 ### `treeman daemon install`

@@ -32,9 +32,9 @@ func TestResolveMode(t *testing.T) {
 	}
 }
 
-func newBufferedOutput(mode Mode, quiet bool) (*Output, *bytes.Buffer, *bytes.Buffer) {
+func newBufferedOutput(mode Mode, verbosity Verbosity) (*Output, *bytes.Buffer, *bytes.Buffer) {
 	var stdout, stderr bytes.Buffer
-	return NewOutput(OutputConfig{Mode: mode, Quiet: quiet, Stdout: &stdout, Stderr: &stderr}), &stdout, &stderr
+	return NewOutput(OutputConfig{Mode: mode, Verbosity: verbosity, Stdout: &stdout, Stderr: &stderr}), &stdout, &stderr
 }
 
 // TestOutputResult pins the stream contract: the result, and only the
@@ -45,7 +45,7 @@ func TestOutputResult(t *testing.T) {
 	}
 	text := func(w io.Writer) { _, _ = fmt.Fprintln(w, "/the/path") }
 
-	o, stdout, stderr := newBufferedOutput(ModeJSON, false)
+	o, stdout, stderr := newBufferedOutput(ModeJSON, VerbosityVerbose)
 	o.Info("working")
 	if err := o.Result(doc{Path: "/the/path"}, text); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestOutputResult(t *testing.T) {
 	}
 
 	for _, mode := range []Mode{ModeHuman, ModePlain} {
-		o, stdout, _ := newBufferedOutput(mode, false)
+		o, stdout, _ := newBufferedOutput(mode, VerbosityNormal)
 		if err := o.Result(doc{Path: "/the/path"}, text); err != nil {
 			t.Fatal(err)
 		}
@@ -71,11 +71,13 @@ func TestOutputResult(t *testing.T) {
 // TestOutputQuiet pins --quiet: status lines, hints and warnings are
 // dropped, errors are not.
 func TestOutputQuiet(t *testing.T) {
-	o, stdout, stderr := newBufferedOutput(ModeHuman, true)
+	o, stdout, stderr := newBufferedOutput(ModeHuman, VerbosityQuiet)
 	o.Success("done")
+	o.Notice("empty")
 	o.Info("fact")
 	o.Warn("careful")
 	o.Hint("next")
+	o.Tip("maybe")
 	o.Error("broke")
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want nothing", stdout.String())
@@ -88,6 +90,60 @@ func TestOutputQuiet(t *testing.T) {
 	}
 }
 
+func TestOutputNormalLeavesOutDetailAndTips(t *testing.T) {
+	o, _, stderr := newBufferedOutput(ModeHuman, VerbosityNormal)
+	o.Success("done")
+	o.Notice("empty")
+	o.Info("progress detail")
+	o.Warn("careful")
+	o.Hint("fix it")
+	o.Tip("optional tip")
+	got := stderr.String()
+	for _, want := range []string{"done", "empty", "careful", "fix it"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr = %q, want %q by default", got, want)
+		}
+	}
+	for _, unwanted := range []string{"progress detail", "optional tip"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("stderr = %q, want %q only under --verbose", got, unwanted)
+		}
+	}
+	if o.Verbose() {
+		t.Error("default output must not report verbose")
+	}
+}
+
+func TestOutputVerbosePrintsDetailAndTips(t *testing.T) {
+	o, _, stderr := newBufferedOutput(ModeHuman, VerbosityVerbose)
+	o.Info("progress detail")
+	o.Tip("optional tip")
+	if got := stderr.String(); !strings.Contains(got, "progress detail") || !strings.Contains(got, "optional tip") {
+		t.Errorf("stderr = %q, want detail and tips under --verbose", got)
+	}
+	if !o.Verbose() {
+		t.Error("--verbose output must report verbose")
+	}
+}
+
+func TestResolveVerbosity(t *testing.T) {
+	for _, tc := range []struct {
+		quiet, verbose bool
+		want           Verbosity
+	}{
+		{false, false, VerbosityNormal},
+		{true, false, VerbosityQuiet},
+		{false, true, VerbosityVerbose},
+	} {
+		if got, err := ResolveVerbosity(tc.quiet, tc.verbose); err != nil || got != tc.want {
+			t.Errorf("ResolveVerbosity(%v, %v) = %v, %v; want %v", tc.quiet, tc.verbose, got, err, tc.want)
+		}
+	}
+	if _, err := ResolveVerbosity(true, true); err == nil {
+		t.Error("--quiet with --verbose must fail")
+	}
+}
+
 // TestOutputTablePlain pins plain tables: no header, no rule, no
 // colour, no truncation, tab-separated, one record per line.
 func TestOutputTablePlain(t *testing.T) {
@@ -95,7 +151,7 @@ func TestOutputTablePlain(t *testing.T) {
 	tbl := NewTable("ID", "PATH")
 	tbl.Row("\x1b[31m1\x1b[0m", long)
 	tbl.Row("2", "a\tb\nc")
-	o, stdout, _ := newBufferedOutput(ModePlain, false)
+	o, stdout, _ := newBufferedOutput(ModePlain, VerbosityNormal)
 	o.Table(tbl)
 	want := "1\t" + long + "\n2\ta b c\n"
 	if got := stdout.String(); got != want {

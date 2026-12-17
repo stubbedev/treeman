@@ -545,7 +545,7 @@ func dbStatusCmd() *cli.Command {
 			}
 			out := ui.OutputFrom(ctx)
 			if len(docs) == 0 {
-				out.Info("no stores configured")
+				out.Notice("no stores configured")
 			}
 			tbl := ui.NewTable("STORE", "ENGINE", "NAME", "SCOPE", "BUILT", "HOW", "TOOK")
 			for _, d := range docs {
@@ -972,9 +972,9 @@ func configHistory() *cli.Command {
 				tbl.Row(ui.Bold(strconv.FormatInt(g.Generation, 10)), formatTs(g.CreatedAt), strconv.Itoa(len(g.Content)))
 			}
 			if len(gens) == 0 {
-				out.Info("no stored generations for %s", p)
+				out.Notice("no stored generations for %s", p)
 			} else {
-				out.Hint("restore one with `treeman config restore <generation>`")
+				out.Tip("restore one with `treeman config restore <generation>`")
 			}
 			return out.Result(hist, func(io.Writer) { out.Table(tbl) })
 		},
@@ -1264,17 +1264,12 @@ func DaemonCmd() *cli.Command {
 				Description: "Exits 0 whether or not the daemon is up (a stopped daemon is a\nstatus, not an error) — pass --fail-if-down for scripting gates, which\nescalates a missing/mismatched daemon to exit code 3. With --verbose,\nprint the live runtime snapshot instead (watchers, in-flight setups and\nteardowns, auto-fetch backoffs); --json returns that full snapshot.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
-						Name:    "verbose",
-						Aliases: []string{"v"},
-						Usage:   "print the live runtime snapshot instead of the status line (watchers, in-flight work, auto-fetch backoffs)",
-					},
-					&cli.BoolFlag{
 						Name:  "fail-if-down",
 						Usage: "exit 3 when the daemon is unreachable (or speaks the wrong protocol) instead of 0",
 					},
 				},
 				Action: daemonStatus,
-			}, variant[cli_out.DaemonState]("verbose")),
+			}, variant[cli_out.DaemonState](ui.VerboseFlagName)),
 				`treeman daemon status`,
 				`treeman daemon status --verbose`,
 				`treeman daemon status --fail-if-down`,
@@ -1348,7 +1343,7 @@ func daemonState(ctx context.Context) error {
 	out := ui.OutputFrom(ctx)
 	st := resp.State.JSON()
 	if len(st.Watchers) == 0 && len(st.InFlightFinalizes) == 0 && len(st.InFlightTeardowns) == 0 {
-		out.Info("daemon idle — no watchers or in-flight work")
+		out.Notice("daemon idle — no watchers or in-flight work")
 	}
 	return out.Result(st, func(w io.Writer) { printDaemonState(w, st) })
 }
@@ -1425,7 +1420,7 @@ func printDaemonStatus(w io.Writer, st cli_out.DaemonStatus) {
 }
 
 func daemonStatus(ctx context.Context, c *cli.Command) error {
-	if c.Bool("verbose") {
+	if c.Bool(ui.VerboseFlagName) {
 		return daemonState(ctx)
 	}
 	status, err := daemon_control.Status(ctx)
@@ -1445,7 +1440,7 @@ func daemonStatus(ctx context.Context, c *cli.Command) error {
 	default:
 		out.Warn("daemon not running")
 		out.Hint("start it with: treeman daemon start")
-		out.Hint("or auto-launch on login: treeman daemon install")
+		out.Tip("or auto-launch on login: treeman daemon install")
 	}
 	if err := out.Result(status, func(w io.Writer) { printDaemonStatus(w, status) }); err != nil {
 		return err
@@ -1658,7 +1653,7 @@ func initRepoAction(out *ui.Output, c *cli.Command) error {
 	}
 	printInitSummary(out, detected, engines)
 	out.Success("wrote %s", target)
-	out.Hint("review the generated stores:/hooks: blocks before first create")
+	out.Tip("review the generated stores:/hooks: blocks before first create")
 	// First-run guard (#71): the scaffold must load. A failure
 	// here is a template regression — surface it now instead of
 	// at the user's first `worktree create`. A subdir fragment loads
@@ -1673,11 +1668,11 @@ func initRepoAction(out *ui.Output, c *cli.Command) error {
 		return fmt.Errorf("the scaffolded config does not load (report this): %w", loadErr)
 	}
 	if !daemonAutoStartInstalled() {
-		out.Hint("install the daemon (one-time): treeman daemon install")
+		out.Tip("install the daemon (one-time): treeman daemon install")
 	}
-	out.Hint("create a worktree:               treeman worktree create <branch>")
-	out.Hint("install JSON Schema (editors):   treeman config schema --install")
-	out.Hint("shell completions (one-time):    source <(treeman completion zsh)  # or bash/fish/pwsh")
+	out.Tip("create a worktree:               treeman worktree create <branch>")
+	out.Tip("install JSON Schema (editors):   treeman config schema --install")
+	out.Tip("shell completions (one-time):    source <(treeman completion zsh)  # or bash/fish/pwsh")
 	return printScaffold(out, cli_out.Scaffold{
 		Path: target, Scope: "repo", Created: created, Bytes: len(body),
 		Detected: cli_out.Strings(framework.Names(detected)), Engines: cli_out.Strings(engines),
@@ -1693,13 +1688,13 @@ func printScaffold(out *ui.Output, doc cli_out.Scaffold) error {
 func printInitSummary(out *ui.Output, detected []framework.Spec, engines []string) {
 	switch {
 	case len(detected) > 0:
-		out.Info("detected: %s", strings.Join(framework.Names(detected), ", "))
+		out.Notice("detected: %s", strings.Join(framework.Names(detected), ", "))
 	case len(engines) > 0:
-		out.Info("activated stores: for %s (--engine)", strings.Join(engines, ", "))
+		out.Notice("activated stores: for %s (--engine)", strings.Join(engines, ", "))
 	default:
 		out.Warn("no migration framework detected — no stores: block was written")
-		out.Hint("activate one non-interactively:  treeman init --force --engine mysql,postgres")
-		out.Hint("or pick from a picker:            treeman init --force --interactive")
+		out.Tip("activate one non-interactively:  treeman init --force --engine mysql,postgres")
+		out.Tip("or pick from a picker:            treeman init --force --interactive")
 	}
 }
 
@@ -1727,7 +1722,7 @@ func guardSubdirInit(out *ui.Output, cwd string) error {
 		)
 	}
 	rel, _ := filepath.Rel(root, cwd)
-	out.Info("scaffolding a hierarchical fragment: it applies to worktrees under %s only", rel)
+	out.Notice("scaffolding a hierarchical fragment: it applies to worktrees under %s only", rel)
 	return nil
 }
 
@@ -1806,8 +1801,8 @@ func initGlobalAction(out *ui.Output, c *cli.Command) error {
 		return fmt.Errorf("install the global config schema next to %s: %w", target, err)
 	}
 	out.Success("wrote %s", target)
-	out.Hint("installed global schema:          %s", schemaPath)
-	out.Hint("machine-wide defaults only — repo-specific blocks go in each .treeman.yaml")
+	out.Tip("installed global schema:          %s", schemaPath)
+	out.Tip("machine-wide defaults only — repo-specific blocks go in each .treeman.yaml")
 	return printScaffold(out, cli_out.Scaffold{
 		Path: target, Scope: "global", Created: created, Bytes: len(body),
 		Detected: []string{}, Engines: []string{}, Schema: &schemaPath,

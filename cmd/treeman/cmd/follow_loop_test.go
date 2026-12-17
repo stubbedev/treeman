@@ -22,10 +22,20 @@ func TestFollowLoopBannerAndGapMarker(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	t.Run("banner on stderr in human mode, absent in json", func(t *testing.T) {
+	t.Run("no banner without --verbose", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 		defer cancel()
 		c := newCapturedOutput(t, ui.ModeHuman)
+		_ = followLoop(ctx, c.out, st, store.EventFilter{}, 0, eventStyle{})
+		if serr := c.stderr.String(); strings.Contains(serr, "following") {
+			t.Errorf("the watching banner is a --verbose tip, got: %q", serr)
+		}
+	})
+
+	t.Run("banner on stderr in verbose human mode, absent in json", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+		defer cancel()
+		c := newCapturedOutputAt(t, ui.ModeHuman, ui.VerbosityVerbose)
 		_ = followLoop(ctx, c.out, st, store.EventFilter{}, 0, eventStyle{})
 		sout, serr := c.stdout.String(), c.stderr.String()
 		if !strings.Contains(serr, "following") {

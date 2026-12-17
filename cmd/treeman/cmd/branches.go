@@ -58,7 +58,7 @@ func BranchesCmd() *cli.Command {
 
 			out := ui.OutputFrom(ctx)
 			if len(rows) == 0 {
-				out.Info("no branches match the given filters")
+				out.Notice("no branches match the given filters")
 			}
 			return out.Result(rows, func(io.Writer) { renderBranchTable(out, rows) })
 		},

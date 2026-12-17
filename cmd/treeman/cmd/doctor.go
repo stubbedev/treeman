@@ -113,7 +113,7 @@ func reportDoctor(out *ui.Output, results []doctor.Result, fixed bool) int {
 				out.Hint("%s", r.Hint)
 			}
 		case doctor.StatusSkip:
-			out.Info("%s — %s", ui.Bold(r.Name), r.Detail)
+			out.Notice("%s — %s", ui.Bold(r.Name), r.Detail)
 		}
 	}
 	switch {

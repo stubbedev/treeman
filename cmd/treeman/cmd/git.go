@@ -237,7 +237,7 @@ func gitAdd() *cli.Command {
 				return err
 			}
 			if len(rows) == 0 {
-				ui.OutputFrom(ctx).Info("Nothing to stage.")
+				ui.OutputFrom(ctx).Notice("Nothing to stage.")
 				return nil
 			}
 			sortStageRows(rows)
@@ -520,7 +520,7 @@ func gitStash() *cli.Command {
 					}
 					list, _ := git_cmd.String(ctx, dir, "stash", "list")
 					if strings.TrimSpace(list) == "" {
-						ui.OutputFrom(ctx).Info("No stashes found.")
+						ui.OutputFrom(ctx).Notice("No stashes found.")
 						return nil
 					}
 					lines := strings.Split(list, "\n")
@@ -548,7 +548,7 @@ func gitStash() *cli.Command {
 					}
 					list, _ := git_cmd.String(ctx, dir, "stash", "list")
 					if strings.TrimSpace(list) == "" {
-						ui.OutputFrom(ctx).Info("Stash is empty.")
+						ui.OutputFrom(ctx).Notice("Stash is empty.")
 						return nil
 					}
 					n := len(strings.Split(list, "\n"))
@@ -607,7 +607,7 @@ func gitWipe() *cli.Command {
 				return err
 			}
 			if !wiped {
-				ui.OutputFrom(ctx).Info("Nothing git stash can wipe (e.g. only submodule changes).")
+				ui.OutputFrom(ctx).Notice("Nothing git stash can wipe (e.g. only submodule changes).")
 			}
 			return nil
 		},
@@ -666,7 +666,7 @@ func gitLog() *cli.Command {
 				return err
 			}
 			if strings.TrimSpace(out) == "" {
-				ui.OutputFrom(ctx).Info("No commits.")
+				ui.OutputFrom(ctx).Notice("No commits.")
 				return nil
 			}
 			lines := strings.Split(out, "\n")

@@ -97,7 +97,7 @@ func runGo(ctx context.Context, c *cli.Command) error {
 	}
 	out := ui.OutputFrom(ctx)
 	if out.Mode() == ui.ModeHuman {
-		out.Hint("land there with `treeman go -f`, or the tm function from `treeman shell-init`")
+		out.Tip("land there with `treeman go -f`, or the tm function from `treeman shell-init`")
 	}
 	return printDestination(ctx, path)
 }
@@ -322,7 +322,7 @@ func setUpInBackground(ctx context.Context, repoRoot, path string) {
 		out.Hint("run `treeman worktree setup` in it")
 		return
 	}
-	out.Info("setting up %s in the background (treeman worktree wait)", path)
+	out.Notice("setting up %s in the background (treeman worktree wait)", path)
 }
 
 func touchVisitedByPath(ctx context.Context, path string) {

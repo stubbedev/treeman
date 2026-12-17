@@ -89,7 +89,7 @@ func gitDiscard() *cli.Command {
 				return err
 			}
 			if len(rows) == 0 {
-				ui.OutputFrom(ctx).Info("Nothing to discard.")
+				ui.OutputFrom(ctx).Notice("Nothing to discard.")
 				return nil
 			}
 			sortStageRows(rows)
@@ -164,7 +164,7 @@ func gitBranchDelete() *cli.Command {
 				items = append(items, label)
 			}
 			if len(names) == 0 {
-				ui.OutputFrom(ctx).Info("No other local branches to delete.")
+				ui.OutputFrom(ctx).Notice("No other local branches to delete.")
 				return nil
 			}
 			// Rows carry a dim " (merged)" marker; match the raw names.

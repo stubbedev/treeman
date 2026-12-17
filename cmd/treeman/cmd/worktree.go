@@ -92,8 +92,8 @@ func worktreeActionPicker(ctx context.Context, repoRoot string) error {
 		return err
 	}
 	if len(occ) == 0 {
-		out.Info("No worktrees yet.")
-		out.Hint("create one with: treeman worktree create <branch>")
+		out.Notice("No worktrees yet.")
+		out.Tip("create one with: treeman worktree create <branch>")
 		return nil
 	}
 	branches := slices.Sorted(maps.Keys(occ))
@@ -326,20 +326,19 @@ func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreate
 func printCreateResult(out *ui.Output, res worktree.CreateResult) {
 	switch res.Status {
 	case worktree.CreatedNoop:
-		out.Info("worktree already exists at %s — no-op", res.WtPath)
+		out.Notice("worktree already exists at %s", res.WtPath)
 		return
-	case worktree.CreatedNoFinalize:
-		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
 	case worktree.CreatedReady:
-		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
-		out.Success("setup + prepare complete")
+		out.Success("created %s, set up", res.WtPath)
 	case worktree.CreatedDormant:
-		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
-		out.Success("%s (treeman worktree setup)", worktree.DormantMessage)
+		out.Success("created %s: %s (treeman worktree setup)", res.WtPath, worktree.DormantMessage)
+	case worktree.CreatedNoFinalize:
+		out.Success("created %s", res.WtPath)
 	default:
-		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
-		out.Success("queued: finalize on daemon — `treeman worktree wait %s` blocks until it is done and fails if it fails", res.Slug)
+		out.Success("created %s, setting up in the background", res.WtPath)
+		out.Tip("`treeman worktree wait %s` blocks until setup is done and fails if it fails", res.Slug)
 	}
+	out.Info("worktree #%d slug=%s", res.WorktreeID, res.Slug)
 	if len(res.Ports) > 0 {
 		out.Info("ports: %s", formatPortMap(res.Ports))
 	}
@@ -418,7 +417,7 @@ exits non-zero.`,
 				for i, t := range picked {
 					names[i] = filepath.Base(t)
 				}
-				ui.OutputFrom(ctx).Hint("selected %d worktree(s): %s", len(picked), strings.Join(names, ", "))
+				ui.OutputFrom(ctx).Tip("selected %d worktree(s): %s", len(picked), strings.Join(names, ", "))
 			}
 
 			targets, err := resolveDeleteTargets(ctx, selectors)
@@ -700,12 +699,11 @@ func deleteWorktreeTarget(
 	// a clean worktree fires no confirmation, so without this line a
 	// wrong-slug delete is only discoverable afterwards via wt list.
 	if branch, berr := git_cmd.String(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil && branch != "" {
-		out.Info("deleting %s (branch %s) — DBs + git worktree will be dropped; follow: treeman logs -w %s --follow",
-			wtPath, branch, wtPath)
+		out.Notice("deleting %s (branch %s)", wtPath, branch)
 	} else {
-		out.Info("deleting %s — DBs + git worktree will be dropped; follow: treeman logs -w %s --follow",
-			wtPath, wtPath)
+		out.Notice("deleting %s", wtPath)
 	}
+	out.Tip("its databases and the git worktree are dropped; follow with `treeman logs -w %s --follow`", wtPath)
 
 	req := worktree.DeleteRequest{
 		RepoRoot: repoRoot,
@@ -964,8 +962,8 @@ func wtList() *cli.Command {
 				return err
 			}
 			if len(rows) == 0 {
-				out.Info("no active worktrees")
-				out.Hint("%s", "create one with: treeman worktree create <branch>")
+				out.Notice("no active worktrees")
+				out.Tip("%s", "create one with: treeman worktree create <branch>")
 			}
 			var objs []cli_out.Worktree
 			if out.Mode() == ui.ModeJSON {
@@ -1517,7 +1515,7 @@ func renderWtList(out *ui.Output, rows []wtRow, cols []wtListColumn) {
 	out.Table(tbl)
 	for _, r := range rows {
 		if r.StatusError != "" {
-			out.Hint("STATUS '?' for %s: %s", r.Path, r.StatusError)
+			out.Tip("STATUS '?' for %s: %s", r.Path, r.StatusError)
 		}
 	}
 }
@@ -1620,7 +1618,7 @@ func wtSetup() *cli.Command {
 				return err
 			}
 			if !found {
-				ui.OutputFrom(ctx).Info("%s is registered by its queued setup (treeman worktree wait)", target.Path)
+				ui.OutputFrom(ctx).Notice("%s is registered by its queued setup (treeman worktree wait)", target.Path)
 				return nil
 			}
 			return printWorktreeObject(ctx, obj)

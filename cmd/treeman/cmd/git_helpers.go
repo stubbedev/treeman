@@ -474,7 +474,7 @@ func pickWorktrees(ctx context.Context, repoRoot, prompt string) ([]string, erro
 		branches = append(branches, branch)
 	}
 	if len(branches) == 0 {
-		ui.OutputFrom(ctx).Info("No linked worktrees found.")
+		ui.OutputFrom(ctx).Notice("No linked worktrees found.")
 		return nil, nil
 	}
 	sort.Strings(branches)

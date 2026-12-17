@@ -28,8 +28,8 @@ with ` + "`treeman registry remove`" + `.`,
 			}
 			out := ui.OutputFrom(ctx)
 			if len(rows) == 0 {
-				out.Info("no repos enrolled")
-				out.Hint("%s", "enroll one by running `treeman init` then `treeman db prepare` inside a repo")
+				out.Notice("no repos enrolled")
+				out.Tip("%s", "enroll one by running `treeman init` then `treeman db prepare` inside a repo")
 			}
 			docs := make([]cli_out.Repo, len(rows))
 			for i, r := range rows {

@@ -212,9 +212,13 @@ func newOutput(c *cli.Command) (*ui.Output, error) {
 	if mode != ui.ModeHuman {
 		ui.DisableColor()
 	}
+	verbosity, err := ui.ResolveVerbosity(c.Bool(ui.QuietFlagName), c.Bool(ui.VerboseFlagName))
+	if err != nil {
+		return nil, cli_err.Usagef("%v", err)
+	}
 	return ui.NewOutput(ui.OutputConfig{
 		Mode:           mode,
-		Quiet:          c.Bool(ui.QuietFlagName),
+		Verbosity:      verbosity,
 		Stdout:         os.Stdout,
 		Stderr:         os.Stderr,
 		StderrTerminal: ui.IsStderrTTY(),
@@ -305,6 +309,11 @@ func newTree() *cli.Command {
 				Name:    ui.QuietFlagName,
 				Aliases: []string{"q"},
 				Usage:   "print no progress, status lines or hints on stderr; errors still print",
+			},
+			&cli.BoolFlag{
+				Name:    ui.VerboseFlagName,
+				Aliases: []string{"v"},
+				Usage:   "also print progress detail and tips on stderr, and the detailed form of results that have one",
 			},
 			&cli.BoolFlag{
 				Name:  "require-daemon",

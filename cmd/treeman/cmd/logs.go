@@ -123,7 +123,7 @@ through $PAGER (default: less -FRX) when stdout is a terminal.`,
 			// caller's eye expects when tail-following).
 			reverseEvents(rows)
 			style := eventStyle{
-				verbose: c.Bool("verbose") || os.Getenv("TREEMAN_LOGS_VERBOSE") == "1",
+				verbose: c.Bool(ui.VerboseFlagName) || os.Getenv("TREEMAN_LOGS_VERBOSE") == "1",
 				fullTS:  c.Bool("full-ts"),
 			}
 			out := ui.OutputFrom(ctx)
@@ -243,7 +243,7 @@ func logsGrep() *cli.Command {
 				matched = append(matched, e)
 			}
 			if len(matched) == 0 {
-				out.Info("no events matched %q", pattern)
+				out.Notice("no events matched %q", pattern)
 			}
 			return pageIf(ctx, c, func(out *ui.Output) error { return printEvents(out, eventStyle{}, matched) })
 		},
@@ -305,9 +305,9 @@ included, so the original terminal colors round-trip.`,
 			out := ui.OutputFrom(ctx)
 			if len(runs) == 0 {
 				if all {
-					out.Info("no hook runs recorded")
+					out.Notice("no hook runs recorded")
 				} else {
-					out.Info("no hook runs recorded for %s", name)
+					out.Notice("no hook runs recorded for %s", name)
 				}
 			}
 			return pageIf(ctx, c, func(out *ui.Output) error {
@@ -659,7 +659,7 @@ func followLoop(ctx context.Context, out *ui.Output, st *store.Store, baseFilter
 	baseFilter.AfterID = lastID
 	text := out.Mode() != ui.ModeJSON
 	if text {
-		out.Hint("following — ctrl+c to stop")
+		out.Tip("following — ctrl+c to stop")
 	}
 	// lastMs is the ts of the last printed event (0 until the first
 	// batch); startedAt lets the FIRST batch also get a separator when

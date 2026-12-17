@@ -107,8 +107,8 @@ func syncStatusAction(ctx context.Context, target string) error {
 
 func renderSyncStatuses(out *ui.Output, w io.Writer, rows []rpc.SyncRepoStatus) {
 	if len(rows) == 0 {
-		out.Info("no registered repos")
-		out.Hint("%s", "enroll one by running `treeman init` then `treeman db prepare` inside a repo")
+		out.Notice("no registered repos")
+		out.Tip("%s", "enroll one by running `treeman init` then `treeman db prepare` inside a repo")
 		return
 	}
 	for _, r := range rows {

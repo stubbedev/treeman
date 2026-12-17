@@ -60,7 +60,7 @@ func followInto(ctx context.Context, dir string) error {
 	if err := os.Chdir(dir); err != nil {
 		return fmt.Errorf("enter %s: %w", dir, err)
 	}
-	ui.OutputFrom(ctx).Info("opening %s in %s; exit it to return", shell, dir)
+	ui.OutputFrom(ctx).Notice("opening %s in %s; exit it to return", shell, dir)
 	if err := syscall.Exec(shell, []string{shell}, followEnv(os.Environ(), oldDir, dir)); err != nil {
 		return fmt.Errorf("open the shell %s in %s: %w", shell, dir, err)
 	}

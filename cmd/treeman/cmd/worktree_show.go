@@ -667,7 +667,7 @@ the wait ends there. To block until its databases exist, run
 			if err != nil {
 				return err
 			}
-			ui.OutputFrom(ctx).Info("waiting for finalize on %s…", ui.Cyan(row.Slug))
+			ui.OutputFrom(ctx).Notice("waiting for finalize on %s…", ui.Cyan(row.Slug))
 			what := "the finalize of " + row.Slug
 			if err := w.await(ctx, what, func(ctx context.Context) error {
 				return awaitDaemonWork(ctx, st, finalizeWork, row, anchor)

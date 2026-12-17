@@ -23,12 +23,41 @@ const (
 	ModeJSON
 )
 
-// The global flags that choose the output mode and silence stderr.
+// The global flags that choose the output mode and how much goes to
+// stderr.
 const (
-	JSONFlagName  = "json"
-	PlainFlagName = "plain"
-	QuietFlagName = "quiet"
+	JSONFlagName    = "json"
+	PlainFlagName   = "plain"
+	QuietFlagName   = "quiet"
+	VerboseFlagName = "verbose"
 )
+
+// Verbosity is how much a command reports on stderr besides its result.
+// The zero value is the default, VerbosityNormal.
+type Verbosity int8
+
+const (
+	// VerbosityQuiet prints errors only.
+	VerbosityQuiet Verbosity = -1
+	// VerbosityNormal adds outcomes, notices, warnings and remedies.
+	VerbosityNormal Verbosity = 0
+	// VerbosityVerbose adds progress detail and tips.
+	VerbosityVerbose Verbosity = 1
+)
+
+// ResolveVerbosity picks the verbosity from --quiet and --verbose.
+func ResolveVerbosity(quiet, verbose bool) (Verbosity, error) {
+	switch {
+	case quiet && verbose:
+		return 0, fmt.Errorf("--%s and --%s are mutually exclusive", QuietFlagName, VerboseFlagName)
+	case quiet:
+		return VerbosityQuiet, nil
+	case verbose:
+		return VerbosityVerbose, nil
+	default:
+		return VerbosityNormal, nil
+	}
+}
 
 // ResolveMode picks the mode from --json, --plain and whether stdout is
 // a terminal: human at a terminal, plain otherwise, unless a flag says
@@ -47,11 +76,11 @@ func ResolveMode(asJSON, plain, stdoutTerminal bool) (Mode, error) {
 }
 
 // Output is where a command writes: its result on stdout in the chosen
-// mode, everything else on stderr. Status lines, hints and warnings are
-// dropped under --quiet; errors never are.
+// mode, everything else on stderr. Info and Tip lines print only under
+// --verbose; everything but errors is dropped under --quiet.
 type Output struct {
 	mode           Mode
-	quiet          bool
+	verbosity      Verbosity
 	stdout         io.Writer
 	stderr         io.Writer
 	stderrTerminal bool
@@ -60,7 +89,7 @@ type Output struct {
 // OutputConfig is what an Output is built from.
 type OutputConfig struct {
 	Mode           Mode
-	Quiet          bool
+	Verbosity      Verbosity
 	Stdout         io.Writer
 	Stderr         io.Writer
 	StderrTerminal bool
@@ -68,8 +97,11 @@ type OutputConfig struct {
 
 // NewOutput builds the Output of one invocation.
 func NewOutput(c OutputConfig) *Output {
-	return &Output{mode: c.Mode, quiet: c.Quiet, stdout: c.Stdout, stderr: c.Stderr, stderrTerminal: c.StderrTerminal}
+	return &Output{mode: c.Mode, verbosity: c.Verbosity, stdout: c.Stdout, stderr: c.Stderr, stderrTerminal: c.StderrTerminal}
 }
+
+// Verbose reports whether --verbose asked for detail.
+func (o *Output) Verbose() bool { return o.verbosity >= VerbosityVerbose }
 
 // Mode is the mode results are printed in.
 func (o *Output) Mode() Mode { return o.mode }
@@ -122,25 +154,38 @@ func (o *Output) Table(t *Table) {
 	t.RenderTSV(o.stdout)
 }
 
-// Success reports something that worked, on stderr.
+// Success reports the outcome of a command that worked, on stderr.
 func (o *Output) Success(format string, args ...any) {
-	o.status(Green(SymSuccess) + " " + fmt.Sprintf(format, args...))
+	o.status(VerbosityNormal, Green(SymSuccess)+" "+fmt.Sprintf(format, args...))
 }
 
-// Info reports a fact, on stderr.
+// Notice reports a fact the user needs even without --verbose, such as
+// a result that is empty, on stderr.
+func (o *Output) Notice(format string, args ...any) {
+	o.status(VerbosityNormal, Blue(SymInfo)+" "+fmt.Sprintf(format, args...))
+}
+
+// Info reports progress detail, on stderr under --verbose only.
 func (o *Output) Info(format string, args ...any) {
-	o.status(Blue(SymInfo) + " " + fmt.Sprintf(format, args...))
+	o.status(VerbosityVerbose, Blue(SymInfo)+" "+fmt.Sprintf(format, args...))
 }
 
 // Warn reports something that went wrong without failing the command,
 // on stderr.
 func (o *Output) Warn(format string, args ...any) {
-	o.status(Yellow(SymWarn) + " " + fmt.Sprintf(format, args...))
+	o.status(VerbosityNormal, Yellow(SymWarn)+" "+fmt.Sprintf(format, args...))
 }
 
-// Hint suggests a next step, indented under the line above, on stderr.
+// Hint tells how to fix or finish what the line above reports,
+// indented under it, on stderr.
 func (o *Output) Hint(format string, args ...any) {
-	o.status("  " + Dim(fmt.Sprintf(format, args...)))
+	o.status(VerbosityNormal, "  "+Dim(fmt.Sprintf(format, args...)))
+}
+
+// Tip suggests an optional next step, indented under the line above, on
+// stderr under --verbose only.
+func (o *Output) Tip(format string, args ...any) {
+	o.status(VerbosityVerbose, "  "+Dim(fmt.Sprintf(format, args...)))
 }
 
 // Error reports a failure on stderr, also under --quiet.
@@ -148,8 +193,8 @@ func (o *Output) Error(format string, args ...any) {
 	fprintln(o.stderr, Red(SymError)+" "+fmt.Sprintf(format, args...))
 }
 
-func (o *Output) status(line string) {
-	if o.quiet {
+func (o *Output) status(needs Verbosity, line string) {
+	if o.verbosity < needs {
 		return
 	}
 	fprintln(o.stderr, line)
@@ -158,7 +203,7 @@ func (o *Output) status(line string) {
 // LiveProgress reports whether an in-place progress line may be drawn:
 // stderr is a terminal and --quiet is not set.
 func (o *Output) LiveProgress() bool {
-	return o.stderrTerminal && !o.quiet
+	return o.stderrTerminal && o.verbosity >= VerbosityNormal
 }
 
 // Live redraws the in-place progress line on stderr. Only call it when

@@ -69,7 +69,7 @@ func RegistryCmd() *cli.Command {
 						out.Warn("%s", e)
 					}
 					if len(res.Registered)+len(res.Unregistered)+len(res.Moved) == 0 && len(res.Errors) == 0 {
-						out.Info("registry already in sync with git")
+						out.Notice("registry already in sync with git")
 					}
 					return out.Result(res.JSON(), noText)
 				},
@@ -321,7 +321,7 @@ func snapshotsListAction(ctx context.Context, _ *cli.Command) error {
 	}
 	doc := cli_out.Snapshots{Repo: repoRoot, Snapshots: []cli_out.Snapshot{}, MysqlTemplates: []cli_out.MysqlTemplate{}}
 	if repoID == 0 {
-		out.Info("no snapshots recorded for %s", repoRoot)
+		out.Notice("no snapshots recorded for %s", repoRoot)
 		return out.Result(doc, noText)
 	}
 	cands, err := st.ListSnapshotsForRepo(ctx, repoID)
@@ -358,7 +358,7 @@ func snapshotsListAction(ctx context.Context, _ *cli.Command) error {
 		})
 	}
 	if len(cands) == 0 && len(templates) == 0 {
-		out.Info("no snapshots cached for %s", repoRoot)
+		out.Notice("no snapshots cached for %s", repoRoot)
 	}
 	return out.Result(doc, func(io.Writer) {
 		renderSnapshotTable(out, doc.Snapshots)

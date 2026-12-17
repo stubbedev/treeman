@@ -19,8 +19,13 @@ type capturedOutput struct {
 
 func newCapturedOutput(t *testing.T, mode ui.Mode) capturedOutput {
 	t.Helper()
+	return newCapturedOutputAt(t, mode, ui.VerbosityNormal)
+}
+
+func newCapturedOutputAt(t *testing.T, mode ui.Mode, verbosity ui.Verbosity) capturedOutput {
+	t.Helper()
 	c := capturedOutput{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-	c.out = ui.NewOutput(ui.OutputConfig{Mode: mode, Stdout: c.stdout, Stderr: c.stderr})
+	c.out = ui.NewOutput(ui.OutputConfig{Mode: mode, Verbosity: verbosity, Stdout: c.stdout, Stderr: c.stderr})
 	c.ctx = ui.WithOutput(t.Context(), c.out)
 	return c
 }

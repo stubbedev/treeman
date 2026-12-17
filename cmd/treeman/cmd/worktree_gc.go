@@ -123,7 +123,7 @@ func runWorktreeGc(ctx context.Context, c *cli.Command) error {
 	dryRun := c.Bool("dry-run")
 	plan := cli_out.Reclaim{DryRun: dryRun, Candidates: []cli_out.ReclaimedSpace{}, Skipped: skipped}
 	if len(cands) == 0 {
-		out.Info("nothing to reclaim (%d worktree(s) considered, %d skipped)", len(rows), skipped)
+		out.Notice("nothing to reclaim (%d worktree(s) considered, %d skipped)", len(rows), skipped)
 		return out.Result(plan, noText)
 	}
 	lines := make([]string, 0, len(cands)+1)
