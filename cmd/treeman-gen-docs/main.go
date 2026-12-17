@@ -1,6 +1,8 @@
 // Command treeman-gen-docs walks the urfave/cli v3 command tree
 // declared by treeman.App() and emits a markdown CLI reference to
-// `docs/cli.md`. Wired into `just sync-docs` so PRs catch doc drift.
+// `docs/cli.md`, and the JSON every command prints with --json, from
+// the pkg/cliout types the commands declare, to `docs/cli-json.md`.
+// Wired into `just sync-docs` so PRs catch doc drift.
 //
 // The output is intentionally human-curated-looking (collapsible
 // `<details>` per command, code-fenced flag tables) so the file
@@ -10,6 +12,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -65,10 +68,10 @@ var shellIntegrationSection = strings.Join([]string{
 	"| 0 | Command succeeded — including informational results like `daemon status` reporting the daemon down (a status, not a failure) |",
 	"| 1 | Command failed: unreachable engine, denied confirmation, a worktree name that matches several worktrees, any hard error |",
 	"| 2 | Usage: an unknown flag (a removed spelling such as `--repo` names its replacement), an extra argument, or a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |",
-	"| 3 | Daemon unavailable — only from `treeman daemon status --fail-if-down` (or `--json` with the flag): a CI gate signal distinct from 1, so \"daemon down\" never reads as \"command broken\" |",
+	"| 3 | Daemon unavailable: `daemon status --fail-if-down` with the daemon down, or a command that only talks to the daemon (`daemon state`, `daemon reload`, `sync`) while it is not reachable |",
 	"| 4 | Not found: a `[worktree]` (or `-w`) that matches no registered worktree; the message lists up to five close names |",
-	"",
-	"`--json` output shape is part of the same contract: a failing command's\nJSON (when any) lands on stdout, human diagnostics on stderr. `daemon\nstatus --json` always emits a JSON object with a `status` field of\n`running`, `not-running`, or `protocol-mismatch`.",
+	"| 5 | Timeout: a wait (`worktree wait`, `worktree delete --foreground`) gave up; the work may still be running |",
+	"| 6 | Conflict: refused by a safety check — a destroy confirmation was declined, or the worktree is in use by another process |",
 	"",
 	"",
 }, "\n")
@@ -107,11 +110,16 @@ var namingSection = strings.Join([]string{
 }, "\n")
 
 func main() {
+	if len(os.Args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: treeman-gen-docs <cli.md> <cli-json.md>")
+		os.Exit(2)
+	}
 	app := treemanapp.New()
 	var b strings.Builder
 	b.WriteString("# CLI reference\n\n")
 	b.WriteString("Auto-generated from the `treeman` binary's command tree.\n")
 	b.WriteString("Run `just sync-docs` after touching any subcommand to refresh.\n\n")
+	b.WriteString(contractSection(filepath.Base(os.Args[2])))
 	b.WriteString("## Global flags\n\n")
 	b.WriteString("Valid on every command, before or after the subcommand.\n\n")
 	renderFlags(&b, visibleFlags(app))
@@ -126,12 +134,16 @@ func main() {
 	}
 	b.WriteString(shellIntegrationSection)
 
-	out := os.Args[1]
-	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
-		fmt.Fprintln(os.Stderr, "write:", err)
+	write(os.Args[1], b.String())
+	write(os.Args[2], jsonReference(app))
+}
+
+func write(path, body string) {
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "write %s: %v\n", path, err)
 		os.Exit(1)
 	}
-	fmt.Println("wrote", out)
+	fmt.Println("wrote", path)
 }
 
 func renderCommand(b *strings.Builder, c *cli.Command, parents []string) {
@@ -155,6 +167,9 @@ func renderCommand(b *strings.Builder, c *cli.Command, parents []string) {
 	}
 	if c.Description != "" {
 		fmt.Fprintf(b, "```\n%s\n```\n\n", strings.TrimSpace(c.Description))
+	}
+	if _, ok := cmd.DeclaredResult(c); ok {
+		fmt.Fprintf(b, "`--json`: see [%s](cli-json.md#%s).\n\n", path, anchor(path))
 	}
 
 	renderFlags(b, visibleFlags(c))

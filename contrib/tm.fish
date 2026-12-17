@@ -93,6 +93,6 @@ end
 # Completion: complete worktree slugs from `treeman worktree list`.
 # NO_COLOR=1 suppresses ANSI escapes so the SLUG column parses cleanly.
 function __tm_complete_worktrees
-  NO_COLOR=1 treeman worktree list 2>/dev/null | awk 'NR>1 {print $2}'
+  treeman worktree list --plain 2>/dev/null | cut -f3
 end
 complete -c tm -f -a "(__tm_complete_worktrees)" -d "worktree"

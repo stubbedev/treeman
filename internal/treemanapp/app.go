@@ -61,10 +61,13 @@ func enterDir(c *cli.Command) error {
 // A flag a command still declares (status --repo, logs tail -w) never
 // reaches this table.
 var removedFlags = map[string]string{
-	"repo":     "--repo was removed: run the command in the repo with -C <dir>, as with git",
-	"r":        "-r was removed: run the command in the repo with -C <dir>, as with git",
-	"worktree": "--worktree was removed: name the worktree as the command's [worktree] argument",
-	"w":        "-w was removed: name the worktree as the command's [worktree] argument",
+	"repo":       "--repo was removed: run the command in the repo with -C <dir>, as with git",
+	"r":          "-r was removed: run the command in the repo with -C <dir>, as with git",
+	"worktree":   "--worktree was removed: name the worktree as the command's [worktree] argument",
+	"w":          "-w was removed: name the worktree as the command's [worktree] argument",
+	"print-path": "--print-path was removed: stdout carries only the result, so `cd \"$(treeman worktree create <branch>)\"` works as is",
+	"tsv":        "--tsv was removed: pass the global --plain (tab-separated, no header), or --json",
+	"no-pager":   "--no-pager was removed: nothing is paged unless --pager is given",
 }
 
 // undefinedFlagPrefix is how urfave/cli words a flag the command does
@@ -145,6 +148,26 @@ func rejectStrayArgs(c *cli.Command) {
 	}
 }
 
+// newOutput builds the invocation's Output from the global --json,
+// --plain and --quiet. Plain and JSON output carry no colour, even on a
+// terminal.
+func newOutput(c *cli.Command) (*ui.Output, error) {
+	mode, err := ui.ResolveMode(c.Bool(ui.JSONFlagName), c.Bool(ui.PlainFlagName), ui.IsStdoutTTY())
+	if err != nil {
+		return nil, clierr.Usagef("%v", err)
+	}
+	if mode != ui.ModeHuman {
+		ui.DisableColor()
+	}
+	return ui.NewOutput(ui.OutputConfig{
+		Mode:           mode,
+		Quiet:          c.Bool(ui.QuietFlagName),
+		Stdout:         os.Stdout,
+		Stderr:         os.Stderr,
+		StderrTerminal: ui.IsStderrTTY(),
+	}), nil
+}
+
 func newTree() *cli.Command {
 	var restoreConfig func()
 	return &cli.Command{
@@ -166,6 +189,19 @@ func newTree() *cli.Command {
 				Usage:   "answer yes to every confirmation, saying on stderr what was assumed; without it a confirmation needs a terminal",
 			},
 			&cli.BoolFlag{
+				Name:  ui.JSONFlagName,
+				Usage: "print the result as one JSON document (JSON Lines for a stream) and a failure as one JSON line on stderr",
+			},
+			&cli.BoolFlag{
+				Name:  ui.PlainFlagName,
+				Usage: "print the result as plain text: tab-separated columns, no header, no colour, no truncation (the default when stdout is not a terminal)",
+			},
+			&cli.BoolFlag{
+				Name:    ui.QuietFlagName,
+				Aliases: []string{"q"},
+				Usage:   "print no progress, status lines or hints on stderr; errors still print",
+			},
+			&cli.BoolFlag{
 				Name:  "require-daemon",
 				Usage: "fail instead of falling back to in-process execution when treemand is unreachable (or set TREEMAN_REQUIRE_DAEMON=1)",
 			},
@@ -177,9 +213,13 @@ func newTree() *cli.Command {
 			if err := ui.SetColorMode(c.String("color")); err != nil {
 				return ctx, err
 			}
+			out, err := newOutput(c)
+			if err != nil {
+				return ctx, err
+			}
+			ctx = ui.WithOutput(ctx, out)
 			ui.SetAssumeYes(c.Bool(ui.YesFlagName))
 			cmd.SetStrictDaemon(c.Bool("require-daemon") || os.Getenv("TREEMAN_REQUIRE_DAEMON") == "1")
-			var err error
 			restoreConfig, err = config.ConfigureGlobalPath(c.String("config"))
 			return ctx, err
 		},

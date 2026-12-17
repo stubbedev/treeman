@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // gcCacheDirNames are the heavyweight, regenerable directories
@@ -49,7 +51,7 @@ type gcCandidate struct {
 // worktrees: full teardown for branches already contained in the
 // default branch, cache-dir removal for stale-but-live ones.
 func WtGcCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Reclaim](&cli.Command{
 		Name:  "gc",
 		Usage: "reclaim disk from merged/stale worktrees (delete merged, drop caches of stale)",
 		Description: `Plans and executes a reclaim across every registered repo
@@ -77,7 +79,7 @@ prints the plan and reclaimable bytes without touching anything.`,
 			&cli.BoolFlag{Name: "dry-run", Usage: "print the plan + reclaimable bytes; change nothing"},
 		},
 		Action: runWorktreeGc,
-	}
+	})
 }
 
 func runWorktreeGc(ctx context.Context, c *cli.Command) error {
@@ -111,35 +113,57 @@ func runWorktreeGc(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	out := ui.OutputFrom(ctx)
+	dryRun := c.Bool("dry-run")
+	plan := cliout.Reclaim{DryRun: dryRun, Candidates: []cliout.ReclaimedSpace{}, Skipped: skipped}
 	if len(cands) == 0 {
-		ui.Info("nothing to reclaim (%d worktree(s) considered, %d skipped)", len(rows), skipped)
-		return nil
+		out.Info("nothing to reclaim (%d worktree(s) considered, %d skipped)", len(rows), skipped)
+		return out.Result(plan, noText)
 	}
-
-	var total int64
-	plan := make([]string, 0, len(cands)+1)
+	lines := make([]string, 0, len(cands)+1)
 	for _, cand := range cands {
-		plan = append(plan, fmt.Sprintf("%s  %-6s  %s  %s  %s",
+		lines = append(lines, fmt.Sprintf("%s  %-6s  %s  %s  %s",
 			cand.action, gcStaleLabel(cand.lastEventMs), humanBytes(cand.bytes), cand.row.Branch, cand.row.Path))
-		total += cand.bytes
+		plan.Candidates = append(plan.Candidates, cand.JSON())
+		plan.Bytes += cand.bytes
 	}
-	plan = append(plan, fmt.Sprintf("reclaimable: %s across %d worktree(s) (%d skipped)", humanBytes(total), len(cands), skipped))
+	lines = append(lines, fmt.Sprintf("reclaimable: %s across %d worktree(s) (%d skipped)", humanBytes(plan.Bytes), len(cands), skipped))
 
-	if c.Bool("dry-run") {
-		for _, line := range plan {
-			ui.Plain("%s", line)
-		}
-		return nil
+	if dryRun {
+		return out.Result(plan, func(w io.Writer) { printLines(w, lines) })
 	}
-	confirmed, err := ui.Confirm(fmt.Sprintf("Reclaim %s?", humanBytes(total)), ui.AnswerYes, plan...)
+	confirmed, err := ui.Confirm(fmt.Sprintf("Reclaim %s?", humanBytes(plan.Bytes)), ui.AnswerYes, lines...)
 	if err != nil {
 		return err
 	}
 	if !confirmed {
-		PrintInfo("aborted: nothing touched")
+		out.Info("aborted: nothing touched")
 		return nil
 	}
-	return gcExecute(ctx, cands)
+	done, err := gcExecute(ctx, cands)
+	if len(done.Candidates) > 0 || err == nil {
+		done.Skipped = skipped
+		if perr := out.Result(done, func(w io.Writer) {
+			for _, r := range done.Candidates {
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%d\n", r.Action, r.Path, r.Bytes)
+			}
+		}); perr != nil {
+			return errors.Join(err, perr)
+		}
+	}
+	return err
+}
+
+// JSON renders a candidate in its documented wire shape.
+func (c gcCandidate) JSON() cliout.ReclaimedSpace {
+	return cliout.ReclaimedSpace{
+		Action:       c.action,
+		Path:         c.row.Path,
+		Branch:       cliout.String(c.row.Branch),
+		Reason:       c.reason,
+		Bytes:        c.bytes,
+		LastActiveAt: cliout.UnixMilli(c.lastEventMs),
+	}
 }
 
 // gcSelectors normalizes the selector flags: --stale defaults to 30d
@@ -286,12 +310,12 @@ func gcMergedCandidate(ctx context.Context, cand gcCandidate, merged map[string]
 	// Batch safety: never delete dirty or unpushed work.
 	reasons, err := unregenerableState(ctx, cand.row.Path)
 	if err != nil {
-		ui.Warn("skip %s: merged, but %v", cand.row.Path, err)
+		ui.OutputFrom(ctx).Warn("skip %s: merged, but %v", cand.row.Path, err)
 		cand.action = "skip"
 		return cand, false
 	}
 	if len(reasons) > 0 {
-		ui.Warn("skip %s: merged but has %s", cand.row.Path, strings.Join(reasons, " and "))
+		ui.OutputFrom(ctx).Warn("skip %s: merged but has %s", cand.row.Path, strings.Join(reasons, " and "))
 		cand.action = "skip"
 		return cand, false
 	}
@@ -347,8 +371,11 @@ func mergedIntoRef(ctx context.Context, repoRoot, ref string) map[string]bool {
 
 // gcExecute runs the plan: deletes go through the normal wt.Delete
 // teardown (hooks + databases + git worktree remove + registry row);
-// caches candidates just remove the regenerable dirs.
-func gcExecute(ctx context.Context, cands []gcCandidate) error {
+// caches candidates just remove the regenerable dirs. It returns what
+// was reclaimed, and every failure.
+func gcExecute(ctx context.Context, cands []gcCandidate) (cliout.Reclaim, error) {
+	out := ui.OutputFrom(ctx)
+	done := cliout.Reclaim{Candidates: []cliout.ReclaimedSpace{}}
 	var errs []error
 	for _, cand := range cands {
 		switch cand.action {
@@ -357,11 +384,13 @@ func gcExecute(ctx context.Context, cands []gcCandidate) error {
 				RepoRoot: cand.repoPath,
 				WtPath:   cand.row.Path,
 				Env:      CaptureInheritedEnv(),
-			}, cliSink{}); err != nil {
+			}, cliSink{out}); err != nil {
 				errs = append(errs, fmt.Errorf("delete %s: %w", cand.row.Path, err))
-			} else {
-				PrintOK("deleted %s (%s)", cand.row.Path, cand.reason)
+				continue
 			}
+			out.Success("deleted %s (%s)", cand.row.Path, cand.reason)
+			done.Candidates = append(done.Candidates, cand.JSON())
+			done.Bytes += cand.bytes
 		case "caches":
 			if err := wt.EnsureNotInUse(ctx, cand.row.Path); err != nil {
 				errs = append(errs, fmt.Errorf("caches %s: %w", cand.row.Path, err))
@@ -372,10 +401,14 @@ func gcExecute(ctx context.Context, cands []gcCandidate) error {
 				errs = append(errs, fmt.Errorf("caches %s: %w", cand.row.Path, err))
 				continue
 			}
-			PrintOK("dropped caches in %s (%s reclaimed, %s)", cand.row.Path, humanBytes(reclaimed), cand.reason)
+			out.Success("dropped caches in %s (%s reclaimed, %s)", cand.row.Path, humanBytes(reclaimed), cand.reason)
+			space := cand.JSON()
+			space.Bytes = reclaimed
+			done.Candidates = append(done.Candidates, space)
+			done.Bytes += reclaimed
 		}
 	}
-	return errors.Join(errs...)
+	return done, errors.Join(errs...)
 }
 
 // dropCacheDirs removes the regenerable heavy dirs from a worktree and

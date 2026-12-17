@@ -1,10 +1,13 @@
 // Package clierr holds the typed errors the treeman CLI maps to exit
-// codes, so a script can branch on the exit status alone.
+// codes and to the stable error codes of --json, so a script can branch
+// on either alone.
 package clierr
 
 import (
 	"errors"
 	"fmt"
+
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // ExitFailure is the exit code of an error that carries no Kind: the
@@ -21,16 +24,49 @@ const (
 	// KindNotFound is a name that matches nothing: no such worktree,
 	// repo, store or field.
 	KindNotFound
+	// KindAmbiguous is a name that matches several things equally well.
+	KindAmbiguous
+	// KindDaemonUnavailable is a command that needs treemand while it is
+	// not reachable.
+	KindDaemonUnavailable
+	// KindTimeout is a wait that gave up; the work may still be running.
+	KindTimeout
+	// KindConflict is a refusal by a safety check: a dirty worktree, one
+	// in use by another process, or a destroy that was declined.
+	KindConflict
 )
 
-var exitCodes = [...]int{
-	KindUsage:    2,
-	KindNotFound: 4,
+type kindInfo struct {
+	exit int
+	code cliout.ErrorCode
+}
+
+var kinds = [...]kindInfo{
+	KindUsage:             {2, cliout.CodeUsage},
+	KindNotFound:          {4, cliout.CodeNotFound},
+	KindAmbiguous:         {ExitFailure, cliout.CodeAmbiguous},
+	KindDaemonUnavailable: {3, cliout.CodeDaemonUnavailable},
+	KindTimeout:           {5, cliout.CodeTimeout},
+	KindConflict:          {6, cliout.CodeConflict},
+}
+
+// Kinds lists every Kind.
+func Kinds() []Kind {
+	out := make([]Kind, 0, len(kinds)-1)
+	for k := KindUsage; int(k) < len(kinds); k++ {
+		out = append(out, k)
+	}
+	return out
 }
 
 // ExitCode is the process exit status for an error of kind k.
 func (k Kind) ExitCode() int {
-	return exitCodes[k]
+	return kinds[k].exit
+}
+
+// Code is the stable --json error code of kind k.
+func (k Kind) Code() cliout.ErrorCode {
+	return kinds[k].code
 }
 
 // Error is a CLI error of a known Kind. Cause, when set, is the typed
@@ -54,10 +90,10 @@ func Usagef(format string, args ...any) error {
 	return &Error{Kind: KindUsage, Message: fmt.Sprintf(format, args...)}
 }
 
-// NotFound classifies err as KindNotFound, keeping it reachable
-// through errors.As.
-func NotFound(err error) error {
-	return &Error{Kind: KindNotFound, Message: err.Error(), Cause: err}
+// Classify gives err the kind k, keeping it reachable through
+// errors.As and its message unchanged.
+func Classify(k Kind, err error) error {
+	return &Error{Kind: k, Message: err.Error(), Cause: err}
 }
 
 // KindOf reports the Kind of the first Error in err's chain.
@@ -76,6 +112,15 @@ func ExitCode(err error) int {
 		return kind.ExitCode()
 	}
 	return ExitFailure
+}
+
+// Code maps err to its stable --json error code: its Kind's code, or
+// cliout.CodeFailed for an error without one.
+func Code(err error) cliout.ErrorCode {
+	if kind, ok := KindOf(err); ok {
+		return kind.Code()
+	}
+	return cliout.CodeFailed
 }
 
 // InCommand rewrites a KindUsage error as one prefixed with the command

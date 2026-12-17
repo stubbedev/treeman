@@ -22,15 +22,25 @@ func main() {
 	app := treemanapp.New()
 	wireCommandNotFound(app)
 	if err := app.Run(context.Background(), os.Args); err != nil {
-		ui.RenderError(err)
-		os.Exit(clierr.ExitCode(err))
+		fail(app, err)
 	}
 }
 
+// fail reports err on stderr — as the one JSON line of --json, else
+// styled with its causes — and exits with err's exit code.
+func fail(app *cli.Command, err error) {
+	if app.Bool(ui.JSONFlagName) {
+		ui.RenderErrorJSON(os.Stderr, err)
+	} else {
+		ui.RenderError(os.Stderr, err)
+	}
+	os.Exit(clierr.ExitCode(err))
+}
+
 // wireCommandNotFound installs a CommandNotFound handler on `c` and
-// every nested subcommand recursively. The handler prints a short
-// "unknown command" line plus up-to-3 nearest matches by Levenshtein
-// distance, then exits 1.
+// every nested subcommand recursively. The handler fails with a usage
+// error naming the command typed, up to 3 nearest matches by
+// Levenshtein distance, and where to list the commands.
 func wireCommandNotFound(c *cli.Command) {
 	c.CommandNotFound = func(ctx context.Context, parent *cli.Command, typed string) {
 		names := make([]string, 0, len(parent.Commands)*2)
@@ -38,18 +48,13 @@ func wireCommandNotFound(c *cli.Command) {
 			names = append(names, sub.Name)
 			names = append(names, sub.Aliases...)
 		}
-		path := "treeman"
-		helpPath := "--help"
-		if parent.Name != "treeman" {
-			path = "treeman " + parent.Name
-			helpPath = parent.Name + " --help"
-		}
-		fmt.Fprintf(os.Stderr, "treeman: unknown command %q for `%s`\n", typed, path)
+		var b strings.Builder
+		fmt.Fprintf(&b, "unknown command %q for `%s`", typed, parent.FullName())
 		if hints := suggest.Nearest(typed, names, 3); len(hints) > 0 {
-			fmt.Fprintf(os.Stderr, "  did you mean: %s ?\n", strings.Join(hints, ", "))
+			fmt.Fprintf(&b, "\n  did you mean: %s ?", strings.Join(hints, ", "))
 		}
-		fmt.Fprintf(os.Stderr, "  run `treeman %s` for available commands\n", helpPath)
-		os.Exit(1)
+		fmt.Fprintf(&b, "\n  run `%s --help` for available commands", parent.FullName())
+		fail(parent.Root(), clierr.Usagef("%s", b.String()))
 	}
 	for _, sub := range c.Commands {
 		wireCommandNotFound(sub)

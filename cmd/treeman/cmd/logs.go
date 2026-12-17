@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -20,6 +20,7 @@ import (
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // LogsCmd — `treeman logs {tail,grep,hooks}` queries the SQLite event
@@ -50,34 +51,39 @@ func logsFilterFlags() []cli.Flag {
 func eventFilterFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.IntFlag{Name: "n", Value: 50, Usage: "max events to return"},
-		&cli.BoolFlag{Name: "follow", Aliases: []string{"f"}, Usage: "stream new events as they arrive"},
+		&cli.BoolFlag{
+			Name:    followFlagName,
+			Aliases: []string{"f"},
+			Usage:   "stream new events as they arrive (with --json: one JSON object per line)",
+		},
 		&cli.BoolFlag{Name: "all", Aliases: []string{"A"}, Usage: "show events from every worktree (defeats the cwd auto-filter)"},
 		&cli.StringSliceFlag{Name: "level", Aliases: []string{"l"}, Usage: "filter by level (debug|info|warn|error); repeatable"},
 		&cli.StringSliceFlag{Name: "event-type", Aliases: []string{"t"}, Usage: "filter by exact event_type; repeatable"},
 		&cli.StringSliceFlag{Name: "phase", Aliases: []string{"p"}, Usage: "filter by phase (precreate|postcreate|...); repeatable"},
 		&cli.StringFlag{Name: "since", Usage: "only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00)"},
-		&cli.BoolFlag{Name: "json", Usage: "emit one JSON object per line instead of the formatted columns"},
 		&cli.StringFlag{Name: "payload", Usage: "substring match against payload_json"},
+		pagerFlag(),
 	}
 }
 
+// followFlagName streams new events as they arrive.
+const followFlagName = "follow"
+
 func logsTail() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.Event](&cli.Command{
 		Name:  "tail",
 		Usage: "print recent events, optionally streaming new ones with --follow",
 		Description: `Examples:
   treeman logs tail
   treeman logs tail --follow
-  treeman logs tail --worktree PROJ-1234 --level warn --level error
+  treeman logs tail -w PROJ-1234 --level warn --level error
   treeman logs tail --since 5m --json | jq .
   treeman logs tail --event-type worktree:create:end --event-type worktree:create:start
 
-When stdout is a terminal and --follow / --json are not used,
-output is paged through $PAGER (default: less -FRX). Set
-TREEMAN_NO_PAGER=1 to disable.`,
-		Flags: append(logsFilterFlags(),
-			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
-		),
+--json prints the events as one array; with --follow it prints one
+event per line (JSON Lines) as they arrive. --pager pages the output
+through $PAGER (default: less -FRX) when stdout is a terminal.`,
+		Flags: logsFilterFlags(),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			scope, err := buildFilterWithScope(ctx, c)
 			if err != nil {
@@ -97,36 +103,57 @@ TREEMAN_NO_PAGER=1 to disable.`,
 			// Reverse so oldest-first on screen (matches what the
 			// caller's eye expects when tail-following).
 			reverseEvents(rows)
-			follow := c.Bool("follow")
-			asJSON := c.Bool("json")
 			style := eventStyle{
-				asJSON:  asJSON,
 				verbose: c.Bool("verbose") || os.Getenv("TREEMAN_LOGS_VERBOSE") == "1",
 				fullTS:  c.Bool("full-ts"),
 			}
-			printScopePreamble(scope, asJSON)
-			pager := newPagerIfEligible(c, follow, asJSON)
-			if pager != nil {
-				_ = pager.Start()
-				defer pager.Close()
+			out := ui.OutputFrom(ctx)
+			printScopePreamble(out, scope)
+			if !c.Bool(followFlagName) {
+				return pageIf(ctx, c, func(out *ui.Output) error { return printEvents(out, style, rows) })
+			}
+			if c.Bool(pagerFlagName) {
+				return clierr.Usagef(
+					"--%s and --%s cannot be combined: a pager never sees the end of a stream",
+					followFlagName,
+					pagerFlagName,
+				)
 			}
 			lastID := int64(0)
 			for _, e := range rows {
-				printEventStyled(style, e)
-				if e.ID > lastID {
-					lastID = e.ID
+				if err := printStreamedEvent(out, style, e); err != nil {
+					return err
 				}
+				lastID = max(lastID, e.ID)
 			}
-			if !follow {
-				return nil
-			}
-			return followLoop(ctx, st, f, lastID, style)
+			return followLoop(ctx, out, st, f, lastID, style)
 		},
+	}, streamOf[cliout.Event](followFlagName))
+}
+
+// printEvents prints events as a command's result: one JSON array with
+// --json, else one line each.
+func printEvents(out *ui.Output, style eventStyle, events []store.Event) error {
+	style = styleFor(out, style)
+	return out.Result(store.EventsJSON(events), func(w io.Writer) {
+		for _, e := range events {
+			printEventStyled(w, style, e)
+		}
+	})
+}
+
+// printStreamedEvent prints one event of a stream: a JSON Lines record
+// with --json, else a line.
+func printStreamedEvent(out *ui.Output, style eventStyle, e store.Event) error {
+	if out.Mode() == ui.ModeJSON {
+		return out.Record(e.JSON())
 	}
+	printEventStyled(out.Stdout(), styleFor(out, style), e)
+	return nil
 }
 
 func logsGrep() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.Event](&cli.Command{
 		Name:      "grep",
 		Usage:     "search events whose message (or --payload) matches a pattern",
 		ArgsUsage: "<pattern>",
@@ -137,11 +164,10 @@ func logsGrep() *cli.Command {
 		Flags: append(logsFilterFlags(),
 			&cli.BoolFlag{Name: "regex", Aliases: []string{"e"}, Usage: "treat the pattern as a Go regexp instead of a substring"},
 			&cli.BoolFlag{Name: "search-payload", Usage: "search the payload_json column instead of the message"},
-			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
 		),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.NArg() < 1 {
-				return errors.New("usage: treeman logs grep <pattern>")
+				return clierr.Usagef("%s is required", c.ArgsUsage)
 			}
 			pattern := c.Args().First()
 			scope, err := buildFilterWithScope(ctx, c)
@@ -160,7 +186,7 @@ func logsGrep() *cli.Command {
 			if useRegex {
 				re, err = regexp.Compile(pattern)
 				if err != nil {
-					return fmt.Errorf("invalid regex %q: %w", pattern, err)
+					return clierr.Usagef("invalid regex %q: %v", pattern, err)
 				}
 			} else {
 				// Push the substring into SQL so we don't drag the
@@ -181,14 +207,9 @@ func logsGrep() *cli.Command {
 				return err
 			}
 			reverseEvents(rows)
-			asJSON := c.Bool("json")
-			printScopePreamble(scope, asJSON)
-			pager := newPagerIfEligible(c, false, asJSON)
-			if pager != nil {
-				_ = pager.Start()
-				defer pager.Close()
-			}
-			matched := 0
+			out := ui.OutputFrom(ctx)
+			printScopePreamble(out, scope)
+			matched := rows[:0]
 			for _, e := range rows {
 				if re != nil {
 					hay := e.Message
@@ -199,36 +220,21 @@ func logsGrep() *cli.Command {
 						continue
 					}
 				}
-				printEvent(asJSON, e)
-				matched++
+				matched = append(matched, e)
 			}
-			if matched == 0 {
-				ui.Info("no events matched %q", pattern)
+			if len(matched) == 0 {
+				out.Info("no events matched %q", pattern)
 			}
-			return nil
+			return pageIf(ctx, c, func(out *ui.Output) error { return printEvents(out, eventStyle{}, matched) })
 		},
-	}
+	})
 }
 
-// newPagerIfEligible returns a ui.Pager when paging makes sense, or
-// nil to render inline. Paging is skipped when:
-//
-//   - --follow is in play (the pager would never see EOF).
-//   - --json is set (machine consumers want untouched bytes).
-//   - --no-pager is set on this command.
-//   - stdout is not a TTY (handled inside ui.NewPager).
-func newPagerIfEligible(c *cli.Command, follow, asJSON bool) *ui.Pager {
-	if follow || asJSON {
-		return nil
-	}
-	if c != nil && c.Bool("no-pager") {
-		return nil
-	}
-	return ui.NewPager()
-}
+// hookShowFlagName prints a hook run's captured output.
+const hookShowFlagName = "show"
 
 func logsHooks() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.HookRun](&cli.Command{
 		Name:          "hooks",
 		Usage:         "show recent hook_runs (precreate/postcreate/predelete/postdelete) for a worktree",
 		ArgsUsage:     worktreeArgUsage,
@@ -250,13 +256,12 @@ included, so the original terminal colors round-trip.`,
 		Flags: []cli.Flag{
 			&cli.IntFlag{Name: "n", Value: 20, Usage: "max rows"},
 			&cli.BoolFlag{Name: "all", Aliases: []string{"A"}, Usage: "show hook runs from every worktree (skips cwd auto-resolve)"},
-			&cli.IntFlag{Name: "show", Usage: "render captured stdout+stderr for the given hook_run id"},
+			&cli.IntFlag{Name: hookShowFlagName, Usage: "render captured stdout+stderr for the given hook_run id"},
 			&cli.BoolFlag{
 				Name:  "view",
 				Usage: "with --show: interactive scroll/search viewer (/ jump, n/N repeat, q quit) instead of a verbatim dump",
 			},
-			&cli.BoolFlag{Name: "json"},
-			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
+			pagerFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			st, closer, err := openLogStore(ctx)
@@ -265,8 +270,8 @@ included, so the original terminal colors round-trip.`,
 			}
 			defer closer()
 
-			if id := int64(c.Int("show")); id > 0 {
-				return renderHookLog(ctx, st, id, c.Bool("json"), c.Bool("view"), c)
+			if id := int64(c.Int(hookShowFlagName)); id > 0 {
+				return renderHookLog(ctx, c, st, id)
 			}
 			all := c.Bool("all")
 			wtID, name, err := resolveHooksScope(ctx, st, c, all)
@@ -278,26 +283,19 @@ included, so the original terminal colors round-trip.`,
 			if err != nil {
 				return err
 			}
-			if c.Bool("json") {
-				return jsonStream(runs)
-			}
+			out := ui.OutputFrom(ctx)
 			if len(runs) == 0 {
 				if all {
-					ui.Info("no hook runs recorded")
+					out.Info("no hook runs recorded")
 				} else {
-					ui.Info("no hook runs recorded for %s", name)
+					out.Info("no hook runs recorded for %s", name)
 				}
-				return nil
 			}
-			pager := newPagerIfEligible(c, false, false)
-			if pager != nil {
-				_ = pager.Start()
-				defer pager.Close()
-			}
-			renderHookRunsTable(runs, all)
-			return nil
+			return pageIf(ctx, c, func(out *ui.Output) error {
+				return out.Result(store.HookRunsJSON(runs), func(io.Writer) { renderHookRunsTable(out, runs, all) })
+			})
 		},
-	}
+	}, variant[[]cliout.HookLogChunk](hookShowFlagName))
 }
 
 // resolveHooksScope resolves the worktree id + display name to scope
@@ -324,15 +322,13 @@ func resolveHooksScope(ctx context.Context, st *store.Store, c *cli.Command, all
 		return 0, "", fmt.Errorf("%w (pass --all to span every worktree)", err)
 	}
 	name := cmp.Or(row.Slug, row.Branch)
-	if !c.Bool("json") {
-		fmt.Fprintf(os.Stderr, "# scope: worktree=%s (--all to widen)\n", name)
-	}
+	printScope(ui.OutputFrom(ctx), name)
 	return row.ID, name, nil
 }
 
 // renderHookRunsTable prints the human-readable hook_runs table. The
 // WORKTREE column only appears in --all mode.
-func renderHookRunsTable(runs []store.HookRun, all bool) {
+func renderHookRunsTable(out *ui.Output, runs []store.HookRun, all bool) {
 	cols := []string{"ID", "STARTED", "PHASE", "GROUP", "EXIT", "DURATION", "COMMAND"}
 	if all {
 		cols = []string{"ID", "STARTED", "WORKTREE", "PHASE", "GROUP", "EXIT", "DURATION", "COMMAND"}
@@ -378,59 +374,37 @@ func renderHookRunsTable(runs []store.HookRun, all bool) {
 			tbl.Row(id, ui.Dim(formatTs(h.StartedAt)), ui.Cyan(h.Phase), ui.Dim(group), exit, dur, cmd)
 		}
 	}
-	// Same full-fidelity rule as the tail renderer: width-fitting that
-	// truncates the COMMAND column only happens on a real terminal;
-	// piped output keeps complete commands for grep + captures.
-	if ui.StdoutIsTerminal() {
-		tbl.SetWidth(ui.TermWidth())
-	}
-	tbl.Render(nil)
+	out.Table(tbl)
 }
 
 // renderHookLog writes the captured stdout+stderr for a hook_run id
-// to stdout. Bytes are streamed verbatim so ANSI escape codes
-// (colors, cursor moves, hyperlinks) round-trip from the original
-// hook subprocess. JSON mode emits one envelope per chunk with the
-// raw body inline (already base64 by encoding/json when the chunk
-// contains non-UTF8 bytes).
-func renderHookLog(ctx context.Context, st *store.Store, id int64, asJSON, view bool, c *cli.Command) error {
+// to stdout. Bytes are streamed verbatim so ANSI escape codes (colors,
+// cursor moves, hyperlinks) round-trip from the original hook
+// subprocess. JSON mode prints the chunks as one array.
+func renderHookLog(ctx context.Context, c *cli.Command, st *store.Store, id int64) error {
 	chunks, err := st.QueryHookLog(ctx, id)
 	if err != nil {
 		return err
 	}
 	if len(chunks) == 0 {
-		return fmt.Errorf("no captured log for hook_run id=%d", id)
-	}
-	if asJSON {
-		return jsonStream(chunks)
+		return clierr.Classify(clierr.KindNotFound, fmt.Errorf("no captured log for hook_run id=%d", id))
 	}
 	// Interactive viewer (--view): the whole captured log in a
-	// scroll/search viewport (#65). Piped terminals degrade to the
-	// verbatim dump below.
-	if view {
+	// scroll/search viewport (#65).
+	if c.Bool("view") {
 		var b strings.Builder
 		for _, chunk := range chunks {
 			b.Write(chunk.Body)
 		}
-		if verr := tui.ViewContent(fmt.Sprintf("hook_run %d", id), b.String()); verr == nil {
-			return nil
-		} else if !errors.Is(verr, tui.ErrNotTTY) {
-			return verr
-		}
-		ui.Warn("--view needs a terminal; dumping verbatim")
+		return tui.ViewContent(fmt.Sprintf("hook_run %d", id), b.String())
 	}
-	// A long build log scrolls past unpaged — same pager policy as
-	// `logs tail` (#65): $PAGER on a TTY, verbatim bytes otherwise
-	// (--json handled above, --no-pager via the command flags).
-	pager := newPagerIfEligible(c, false, asJSON)
-	if pager != nil {
-		_ = pager.Start()
-		defer pager.Close()
-	}
-	for _, c := range chunks {
-		_, _ = ui.Out.Write(c.Body)
-	}
-	return nil
+	return pageIf(ctx, c, func(out *ui.Output) error {
+		return out.Result(store.HookLogChunksJSON(chunks), func(w io.Writer) {
+			for _, chunk := range chunks {
+				_, _ = w.Write(chunk.Body)
+			}
+		})
+	})
 }
 
 // filterScope carries the EventFilter plus the resolved worktree
@@ -510,14 +484,19 @@ func buildFilterWithScope(ctx context.Context, c *cli.Command) (filterScope, err
 	return scope, nil
 }
 
-// printScopePreamble writes a one-line scope hint to stderr when the
-// cwd auto-resolver picked a worktree. Skipped for --json + --all to
-// keep machine output and explicit "show everything" runs quiet.
-func printScopePreamble(s filterScope, asJSON bool) {
-	if asJSON || !s.AutoResolved || s.WorktreeName == "" {
+// printScopePreamble says on stderr which worktree the cwd
+// auto-resolver narrowed the events to.
+func printScopePreamble(out *ui.Output, s filterScope) {
+	if !s.AutoResolved || s.WorktreeName == "" {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "# scope: worktree=%s (--all to widen)\n", s.WorktreeName)
+	printScope(out, s.WorktreeName)
+}
+
+// printScope says on stderr which worktree a log command was narrowed
+// to, and how to widen it.
+func printScope(out *ui.Output, name string) {
+	out.Info("scope: worktree=%s (--all to widen)", name)
 }
 
 // parseSince accepts either a duration (`10m`, `2h`) or an absolute
@@ -549,33 +528,49 @@ func reverseEvents(in []store.Event) {
 	}
 }
 
-// printEvent renders one row. JSON mode emits a flat, line-oriented
-// object suitable for `jq` consumption; the human mode produces a
-// colored, padded line with worktree context when available.
-func printEvent(asJSON bool, e store.Event) {
-	printEventStyled(eventStyle{asJSON: asJSON}, e)
+// eventStyle carries the text presentation knobs of an event line.
+type eventStyle struct {
+	verbose bool // append sorted key=value pairs from the payload
+	fullTS  bool // always the full date+time, even for today's events
+	// plain prints tab-separated fields instead of a padded, coloured
+	// line fitted to the terminal.
+	plain bool
 }
 
-// eventStyle carries the human-mode presentation knobs for printEvent.
-// JSON output ignores all of them (byte-identical to the unstyled
-// printer).
-type eventStyle struct {
-	asJSON  bool
-	verbose bool // append sorted dim key=value pairs from the payload
-	fullTS  bool // always the full date+time, even for today's events
+// styleFor is style for the text mode of out.
+func styleFor(out *ui.Output, style eventStyle) eventStyle {
+	style.plain = out.Mode() != ui.ModeHuman
+	return style
 }
 
 // payloadNoiseKeys are structured bookkeeping that adds nothing when
 // inlined into a human line (the run is already the line's context).
 var payloadNoiseKeys = map[string]bool{"run_id": true}
 
-// printEventStyled renders one row: colored, padded human line or a
-// flat JSON object. With verbose on, the payload's structured facts
-// are appended as sorted dim key=value pairs (#81); by default today's
-// events print time-of-day only (--full-ts restores the full stamp).
-func printEventStyled(style eventStyle, e store.Event) {
-	if style.asJSON {
-		_ = jsonStream([]store.Event{e})
+// printEventStyled writes one event line to w. A person gets a
+// coloured, padded line whose message is fitted to the terminal, with
+// today's events stamped with the time of day only (--full-ts restores
+// the full stamp); a program gets the full stamp and every field
+// separated by tabs, never truncated. With verbose on, the payload's
+// structured facts are appended as sorted key=value pairs (#81).
+func printEventStyled(w io.Writer, style eventStyle, e store.Event) {
+	payload := ""
+	if style.verbose {
+		payload = sortedPayloadPairs(e.PayloadJSON)
+	}
+	if style.plain {
+		dur := ""
+		if e.DurationMs.Valid {
+			dur = strconv.FormatInt(e.DurationMs.Int64, 10)
+		}
+		fields := []string{formatTs(e.Ts), e.Level, e.EventType, e.WorktreeSlug, e.Phase, e.Message, dur}
+		if style.verbose {
+			fields = append(fields, payload)
+		}
+		for i, f := range fields {
+			fields[i] = strings.NewReplacer("\t", " ", "\n", " ").Replace(f)
+		}
+		_, _ = fmt.Fprintln(w, strings.Join(fields, "\t"))
 		return
 	}
 	level := ui.Level(e.Level)
@@ -593,23 +588,16 @@ func printEventStyled(style eventStyle, e store.Event) {
 	if e.DurationMs.Valid && e.DurationMs.Int64 > 0 {
 		dur = " " + ui.Dim(fmt.Sprintf("(%dms)", e.DurationMs.Int64))
 	}
-	payload := ""
-	if style.verbose {
-		payload = " " + ui.Dim(sortedPayloadPairs(e.PayloadJSON))
+	if payload != "" {
+		payload = " " + ui.Dim(payload)
 	}
 	// Fit the message to the terminal: the prefix (ts, level, 24-rune
 	// event-type pad, worktree, phase) and the duration suffix are
 	// reserved first, and an overlong message gets an ellipsis instead
-	// of wrapping the rest of the line. JSON output (handled above)
-	// stays full-length, and so does PIPED output — the terminal width
-	// is unknown there, and a mid-message ellipsis breaks grep and
-	// captured CI logs (the #69 regression the logs e2e guards).
-	msg := e.Message
-	if !style.asJSON && ui.StdoutIsTerminal() {
-		budget := max(ui.TermWidth()-ui.Width(ts)-1-ui.Width(level)-1-24-ui.Width(wt)-ui.Width(phase)-1-ui.Width(dur)-ui.Width(payload), 10)
-		msg = ui.Truncate(msg, budget)
-	}
-	_, _ = fmt.Fprintf(ui.Out, "%s %s %s%s%s %s%s%s\n", ts, padRight(level, 5), padRight(et, 24), wt, phase, msg, dur, payload)
+	// of wrapping the rest of the line.
+	budget := max(ui.TermWidth()-ui.Width(ts)-1-ui.Width(level)-1-24-ui.Width(wt)-ui.Width(phase)-1-ui.Width(dur)-ui.Width(payload), 10)
+	msg := ui.Truncate(e.Message, budget)
+	_, _ = fmt.Fprintf(w, "%s %s %s%s%s %s%s%s\n", ts, padRight(level, 5), padRight(et, 24), wt, phase, msg, dur, payload)
 }
 
 // sortedPayloadPairs renders the event payload as `k=v` pairs, keys
@@ -637,46 +625,19 @@ func sortedPayloadPairs(payloadJSON string) string {
 	return strings.Join(parts, " ")
 }
 
-// jsonStream marshals each row as one JSON line.
-func jsonStream(v any) error {
-	enc := json.NewEncoder(ui.Out)
-	switch x := v.(type) {
-	case []store.Event:
-		for _, e := range x {
-			if err := enc.Encode(e); err != nil {
-				return err
-			}
-		}
-	case []store.HookRun:
-		for _, h := range x {
-			if err := enc.Encode(h); err != nil {
-				return err
-			}
-		}
-	case []store.HookLogChunk:
-		for _, c := range x {
-			if err := enc.Encode(c); err != nil {
-				return err
-			}
-		}
-	default:
-		return enc.Encode(v)
-	}
-	return nil
-}
-
 // followLoop polls SQLite for events newer than lastID at a 250ms
 // cadence. SQLite WAL means a separate writer (the daemon) doesn't
 // block our reads. On a TTY in human mode it opens with a dim
 // "following" banner on stderr (#101) — stdout stays pipe-clean — and
 // when a batch arrives after an idle gap (previous event >2 minutes
 // earlier), a dim timestamp separator narrates the scrollback.
-func followLoop(ctx context.Context, st *store.Store, baseFilter store.EventFilter, lastID int64, style eventStyle) error {
+func followLoop(ctx context.Context, out *ui.Output, st *store.Store, baseFilter store.EventFilter, lastID int64, style eventStyle) error {
 	baseFilter.OldestFirst = true
 	baseFilter.Limit = 0
 	baseFilter.AfterID = lastID
-	if !style.asJSON {
-		_, _ = fmt.Fprintln(ui.Err, ui.Dim("following — ctrl+c to stop"))
+	text := out.Mode() != ui.ModeJSON
+	if text {
+		out.Hint("following — ctrl+c to stop")
 	}
 	// lastMs is the ts of the last printed event (0 until the first
 	// batch); startedAt lets the FIRST batch also get a separator when
@@ -697,14 +658,14 @@ func followLoop(ctx context.Context, st *store.Store, baseFilter store.EventFilt
 				return err
 			}
 			for _, e := range rows {
-				if !style.asJSON && (e.Ts-lastMs > gap || (lastMs == 0 && startedAt-e.Ts > gap)) {
-					_, _ = fmt.Fprintf(ui.Err, "%s\n", ui.Dim("──── "+time.UnixMilli(e.Ts).Format("15:04:05")+" ────"))
+				if text && (e.Ts-lastMs > gap || (lastMs == 0 && startedAt-e.Ts > gap)) {
+					out.Hint("──── %s ────", time.UnixMilli(e.Ts).Format("15:04:05"))
 				}
 				lastMs = e.Ts
-				printEventStyled(style, e)
-				if e.ID > baseFilter.AfterID {
-					baseFilter.AfterID = e.ID
+				if err := printStreamedEvent(out, style, e); err != nil {
+					return err
 				}
+				baseFilter.AfterID = max(baseFilter.AfterID, e.ID)
 			}
 		}
 	}

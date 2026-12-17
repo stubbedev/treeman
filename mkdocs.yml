@@ -68,6 +68,7 @@ nav:
       - Internals: internals.md
   - Reference:
       - CLI: cli.md
+      - CLI JSON output: cli-json.md
       - Config keys: config-reference.md
       - MCP tools: mcp-tools.md
       - Events: events.md

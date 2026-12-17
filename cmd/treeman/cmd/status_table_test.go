@@ -31,10 +31,9 @@ func TestRenderStatusTable(t *testing.T) {
 	}
 
 	t.Run("ages render lastLabel-style", func(t *testing.T) {
-		old := ui.Out
 		_ = ui.SetColorMode("never")
-		defer func() { _ = ui.SetColorMode("auto"); ui.Out = old }()
-		out, err := renderStatus("table", d, cfg)
+		defer func() { _ = ui.SetColorMode("auto") }()
+		out, err := renderStatus("table", d, cfg, ui.ModeHuman)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,10 +43,9 @@ func TestRenderStatusTable(t *testing.T) {
 	})
 
 	t.Run("NO_COLOR keeps every line aligned", func(t *testing.T) {
-		old := ui.Out
 		_ = ui.SetColorMode("never")
-		defer func() { _ = ui.SetColorMode("auto"); ui.Out = old }()
-		out, err := renderStatus("table", d, cfg)
+		defer func() { _ = ui.SetColorMode("auto") }()
+		out, err := renderStatus("table", d, cfg, ui.ModeHuman)
 		if err != nil {
 			t.Fatal(err)
 		}

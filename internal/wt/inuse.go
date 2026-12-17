@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/procuse"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
@@ -38,7 +39,7 @@ func EnsureNotInUse(ctx context.Context, wtPath string) error {
 	if len(holders) == 0 {
 		return nil
 	}
-	return &InUseError{Path: wtPath, Holders: holders}
+	return clierr.Classify(clierr.KindConflict, &InUseError{Path: wtPath, Holders: holders})
 }
 
 func foreignHolders(scan procuse.Scan, self, daemon int) []procuse.Holder {

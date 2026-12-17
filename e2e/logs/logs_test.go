@@ -249,7 +249,6 @@ func runCLI(t *testing.T, fx *fixture, cwd string, args ...string) cliResult {
 		"XDG_DATA_HOME="+fx.homeDir,
 		"XDG_STATE_HOME="+fx.homeDir,
 		"XDG_CONFIG_HOME="+fx.homeDir,
-		"TREEMAN_NO_PAGER=1",
 		"NO_COLOR=1",
 	)
 	var sout, serr strings.Builder
@@ -283,14 +282,14 @@ func TestLogsCLI(t *testing.T) {
 			args:       []string{"logs", "tail", "-n", "50"},
 			wantStdout: []string{"wt1a recent error needle", "wt1a warn fanout slow"},
 			notStdout:  []string{"wt1b info bravo", "wt2a snapshot warn"},
-			wantStderr: []string{"# scope: worktree=wt1a"},
+			wantStderr: []string{"scope: worktree=wt1a"},
 		},
 		{
 			name:       "tail/--all from inside a worktree returns every event",
 			cwd:        fx.wt1aPath,
 			args:       []string{"logs", "tail", "-n", "50", "--all"},
 			wantStdout: []string{"wt1a recent error needle", "wt1b info bravo", "wt2a snapshot warn"},
-			notStderr:  []string{"# scope: worktree="},
+			notStderr:  []string{"scope: worktree="},
 		},
 		{
 			name:       "tail/--all from outside any repo returns every event",
@@ -414,19 +413,25 @@ func TestLogsCLI(t *testing.T) {
 			wantStdout: []string{"wt1a recent error needle"},
 		},
 		{
-			name: "tail/--json emits NDJSON without scope preamble",
+			name: "tail/--json emits one array of snake_case events",
 			cwd:  fx.wt1aPath,
 			args: []string{"logs", "tail", "-n", "50", "--json"},
-			// Field names are snake_case via store.Event's MarshalJSON
-			// (events_json.go) — the test pins that contract.
-			wantStdout: []string{`"event_type"`, `"level"`, `"worktree_slug":"wt1a"`},
-			notStderr:  []string{"# scope:"},
+			// Field names are snake_case via the cliout.Event wire shape
+			// — the test pins that contract.
+			wantStdout: []string{`[{"id":`, `"event_type"`, `"level"`, `"worktree_slug":"wt1a"`},
 		},
 		{
-			name:       "tail/--no-pager is accepted without error",
+			name:       "tail/--pager on a pipe prints inline",
 			cwd:        outsideDir,
-			args:       []string{"logs", "tail", "-n", "3", "--all", "--no-pager"},
+			args:       []string{"logs", "tail", "-n", "3", "--all", "--pager"},
 			wantStdout: []string{"wt1a recent error needle"},
+		},
+		{
+			name:        "tail/the removed --no-pager names --pager",
+			cwd:         outsideDir,
+			args:        []string{"logs", "tail", "-n", "3", "--all", "--no-pager"},
+			wantStderr:  []string{"--no-pager was removed", "--pager"},
+			wantExitErr: true,
 		},
 
 		// ── grep ─────────────────────────────────────────────────
@@ -434,7 +439,7 @@ func TestLogsCLI(t *testing.T) {
 			name:        "grep/missing pattern errors",
 			cwd:         outsideDir,
 			args:        []string{"logs", "grep", "--all"},
-			wantStderr:  []string{"usage: treeman logs grep <pattern>"},
+			wantStderr:  []string{"treeman logs grep: <pattern> is required"},
 			wantExitErr: true,
 		},
 		{
@@ -469,7 +474,7 @@ func TestLogsCLI(t *testing.T) {
 			name:       "grep/no-match emits 'no events matched' info line",
 			cwd:        outsideDir,
 			args:       []string{"logs", "grep", "zzzz_no_such_string", "--all"},
-			wantStdout: []string{`no events matched "zzzz_no_such_string"`},
+			wantStderr: []string{`no events matched "zzzz_no_such_string"`},
 		},
 
 		// ── hooks ────────────────────────────────────────────────
@@ -479,7 +484,7 @@ func TestLogsCLI(t *testing.T) {
 			args:       []string{"logs", "hooks", "-n", "10"},
 			wantStdout: []string{"create-before-engines", "create-after-engines"},
 			notStdout:  []string{"echo c", "echo d"},
-			wantStderr: []string{"# scope: worktree=wt1a"},
+			wantStderr: []string{"scope: worktree=wt1a"},
 		},
 		{
 			name:       "hooks/explicit worktree name",
@@ -496,13 +501,13 @@ func TestLogsCLI(t *testing.T) {
 			wantExitErr: true,
 		},
 		{
-			name:       "hooks/--all spans every worktree and adds WORKTREE column",
+			name:       "hooks/--all spans every worktree and adds its column",
 			cwd:        outsideDir,
 			args:       []string{"logs", "hooks", "-n", "20", "--all"},
-			wantStdout: []string{"WORKTREE", "wt1a", "wt1b", "wt2a", "echo a", "echo c", "echo d"},
+			wantStdout: []string{"\twt1a\t", "\twt1b\t", "\twt2a\t", "echo a", "echo c", "echo d"},
 		},
 		{
-			name:       "hooks/--all --json emits NDJSON hook rows",
+			name:       "hooks/--all --json emits one array of hook rows",
 			cwd:        outsideDir,
 			args:       []string{"logs", "hooks", "-n", "20", "--all", "--json"},
 			wantStdout: []string{`"worktree_slug":"wt1a"`, `"worktree_slug":"wt2a"`},
@@ -649,7 +654,6 @@ func TestLogsTailFollow(t *testing.T) {
 		"XDG_DATA_HOME="+fx.homeDir,
 		"XDG_STATE_HOME="+fx.homeDir,
 		"XDG_CONFIG_HOME="+fx.homeDir,
-		"TREEMAN_NO_PAGER=1",
 		"NO_COLOR=1",
 	)
 	var sout strings.Builder

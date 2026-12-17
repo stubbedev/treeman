@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/atomicfile"
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/snapshot"
@@ -23,6 +25,7 @@ import (
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wtreg"
 	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -36,47 +39,37 @@ func RegistryCmd() *cli.Command {
 		Usage: "SQLite worktree-registry maintenance",
 		Commands: []*cli.Command{
 			RegistryListCmd(),
-			{
+			withResult[cliout.RegistryRepair](&cli.Command{
 				Name:  "repair",
 				Usage: "reconcile the SQLite registry with `git worktree list` (register drift / mark missing)",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "json"},
-				},
 				Action: func(ctx context.Context, c *cli.Command) error {
 					repoRoot, err := resolveRepo()
 					if err != nil {
 						return err
 					}
-					task := rpc.Task{Type: rpc.TaskRegistryRepair, RepoPath: repoRoot}
-					if c.Bool("json") {
-						return runResultJSON(ctx, task)
-					}
-					payload, err := resultPayload(ctx, task)
-					if err != nil {
+					var res wtreg.RepairResult
+					if err := taskResult(ctx, rpc.Task{Type: rpc.TaskRegistryRepair, RepoPath: repoRoot}, &res); err != nil {
 						return err
 					}
-					var res wtreg.RepairResult
-					if err := json.Unmarshal(payload, &res); err != nil {
-						return fmt.Errorf("decode the repair result of %s: %w", repoRoot, err)
-					}
+					out := ui.OutputFrom(ctx)
 					for _, m := range res.Moved {
-						PrintOK("moved %s -> %s (slug %s and its databases kept)", m.From, m.To, m.Slug)
+						out.Success("moved %s -> %s (slug %s and its databases kept)", m.From, m.To, m.Slug)
 					}
 					for _, p := range res.Registered {
-						PrintOK("registered %s", p)
+						out.Success("registered %s", p)
 					}
 					for _, p := range res.Unregistered {
-						PrintOK("unregistered %s", p)
+						out.Success("unregistered %s", p)
 					}
 					for _, e := range res.Errors {
-						PrintWarn("%s", e)
+						out.Warn("%s", e)
 					}
 					if len(res.Registered)+len(res.Unregistered)+len(res.Moved) == 0 && len(res.Errors) == 0 {
-						PrintInfo("registry already in sync with git")
+						out.Info("registry already in sync with git")
 					}
-					return nil
+					return out.Result(res.JSON(), noText)
 				},
-			},
+			}),
 			registryRemove(),
 		},
 	}
@@ -92,7 +85,7 @@ func RegistryCmd() *cli.Command {
 // direct SQLite manipulation and any stale watchers will be GC'd at
 // the next daemon restart.
 func registryRemove() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.RegistryRemoval](&cli.Command{
 		Name:  "remove",
 		Usage: "drop a repo from the SQLite registry (stops watchers, removes tracking rows; leaves external state alone)",
 		Description: `Refuses by default when any worktree row under the repo is still
@@ -107,7 +100,6 @@ Examples:
   treeman registry remove --repo /abs/path --yes`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "force", Aliases: []string{"f"}, Usage: "remove even when active worktrees exist"},
-			&cli.BoolFlag{Name: "json"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			repoRoot, err := resolveRepo()
@@ -126,8 +118,12 @@ Examples:
 			// Daemon path first — preferred so live watchers stop in
 			// the same process. Falls back to direct SQLite when the
 			// daemon socket isn't there.
-			if done, err := registryRemoveViaDaemon(ctx, repoRoot, force, c.Bool("json")); done || err != nil {
+			done, err := registryRemoveViaDaemon(ctx, repoRoot, force)
+			if err != nil {
 				return err
+			}
+			if done {
+				return printRegistryRemoval(ctx, repoRoot, "via daemon")
 			}
 
 			st, err := openDefaultStore(ctx)
@@ -154,16 +150,18 @@ Examples:
 			if err := st.RemoveRepo(ctx, repoID); err != nil {
 				return err
 			}
-			if c.Bool("json") {
-				return jsonStream(map[string]any{"repo": repoRoot, "removed": true, "via": "sqlite"})
-			}
-			PrintOK("removed %s from registry (direct SQLite)", repoRoot)
-			return nil
+			return printRegistryRemoval(ctx, repoRoot, "direct SQLite")
 		},
-	}
+	})
 }
 
-func registryRemoveViaDaemon(ctx context.Context, repoRoot string, force, asJSON bool) (bool, error) {
+func printRegistryRemoval(ctx context.Context, repoRoot, via string) error {
+	out := ui.OutputFrom(ctx)
+	out.Success("removed %s from registry (%s)", repoRoot, via)
+	return out.Result(cliout.RegistryRemoval{Repo: repoRoot}, noText)
+}
+
+func registryRemoveViaDaemon(ctx context.Context, repoRoot string, force bool) (bool, error) {
 	sock, err := rpc.SocketPath()
 	if err != nil {
 		return false, err
@@ -175,16 +173,12 @@ func registryRemoveViaDaemon(ctx context.Context, repoRoot string, force, asJSON
 	}
 	resp, err := rpcCall(ctx, repoRoot, force)
 	if err != nil {
-		PrintWarn("daemon RPC failed (%v) — falling back to direct SQLite", err)
+		ui.OutputFrom(ctx).Warn("daemon RPC failed (%v) — falling back to direct SQLite", err)
 		return false, nil
 	}
 	if resp.Kind == rpc.KindError {
-		return true, fmt.Errorf("daemon: %s", resp.Message)
+		return false, fmt.Errorf("daemon: %s", resp.Message)
 	}
-	if asJSON {
-		return true, jsonStream(map[string]any{"repo": repoRoot, "removed": true, "via": "daemon"})
-	}
-	PrintOK("removed %s from registry (via daemon)", repoRoot)
 	return true, nil
 }
 
@@ -203,77 +197,16 @@ func SnapshotsCmd() *cli.Command {
 		Name:  "snapshots",
 		Usage: "snapshot cache visibility + purge",
 		Commands: []*cli.Command{
-			{
-				Name:  "list",
-				Usage: "list cached snapshots (template DBs) for this repo",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "json"},
-				},
-				Action: func(ctx context.Context, c *cli.Command) error {
-					repoRoot, err := resolveRepo()
-					if err != nil {
-						return err
-					}
-					st, err := openDefaultStore(ctx)
-					if err != nil {
-						return err
-					}
-					defer func() { _ = st.Close() }()
-					repoID, err := st.LookupRepoID(ctx, repoRoot)
-					if err != nil {
-						return fmt.Errorf("look up repo %s: %w", repoRoot, err)
-					}
-					if repoID == 0 {
-						if c.Bool("json") {
-							return jsonStream(map[string]any{"repo": repoRoot, "snapshots": []any{}, "mysql_templates": []any{}})
-						}
-						PrintInfo("no snapshots recorded for %s", repoRoot)
-						return nil
-					}
-					cands, err := st.ListSnapshotsForRepo(ctx, repoID)
-					if err != nil {
-						return err
-					}
-					// Pre-warmed spare pools are engine-side only (no
-					// SQLite rows) — count them here so `prewarm` users
-					// can see their pools without psql. Best-effort: an
-					// unreachable engine just blanks the column.
-					spares := map[string]int{}
-					if cfg, lerr := resolve.LoadResolved(repoRoot); lerr == nil {
-						if sc, serr := snapshot.SpareCounts(ctx, &cfg, cands); serr == nil {
-							spares = sc
-						}
-					}
-					templates, err := mysqlTemplateRows(ctx, st, repoID)
-					if err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						type snapRow struct {
-							store.SnapshotEvictionCandidate
-							Spares int `json:"spares"`
-						}
-						rows := make([]snapRow, 0, len(cands))
-						for _, sc := range cands {
-							rows = append(rows, snapRow{sc, spares[sc.TemplateName]})
-						}
-						return jsonStream(map[string]any{"repo": repoRoot, "snapshots": rows, "mysql_templates": templates})
-					}
-					if len(cands) == 0 && len(templates) == 0 {
-						PrintInfo("no snapshots cached for %s", repoRoot)
-						return nil
-					}
-					renderSnapshotTable(cands, spares)
-					renderMysqlTemplateTable(templates)
-					return nil
-				},
-			},
+			withResult[cliout.Snapshots](&cli.Command{
+				Name:   "list",
+				Usage:  "list cached snapshots (template DBs) for this repo",
+				Action: snapshotsListAction,
+			}),
 			snapshotsPruneCmd(),
-			{
+			withResult[cliout.SnapshotsPurge](&cli.Command{
 				Name:  "purge",
 				Usage: "drop every cached snapshot for this repo and force the next prepare to rebuild",
 				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "json"},
 					foregroundFlag(),
 				},
 				Action: func(ctx context.Context, c *cli.Command) error {
@@ -285,32 +218,100 @@ func SnapshotsCmd() *cli.Command {
 						Type: rpc.TaskSnapshotsPurge, RepoPath: repoRoot,
 						InheritedEnv: CaptureInheritedEnv(),
 					}
-					if c.Bool("json") {
-						return runResultJSON(ctx, task)
-					}
-					return dispatchTask(ctx, task, c.Bool("foreground"), "snapshots purge")
+					return runResultTask[cliout.SnapshotsPurge](ctx, task, c.Bool("foreground"), "snapshots purge")
 				},
-			},
+			}),
 		},
 	}
 }
 
-func renderSnapshotTable(cands []store.SnapshotEvictionCandidate, spares map[string]int) {
-	if len(cands) == 0 {
+func snapshotsListAction(ctx context.Context, _ *cli.Command) error {
+	out := ui.OutputFrom(ctx)
+	repoRoot, err := resolveRepo()
+	if err != nil {
+		return err
+	}
+	st, err := openDefaultStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	repoID, err := st.LookupRepoID(ctx, repoRoot)
+	if err != nil {
+		return fmt.Errorf("look up repo %s: %w", repoRoot, err)
+	}
+	doc := cliout.Snapshots{Repo: repoRoot, Snapshots: []cliout.Snapshot{}, MysqlTemplates: []cliout.MysqlTemplate{}}
+	if repoID == 0 {
+		out.Info("no snapshots recorded for %s", repoRoot)
+		return out.Result(doc, noText)
+	}
+	cands, err := st.ListSnapshotsForRepo(ctx, repoID)
+	if err != nil {
+		return err
+	}
+	// Pre-warmed spare pools are engine-side only (no SQLite rows) —
+	// count them here so `prewarm` users can see their pools without
+	// psql. An unreachable engine leaves the count unknown, and says so.
+	spares, err := snapshotSpares(ctx, repoRoot, cands)
+	if err != nil {
+		out.Warn("count the pre-warmed spares of %s: %v", repoRoot, err)
+	}
+	templates, err := mysqlTemplateRows(ctx, st, repoID)
+	if err != nil {
+		return err
+	}
+	for _, sc := range cands {
+		snap := cliout.Snapshot{
+			Engine: sc.Engine, Template: sc.TemplateName, SourceDB: sc.SourceDB,
+			Fingerprint: sc.Fingerprint, Connection: cliout.String(sc.Connection),
+		}
+		if n, ok := spares[sc.TemplateName]; ok {
+			snap.Spares = &n
+		}
+		doc.Snapshots = append(doc.Snapshots, snap)
+	}
+	for _, tpl := range templates {
+		doc.MysqlTemplates = append(doc.MysqlTemplates, cliout.MysqlTemplate{
+			Fingerprint: tpl.Fingerprint,
+			CreatedAt:   cliout.UnixMilli(tpl.CreatedAt),
+			LastUsedAt:  cliout.UnixMilli(tpl.LastUsedAt),
+			Bytes:       tpl.SizeBytes,
+		})
+	}
+	if len(cands) == 0 && len(templates) == 0 {
+		out.Info("no snapshots cached for %s", repoRoot)
+	}
+	return out.Result(doc, func(io.Writer) {
+		renderSnapshotTable(out, doc.Snapshots)
+		renderMysqlTemplateTable(out, templates)
+	})
+}
+
+// snapshotSpares counts the pre-warmed spare copies of each template.
+func snapshotSpares(ctx context.Context, repoRoot string, cands []store.SnapshotEvictionCandidate) (map[string]int, error) {
+	cfg, err := resolve.LoadResolved(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.SpareCounts(ctx, &cfg, cands)
+}
+
+func renderSnapshotTable(out *ui.Output, snaps []cliout.Snapshot) {
+	if len(snaps) == 0 {
 		return
 	}
 	t := ui.NewTable("ENGINE", "TEMPLATE", "SOURCE_DB", "SPARES", "FINGERPRINT")
-	for _, sc := range cands {
+	for _, sn := range snaps {
 		spareCol := "-"
-		if n, ok := spares[sc.TemplateName]; ok {
-			spareCol = strconv.Itoa(n)
+		if sn.Spares != nil {
+			spareCol = strconv.Itoa(*sn.Spares)
 		}
-		t.Row(ui.Cyan(sc.Engine), sc.TemplateName, sc.SourceDB, spareCol, ui.Dim(sc.Fingerprint))
+		t.Row(ui.Cyan(sn.Engine), sn.Template, sn.SourceDB, spareCol, ui.Dim(sn.Fingerprint))
 	}
-	t.SetWidth(ui.TermWidth()).Render(nil)
+	out.Table(t)
 }
 
-func renderMysqlTemplateTable(templates []mysqlTemplateRow) {
+func renderMysqlTemplateTable(out *ui.Output, templates []mysqlTemplateRow) {
 	if len(templates) == 0 {
 		return
 	}
@@ -318,12 +319,12 @@ func renderMysqlTemplateTable(templates []mysqlTemplateRow) {
 	for _, tpl := range templates {
 		t.Row(tpl.Fingerprint, lastLabel(0, tpl.CreatedAt), lastLabel(0, tpl.LastUsedAt), humanBytes(tpl.SizeBytes))
 	}
-	t.SetWidth(ui.TermWidth()).Render(nil)
+	out.Table(t)
 }
 
 type mysqlTemplateRow struct {
 	store.MysqlTemplate
-	SizeBytes int64 `json:"size_bytes"`
+	SizeBytes int64
 }
 
 func mysqlTemplateRows(ctx context.Context, st *store.Store, repoID int64) ([]mysqlTemplateRow, error) {
@@ -345,11 +346,10 @@ func mysqlTemplateRows(ctx context.Context, st *store.Store, repoID int64) ([]my
 // snapshotsPruneCmd is registered as a subcommand of `treeman
 // snapshots`. Extracted so SnapshotsCmd stays readable.
 func snapshotsPruneCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.SnapshotsPrune](&cli.Command{
 		Name:  "prune",
 		Usage: "delete snapshot rows whose engine-side template no longer exists (orphans); live templates untouched",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
 			foregroundFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -361,18 +361,15 @@ func snapshotsPruneCmd() *cli.Command {
 				Type: rpc.TaskSnapshotsPrune, RepoPath: repoRoot,
 				InheritedEnv: CaptureInheritedEnv(),
 			}
-			if c.Bool("json") {
-				return runResultJSON(ctx, task)
-			}
-			return dispatchTask(ctx, task, c.Bool("foreground"), "snapshots prune")
+			return runResultTask[cliout.SnapshotsPrune](ctx, task, c.Bool("foreground"), "snapshots prune")
 		},
-	}
+	})
 }
 
 // logsPurge is registered as a subcommand of `treeman logs`. Lives
 // here so the read-only logs file stays focused on query paths.
 func logsPurge() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.LogsPurge](&cli.Command{
 		Name:  "purge",
 		Usage: "delete event-log rows by filter (at least one filter required)",
 		Description: `At least one filter must be supplied so an unfiltered call can
@@ -387,7 +384,6 @@ never wipe the whole table.
 			&cli.StringFlag{Name: "older-than", Usage: "duration (24h, 7d) or RFC3339 cutoff"},
 			&cli.StringSliceFlag{Name: "level", Aliases: []string{"l"}},
 			&cli.StringSliceFlag{Name: "event-type", Aliases: []string{"t"}},
-			&cli.BoolFlag{Name: "json"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			// Build the purge filter as task params; the daemon owns the
@@ -429,28 +425,21 @@ never wipe the whole table.
 				}
 				params[rpc.ParamWorktreeID] = strconv.FormatInt(row.ID, 10)
 			}
-			task := rpc.Task{Type: rpc.TaskLogsPurge, Params: params}
-			if c.Bool("json") {
-				return runResultJSON(ctx, task)
-			}
-			payload, err := resultPayload(ctx, task)
-			if err != nil {
+			var r cliout.LogsPurge
+			if err := taskResult(ctx, rpc.Task{Type: rpc.TaskLogsPurge, Params: params}, &r); err != nil {
 				return err
 			}
-			var r struct {
-				RowsRemoved int64 `json:"rows_removed"`
-			}
-			_ = json.Unmarshal(payload, &r)
-			PrintOK("removed %d event row(s)", r.RowsRemoved)
-			return nil
+			out := ui.OutputFrom(ctx)
+			out.Success("removed %d event row(s)", r.RowsRemoved)
+			return out.Result(r, noText)
 		},
-	}
+	})
 }
 
 // configSet returns the `treeman config set` subcommand. Wired into
 // ConfigCmd by misc.go.
 func configSet() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.ConfigChange](&cli.Command{
 		Name:      "set",
 		Usage:     "patch a single field of .treeman.yaml by dotted path (preserves comments + key order)",
 		ArgsUsage: "<path> <value>",
@@ -462,12 +451,11 @@ Examples:
   treeman config set worktrees.links '["./.env", "./.envrc"]'
   treeman config set --global snapshots.gc_interval_minutes 30`,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.NArg() < 2 {
-				return errors.New("usage: treeman config set <path> <value>")
+				return clierr.Usagef("%s are required", c.ArgsUsage)
 			}
 			path := c.Args().Get(0)
 			rawValue := c.Args().Get(1)
@@ -482,27 +470,35 @@ Examples:
 			if err := persistConfigBody(ctx, histRoot, p, body, layer == "global"); err != nil {
 				return err
 			}
-			prevJSON := decodePrevJSON(prev)
-			newJSON, err := json.Marshal(value)
+			previous, err := nodeValue(prev)
 			if err != nil {
-				return fmt.Errorf("encode the new value of %s: %w", path, err)
+				return fmt.Errorf("decode the previous value of %s: %w", path, err)
 			}
-			if c.Bool("json") {
-				return jsonStream(map[string]any{
-					"path":          path,
-					"previous_json": prevJSON,
-					"new_json":      string(newJSON),
-					"bytes":         len(body),
-				})
+			change := cliout.ConfigChange{File: p, Scope: layer, Key: path, Previous: previous, Value: value}
+			if err := reportConfigChange(ui.OutputFrom(ctx), change); err != nil {
+				return err
 			}
-			if prevJSON == "" {
-				PrintOK("set %s = %s (new key)", path, string(newJSON))
-			} else {
-				PrintOK("set %s: %s → %s", path, prevJSON, string(newJSON))
-			}
-			return nil
+			return ui.OutputFrom(ctx).Result(change, noText)
 		},
+	})
+}
+
+// reportConfigChange says on stderr what a config set changed.
+func reportConfigChange(out *ui.Output, change cliout.ConfigChange) error {
+	value, err := json.Marshal(change.Value)
+	if err != nil {
+		return fmt.Errorf("encode the new value of %s: %w", change.Key, err)
 	}
+	if change.Previous == nil {
+		out.Success("set %s = %s (new key)", change.Key, value)
+		return nil
+	}
+	previous, err := json.Marshal(change.Previous)
+	if err != nil {
+		return fmt.Errorf("encode the previous value of %s: %w", change.Key, err)
+	}
+	out.Success("set %s: %s → %s", change.Key, previous, value)
+	return nil
 }
 
 // applyConfigSet reads the config file at p, patches the dotted path
@@ -555,21 +551,17 @@ func applyConfigSet(p, layer, path, rawValue string) (body []byte, prev *yaml.No
 	return body, prev, value, nil
 }
 
-// decodePrevJSON renders a patched-over node as compact JSON for the
-// "old → new" diff line. Returns "" for a new key or any decode failure.
-func decodePrevJSON(prev *yaml.Node) string {
+// nodeValue decodes a patched-over node into the value it holds; nil
+// for a new key.
+func nodeValue(prev *yaml.Node) (any, error) {
 	if prev == nil {
-		return ""
+		return nil, nil
 	}
 	var v any
-	if prev.Decode(&v) != nil {
-		return ""
+	if err := prev.Decode(&v); err != nil {
+		return nil, err
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	return string(b)
+	return v, nil
 }
 
 // resolveConfigScope picks the config file a scoped write/read targets

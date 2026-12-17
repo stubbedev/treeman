@@ -1,10 +1,6 @@
 package cmd
 
 import (
-	"bytes"
-	"context"
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,23 +67,11 @@ func (f *landingFixture) record(t *testing.T, eventType string) {
 
 func (f *landingFixture) land(t *testing.T) {
 	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
+	c := newCapturedOutput(t, ui.ModePlain)
+	if err := landExisting(c.ctx, f.repo, f.wtPath); err != nil {
 		t.Fatal(err)
 	}
-	prevOut, prevErr := os.Stdout, ui.Err
-	var stderr bytes.Buffer
-	os.Stdout = w
-	ui.Err = &stderr //nolint:reassign // test seam: the package-level writers are the redirect point
-	landExisting(context.Background(), f.repo, f.wtPath)
-	os.Stdout = prevOut
-	ui.Err = prevErr //nolint:reassign // test seam: the package-level writers are the redirect point
-	_ = w.Close()
-	out, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.stdout, f.stderr = string(out), stderr.String()
+	f.stdout, f.stderr = c.stdout.String(), c.stderr.String()
 }
 
 func (f *landingFixture) finalizesQueued() int {

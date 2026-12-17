@@ -1,11 +1,11 @@
 package cmd
 
-// cliSink routes wt orchestrator status lines through the CLI's
-// PrintOK / PrintWarn / PrintInfo helpers — which in turn delegate
-// to the ui package, so behavior like the --print-path stdout
-// hijack (ui.Out = os.Stderr) is preserved.
-type cliSink struct{}
+import "github.com/stubbedev/treeman/internal/ui"
 
-func (cliSink) OK(format string, args ...any)   { PrintOK(format, args...) }
-func (cliSink) Warn(format string, args ...any) { PrintWarn(format, args...) }
-func (cliSink) Info(format string, args ...any) { PrintInfo(format, args...) }
+// cliSink routes the wt orchestrator's status lines to the CLI's
+// stderr.
+type cliSink struct{ out *ui.Output }
+
+func (s cliSink) OK(format string, args ...any)   { s.out.Success(format, args...) }
+func (s cliSink) Warn(format string, args ...any) { s.out.Warn(format, args...) }
+func (s cliSink) Info(format string, args ...any) { s.out.Info(format, args...) }

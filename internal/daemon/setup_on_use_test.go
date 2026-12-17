@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -49,7 +50,7 @@ func TestEngineTasksOnADormantWorktreeRunItsSetupFirst(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var res engineTaskResult
+			var res cliout.Preparation
 			if err := json.Unmarshal(out, &res); err != nil {
 				t.Fatal(err)
 			}
@@ -74,7 +75,7 @@ func TestPrepareOfASetUpWorktreeRunsNoSetup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var res engineTaskResult
+	var res cliout.Preparation
 	if err := json.Unmarshal(out, &res); err != nil {
 		t.Fatal(err)
 	}

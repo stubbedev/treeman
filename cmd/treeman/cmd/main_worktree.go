@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -25,13 +27,12 @@ func MainCmd() *cli.Command {
 		Name:  "main",
 		Usage: "manage main-worktree enrollment (per-branch DBs at repo root)",
 		Commands: []*cli.Command{
-			{
+			withResult[cliout.MainWorktree](&cli.Command{
 				Name:   "enable",
 				Usage:  "opt the repo root into the watcher lifecycle",
-				Flags:  []cli.Flag{},
 				Action: mainEnableAction,
-			},
-			{
+			}),
+			withResult[cliout.MainWorktree](&cli.Command{
 				Name:  "disable",
 				Usage: "remove the repo root from the watcher lifecycle",
 				Flags: []cli.Flag{
@@ -41,15 +42,12 @@ func MainCmd() *cli.Command {
 					},
 				},
 				Action: mainDisableAction,
-			},
-			{
-				Name:  "status",
-				Usage: "show main-worktree enrollment state",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "json"},
-				},
+			}),
+			withResult[cliout.MainWorktree](&cli.Command{
+				Name:   "status",
+				Usage:  "show main-worktree enrollment state",
 				Action: mainStatusAction,
-			},
+			}),
 		},
 	}
 }
@@ -79,11 +77,11 @@ func mainEnableAction(ctx context.Context, c *cli.Command) error {
 		)
 	}
 	if resp.Kind == rpc.KindPlanQueued {
-		PrintOK("main worktree enabled (%s) — setup hooks + prepare queued (see `treeman logs tail --follow`)", repoRoot)
-		return nil
+		ui.OutputFrom(ctx).Success("main worktree enabled (%s) — setup hooks + prepare queued (see `treeman logs tail --follow`)", repoRoot)
+	} else {
+		ui.OutputFrom(ctx).Success("main worktree enabled (%s) — setup hooks + prepare complete", repoRoot)
 	}
-	PrintOK("main worktree enabled (%s) — setup hooks + prepare complete", repoRoot)
-	return nil
+	return printMainStatus(ctx, repoRoot)
 }
 
 func mainDisableAction(ctx context.Context, c *cli.Command) error {
@@ -100,58 +98,67 @@ func mainDisableAction(ctx context.Context, c *cli.Command) error {
 			Type: rpc.TaskMainPurgeDBs, RepoPath: repoRoot,
 			InheritedEnv: CaptureInheritedEnv(),
 		}, true, "main purge"); err != nil {
-			ui.Warn("purge: %v", err)
-			ui.Hint("config left enabled; re-run `treeman main disable --purge` after fixing the engine reachability issue")
+			ui.OutputFrom(ctx).Warn("purge: %v", err)
+			ui.OutputFrom(ctx).Hint("config left enabled; re-run `treeman main disable --purge` after fixing the engine reachability issue")
 			return nil
 		}
 	}
 	if err := patchMainWorktreeConfig(ctx, repoRoot, false); err != nil {
 		return err
 	}
-	PrintOK("main worktree disabled (%s)", repoRoot)
-	return nil
+	ui.OutputFrom(ctx).Success("main worktree disabled (%s)", repoRoot)
+	return printMainStatus(ctx, repoRoot)
 }
 
-func mainStatusAction(ctx context.Context, c *cli.Command) error {
+func mainStatusAction(ctx context.Context, _ *cli.Command) error {
 	repoRoot, err := resolveRepo()
 	if err != nil {
 		return err
 	}
+	return printMainStatus(ctx, repoRoot)
+}
+
+// printMainStatus prints the main-worktree enrollment of repoRoot.
+func printMainStatus(ctx context.Context, repoRoot string) error {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-
 	row, branch, err := lookupMainStatus(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
-
-	if c.Bool("json") {
-		return jsonStream(map[string]any{
-			"repo":           repoRoot,
-			"enabled":        cfg.MainWorktree.Enabled,
-			"row_id":         row.ID,
-			"slug":           row.Slug,
-			"branch":         row.Branch,
-			"current_branch": branch,
-		})
+	doc := cliout.MainWorktree{
+		Repo:          repoRoot,
+		Enabled:       cfg.MainWorktree.Enabled,
+		CurrentBranch: cliout.String(branch),
+		WorktreeID:    cliout.Int64(row.ID),
+		Slug:          cliout.String(row.Slug),
+		Branch:        cliout.String(row.Branch),
 	}
+	return ui.OutputFrom(ctx).Result(doc, func(w io.Writer) { printMainWorktree(w, doc) })
+}
 
+func printMainWorktree(w io.Writer, doc cliout.MainWorktree) {
 	enabled := ui.Gray("false")
-	if cfg.MainWorktree.Enabled {
+	if doc.Enabled {
 		enabled = ui.Green("true")
 	}
-	ui.Plain("%s", ui.Bold(repoRoot))
-	ui.Plain("  %s %s", ui.Dim("enabled        :"), enabled)
-	ui.Plain("  %s %s", ui.Dim("current branch :"), ui.Cyan(branch))
-	if row.ID == 0 {
-		ui.Plain("  %s %s", ui.Dim("enrolled       :"), ui.Gray("no row"))
-		return nil
+	_, _ = fmt.Fprintln(w, ui.Bold(doc.Repo))
+	_, _ = fmt.Fprintf(w, "  %s %s\n", ui.Dim("enabled        :"), enabled)
+	_, _ = fmt.Fprintf(w, "  %s %s\n", ui.Dim("current branch :"), ui.Cyan(deref(doc.CurrentBranch)))
+	if doc.WorktreeID == nil {
+		_, _ = fmt.Fprintf(w, "  %s %s\n", ui.Dim("enrolled       :"), ui.Gray("no row"))
+		return
 	}
-	ui.Plain("  %s %s %s", ui.Dim("enrolled slug  :"), ui.Cyan(row.Slug), ui.Dim(fmt.Sprintf("(row %d)", row.ID)))
-	ui.Plain("  %s %s", ui.Dim("enrolled branch:"), ui.Cyan(row.Branch))
-	return nil
+	_, _ = fmt.Fprintf(
+		w,
+		"  %s %s %s\n",
+		ui.Dim("enrolled slug  :"),
+		ui.Cyan(deref(doc.Slug)),
+		ui.Dim(fmt.Sprintf("(row %d)", *doc.WorktreeID)),
+	)
+	_, _ = fmt.Fprintf(w, "  %s %s\n", ui.Dim("enrolled branch:"), ui.Cyan(deref(doc.Branch)))
 }
 
 // patchMainWorktreeConfig surgically rewrites the `main_worktree:`

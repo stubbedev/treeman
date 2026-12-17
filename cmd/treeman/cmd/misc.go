@@ -2,12 +2,16 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,18 +40,21 @@ import (
 	"github.com/stubbedev/treeman/internal/ui"
 	wt2 "github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 // PrepareCmd — `treeman prepare` runs the full pipeline foreground.
 func PrepareCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Preparation](&cli.Command{
 		Name:          "prepare",
 		Usage:         "ensure → dump → migrate → snapshot → replicate",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
+		Description: `Default is dispatch-and-return; --foreground blocks until the
+prepare finished. With --json it always runs to completion and prints
+the per-database outcomes.`,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{
 				Name:  "no-daemon",
 				Usage: "run synchronously in this process without connecting to or starting a daemon (for CI)",
@@ -74,7 +81,7 @@ func PrepareCmd() *cli.Command {
 			wtPath, repoRoot := target.Path, target.RepoRoot
 			// --dry-run (#60): the MCP prepare_dry_run core, in-process.
 			if c.Bool("dry-run") {
-				return previewPrepare(ctx, c, wtPath, repoRoot)
+				return previewPrepare(ctx, wtPath, repoRoot)
 			}
 			task := rpc.PrepareArgs{Fresh: c.Bool("fresh")}.Task(repoRoot, wtPath, CaptureInheritedEnv())
 			if c.Bool("no-daemon") {
@@ -82,25 +89,51 @@ func PrepareCmd() *cli.Command {
 				if err != nil {
 					return err
 				}
-				if !c.Bool("json") {
-					return reportInlineResult(resp, "prepare")
+				var prep cliout.Preparation
+				if err := decodeTaskResult(resp, "prepare", &prep); err != nil {
+					return err
 				}
-				for _, result := range resp.TaskResults {
-					if !result.OK {
-						return fmt.Errorf("%s: %s", result.Type, result.Message)
-					}
-					if _, err := fmt.Fprintln(ui.Out, result.PayloadJSON); err != nil {
-						return err
-					}
-				}
-				return nil
+				return printPreparation(ctx, "prepare", prep)
 			}
-			if c.Bool("json") {
-				return runResultJSON(ctx, task)
-			}
-			return dispatchTask(ctx, task, c.Bool("foreground"), "prepare")
+			return runResultTask[cliout.Preparation](ctx, task, c.Bool("foreground"), "prepare")
 		},
+	}, variant[cliout.PreparePlan]("dry-run"))
+}
+
+// runResultTask dispatches task like any other, or with --json runs it
+// to completion and prints its result, a T.
+func runResultTask[T any](ctx context.Context, task rpc.Task, foreground bool, label string) error {
+	out := ui.OutputFrom(ctx)
+	if out.Mode() != ui.ModeJSON {
+		return dispatchTask(ctx, task, foreground, label)
 	}
+	var v T
+	if err := taskResult(ctx, task, &v); err != nil {
+		return err
+	}
+	return out.JSON(v)
+}
+
+// printPreparation prints the outcomes of a finished prepare or db
+// reset: its JSON with --json, otherwise one line per database.
+func printPreparation(ctx context.Context, label string, prep cliout.Preparation) error {
+	out := ui.OutputFrom(ctx)
+	out.Success("%s complete", label)
+	return out.Result(prep, func(w io.Writer) {
+		if prep.SetUp {
+			_, _ = fmt.Fprintln(w, "the worktree was dormant: its full setup ran instead")
+		}
+		for _, o := range prep.Outcomes {
+			how := "cold build"
+			if o.CacheHit {
+				how = "cache hit"
+			}
+			if o.Skipped != nil {
+				how = "skipped: " + *o.Skipped
+			}
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", o.Engine, o.SourceDB, how)
+		}
+	})
 }
 
 // The daemon is the preferred mutator of repo/worktree state: the CLI
@@ -121,10 +154,11 @@ func dispatchTask(ctx context.Context, task rpc.Task, foreground bool, label str
 	resp := submitPlan(ctx, rpc.Plan(false, rpc.One(task)))
 	switch resp.Kind {
 	case rpc.KindPlanQueued:
-		PrintOK("queued: %s detached to daemon — follow with `treeman logs tail --follow` (or re-run with --foreground)", label)
+		ui.OutputFrom(ctx).
+			Success("queued: %s detached to daemon — follow with `treeman logs tail --follow` (or re-run with --foreground)", label)
 		return nil
 	case rpc.KindPlanResult:
-		return reportInlineResult(resp, label) // ran in-process (no daemon)
+		return reportInlineResult(ctx, resp, label) // ran in-process (no daemon)
 	default:
 		return fmt.Errorf("%s: %s", label, resp.Message)
 	}
@@ -145,7 +179,7 @@ func foregroundTask(ctx context.Context, task rpc.Task, label string) error {
 		if !errors.Is(err, rpc.ErrDaemonUnreachable) {
 			return fmt.Errorf("%s: %w", label, err)
 		}
-		return reportInlineResult(submitPlan(ctx, rpc.Plan(true, rpc.One(task))), label)
+		return reportInlineResult(ctx, submitPlan(ctx, rpc.Plan(true, rpc.One(task))), label)
 	}
 	defer cancel()
 	req := rpc.Plan(false, rpc.One(task))
@@ -153,66 +187,52 @@ func foregroundTask(ctx context.Context, task rpc.Task, label string) error {
 	resp := submitPlan(ctx, req)
 	switch resp.Kind {
 	case rpc.KindPlanQueued:
-		return streamPlanEvents(ch, label)
+		return streamPlanEvents(ui.OutputFrom(ctx), ch, label)
 	case rpc.KindPlanResult:
 		// The daemon went away between subscribe and dispatch;
 		// submitPlan ran the plan in-process to completion.
-		return reportInlineResult(resp, label)
+		return reportInlineResult(ctx, resp, label)
 	default:
 		return fmt.Errorf("%s: %s", label, resp.Message)
 	}
 }
 
-// reportInlineResult prints the outcome of an in-process plan run and
+// reportInlineResult reports the outcome of an in-process plan run and
 // surfaces the first failed task as an error.
-func reportInlineResult(resp rpc.Response, label string) error {
+func reportInlineResult(ctx context.Context, resp rpc.Response, label string) error {
 	if err := resp.Failure(); err != nil {
 		return fmt.Errorf("%s: %w", label, err)
 	}
-	PrintOK("%s complete", label)
+	ui.OutputFrom(ctx).Success("%s complete", label)
 	return nil
 }
 
-// resultTask runs a single-task plan to completion and returns the
-// per-task results (for --json / result-oriented callers). Dispatched to
-// the daemon when reachable, otherwise run in-process. A failed task
-// surfaces as an error.
-func resultTask(ctx context.Context, task rpc.Task) ([]rpc.TaskResult, error) {
-	resp := submitPlan(ctx, rpc.Plan(true, rpc.One(task)))
-	if resp.Kind == rpc.KindError {
-		return nil, errors.New(resp.Message)
-	}
-	if resp.Kind != rpc.KindPlanResult {
-		return nil, fmt.Errorf("unexpected response %q", resp.Kind)
-	}
-	for _, r := range resp.TaskResults {
-		if !r.OK {
-			return resp.TaskResults, fmt.Errorf("%s: %s", r.Type, r.Message)
-		}
-	}
-	return resp.TaskResults, nil
+// taskResult runs a single-task plan to completion — on the daemon
+// when reachable, otherwise in-process — and decodes the task's
+// payload into v. A failed task surfaces as an error.
+func taskResult(ctx context.Context, task rpc.Task, v any) error {
+	return decodeTaskResult(submitPlan(ctx, rpc.Plan(true, rpc.One(task))), task.Type, v)
 }
 
-// resultPayload runs a single-task result plan and returns the task's
-// JSON payload bytes, for callers that render a human summary from the
-// structured result.
-func resultPayload(ctx context.Context, task rpc.Task) ([]byte, error) {
-	results, err := resultTask(ctx, task)
-	if err != nil || len(results) == 0 {
-		return nil, err
+// decodeTaskResult decodes the payload of the one task of a finished
+// plan into v, or fails with the plan's or the task's failure.
+func decodeTaskResult(resp rpc.Response, label string, v any) error {
+	switch {
+	case resp.Kind == rpc.KindError:
+		return fmt.Errorf("%s: %s", label, resp.Message)
+	case resp.Kind != rpc.KindPlanResult:
+		return fmt.Errorf("%s: unexpected response %q", label, resp.Kind)
+	case len(resp.TaskResults) != 1:
+		return fmt.Errorf("%s: the plan returned %d task results, want 1", label, len(resp.TaskResults))
 	}
-	return []byte(results[0].PayloadJSON), nil
-}
-
-// runResultJSON runs a single-task result plan and prints the task's
-// structured JSON payload to stdout (the --json surface).
-func runResultJSON(ctx context.Context, task rpc.Task) error {
-	payload, err := resultPayload(ctx, task)
-	if err != nil || payload == nil {
-		return err
+	r := resp.TaskResults[0]
+	if !r.OK {
+		return fmt.Errorf("%s: %s", r.Type, r.Message)
 	}
-	_, werr := fmt.Fprintln(ui.Out, string(payload))
-	return werr
+	if err := json.Unmarshal([]byte(r.PayloadJSON), v); err != nil {
+		return fmt.Errorf("%s: decode the task result: %w", label, err)
+	}
+	return nil
 }
 
 // finalizeTask is the worktree-finalize tail (setup hooks + prepare) —
@@ -225,11 +245,11 @@ func finalizeTask(repoRoot, wtPath string) rpc.Task {
 // the sole writer of .treeman.yaml. The daemon snapshots the previous
 // content, atomic-writes the new body, and reloads the repo.
 func writeConfig(ctx context.Context, repoRoot, path string, body []byte) error {
-	_, err := resultTask(ctx, rpc.Task{
+	var written struct{}
+	return taskResult(ctx, rpc.Task{
 		Type: rpc.TaskConfigWrite, RepoPath: repoRoot,
 		Params: map[string]string{rpc.ParamPath: path, rpc.ParamBody: string(body)},
-	})
-	return err
+	}, &written)
 }
 
 // strictDaemon records whether this invocation demands a live daemon
@@ -279,7 +299,8 @@ func submitPlan(ctx context.Context, req rpc.Request) rpc.Response {
 	// Say so BEFORE running: without this line a task the user expects
 	// to queue detached silently blocks the terminal for the whole
 	// prepare instead.
-	PrintWarn("daemon unreachable — running in-process (blocks until done; `treeman daemon start` restores detached dispatch)")
+	ui.OutputFrom(ctx).
+		Warn("daemon unreachable — running in-process (blocks until done; `treeman daemon start` restores detached dispatch)")
 	resp, err = daemon.RunPlanInProcess(ctx, *req.RunPlan)
 	if err != nil {
 		return rpc.Response{Kind: rpc.KindError, Message: err.Error()}
@@ -307,7 +328,7 @@ func subscribeRun(ctx context.Context, runID string) (<-chan rpc.EventEnvelope, 
 // returns when the daemon emits the terminal event: nil on plan:end,
 // an error on a run_plan error event. A closed channel (daemon gone)
 // returns a best-effort error.
-func streamPlanEvents(ch <-chan rpc.EventEnvelope, label string) error {
+func streamPlanEvents(out *ui.Output, ch <-chan rpc.EventEnvelope, label string) error {
 	for ev := range ch {
 		switch ev.EventType {
 		case store.EvtPlanEnd:
@@ -317,50 +338,53 @@ func streamPlanEvents(ch <-chan rpc.EventEnvelope, label string) error {
 				return fmt.Errorf("%s failed: %s", label, ev.Message)
 			}
 		}
-		printTaskEvent(ev)
+		printTaskEvent(out, ev)
 	}
 	return fmt.Errorf("%s: daemon closed the event stream before completion", label)
 }
 
 // printTaskEvent renders one streamed event line for a foreground plan.
-func printTaskEvent(ev rpc.EventEnvelope) {
+func printTaskEvent(out *ui.Output, ev rpc.EventEnvelope) {
 	switch ev.Level {
 	case store.LevelError, store.LevelWarn:
-		PrintWarn("%s: %s", ev.EventType, ev.Message)
+		out.Warn("%s: %s", ev.EventType, ev.Message)
 	default:
-		PrintInfo("%s: %s", ev.EventType, ev.Message)
+		out.Info("%s: %s", ev.EventType, ev.Message)
 	}
 }
 
 // previewPrepare implements `prepare --dry-run` (#60): the MCP
 // prepare_dry_run core in-process — per-store names, dumps,
 // migrate/seed commands and fanout, nothing executed.
-func previewPrepare(_ context.Context, c *cli.Command, wtPath, repoRoot string) error {
-	plan, err := mcpsrv.PrepareDryRunPlan(context.Background(), wtPath, repoRoot)
+func previewPrepare(ctx context.Context, wtPath, repoRoot string) error {
+	plan, err := mcpsrv.PrepareDryRunPlan(ctx, wtPath, repoRoot)
 	if err != nil {
 		return err
 	}
-	if c.Bool("json") {
-		return json.NewEncoder(ui.Out).Encode(plan)
+	stores := make([]any, len(plan.Stores))
+	for i, db := range plan.Stores {
+		stores[i] = db
 	}
-	PrintInfo("prepare plan for %s (repo %s, slug %s) — nothing was executed:", plan.WorktreePath, plan.Repo, plan.Slug)
-	for _, db := range plan.Stores {
-		detail := db.Name
-		if db.PerBranch {
-			detail += " (per: branch)"
+	doc := cliout.PreparePlan{Worktree: plan.WorktreePath, Repo: plan.Repo, Slug: plan.Slug, Stores: stores}
+	return ui.OutputFrom(ctx).Result(doc, func(w io.Writer) {
+		_, _ = fmt.Fprintf(w, "prepare plan for %s (repo %s, slug %s) — nothing was executed:\n", plan.WorktreePath, plan.Repo, plan.Slug)
+		for _, db := range plan.Stores {
+			detail := db.Name
+			if db.PerBranch {
+				detail += " (per: branch)"
+			}
+			if db.FanoutTarget > 0 {
+				detail = fmt.Sprintf("%s + %d clone(s)", detail, db.FanoutTarget)
+			}
+			_, _ = fmt.Fprintf(w, "  %s (%s) → %s\n", ui.Bold(db.Store), db.Engine, detail)
+			if db.Migrate != nil {
+				_, _ = fmt.Fprintf(w, "    migrate: %s\n", db.Migrate.Run)
+			}
+			if db.Seed != nil {
+				_, _ = fmt.Fprintf(w, "    seed: %s\n", db.Seed.Run)
+			}
 		}
-		if db.FanoutTarget > 0 {
-			detail = fmt.Sprintf("%s + %d clone(s)", detail, db.FanoutTarget)
-		}
-		PrintInfo("  %s (%s) → %s", ui.Bold(db.Store), db.Engine, detail)
-		if db.Migrate != nil {
-			ui.Hint("migrate: %s", db.Migrate.Run)
-		}
-		if db.Seed != nil {
-			ui.Hint("seed: %s", db.Seed.Run)
-		}
-	}
-	return nil
+	})
 }
 
 // DbCmd — `treeman db reset` re-syncs a worktree's branch_scoped
@@ -382,7 +406,7 @@ func DbCmd() *cli.Command {
 }
 
 func dbResetCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Preparation](&cli.Command{
 		Name:          "reset",
 		Usage:         "re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)",
 		ArgsUsage:     worktreeArgUsage,
@@ -392,7 +416,6 @@ func dbResetCmd() *cli.Command {
 				Name:  "engine",
 				Usage: "restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
 			},
-			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{
 				Name:  "dry-run",
 				Usage: "list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere",
@@ -413,23 +436,20 @@ func dbResetCmd() *cli.Command {
 			// dry_run returns — pure name math, no daemon dispatch,
 			// no engine connections.
 			if c.Bool("dry-run") {
-				return previewBranchReset(ctx, c, repoRoot, wtPath)
+				return previewBranchReset(ctx, c.String("engine"), repoRoot, wtPath)
 			}
 			task := rpc.Task{
 				Type: rpc.TaskDBReset, RepoPath: repoRoot, WorktreePath: wtPath,
 				Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
 				InheritedEnv: CaptureInheritedEnv(),
 			}
-			if c.Bool("json") {
-				return runResultJSON(ctx, task)
-			}
-			return dispatchTask(ctx, task, c.Bool("foreground"), "db reset")
+			return runResultTask[cliout.Preparation](ctx, task, c.Bool("foreground"), "db reset")
 		},
-	}
+	}, variant[cliout.StorePlan]("dry-run"))
 }
 
 func dbSaveCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.BranchSaves](&cli.Command{
 		Name:          "save",
 		Usage:         "capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)",
 		ArgsUsage:     worktreeArgUsage,
@@ -439,7 +459,6 @@ func dbSaveCmd() *cli.Command {
 				Name:  "engine",
 				Usage: "restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
 			},
-			&cli.BoolFlag{Name: "json"},
 			foregroundFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -457,23 +476,17 @@ func dbSaveCmd() *cli.Command {
 				Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
 				InheritedEnv: CaptureInheritedEnv(),
 			}
-			if c.Bool("json") {
-				return runResultJSON(ctx, task)
-			}
-			return dispatchTask(ctx, task, c.Bool("foreground"), "db save")
+			return runResultTask[cliout.BranchSaves](ctx, task, c.Bool("foreground"), "db save")
 		},
-	}
+	})
 }
 
 func dbStatusCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.BranchScopedStore](&cli.Command{
 		Name:          "status",
 		Usage:         "show branch_scoped state: active namespace, current branch, and resumable branches (defaults to the cwd's worktree)",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
-		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
-		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			selector, err := worktreeArg(c, 0)
 			if err != nil {
@@ -487,27 +500,25 @@ func dbStatusCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			if c.Bool("json") {
-				return jsonStream(map[string]any{"databases": dbs})
-			}
+			out := ui.OutputFrom(ctx)
 			if len(dbs) == 0 {
-				PrintInfo("no branch_scoped databases configured")
-				return nil
+				out.Info("no store has per: branch")
 			}
-			for _, d := range dbs {
-				active := d.ActiveBranch
-				if active == "" {
-					active = ui.Dim("(none)")
-				} else {
-					active = ui.Cyan(active)
-				}
-				ui.Plain("%s %s — active branch: %s; resumable: %s",
-					ui.Cyan("["+d.Engine+"]"), ui.Bold(d.Active), active,
-					ui.Dim(strings.Join(d.ResumableBranches, ", ")))
+			docs := make([]cliout.BranchScopedStore, len(dbs))
+			tbl := ui.NewTable("STORE", "ENGINE", "ACTIVE", "ACTIVE BRANCH", "RESUMABLE")
+			for i, d := range dbs {
+				docs[i] = d.JSON()
+				tbl.Row(
+					ui.Bold(d.Store),
+					ui.Cyan(d.Engine),
+					d.Active,
+					ui.Cyan(d.ActiveBranch),
+					ui.Dim(strings.Join(d.ResumableBranches, ",")),
+				)
 			}
-			return nil
+			return out.Result(docs, func(io.Writer) { out.Table(tbl) })
 		},
-	}
+	})
 }
 
 // dbStatus reports the branch_scoped swap state per database of a
@@ -541,12 +552,11 @@ func HookCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "hook",
 		Usage: "run a hook phase",
-		Commands: []*cli.Command{{
+		Commands: []*cli.Command{withResult[cliout.HookTriggerRun](&cli.Command{
 			Name:      "run",
 			Usage:     "run a hook phase in a worktree using its repo's config",
 			ArgsUsage: "<" + hooks.JoinTriggers(hooks.ManualTriggers()) + "> " + worktreeArgUsage,
 			Flags: []cli.Flag{
-				&cli.BoolFlag{Name: "json"},
 				foregroundFlag(),
 			},
 			Action: func(ctx context.Context, c *cli.Command) error {
@@ -572,12 +582,9 @@ func HookCmd() *cli.Command {
 					Params:       map[string]string{rpc.ParamPhase: phase},
 					InheritedEnv: CaptureInheritedEnv(),
 				}
-				if c.Bool("json") {
-					return runResultJSON(ctx, task)
-				}
-				return dispatchTask(ctx, task, c.Bool("foreground"), "hook "+phase)
+				return runResultTask[cliout.HookTriggerRun](ctx, task, c.Bool("foreground"), "hook "+phase)
 			},
-		}},
+		})},
 	}
 }
 
@@ -632,43 +639,29 @@ func ConfigCmd() *cli.Command {
 		Name:  "config",
 		Usage: "config helpers",
 		Commands: []*cli.Command{
-			{
+			withResult[cliout.ConfigValidation](&cli.Command{
 				Name:  "validate",
 				Usage: "validate the config loads without error",
-				Flags: []cli.Flag{&cli.BoolFlag{Name: "json"}},
 				Action: func(ctx context.Context, c *cli.Command) error {
 					repoRoot, err := resolveRepo()
 					if err != nil {
-						if c.Bool("json") {
-							return jsonStream(map[string]any{"ok": false, "error": err.Error()})
-						}
 						return err
 					}
 					cfg, err := resolve.LoadResolved(repoRoot)
 					if err != nil {
-						if c.Bool("json") {
-							return jsonStream(map[string]any{"ok": false, "repo": repoRoot, "error": err.Error()})
-						}
 						return err
 					}
-					if c.Bool("json") {
-						return jsonStream(map[string]any{
-							"ok":     true,
-							"repo":   repoRoot,
-							"stores": len(cfg.Stores),
-						})
-					}
-					PrintOK("config loaded (%d stores configured)", len(cfg.Stores))
-					return nil
+					out := ui.OutputFrom(ctx)
+					out.Success("config loaded (%d stores configured)", len(cfg.Stores))
+					return out.Result(cliout.ConfigValidation{Repo: repoRoot, Stores: len(cfg.Stores)}, noText)
 				},
-			},
-			{
+			}),
+			withResult[cliout.ConfigDocument](&cli.Command{
 				Name:  "show",
 				Usage: "dump the resolved config",
 				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "resolved"},
-					&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
-					&cli.BoolFlag{Name: "json"},
+					&cli.BoolFlag{Name: "resolved", Usage: "also print the connection each engine resolves to"},
+					pagerFlag(),
 				},
 				Action: func(ctx context.Context, c *cli.Command) error {
 					repoRoot, err := resolveRepo()
@@ -679,34 +672,19 @@ func ConfigCmd() *cli.Command {
 					if err != nil {
 						return err
 					}
-					if c.Bool("json") {
-						out := map[string]any{"repo": repoRoot, "config": cfg}
-						if c.Bool("resolved") {
-							out["resolved"] = resolve.Resolve(&cfg, repoRoot)
-						}
-						return jsonStream(out)
+					doc, err := configDocument(repoRoot, &cfg, c.Bool("resolved"))
+					if err != nil {
+						return err
 					}
-					pager := newPagerIfEligible(c, false, false)
-					if pager != nil {
-						_ = pager.Start()
-						defer pager.Close()
+					text, err := configText(doc)
+					if err != nil {
+						return err
 					}
-					b, _ := yaml.Marshal(cfg)
-					_, _ = fmt.Fprint(ui.Out, string(b))
-					if c.Bool("resolved") {
-						r := resolve.Resolve(&cfg, repoRoot)
-						_, _ = fmt.Fprintln(ui.Out)
-						_, _ = fmt.Fprintln(ui.Out, "# resolved connections")
-						printResolved("mysql", r.Mysql)
-						printResolved("postgres", r.Postgres)
-						printResolved("mongodb", r.Mongodb)
-						printResolved("redis", r.Redis)
-						printResolved("elasticsearch", r.Elasticsearch)
-						printResolved("s3", r.S3)
-					}
-					return nil
+					return pageIf(ctx, c, func(out *ui.Output) error {
+						return out.Result(doc, func(w io.Writer) { _, _ = io.WriteString(w, text) })
+					})
 				},
-			},
+			}),
 			configSet(),
 			configUnset(),
 			configHistory(),
@@ -722,7 +700,7 @@ func ConfigCmd() *cli.Command {
 // reload as set, so an unpatch lands in `config history` like any
 // other write.
 func configUnset() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.ConfigChange](&cli.Command{
 		Name:      "unset",
 		Usage:     "remove a key or sequence element from the config by dotted path (comments preserved, prior content lands in history)",
 		ArgsUsage: "<path>",
@@ -731,12 +709,11 @@ func configUnset() *cli.Command {
   treeman config unset patches[0]
   treeman config unset --global daemon.log_level`,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.NArg() < 1 {
-				return errors.New("usage: treeman config unset <path>")
+				return clierr.Usagef("%s is required", c.ArgsUsage)
 			}
 			path := c.Args().Get(0)
 			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
@@ -750,26 +727,18 @@ func configUnset() *cli.Command {
 			if err := persistConfigBody(ctx, histRoot, p, body, layer == "global"); err != nil {
 				return err
 			}
-			if c.Bool("json") {
-				return jsonStream(map[string]any{
-					"repo":    histRoot,
-					"file":    p,
-					"scope":   layer,
-					"unset":   path,
-					"removed": removed,
-				})
-			}
-			PrintOK("unset %s (prior content in %s history)", path, layer)
-			return nil
+			out := ui.OutputFrom(ctx)
+			out.Success("unset %s (prior content in %s history)", path, layer)
+			return out.Result(cliout.ConfigChange{File: p, Scope: layer, Key: path, Previous: removed}, noText)
 		},
-	}
+	})
 }
 
 // applyConfigUnset deletes the key/element at the dotted path and
-// returns the new file body plus the removed value rendered as JSON
-// ("" when nothing was there). Shares applyConfigSet's read / parse /
-// scope-check / validate plumbing; only the patch op differs.
-func applyConfigUnset(p, layer, path string) (body []byte, removed string, err error) {
+// returns the new file body plus the removed value (nil when nothing
+// was there). Shares applyConfigSet's read / parse / scope-check /
+// validate plumbing; only the patch op differs.
+func applyConfigUnset(p, layer, path string) (body []byte, removed any, err error) {
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		return nil, "", fmt.Errorf("read %s: %w", p, err)
@@ -798,18 +767,21 @@ func applyConfigUnset(p, layer, path string) (body []byte, removed string, err e
 	if _, err := config.Parse(body, p); err != nil {
 		return nil, "", fmt.Errorf("validation failed — patched file would not parse as config.Config: %w", err)
 	}
-	return body, decodePrevJSON(prev), nil
+	removed, err = nodeValue(prev)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode the removed value of %s: %w", path, err)
+	}
+	return body, removed, nil
 }
 
 // configHistory returns `treeman config history` — lists the per-repo
 // generations of `.treeman.yaml` stashed in SQLite each time the file
 // was overwritten by `config set` / `config write` / `main enable`.
 func configHistory() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.ConfigHistory](&cli.Command{
 		Name:  "history",
 		Usage: "list stored .treeman.yaml generations for this repo",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "global", Usage: "list generations of the user-global config instead of .treeman.yaml"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -826,52 +798,45 @@ func configHistory() *cli.Command {
 			if err != nil {
 				return err
 			}
-			if c.Bool("json") {
-				rows := make([]map[string]any, 0, len(gens))
-				for _, g := range gens {
-					rows = append(rows, map[string]any{
-						"generation": g.Generation,
-						"created_at": time.UnixMilli(g.CreatedAt).UTC().Format(time.RFC3339),
-						"bytes":      len(g.Content),
-					})
+			out := ui.OutputFrom(ctx)
+			hist := cliout.ConfigHistory{File: p, Scope: layer, Generations: make([]cliout.ConfigGeneration, len(gens))}
+			tbl := ui.NewTable("GENERATION", "REPLACED", "BYTES")
+			for i, g := range gens {
+				hist.Generations[i] = cliout.ConfigGeneration{
+					Generation: g.Generation,
+					CreatedAt:  cliout.At(time.UnixMilli(g.CreatedAt)),
+					Bytes:      len(g.Content),
 				}
-				return jsonStream(map[string]any{"repo": histRoot, "file": p, "scope": layer, "generations": rows})
+				tbl.Row(ui.Bold(strconv.FormatInt(g.Generation, 10)), formatTs(g.CreatedAt), strconv.Itoa(len(g.Content)))
 			}
 			if len(gens) == 0 {
-				ui.Info("no stored generations for %s", p)
-				return nil
+				out.Info("no stored generations for %s", p)
+			} else {
+				out.Hint("restore one with `treeman config restore <generation>`")
 			}
-			for _, g := range gens {
-				_, _ = fmt.Fprintf(ui.Out, "  %s  %s  %d bytes\n",
-					ui.Bold(fmt.Sprintf("gen %d", g.Generation)),
-					time.UnixMilli(g.CreatedAt).Local().Format("2006-01-02 15:04:05"),
-					len(g.Content))
-			}
-			ui.Hint("restore one with `treeman config restore <generation>`")
-			return nil
+			return out.Result(hist, func(io.Writer) { out.Table(tbl) })
 		},
-	}
+	})
 }
 
 // configRestore returns `treeman config restore <generation>` — writes
 // a stored generation back to `.treeman.yaml`. The current content is
 // itself snapshotted first, so a restore is reversible.
 func configRestore() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.ConfigRestore](&cli.Command{
 		Name:      "restore",
 		Usage:     "write a stored generation back to .treeman.yaml",
 		ArgsUsage: "<generation>",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "global", Usage: "restore a generation of the user-global config instead of .treeman.yaml"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.NArg() < 1 {
-				return errors.New("usage: treeman config restore <generation>")
+				return clierr.Usagef("%s is required", c.ArgsUsage)
 			}
 			gen, err := strconv.ParseInt(c.Args().Get(0), 10, 64)
 			if err != nil {
-				return fmt.Errorf("generation must be an integer: %w", err)
+				return clierr.Usagef("generation must be an integer: %v", err)
 			}
 			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
 			if err != nil {
@@ -883,8 +848,11 @@ func configRestore() *cli.Command {
 			}
 			g, err := st.GetConfigGeneration(ctx, histRoot, p, gen)
 			_ = st.Close()
-			if err != nil {
-				return fmt.Errorf("generation %d not found for %s", gen, p)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				return clierr.Classify(clierr.KindNotFound, fmt.Errorf("generation %d not found for %s", gen, p))
+			case err != nil:
+				return fmt.Errorf("read generation %d of %s: %w", gen, p, err)
 			}
 			if err := config.CheckBodyScope(g.Content, layer); err != nil {
 				return fmt.Errorf("generation %d cannot be restored: %w", gen, err)
@@ -892,49 +860,77 @@ func configRestore() *cli.Command {
 			if err := persistConfigBody(ctx, histRoot, p, g.Content, layer == "global"); err != nil {
 				return err
 			}
-			if c.Bool("json") {
-				return jsonStream(map[string]any{
-					"repo":     histRoot,
-					"file":     p,
-					"scope":    layer,
-					"restored": gen,
-					"bytes":    len(g.Content),
-				})
-			}
-			PrintOK("restored generation %d → %s (%d bytes)", gen, p, len(g.Content))
-			return nil
+			out := ui.OutputFrom(ctx)
+			out.Success("restored generation %d → %s (%d bytes)", gen, p, len(g.Content))
+			return out.Result(cliout.ConfigRestore{File: p, Scope: layer, Generation: gen, Bytes: len(g.Content)}, noText)
 		},
-	}
+	})
 }
 
-func printResolved(name string, c any) {
-	// `c` is a pointer to a resolvedConn[…] struct from
-	// internal/resolve. We only need a string representation; JSON
-	// is good enough. Write through ui.Out so the pager wrap in
-	// `config show` captures these lines too.
-	if isNil(c) {
-		_, _ = fmt.Fprintf(ui.Out, "# %s <- (none)\n", name)
-		return
-	}
-	b, err := json.Marshal(c)
+// configDocument is the merged config of repoRoot as the result of
+// `config show`, with the resolved connections when resolved is set.
+func configDocument(repoRoot string, cfg *config.Config, resolved bool) (cliout.ConfigDocument, error) {
+	body, err := yamlValue(cfg)
 	if err != nil {
-		_, _ = fmt.Fprintf(ui.Out, "# %s <- (unprintable: %v)\n", name, err)
-		return
+		return cliout.ConfigDocument{}, fmt.Errorf("render the config of %s: %w", repoRoot, err)
 	}
-	_, _ = fmt.Fprintf(ui.Out, "# %s <- %s\n", name, string(b))
+	doc := cliout.ConfigDocument{Repo: repoRoot, Config: body}
+	if !resolved {
+		return doc, nil
+	}
+	for _, conn := range resolve.Resolve(cfg, repoRoot).Connections() {
+		rc := cliout.ResolvedConnection{Engine: conn.Engine}
+		if conn.Conn != nil {
+			if rc.Connection, err = yamlValue(conn.Conn); err != nil {
+				return cliout.ConfigDocument{}, fmt.Errorf("render the resolved %s connection of %s: %w", conn.Engine, repoRoot, err)
+			}
+			rc.Source = cliout.String(conn.Source.String())
+		}
+		doc.Resolved = append(doc.Resolved, rc)
+	}
+	return doc, nil
 }
 
-func isNil(v any) bool {
-	if v == nil {
-		return true
+// yamlValue is v as the generic value its YAML encoding decodes to, so
+// its JSON carries the documented config keys rather than Go field
+// names.
+func yamlValue(v any) (any, error) {
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		return nil, err
 	}
-	if x, ok := v.(interface{ IsNil() bool }); ok {
-		return x.IsNil()
+	var out any
+	if err := yaml.Unmarshal(b, &out); err != nil {
+		return nil, err
 	}
-	// Reflection-free heuristic: stringify and look for the typed-
-	// nil shape `(*…)(nil)` — good enough for this CLI helper.
-	s := fmt.Sprintf("%v", v)
-	return s == "<nil>" || s == ""
+	return out, nil
+}
+
+// configText renders a config document as the YAML of the config,
+// followed by one comment line per resolved connection.
+func configText(doc cliout.ConfigDocument) (string, error) {
+	body, err := yaml.Marshal(doc.Config)
+	if err != nil {
+		return "", fmt.Errorf("render the config of %s: %w", doc.Repo, err)
+	}
+	var b strings.Builder
+	b.Write(body)
+	if doc.Resolved == nil {
+		return b.String(), nil
+	}
+	b.WriteString("\n# resolved connections\n")
+	for _, rc := range doc.Resolved {
+		if rc.Source == nil {
+			fmt.Fprintf(&b, "# %s <- (none)\n", rc.Engine)
+			continue
+		}
+		conn, err := json.Marshal(rc.Connection)
+		if err != nil {
+			return "", fmt.Errorf("render the resolved %s connection: %w", rc.Engine, err)
+		}
+		fmt.Fprintf(&b, "# %s <- %s %s\n", rc.Engine, *rc.Source, conn)
+	}
+	return b.String(), nil
 }
 
 // SchemaCmd — `treeman schema {dump,install}`. Generates the
@@ -986,18 +982,18 @@ func SchemaCmd() *cli.Command {
 					if out := c.String("out"); out != "" {
 						return os.WriteFile(out, b, 0o644)
 					}
-					_, err = os.Stdout.Write(append(b, '\n'))
+					_, err = ui.OutputFrom(ctx).Stdout().Write(append(b, '\n'))
 					return err
 				},
 			},
-			{
+			withResult[cliout.SchemaInstall](&cli.Command{
 				Name: "install",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{Name: "global", Usage: "write to the user-global path instead of <repo>/schemas/"},
 					&cli.BoolFlag{Name: "url", Usage: "skip the file write; point the modeline at the upstream URL"},
 				},
 				Action: schemaInstall,
-			},
+			}),
 		},
 	}
 }
@@ -1027,24 +1023,27 @@ func schemaInstall(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	out := ui.OutputFrom(ctx)
 	if target == schema.TargetURL {
-		PrintOK("using upstream URL: %s", resolved)
+		out.Success("using upstream URL: %s", resolved)
 	} else {
-		PrintOK("wrote %s", resolved)
+		out.Success("wrote %s", resolved)
 	}
+	doc := cliout.SchemaInstall{Schema: resolved}
 	if changed {
 		// The modeline file depends on the target: --global rewrites the
 		// user-global config, every other target rewrites the repo
 		// `.treeman.yaml`. Report the file actually edited.
-		modelineFile := ".treeman.yaml"
+		modelineFile := filepath.Join(repoRoot, ".treeman.yaml")
 		if target == schema.TargetGlobal {
 			if gp, ok := config.GlobalConfigPath(); ok {
 				modelineFile = gp
 			}
 		}
-		PrintOK("updated modeline in %s → %s", modelineFile, resolved)
+		out.Success("updated modeline in %s → %s", modelineFile, resolved)
+		doc.ModelineFile = &modelineFile
 	}
-	return nil
+	return out.Result(doc, func(w io.Writer) { printLines(w, []string{resolved}) })
 }
 
 // DaemonCmd — `treeman daemon {start,stop,reload,status,install,uninstall}`.
@@ -1053,11 +1052,11 @@ func DaemonCmd() *cli.Command {
 		Name:  "daemon",
 		Usage: "daemon lifecycle",
 		Commands: []*cli.Command{
-			{
+			withResult[cliout.DaemonStatus](&cli.Command{
 				Name:   "start",
 				Usage:  "start treemand in the background (no-op when already running)",
 				Action: daemonStart,
-			},
+			}),
 			{
 				Name:   "stop",
 				Usage:  "request a graceful treemand shutdown",
@@ -1071,25 +1070,23 @@ func DaemonCmd() *cli.Command {
 				},
 				Action: daemonReload,
 			},
-			{
+			withResult[cliout.DaemonStatus](&cli.Command{
 				Name:        "status",
 				Usage:       "show whether treemand is running (pid, version, watchers)",
 				Description: "Exits 0 whether or not the daemon is up (a stopped daemon is a\nstatus, not an error) — pass --fail-if-down for scripting gates, which\nescalates a missing/mismatched daemon to exit code 3.",
 				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "json"},
 					&cli.BoolFlag{
 						Name:  "fail-if-down",
 						Usage: "exit 3 when the daemon is unreachable (or speaks the wrong protocol) instead of 0",
 					},
 				},
 				Action: daemonStatus,
-			},
-			{
+			}),
+			withResult[cliout.DaemonState](&cli.Command{
 				Name:   "state",
 				Usage:  "live runtime snapshot — watchers, in-flight finalizes/teardowns, auto-fetch backoffs (CLI twin of the MCP daemon_state tool)",
-				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json"}},
 				Action: daemonState,
-			},
+			}),
 			{
 				Name:   "install",
 				Usage:  "install + enable the treemand auto-start unit (systemd user service on Linux, launchd on macOS)",
@@ -1118,75 +1115,89 @@ func daemonReload(ctx context.Context, c *cli.Command) error {
 		ConfigReload: &rpc.ConfigReloadArgs{RepoPath: repoPath},
 	})
 	if err != nil {
-		return err
+		return daemonCallError(err)
 	}
 	if resp.Kind == rpc.KindError {
 		return fmt.Errorf("daemon: %s", resp.Message)
 	}
+	out := ui.OutputFrom(ctx)
 	if repoPath == "" {
-		PrintOK("config reload requested (all repos)")
+		out.Success("config reload requested (all repos)")
 	} else {
-		PrintOK("config reload requested (%s)", repoPath)
+		out.Success("config reload requested (%s)", repoPath)
 	}
 	return nil
+}
+
+// daemonCallError classifies the failure of an RPC to treemand: an
+// unreachable daemon is daemon_unavailable, naming how to start it.
+func daemonCallError(err error) error {
+	if errors.Is(err, rpc.ErrDaemonUnreachable) {
+		return clierr.Classify(clierr.KindDaemonUnavailable, fmt.Errorf("%w (start it with `treeman daemon start`)", err))
+	}
+	return err
 }
 
 // daemonState — `treeman daemon state` prints the daemon's live
 // runtime snapshot. Answers "is a finalize already running for this
 // worktree / why isn't this repo auto-fetching?" without reaching for
 // the MCP server.
-func daemonState(ctx context.Context, c *cli.Command) error {
+func daemonState(ctx context.Context, _ *cli.Command) error {
 	resp, err := rpc.Call(ctx, rpc.Request{Method: rpc.MethodDaemonState})
 	if err != nil {
-		return fmt.Errorf("daemon not reachable: %w (start it with `treeman daemon start`)", err)
+		return daemonCallError(err)
 	}
 	if resp.Kind == rpc.KindError {
 		return fmt.Errorf("daemon: %s", resp.Message)
 	}
-	if c.Bool("json") {
-		return jsonStream(resp.State)
+	if resp.State == nil {
+		return errors.New("daemon returned no state snapshot")
 	}
-	st := resp.State
-	if st == nil {
-		PrintInfo("daemon returned no state snapshot")
-		return nil
+	out := ui.OutputFrom(ctx)
+	st := resp.State.JSON()
+	if len(st.Watchers) == 0 && len(st.InFlightFinalizes) == 0 && len(st.InFlightTeardowns) == 0 {
+		out.Info("daemon idle — no watchers or in-flight work")
 	}
-	_, _ = fmt.Fprintf(ui.Out, "%s %d repo watcher(s)\n", ui.Bold("watchers:"), st.WatcherCount)
-	for _, w := range st.Watchers {
-		_, _ = fmt.Fprintf(ui.Out, "  %s (%d worktree(s))\n", w.Repo, w.WorktreeCount)
+	return out.Result(st, func(w io.Writer) { printDaemonState(w, st) })
+}
+
+func printDaemonState(w io.Writer, st cliout.DaemonState) {
+	_, _ = fmt.Fprintf(w, "%s %d repo watcher(s)\n", ui.Bold("watchers:"), len(st.Watchers))
+	for _, rw := range st.Watchers {
+		_, _ = fmt.Fprintf(w, "  %s (%d worktree(s))\n", rw.Repo, rw.Worktrees)
 	}
 	if len(st.WorktreeWatchers) > 0 {
-		_, _ = fmt.Fprintf(ui.Out, "%s %s\n", ui.Bold("worktree watchers:"), strings.Join(st.WorktreeWatchers, ", "))
+		_, _ = fmt.Fprintf(w, "%s %s\n", ui.Bold("worktree watchers:"), strings.Join(st.WorktreeWatchers, ", "))
 	}
 	if len(st.LifecycleWatchers) > 0 {
-		_, _ = fmt.Fprintf(ui.Out, "%s %s\n", ui.Bold("lifecycle watchers:"), strings.Join(st.LifecycleWatchers, ", "))
+		_, _ = fmt.Fprintf(w, "%s %s\n", ui.Bold("lifecycle watchers:"), strings.Join(st.LifecycleWatchers, ", "))
 	}
 	if len(st.InFlightFinalizes) > 0 {
-		_, _ = fmt.Fprintln(ui.Out, ui.Bold("in-flight finalizes:"))
+		_, _ = fmt.Fprintln(w, ui.Bold("in-flight finalizes:"))
 		for _, f := range st.InFlightFinalizes {
-			_, _ = fmt.Fprintf(ui.Out, "  %s (running %ds)\n", f.WorktreePath, f.AgeSeconds)
+			started := "unknown"
+			if f.StartedAt != nil {
+				started = string(*f.StartedAt)
+			}
+			_, _ = fmt.Fprintf(w, "  %s (started %s)\n", f.Worktree, started)
 		}
 	}
 	if len(st.InFlightTeardowns) > 0 {
-		_, _ = fmt.Fprintf(ui.Out, "%s %s\n", ui.Bold("in-flight teardowns:"), strings.Join(st.InFlightTeardowns, ", "))
+		_, _ = fmt.Fprintf(w, "%s %s\n", ui.Bold("in-flight teardowns:"), strings.Join(st.InFlightTeardowns, ", "))
 	}
 	if len(st.SyncBackoffs) > 0 {
-		_, _ = fmt.Fprintln(ui.Out, ui.Bold("auto-fetch backoffs:"))
+		_, _ = fmt.Fprintln(w, ui.Bold("auto-fetch backoffs:"))
 		for _, b := range st.SyncBackoffs {
 			next := "eligible now"
-			if b.NextRetryUnix > 0 {
-				next = "next retry " + time.Unix(b.NextRetryUnix, 0).Format(time.TimeOnly)
+			if b.NextRetryAt != nil {
+				next = "next retry " + string(*b.NextRetryAt)
 			}
-			_, _ = fmt.Fprintf(ui.Out, "  %s: %d consecutive failure(s), %s\n", b.RepoPath, b.ConsecFailures, next)
+			_, _ = fmt.Fprintf(w, "  %s: %d consecutive failure(s), %s\n", b.Repo, b.ConsecFailures, next)
 		}
 	}
-	for repo, reason := range st.SyncLastSkips {
-		_, _ = fmt.Fprintf(ui.Out, "%s %s: %s\n", ui.Bold("last fetch skip:"), repo, reason)
+	for _, repo := range slices.Sorted(maps.Keys(st.SyncLastSkips)) {
+		_, _ = fmt.Fprintf(w, "%s %s: %s\n", ui.Bold("last fetch skip:"), repo, st.SyncLastSkips[repo])
 	}
-	if st.WatcherCount == 0 && len(st.InFlightFinalizes) == 0 && len(st.InFlightTeardowns) == 0 {
-		PrintInfo("daemon idle — no watchers or in-flight work")
-	}
-	return nil
 }
 
 func daemonStart(ctx context.Context, c *cli.Command) error {
@@ -1194,67 +1205,61 @@ func daemonStart(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	out := ui.OutputFrom(ctx)
 	if pid > 0 {
-		PrintOK("treemand started (pid %d)", pid)
+		out.Success("treemand started (pid %d)", pid)
 	}
-	return nil
+	status, err := daemonctl.Status(ctx)
+	if err != nil {
+		return err
+	}
+	return out.Result(status, func(w io.Writer) { printDaemonStatus(w, status) })
 }
 
 func daemonStop(ctx context.Context, c *cli.Command) error {
 	if err := daemonctl.Stop(ctx); err != nil {
 		return err
 	}
-	PrintOK("daemon shutdown requested")
+	ui.OutputFrom(ctx).Success("daemon shutdown requested")
 	return nil
 }
 
+func printDaemonStatus(w io.Writer, st cliout.DaemonStatus) {
+	if st.Status != daemonctl.StatusRunning {
+		_, _ = fmt.Fprintln(w, st.Status)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "running\t%s\t%d\t%d\n", *st.Version, *st.PID, *st.Watchers)
+}
+
 func daemonStatus(ctx context.Context, c *cli.Command) error {
-	resp, err := rpc.Call(ctx, rpc.Request{Method: rpc.MethodStatus})
-	var pme *rpc.ProtocolMismatchError
-	mismatch := errors.As(err, &pme)
-	if err != nil && !mismatch && !errors.Is(err, rpc.ErrDaemonUnreachable) {
-		return fmt.Errorf("query daemon status: %w", err)
-	}
-	if c.Bool("json") {
-		out := map[string]any{}
-		if err != nil {
-			out["status"] = "not-running"
-			out["error"] = err.Error()
-		} else {
-			out["status"] = "running"
-			out["version"] = resp.DaemonVersion
-			out["pid"] = resp.Pid
-			out["watchers"] = resp.WatcherCount
-		}
-		if mismatch {
-			out["status"] = "protocol-mismatch"
-		}
-		if jerr := jsonStream(out); jerr != nil {
-			return jerr
-		}
-		if c.Bool("fail-if-down") && err != nil {
-			return cli.Exit("", 3)
-		}
-		return nil
-	}
+	status, err := daemonctl.Status(ctx)
 	if err != nil {
-		if mismatch {
-			ui.Warn("treemand protocol mismatch")
-			ui.Hint("%s", pme.Error())
-		} else {
-			ui.Warn("daemon not running")
-			ui.Hint("start it with: treeman daemon start")
-			ui.Hint("or auto-launch on login: treeman daemon install")
-		}
-		// A stopped daemon is a status, not an error — unless the caller
-		// is a script gate that needs a distinct signal. Exit 3, not 1:
-		// 1 stays reserved for hard command failures.
-		if c.Bool("fail-if-down") {
-			return cli.Exit("", 3)
-		}
-		return nil
+		return err
 	}
-	ui.Success("treemand %s — pid=%d watchers=%d", ui.Bold(resp.DaemonVersion), resp.Pid, resp.WatcherCount)
+	out := ui.OutputFrom(ctx)
+	switch status.Status {
+	case daemonctl.StatusRunning:
+		out.Success("treemand %s — pid=%d watchers=%d", ui.Bold(*status.Version), *status.PID, *status.Watchers)
+	case daemonctl.StatusProtocolMismatch:
+		out.Warn("treemand protocol mismatch")
+		out.Hint("%s", *status.Error)
+	case daemonctl.StatusError:
+		out.Warn("treemand answered with an error")
+		out.Hint("%s", *status.Error)
+	default:
+		out.Warn("daemon not running")
+		out.Hint("start it with: treeman daemon start")
+		out.Hint("or auto-launch on login: treeman daemon install")
+	}
+	if err := out.Result(status, func(w io.Writer) { printDaemonStatus(w, status) }); err != nil {
+		return err
+	}
+	// A stopped daemon is a status, not an error — unless the caller is
+	// a script gate that needs a distinct signal.
+	if status.Status != daemonctl.StatusRunning && c.Bool("fail-if-down") {
+		return clierr.Classify(clierr.KindDaemonUnavailable, fmt.Errorf("treemand is %s", status.Status))
+	}
 	return nil
 }
 
@@ -1262,12 +1267,11 @@ func daemonStatus(ctx context.Context, c *cli.Command) error {
 // the host OS and enables it. Linux gets a systemd-user unit; macOS
 // gets a LaunchAgent plist + `launchctl bootload`.
 func daemonInstall(ctx context.Context, c *cli.Command) error {
-	switch runtime.GOOS {
-	case "darwin":
-		return daemonInstallLaunchd(ctx)
-	default:
-		return daemonInstallSystemd(ctx)
+	install := daemonctl.InstallSystemd
+	if runtime.GOOS == "darwin" {
+		install = daemonctl.InstallLaunchd
 	}
+	return reportDaemonUnit(ctx, install)
 }
 
 func daemonUninstall(ctx context.Context, _ *cli.Command) error {
@@ -1278,49 +1282,23 @@ func daemonUninstall(ctx context.Context, _ *cli.Command) error {
 	if !confirmed {
 		return errors.New("aborted")
 	}
-	switch runtime.GOOS {
-	case "darwin":
-		return daemonUninstallLaunchd(ctx)
-	default:
-		return daemonUninstallSystemd(ctx)
+	uninstall := daemonctl.UninstallSystemd
+	if runtime.GOOS == "darwin" {
+		uninstall = daemonctl.UninstallLaunchd
 	}
+	return reportDaemonUnit(ctx, uninstall)
 }
 
-// The systemd/launchd install/uninstall implementations live in the
-// daemonctl package so the MCP daemon_control tool shares them. These
-// thin wrappers print the daemonctl summary; the test suite calls them
-// directly to exercise both OS branches on a single host.
-
-func daemonInstallSystemd(ctx context.Context) error {
-	msg, err := daemonctl.InstallSystemd(ctx)
-	if err == nil {
-		PrintOK("%s", msg)
+// reportDaemonUnit runs a daemonctl install or uninstall of the
+// auto-start unit (shared with the MCP daemon_control tool) and reports
+// its summary on stderr.
+func reportDaemonUnit(ctx context.Context, change func(context.Context) (string, error)) error {
+	msg, err := change(ctx)
+	if err != nil {
+		return err
 	}
-	return err
-}
-
-func daemonUninstallSystemd(ctx context.Context) error {
-	msg, err := daemonctl.UninstallSystemd(ctx)
-	if err == nil {
-		PrintOK("%s", msg)
-	}
-	return err
-}
-
-func daemonInstallLaunchd(ctx context.Context) error {
-	msg, err := daemonctl.InstallLaunchd(ctx)
-	if err == nil {
-		PrintOK("%s", msg)
-	}
-	return err
-}
-
-func daemonUninstallLaunchd(ctx context.Context) error {
-	msg, err := daemonctl.UninstallLaunchd(ctx)
-	if err == nil {
-		PrintOK("%s", msg)
-	}
-	return err
+	ui.OutputFrom(ctx).Success("%s", msg)
+	return nil
 }
 
 // daemonAutoStartInstalled reports whether a systemd-user or launchd
@@ -1352,68 +1330,63 @@ func FwCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "frameworks",
 		Usage: "framework detection",
-		Commands: []*cli.Command{{
-			Name:  "detect",
-			Flags: []cli.Flag{&cli.BoolFlag{Name: "json"}},
-			Action: func(ctx context.Context, c *cli.Command) error {
-				cwd, err := os.Getwd()
-				if err != nil {
-					return fmt.Errorf("resolve the current directory to find the repo to detect frameworks in: %w", err)
-				}
-				repoRoot, err := DiscoverRepoRoot(cwd)
-				if err != nil {
-					return err
-				}
-				cfg, err := resolve.LoadResolved(repoRoot)
-				if err != nil {
-					return fmt.Errorf("load the config of %s for its custom frameworks: %w", repoRoot, err)
-				}
-				r := framework.RegistryFor(&cfg)
-				detected := r.DetectAll(repoRoot)
-				if c.Bool("json") {
-					return jsonStream(map[string]any{
-						"repo":              repoRoot,
-						"migration":         detected,
-						"test":              testfw.DetectAll(repoRoot),
-						"auto_clone_target": testfw.DetectedCloneCount(repoRoot),
-					})
-				}
-				migs := ui.NewTable("MIGRATION_FW", "ON_MODIFY", "DIRS", "MIGRATE")
-				for _, s := range detected {
-					migs.Row(ui.Cyan(s.Name), string(s.OnModify), ui.Dim(strings.Join(s.MigrationDirs, ",")), ui.Dim(s.MigrateRun))
-				}
-				if len(detected) == 0 {
-					ui.Info("no migration framework detected in %s", repoRoot)
-				} else {
-					migs.Render(nil)
-				}
-				ui.Plain("")
-				tests := ui.NewTable("TEST_FW", "LANGUAGE", "STRATEGY", "WORKER_IDX", "WORKER_ENV")
-				detTests := testfw.DetectAll(repoRoot)
-				for _, t := range detTests {
-					tests.Row(ui.Cyan(t.Name), t.Language, string(t.Strategy), string(t.WorkerIndex), ui.Dim(t.WorkerEnv))
-				}
-				if len(detTests) == 0 {
-					ui.Info("no test framework detected")
-				} else {
-					tests.Render(nil)
-				}
-				ui.Plain("")
-				ui.Plain("auto-clones (replication target): %s",
-					ui.Bold(strconv.FormatUint(uint64(testfw.DetectedCloneCount(repoRoot)), 10)))
-				return nil
-			},
-		}},
+		Commands: []*cli.Command{withResult[cliout.Frameworks](&cli.Command{
+			Name:   "detect",
+			Action: frameworksDetect,
+		})},
 	}
+}
+
+func frameworksDetect(ctx context.Context, _ *cli.Command) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("resolve the current directory to find the repo to detect frameworks in: %w", err)
+	}
+	repoRoot, err := DiscoverRepoRoot(cwd)
+	if err != nil {
+		return err
+	}
+	cfg, err := resolve.LoadResolved(repoRoot)
+	if err != nil {
+		return fmt.Errorf("load the config of %s for its custom frameworks: %w", repoRoot, err)
+	}
+	doc := cliout.Frameworks{Repo: repoRoot, AutoCloneTarget: testfw.DetectedCloneCount(repoRoot)}
+	migs := ui.NewTable("MIGRATION_FW", "ON_MODIFY", "DIRS", "MIGRATE")
+	for _, sp := range framework.RegistryFor(&cfg).DetectAll(repoRoot) {
+		doc.Migration = append(doc.Migration, cliout.MigrationFramework{
+			Name: sp.Name, OnModify: string(sp.OnModify), MigrationDirs: cliout.Strings(sp.MigrationDirs), Migrate: sp.MigrateRun,
+		})
+		migs.Row(ui.Cyan(sp.Name), string(sp.OnModify), ui.Dim(strings.Join(sp.MigrationDirs, ",")), ui.Dim(sp.MigrateRun))
+	}
+	tests := ui.NewTable("TEST_FW", "LANGUAGE", "STRATEGY", "WORKER_IDX", "WORKER_ENV")
+	for _, t := range testfw.DetectAll(repoRoot) {
+		doc.Test = append(doc.Test, cliout.TestFramework{
+			Name: t.Name, Language: t.Language, Strategy: string(t.Strategy), WorkerIndex: string(t.WorkerIndex), WorkerEnv: t.WorkerEnv,
+		})
+		tests.Row(ui.Cyan(t.Name), t.Language, string(t.Strategy), string(t.WorkerIndex), ui.Dim(t.WorkerEnv))
+	}
+	out := ui.OutputFrom(ctx)
+	if doc.Migration == nil {
+		doc.Migration = []cliout.MigrationFramework{}
+		out.Info("no migration framework detected in %s", repoRoot)
+	}
+	if doc.Test == nil {
+		doc.Test = []cliout.TestFramework{}
+		out.Info("no test framework detected")
+	}
+	out.Info("auto-clones (replication target): %s", ui.Bold(strconv.FormatUint(uint64(doc.AutoCloneTarget), 10)))
+	return out.Result(doc, func(io.Writer) {
+		out.Table(migs)
+		out.Table(tests)
+	})
 }
 
 // SlugCmd — `treeman slug [path]` prints the slug of a worktree.
 func SlugCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Slug](&cli.Command{
 		Name:      "slug",
 		Usage:     "print the slug treeman derives for a worktree",
 		ArgsUsage: "[path]",
-		Flags:     []cli.Flag{&cli.BoolFlag{Name: "json"}},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			path := "."
 			if c.NArg() >= 1 {
@@ -1428,20 +1401,11 @@ func SlugCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			if c.Bool("json") {
-				q, ca := sl.RedisIndices(window)
-				return jsonStream(map[string]any{
-					"slug":              sl.Value,
-					"path":              path,
-					"branch":            branch,
-					"redis_queue_index": q,
-					"redis_cache_index": ca,
-				})
-			}
-			fmt.Println(sl.Value)
-			return nil
+			q, ca := sl.RedisIndices(window)
+			doc := cliout.Slug{Slug: sl.Value, Path: path, Branch: cliout.String(branch), RedisQueueIndex: q, RedisCacheIndex: ca}
+			return ui.OutputFrom(ctx).Result(doc, func(w io.Writer) { printLines(w, []string{sl.Value}) })
 		},
-	}
+	})
 }
 
 // slugForPath returns the slug treeman uses for path. The main checkout
@@ -1513,11 +1477,10 @@ func slugForPath(ctx context.Context, path, branch string) (slug.Slug, slug.Redi
 // Errors only when `.treeman.yaml` already exists without `--force`.
 // Detection is best-effort: emit what we can, comment what we can't.
 func InitCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Scaffold](&cli.Command{
 		Name: "init",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "force"},
-			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{
 				Name:  "global",
 				Usage: "scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml",
@@ -1533,11 +1496,11 @@ func InitCmd() *cli.Command {
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.Bool("global") {
-				return initGlobalAction(c)
+				return initGlobalAction(ui.OutputFrom(ctx), c)
 			}
-			return initRepoAction(c)
+			return initRepoAction(ui.OutputFrom(ctx), c)
 		},
-	}
+	})
 }
 
 // initRepoAction scaffolds .treeman.yaml for the repo rooted at cwd:
@@ -1547,12 +1510,12 @@ func InitCmd() *cli.Command {
 // instead — but only when the root already has a config; a fragment
 // without a root config would be silently inert for repo-wide reads,
 // so init refuses and points at the root.
-func initRepoAction(c *cli.Command) error {
+func initRepoAction(out *ui.Output, c *cli.Command) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("resolve the current directory to scaffold .treeman.yaml in: %w", err)
 	}
-	if err := guardSubdirInit(cwd); err != nil {
+	if err := guardSubdirInit(out, cwd); err != nil {
 		return err
 	}
 	reg, err := initgen.ScaffoldRegistry()
@@ -1578,18 +1541,9 @@ func initRepoAction(c *cli.Command) error {
 			return err
 		}
 	}
-	if c.Bool("json") {
-		return jsonStream(map[string]any{
-			"path":     target,
-			"created":  created,
-			"bytes":    len(body),
-			"detected": framework.Names(detected),
-			"engines":  engines,
-		})
-	}
-	printInitSummary(detected, engines)
-	PrintOK("wrote %s", target)
-	PrintHint("review the generated stores:/hooks: blocks before first create")
+	printInitSummary(out, detected, engines)
+	out.Success("wrote %s", target)
+	out.Hint("review the generated stores:/hooks: blocks before first create")
 	// First-run guard (#71): the scaffold must load. A failure
 	// here is a template regression — surface it now instead of
 	// at the user's first `worktree create`. A subdir fragment loads
@@ -1604,25 +1558,33 @@ func initRepoAction(c *cli.Command) error {
 		return fmt.Errorf("the scaffolded config does not load (report this): %w", loadErr)
 	}
 	if !daemonAutoStartInstalled() {
-		PrintHint("install the daemon (one-time): treeman daemon install")
+		out.Hint("install the daemon (one-time): treeman daemon install")
 	}
-	PrintHint("create a worktree:               treeman worktree create <branch>")
-	PrintHint("install JSON Schema (editors):   treeman schema install")
-	PrintHint("shell completions (one-time):    source <(treeman completion zsh)  # or bash/fish/pwsh")
-	return nil
+	out.Hint("create a worktree:               treeman worktree create <branch>")
+	out.Hint("install JSON Schema (editors):   treeman schema install")
+	out.Hint("shell completions (one-time):    source <(treeman completion zsh)  # or bash/fish/pwsh")
+	return printScaffold(out, cliout.Scaffold{
+		Path: target, Scope: "repo", Created: created, Bytes: len(body),
+		Detected: cliout.Strings(framework.Names(detected)), Engines: cliout.Strings(engines),
+	})
+}
+
+// printScaffold prints the result of an init: the config file written.
+func printScaffold(out *ui.Output, doc cliout.Scaffold) error {
+	return out.Result(doc, func(w io.Writer) { printLines(w, []string{doc.Path}) })
 }
 
 // printInitSummary reports what detection + engine activation decided.
-func printInitSummary(detected []framework.Spec, engines []string) {
+func printInitSummary(out *ui.Output, detected []framework.Spec, engines []string) {
 	switch {
 	case len(detected) > 0:
-		PrintInfo("detected: %s", strings.Join(framework.Names(detected), ", "))
+		out.Info("detected: %s", strings.Join(framework.Names(detected), ", "))
 	case len(engines) > 0:
-		PrintInfo("activated stores: for %s (--engine)", strings.Join(engines, ", "))
+		out.Info("activated stores: for %s (--engine)", strings.Join(engines, ", "))
 	default:
-		PrintWarn("no migration framework detected — no stores: block was written")
-		PrintHint("activate one non-interactively:  treeman init --force --engine mysql,postgres")
-		PrintHint("or pick from a picker:            treeman init --force --interactive")
+		out.Warn("no migration framework detected — no stores: block was written")
+		out.Hint("activate one non-interactively:  treeman init --force --engine mysql,postgres")
+		out.Hint("or pick from a picker:            treeman init --force --interactive")
 	}
 }
 
@@ -1630,7 +1592,7 @@ func printInitSummary(detected []framework.Spec, engines []string) {
 // `init` inside a repo subdir scaffolds a hierarchical fragment, which
 // only works when the root config already exists — refuse otherwise,
 // pointing at the root.
-func guardSubdirInit(cwd string) error {
+func guardSubdirInit(out *ui.Output, cwd string) error {
 	root, err := DiscoverRepoRoot(cwd)
 	if err != nil {
 		root = ""
@@ -1650,7 +1612,7 @@ func guardSubdirInit(cwd string) error {
 		)
 	}
 	rel, _ := filepath.Rel(root, cwd)
-	PrintInfo("scaffolding a hierarchical fragment: it applies to worktrees under %s only", rel)
+	out.Info("scaffolding a hierarchical fragment: it applies to worktrees under %s only", rel)
 	return nil
 }
 
@@ -1716,7 +1678,7 @@ func readFileString(path string) (string, error) {
 // initGlobalAction scaffolds the user-global config.yaml and installs
 // the matching global-scoped JSON Schema beside it so editors validate
 // against the narrower key set (repo-only keys flagged as unknown).
-func initGlobalAction(c *cli.Command) error {
+func initGlobalAction(out *ui.Output, c *cli.Command) error {
 	target, created, body, err := initgen.WriteGlobalYAML(c.Bool("force"))
 	if err != nil {
 		return err
@@ -1724,25 +1686,17 @@ func initGlobalAction(c *cli.Command) error {
 	// Install the global-scoped schema next to the config and point its
 	// modeline at it. Install resolves the modeline file from the target,
 	// so for TargetGlobal it edits the global config we just wrote.
-	schemaPath, _, schemaErr := schema.Install("", schema.TargetGlobal)
-	if c.Bool("json") {
-		out := map[string]any{
-			"path":    target,
-			"created": created,
-			"bytes":   len(body),
-			"scope":   "global",
-		}
-		if schemaErr == nil {
-			out["schema"] = schemaPath
-		}
-		return jsonStream(out)
+	schemaPath, _, err := schema.Install("", schema.TargetGlobal)
+	if err != nil {
+		return fmt.Errorf("install the global config schema next to %s: %w", target, err)
 	}
-	PrintOK("wrote %s", target)
-	if schemaErr == nil {
-		PrintHint("installed global schema:          %s", schemaPath)
-	}
-	PrintHint("machine-wide defaults only — repo-specific blocks go in each .treeman.yaml")
-	return nil
+	out.Success("wrote %s", target)
+	out.Hint("installed global schema:          %s", schemaPath)
+	out.Hint("machine-wide defaults only — repo-specific blocks go in each .treeman.yaml")
+	return printScaffold(out, cliout.Scaffold{
+		Path: target, Scope: "global", Created: created, Bytes: len(body),
+		Detected: []string{}, Engines: []string{}, Schema: &schemaPath,
+	})
 }
 
 // detectBranchOfWorktree reads the worktree's HEAD file (fork-free)

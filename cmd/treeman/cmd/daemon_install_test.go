@@ -10,7 +10,7 @@
 //   - put recording fakes for systemctl / launchctl / treemand on PATH
 //     so the real argv is constructed and captured, not executed for real.
 //
-// daemonInstallSystemd/Launchd are called directly (rather than through
+// The systemd and launchd variants are run directly (rather than through
 // the runtime.GOOS dispatcher) so BOTH branches run regardless of host —
 // a Linux CI runner verifies the launchd plist, and a macOS runner
 // verifies the systemd unit. The tests are un-tagged so the CI matrix
@@ -18,7 +18,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/xml"
 	"os"
 	"path/filepath"
@@ -26,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/daemonctl"
+	"github.com/stubbedev/treeman/internal/ui"
 )
 
 // sandbox redirects HOME to a temp dir and puts recording fakes for the
@@ -57,8 +57,8 @@ func sandbox(t *testing.T, names ...string) (home string, calls func() string) {
 func TestDaemonInstallSystemdWritesUnitAndEnables(t *testing.T) {
 	home, calls := sandbox(t, "systemctl")
 
-	if err := daemonInstallSystemd(context.Background()); err != nil {
-		t.Fatalf("daemonInstallSystemd: %v", err)
+	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemonctl.InstallSystemd); err != nil {
+		t.Fatalf("daemonctl.InstallSystemd: %v", err)
 	}
 
 	unitPath := filepath.Join(home, ".config", "systemd", "user", "treemand.service")
@@ -101,8 +101,8 @@ func TestDaemonUninstallSystemdDisablesAndRemoves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := daemonUninstallSystemd(context.Background()); err != nil {
-		t.Fatalf("daemonUninstallSystemd: %v", err)
+	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemonctl.UninstallSystemd); err != nil {
+		t.Fatalf("daemonctl.UninstallSystemd: %v", err)
 	}
 	if _, err := os.Stat(unitPath); !os.IsNotExist(err) {
 		t.Errorf("unit file should have been removed, stat err = %v", err)
@@ -119,8 +119,8 @@ func TestDaemonUninstallSystemdDisablesAndRemoves(t *testing.T) {
 func TestDaemonInstallLaunchdWritesPlistAndBootstraps(t *testing.T) {
 	home, calls := sandbox(t, "launchctl")
 
-	if err := daemonInstallLaunchd(context.Background()); err != nil {
-		t.Fatalf("daemonInstallLaunchd: %v", err)
+	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemonctl.InstallLaunchd); err != nil {
+		t.Fatalf("daemonctl.InstallLaunchd: %v", err)
 	}
 
 	plistPath := filepath.Join(home, "Library", "LaunchAgents", daemonctl.LaunchdLabel+".plist")
@@ -169,8 +169,8 @@ func TestDaemonUninstallLaunchdBootsOutAndRemoves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := daemonUninstallLaunchd(context.Background()); err != nil {
-		t.Fatalf("daemonUninstallLaunchd: %v", err)
+	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemonctl.UninstallLaunchd); err != nil {
+		t.Fatalf("daemonctl.UninstallLaunchd: %v", err)
 	}
 	if _, err := os.Stat(plistPath); !os.IsNotExist(err) {
 		t.Errorf("plist should have been removed, stat err = %v", err)

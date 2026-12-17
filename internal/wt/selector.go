@@ -150,7 +150,7 @@ func (e *NoMatchError) Error() string {
 }
 
 func noMatch(sel selector, reason string) error {
-	return clierr.NotFound(&NoMatchError{Selector: sel.raw, Reason: reason})
+	return clierr.Classify(clierr.KindNotFound, &NoMatchError{Selector: sel.raw, Reason: reason})
 }
 
 // AmbiguousError is a name that matches several worktrees at the same
@@ -174,7 +174,7 @@ func (e *AmbiguousError) Error() string {
 // from scope; see parseSelector for the forms. A selector that matches
 // nothing fails with a clierr.KindNotFound error wrapping a
 // *NoMatchError; a name that matches several worktrees at the same rank
-// fails with an *AmbiguousError.
+// fails with a clierr.KindAmbiguous error wrapping an *AmbiguousError.
 func Resolve(ctx context.Context, st *store.Store, scope Scope, s string) (store.WorktreeRow, error) {
 	sel, err := parseSelector(s, scope.Cwd)
 	if err != nil {
@@ -312,7 +312,7 @@ func single(sel selector, winners []store.WorktreeMatch) (store.WorktreeRow, err
 	for i, w := range winners {
 		rows[i] = w.Row
 	}
-	return store.WorktreeRow{}, &AmbiguousError{Selector: sel.raw, Candidates: rows}
+	return store.WorktreeRow{}, clierr.Classify(clierr.KindAmbiguous, &AmbiguousError{Selector: sel.raw, Candidates: rows})
 }
 
 func nameNotFound(ctx context.Context, st *store.Store, scope Scope, sel selector) error {
@@ -320,7 +320,7 @@ func nameNotFound(ctx context.Context, st *store.Store, scope Scope, sel selecto
 	if err != nil {
 		return fmt.Errorf("resolve worktree %q: %w", sel.raw, err)
 	}
-	return clierr.NotFound(&NoMatchError{Selector: sel.raw, Nearest: suggest.Nearest(sel.raw, names, maxNearest)})
+	return clierr.Classify(clierr.KindNotFound, &NoMatchError{Selector: sel.raw, Nearest: suggest.Nearest(sel.raw, names, maxNearest)})
 }
 
 // Names lists the names a worktree in scope can be selected by:
@@ -396,7 +396,7 @@ func unregisteredCheckout(ctx context.Context, dir string, notRegistered error) 
 	}
 	top, err := gitenv.WorktreeTop(ctx, dir)
 	if err != nil {
-		return Checkout{}, clierr.NotFound(fmt.Errorf("%s is not inside a git worktree: %w", dir, err))
+		return Checkout{}, clierr.Classify(clierr.KindNotFound, fmt.Errorf("%s is not inside a git worktree: %w", dir, err))
 	}
 	root, err := gitenv.MainRoot(ctx, top)
 	if err != nil {

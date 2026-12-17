@@ -51,7 +51,7 @@ type promptEnv struct {
 func Confirm(question string, def Answer, details ...string) (bool, error) {
 	env := promptEnv{
 		in:        os.Stdin,
-		out:       Err,
+		out:       os.Stderr,
 		terminal:  isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd()),
 		assumeYes: assumeYes,
 	}

@@ -13,29 +13,11 @@ import (
 	"github.com/stubbedev/treeman/internal/ui"
 )
 
-// captureOutErr redirects ui.Out AND ui.Err for the duration of f and
-// returns what was written to each.
-func captureOutErr(t *testing.T, f func()) (string, string) {
-	t.Helper()
-	var out, errb bytes.Buffer
-	oldOut, oldErr := ui.Out, ui.Err
-	ui.Out = &out
-	ui.Err = &errb //nolint:reassign // test seam: the package-level writers are the redirect point
-	defer func() { ui.Out, ui.Err = oldOut, oldErr }()
-	f()
-	return out.String(), errb.String()
-}
-
-// captureOut redirects ui.Out for the duration of f and returns what
-// was written.
-func captureOut(t *testing.T, f func()) string {
-	t.Helper()
-	var buf bytes.Buffer
-	old := ui.Out
-	ui.Out = &buf
-	defer func() { ui.Out = old }()
-	f()
-	return buf.String()
+// eventLine is the text line printEventStyled writes for e.
+func eventLine(style eventStyle, e store.Event) string {
+	var b bytes.Buffer
+	printEventStyled(&b, style, e)
+	return b.String()
 }
 
 // TestSortedPayloadPairs pins the verbose payload rendering: keys come
@@ -70,9 +52,7 @@ func TestPrintEventVerboseAndTimestamps(t *testing.T) {
 	}
 
 	t.Run("verbose appends sorted payload pairs, drops run_id", func(t *testing.T) {
-		out := captureOut(t, func() {
-			printEventStyled(eventStyle{verbose: true}, ev)
-		})
+		out := eventLine(eventStyle{verbose: true}, ev)
 		if !strings.Contains(out, "cache_hit=true engine=mysql") {
 			t.Errorf("verbose line missing sorted payload pairs:\n%s", out)
 		}
@@ -82,9 +62,7 @@ func TestPrintEventVerboseAndTimestamps(t *testing.T) {
 	})
 
 	t.Run("default today timestamp is time-of-day", func(t *testing.T) {
-		out := captureOut(t, func() {
-			printEventStyled(eventStyle{}, ev)
-		})
+		out := eventLine(eventStyle{}, ev)
 		if regexp.MustCompile(`\d{2}:\d{2}:\d{2}`).MatchString(out) == false {
 			t.Errorf("today's line should carry a bare time-of-day:\n%s", out)
 		}
@@ -94,9 +72,7 @@ func TestPrintEventVerboseAndTimestamps(t *testing.T) {
 	})
 
 	t.Run("full-ts restores the wide stamp", func(t *testing.T) {
-		out := captureOut(t, func() {
-			printEventStyled(eventStyle{fullTS: true}, ev)
-		})
+		out := eventLine(eventStyle{fullTS: true}, ev)
 		if !strings.Contains(out, formatTs(ev.Ts)) {
 			t.Errorf("full-ts line should contain the full stamp:\n%s", out)
 		}
@@ -105,18 +81,29 @@ func TestPrintEventVerboseAndTimestamps(t *testing.T) {
 	t.Run("yesterday keeps the full stamp without the flag", func(t *testing.T) {
 		old := ev
 		old.Ts = time.Now().Add(-48 * time.Hour).UnixMilli()
-		out := captureOut(t, func() {
-			printEventStyled(eventStyle{}, old)
-		})
+		out := eventLine(eventStyle{}, old)
 		if !strings.Contains(out, formatTs(old.Ts)) {
 			t.Errorf("non-today line should keep the full stamp:\n%s", out)
 		}
 	})
 
+	t.Run("plain output is tab-separated, full-stamped and complete", func(t *testing.T) {
+		long := ev
+		long.Message = strings.Repeat("m", 500)
+		out := eventLine(eventStyle{plain: true, verbose: true}, long)
+		fields := strings.Split(strings.TrimSuffix(out, "\n"), "\t")
+		want := []string{formatTs(ev.Ts), "info", "prepare:end", "", "", long.Message, "", "cache_hit=true engine=mysql"}
+		if strings.Join(fields, "|") != strings.Join(want, "|") {
+			t.Errorf("plain fields = %q, want %q", fields, want)
+		}
+	})
+
 	t.Run("json output is untouched by the style knobs", func(t *testing.T) {
-		out := captureOut(t, func() {
-			printEventStyled(eventStyle{asJSON: true, verbose: true}, ev)
-		})
+		c := newCapturedOutput(t, ui.ModeJSON)
+		if err := printStreamedEvent(c.out, eventStyle{verbose: true}, ev); err != nil {
+			t.Fatal(err)
+		}
+		out := c.stdout.String()
 		var decoded map[string]any
 		if err := json.Unmarshal(bytes.TrimSpace([]byte(out)), &decoded); err != nil {
 			t.Fatalf("json line malformed: %v\n%s", err, out)

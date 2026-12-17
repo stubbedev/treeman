@@ -24,6 +24,7 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 	wtpkg "github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -42,9 +43,9 @@ type logsWaitIn struct {
 }
 
 type logsWaitOut struct {
-	Events   []store.EventJSON `json:"events"`
-	TimedOut bool              `json:"timed_out"`
-	Anchor   int64             `json:"anchor_id" jsonschema:"highest event id at the moment the wait started; only events newer than this count"`
+	Events   []cliout.Event `json:"events"`
+	TimedOut bool           `json:"timed_out"`
+	Anchor   int64          `json:"anchor_id" jsonschema:"highest event id at the moment the wait started; only events newer than this count"`
 }
 
 // logsWaitTool blocks until min_count new events match the filter, or
@@ -164,11 +165,11 @@ type logsSubscribeIn struct {
 // records whether events came via daemon push or a polling fallback —
 // useful for debugging "did my streaming actually stream".
 type logsSubscribeOut struct {
-	Events        []store.EventJSON `json:"events"`
-	TimedOut      bool              `json:"timed_out"`
-	Anchor        int64             `json:"anchor_id"          jsonschema:"highest event id at the moment the subscription started"`
-	Notifications int               `json:"notifications_sent" jsonschema:"how many notifications were dispatched to the session"`
-	Mode          string            `json:"mode"               jsonschema:"push (daemon streaming) | poll (sqlite fallback when daemon unreachable)"`
+	Events        []cliout.Event `json:"events"`
+	TimedOut      bool           `json:"timed_out"`
+	Anchor        int64          `json:"anchor_id"          jsonschema:"highest event id at the moment the subscription started"`
+	Notifications int            `json:"notifications_sent" jsonschema:"how many notifications were dispatched to the session"`
+	Mode          string         `json:"mode"               jsonschema:"push (daemon streaming) | poll (sqlite fallback when daemon unreachable)"`
 }
 
 // logsSubscribeTool blocks until min_count new events match the filter

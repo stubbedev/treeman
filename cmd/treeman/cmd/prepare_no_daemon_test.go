@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -61,22 +60,20 @@ func TestPrepareNoDaemon(t *testing.T) {
 				socketPath := "s"
 				setupPrepareNoDaemonSocket(t, root, socketPath, socketState)
 
-				var output bytes.Buffer
-				old := ui.Out
-				ui.Out = &output
-				t.Cleanup(func() { ui.Out = old })
 				args := []string{"treeman", "prepare", "--no-daemon", repo}
 				if strings.Contains(mode, "foreground") {
 					args = append(args, "--foreground")
 				}
+				outputMode := ui.ModePlain
 				if strings.Contains(mode, "json") {
-					args = append(args, "--json")
+					outputMode = ui.ModeJSON
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				c := newCapturedOutput(t, outputMode)
+				ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 				defer cancel()
 				app := &cli.Command{Name: "treeman", Commands: []*cli.Command{PrepareCmd()}}
 				err := app.Run(ctx, args)
-				assertPrepareNoDaemonResult(t, repo, mode, &output, err)
+				assertPrepareNoDaemonResult(t, repo, mode, c, err)
 				assertPrepareNoDaemonUntouched(t, marker, socketPath, socketState)
 			})
 		}
@@ -125,8 +122,9 @@ func setupPrepareNoDaemonSocket(t *testing.T, root, socketPath, socketState stri
 	})
 }
 
-func assertPrepareNoDaemonResult(t *testing.T, repo, mode string, output *bytes.Buffer, runErr error) {
+func assertPrepareNoDaemonResult(t *testing.T, repo, mode string, c capturedOutput, runErr error) {
 	t.Helper()
+	output := c.stdout
 	if strings.Contains(mode, "failure") {
 		if runErr == nil || !strings.Contains(runErr.Error(), "17") {
 			t.Errorf("expected hook failure, got %v", runErr)
@@ -151,8 +149,8 @@ func assertPrepareNoDaemonResult(t *testing.T, repo, mode string, output *bytes.
 		}
 		return
 	}
-	if !strings.Contains(output.String(), "prepare complete") {
-		t.Errorf("missing completion: %s", output)
+	if !strings.Contains(c.stderr.String(), "prepare complete") {
+		t.Errorf("missing completion: %s", c.stderr)
 	}
 }
 

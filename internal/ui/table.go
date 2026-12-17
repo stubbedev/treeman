@@ -6,8 +6,9 @@ import (
 	"strings"
 )
 
-// Table renders a tabular view to Out. ANSI-aware width math so
-// colored cells don't break alignment.
+// Table is a tabular view: rendered aligned under a bold header for a
+// person (ANSI-aware width math, so coloured cells keep alignment), or
+// as tab-separated records for a program.
 type Table struct {
 	headers  []string
 	rows     [][]string
@@ -37,11 +38,8 @@ func (t *Table) SetWidth(w int) *Table {
 	return t
 }
 
-// Render writes the table to w (defaults to ui.Out when nil).
+// Render writes the aligned table with its header to w.
 func (t *Table) Render(w io.Writer) {
-	if w == nil {
-		w = Out
-	}
 	if len(t.rows) == 0 && len(t.headers) == 0 {
 		return
 	}
@@ -124,5 +122,17 @@ func writeCell(w io.Writer, cell string, width int) {
 	pad := width - Width(cell)
 	if pad > 0 {
 		_, _ = fmt.Fprint(w, strings.Repeat(" ", pad))
+	}
+}
+
+// RenderTSV writes one line per row to w, its cells unstyled and
+// separated by tabs, without the header.
+func (t *Table) RenderTSV(w io.Writer) {
+	for _, row := range t.rows {
+		cells := make([]string, len(row))
+		for i, c := range row {
+			cells[i] = tsvCell(c)
+		}
+		_, _ = fmt.Fprintln(w, strings.Join(cells, "\t"))
 	}
 }

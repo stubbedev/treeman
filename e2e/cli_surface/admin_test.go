@@ -182,9 +182,9 @@ func TestHookRun(t *testing.T) {
 			t.Fatalf("hook run: %v\nstderr:\n%s\nstdout:\n%s",
 				res.err, res.stderr, res.stdout)
 		}
-		if !strings.Contains(res.stdout, "create-before-engines") &&
-			!strings.Contains(res.stdout, "action") {
-			t.Errorf("expected hook run summary line, got:\n%s", res.stdout)
+		if !strings.Contains(res.stderr, "create-before-engines") &&
+			!strings.Contains(res.stderr, "action") {
+			t.Errorf("expected hook run summary line on stderr, got:\n%s", res.stderr)
 		}
 	})
 
@@ -223,20 +223,15 @@ func TestHookRun(t *testing.T) {
 			t.Fatalf("logs hooks --json: %v\nstderr:\n%s", listing.err, listing.stderr)
 		}
 		// Pick the most recent row.
+		var rows []struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(listing.stdout), &rows); err != nil {
+			t.Fatalf("decode hook rows %q: %v", listing.stdout, err)
+		}
 		var newestID int64
-		for _, line := range strings.Split(strings.TrimSpace(listing.stdout), "\n") {
-			if line == "" {
-				continue
-			}
-			var row struct {
-				ID int64 `json:"ID"`
-			}
-			if err := json.Unmarshal([]byte(line), &row); err != nil {
-				t.Fatalf("decode hook row %q: %v", line, err)
-			}
-			if row.ID > newestID {
-				newestID = row.ID
-			}
+		for _, row := range rows {
+			newestID = max(newestID, row.ID)
 		}
 		if newestID == 0 {
 			t.Fatal("no hook_run rows after hook run")

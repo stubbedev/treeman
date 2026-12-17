@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -11,10 +13,12 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // defaultIconFormat is the built-in `icon` line when the user hasn't
@@ -24,41 +28,63 @@ import (
 const defaultIconFormat = "{icon_stable} {label_stable}: {stable}{sep}{icon_up} {label_up}: {up}{sep}{icon_down} {label_down}: {down}{sep}{icon_failed} {label_failed}: {failed}"
 
 type statusWt struct {
-	Branch string `json:"branch"`
-	Slug   string `json:"slug"`
-	State  string `json:"state"`
-	Bucket string `json:"bucket"`
-	IsMain bool   `json:"is_main"`
-	Path   string `json:"path"`
+	Branch string
+	Slug   string
+	State  string
+	Bucket string
+	IsMain bool
+	Path   string
 	// AgeTs is the unix-ms of the worktree's latest lifecycle event —
 	// the "how long has it been in this state" input for the table
 	// format's AGE column (#57). 0 when no event exists yet.
-	AgeTs int64 `json:"age_ts"`
+	AgeTs int64
 }
 
 type statusRepo struct {
-	Repo      string     `json:"repo"`
-	Total     int        `json:"total"`
-	Worktrees []statusWt `json:"worktrees"`
+	Repo      string
+	Total     int
+	Worktrees []statusWt
 }
 
 type statusData struct {
-	Total  int          `json:"total"`
-	Stable int          `json:"stable"`
-	Up     int          `json:"up"`
-	Down   int          `json:"down"`
-	Failed int          `json:"failed"`
-	Class  string       `json:"class"`
-	Repos  []statusRepo `json:"repos"`
+	Total  int
+	Stable int
+	Up     int
+	Down   int
+	Failed int
+	Class  string
+	Repos  []statusRepo
 }
+
+// JSON renders d in its documented wire shape.
+func (d statusData) JSON() cliout.Status {
+	repos := make([]cliout.StatusRepo, len(d.Repos))
+	for i, r := range d.Repos {
+		wts := make([]cliout.StatusWorktree, len(r.Worktrees))
+		for j, w := range r.Worktrees {
+			wts[j] = cliout.StatusWorktree{
+				Branch: cliout.String(w.Branch), Slug: w.Slug, State: w.State, Bucket: w.Bucket,
+				IsMain: w.IsMain, Path: w.Path, StateChangedAt: cliout.UnixMilli(w.AgeTs),
+			}
+		}
+		repos[i] = cliout.StatusRepo{Repo: r.Repo, Total: r.Total, Worktrees: wts}
+	}
+	return cliout.Status{
+		Total: d.Total, Stable: d.Stable, Up: d.Up, Down: d.Down, Failed: d.Failed,
+		Class: cliout.String(d.Class), Repos: repos,
+	}
+}
+
+// noBranch stands in for a detached worktree's branch in text.
+const noBranch = "-"
 
 // StatusCmd — `treeman status [--format ...]`. Aggregates worktree
 // health across every registered repo and renders it for a status-bar
 // widget. The default `icon` and `hover` formats print plain text
 // (like `cal`); `waybar` emits the `{text,tooltip,class}` JSON a
-// waybar custom module consumes; `json` emits the raw shape.
+// waybar custom module consumes; the global --json emits the raw shape.
 func StatusCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Status](&cli.Command{
 		Name:  "status",
 		Usage: "summarize worktree health across all repos (bar/waybar widget)",
 		Description: `Aggregates every active worktree across all registered repos into
@@ -71,8 +97,10 @@ Formats (--format):
   icon    one-line counter, plain text (default when piped)
   hover   per-repo grouped detail, plain text (the "cal-style" block)
   waybar  {"text","tooltip","class"} JSON for a waybar custom module
-  json    the raw aggregated shape (counts + per-repo worktrees)
   <name>  a custom single-line {key} format from status.formats
+
+The global --json prints the raw aggregated shape (counts + per-repo
+worktrees) whatever the format.
 
 Icons, labels, separators, the hover header/row templates, and custom
 formats are all configured under the global config's status: block.`,
@@ -81,7 +109,7 @@ formats are all configured under the global config's status: block.`,
 				Name:    "format",
 				Aliases: []string{"f"},
 				Value:   "",
-				Usage:   "table | icon | hover | waybar | json | <name from status.formats> (default: table on a TTY, else icon)",
+				Usage:   "table | icon | hover | waybar | <name from status.formats> (default: table on a TTY, else icon)",
 			},
 			repoFilterFlag("worktrees"),
 			&cli.BoolFlag{
@@ -99,22 +127,24 @@ formats are all configured under the global config's status: block.`,
 			if err != nil {
 				return err
 			}
+			out := ui.OutputFrom(ctx)
 			format := c.String("format")
 			if format == "" {
 				// Humans get the table, scripts keep the icon line — a
 				// piped `treeman status` must not change shape.
 				format = "icon"
-				if ui.IsTTY() {
+				if out.Mode() == ui.ModeHuman {
 					format = "table"
 				}
 			}
 			if c.Bool("watch") {
-				// Machine formats are one-shot shapes (a widget or a jq
-				// pipeline re-invokes the command itself); --watch is the
-				// terminal experience.
-				switch format {
-				case "json", "waybar":
-					return fmt.Errorf("--watch is for terminal formats (table/icon/hover); --format %s is a one-shot machine shape", format)
+				// Machine shapes are one-shot (a widget or a jq pipeline
+				// re-invokes the command itself); --watch is the terminal
+				// experience.
+				if format == "waybar" || out.Mode() == ui.ModeJSON {
+					return clierr.Usagef(
+						"--watch is for terminal formats (table/icon/hover); --format waybar and --json are one-shot machine shapes",
+					)
 				}
 				return watchStatus(ctx, c.String(repoFilterFlagName), format, gcfg.Status, c.Duration("watch-interval"))
 			}
@@ -122,14 +152,13 @@ formats are all configured under the global config's status: block.`,
 			if err != nil {
 				return err
 			}
-			out, err := renderStatus(format, data, gcfg.Status)
+			text, err := renderStatus(format, data, gcfg.Status, out.Mode())
 			if err != nil {
 				return err
 			}
-			fmt.Println(out)
-			return nil
+			return out.Result(data.JSON(), func(w io.Writer) { printLines(w, []string{text}) })
 		},
-	}
+	})
 }
 
 // watchStatus re-collects + re-renders on a ticker, redrawing in place
@@ -138,14 +167,15 @@ formats are all configured under the global config's status: block.`,
 // store error prints once and keeps retrying so a daemon restart
 // doesn't kill the watch.
 func watchStatus(ctx context.Context, repoFilter, format string, cfg config.StatusConfig, interval time.Duration) error {
+	out := ui.OutputFrom(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		data, err := collectStatus(ctx, repoFilter)
 		if err == nil {
-			out, rerr := renderStatus(format, data, cfg)
+			text, rerr := renderStatus(format, data, cfg, out.Mode())
 			if rerr == nil {
-				fmt.Print("\x1b[H\x1b[2J" + out + "\n")
+				_, _ = fmt.Fprint(out.Stdout(), "\x1b[H\x1b[2J"+text+"\n")
 			}
 		}
 		select {
@@ -171,7 +201,7 @@ func collectStatus(ctx context.Context, repoFilter string) (statusData, error) {
 	defer func() { _ = st.Close() }()
 
 	query := `
-		SELECT w.id, COALESCE(w.slug,''), COALESCE(w.branch,'-'), w.path, w.is_main, r.path
+		SELECT w.id, COALESCE(w.slug,''), COALESCE(w.branch,''), w.path, w.is_main, r.path
 		FROM worktrees w JOIN repos r ON r.id = w.repo_id
 		WHERE w.deleted_at IS NULL`
 	args := []any{}
@@ -269,17 +299,14 @@ func worstClass(d statusData) string {
 // built-ins (hover, waybar, json) are reserved; everything else is a
 // single-line `{key}` template — either a `status.formats` entry
 // (which may override `icon`) or the default icon line.
-func renderStatus(format string, d statusData, cfg config.StatusConfig) (string, error) {
+func renderStatus(format string, d statusData, cfg config.StatusConfig, mode ui.Mode) (string, error) {
 	switch format {
 	case "table":
-		return renderStatusTable(d, cfg), nil
+		return renderStatusTable(d, cfg, mode), nil
 	case "hover":
 		return renderHover(d, cfg)
 	case "waybar":
 		return renderWaybar(d, cfg)
-	case "json":
-		b, err := json.Marshal(d)
-		return string(b), err
 	}
 	if tmpl, ok := cfg.Formats[format]; ok {
 		return template.RenderMap(tmpl, statusTokens(d, cfg))
@@ -287,14 +314,14 @@ func renderStatus(format string, d statusData, cfg config.StatusConfig) (string,
 	if format == "" || format == "icon" {
 		return template.RenderMap(defaultIconFormat, statusTokens(d, cfg))
 	}
-	return "", fmt.Errorf("unknown --format %q (table|icon|hover|waybar|json or a name from status.formats)", format)
+	return "", clierr.Usagef("unknown --format %q (table|icon|hover|waybar or a name from status.formats)", format)
 }
 
 // renderStatusTable renders the human-facing aligned table (#57):
 // bucket icon, ui.Status-colored state, branch, slug, relative age,
 // repo — one row per worktree. Color tokens are ANSI-safe through
 // ui.Table's width math, so NO_COLOR stays aligned too.
-func renderStatusTable(d statusData, cfg config.StatusConfig) string {
+func renderStatusTable(d statusData, cfg config.StatusConfig, mode ui.Mode) string {
 	icons := map[string]string{
 		store.BucketStable: cfg.Icons.Stable,
 		store.BucketUp:     cfg.Icons.Up,
@@ -311,7 +338,7 @@ func renderStatusTable(d statusData, cfg config.StatusConfig) string {
 			tbl.Row(
 				icons[wt.Bucket],
 				ui.Status(wt.State),
-				wt.Branch,
+				cmp.Or(wt.Branch, noBranch),
 				wt.Slug,
 				age,
 				repo.Repo,
@@ -319,8 +346,11 @@ func renderStatusTable(d statusData, cfg config.StatusConfig) string {
 		}
 	}
 	var b strings.Builder
-	tbl.SetWidth(ui.TermWidth())
-	tbl.Render(&b)
+	if mode == ui.ModeHuman {
+		tbl.SetWidth(ui.TermWidth()).Render(&b)
+	} else {
+		tbl.RenderTSV(&b)
+	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -328,7 +358,7 @@ func renderStatusTable(d statusData, cfg config.StatusConfig) string {
 // custom module reads. text reuses the icon line (honoring any
 // `status.formats.icon` override); tooltip is the hover block.
 func renderWaybar(d statusData, cfg config.StatusConfig) (string, error) {
-	text, err := renderStatus("icon", d, cfg)
+	text, err := renderStatus("icon", d, cfg, ui.ModePlain)
 	if err != nil {
 		return "", err
 	}
@@ -429,7 +459,7 @@ func wtTokens(wt statusWt, cfg config.StatusConfig) map[string]string {
 		suffix = " (" + wt.State + ")"
 	}
 	return map[string]string{
-		"branch":       wt.Branch,
+		"branch":       cmp.Or(wt.Branch, noBranch),
 		"slug":         wt.Slug,
 		"state":        wt.State,
 		"bucket":       wt.Bucket,

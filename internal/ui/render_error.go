@@ -1,9 +1,15 @@
 package ui
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // cmdHintRe finds a backticked shell command inside an error message —
@@ -22,28 +28,35 @@ var knownHints = []struct {
 	{"schema out of date", "treeman doctor --fix"},
 }
 
-// RenderError prints err as: a red ✗ line with the top-level message,
-// one dim indented line per unwrapped/joined cause, and — when the
-// leaf message or a known error class names a backticked command — a
-// dim `run: <cmd>` hint (#73). NO_COLOR / non-TTY output degrades to
-// plain text through the same writers as every other ui call.
-func RenderError(err error) {
-	if err == nil {
-		return
-	}
-	Error("%v", err)
+// RenderError prints err to w as: a red ✗ line with the top-level
+// message, one dim indented line per unwrapped/joined cause, and — when
+// the leaf message or a known error class names a backticked command —
+// a dim `run: <cmd>` hint (#73). NO_COLOR / non-TTY output degrades to
+// plain text.
+func RenderError(w io.Writer, err error) {
+	fprintln(w, Red(SymError)+" "+err.Error())
 	for _, cause := range causes(err) {
-		Hint("↳ %v", cause)
+		fprintln(w, "  "+Dim(fmt.Sprintf("↳ %v", cause)))
 	}
 	for _, cmd := range hintCommands(err) {
-		Hint("run: %s", cmd)
+		fprintln(w, "  "+Dim("run: "+cmd))
 	}
+}
+
+// RenderErrorJSON prints err to w as the one-line error document of
+// JSON mode, classified by its stable code.
+func RenderErrorJSON(w io.Writer, err error) {
+	b, merr := json.Marshal(cliout.Error{Error: cliout.ErrorBody{Code: clierr.Code(err), Message: err.Error()}})
+	if merr != nil {
+		panic(fmt.Sprintf("encode the error document of %q: %v", err, merr))
+	}
+	fprintln(w, string(b))
 }
 
 // causes flattens err's Unwrap chain and Join trees (root-first,
 // without the top-level message itself), so `fmt.Errorf("finalize:
 // %w", cause)` renders cause and wrapper on separate lines. A wrapper
-// that only classifies its cause (clierr.NotFound) has the cause's
+// that only classifies its cause (clierr.Classify) has the cause's
 // message, which is not repeated.
 func causes(err error) []error {
 	var out []error

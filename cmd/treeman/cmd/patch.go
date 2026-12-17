@@ -75,7 +75,7 @@ func runPatchFilter(ctx context.Context, mode, relPath string, in io.Reader, out
 	}
 
 	unchanged := func(what string, err error) error {
-		ui.Warn("patch-filter %s %s: %s: %v; leaving the file unpatched", mode, relPath, what, err)
+		ui.OutputFrom(ctx).Warn("patch-filter %s %s: %s: %v; leaving the file unpatched", mode, relPath, what, err)
 		return passthrough(out, body)
 	}
 	cwd, err := os.Getwd()

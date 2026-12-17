@@ -120,12 +120,15 @@ func TestFwDetect(t *testing.T) {
 		if res.err != nil {
 			t.Fatalf("fw detect: %v\nstderr:\n%s", res.err, res.stderr)
 		}
-		// Empty repo → both detectors print a "no <thing> detected"
-		// bullet line.
+		// Empty repo → both detectors say "no <thing> detected" on
+		// stderr; the result tables on stdout are empty.
 		for _, want := range []string{"no migration framework", "no test framework"} {
-			if !strings.Contains(res.stdout, want) {
-				t.Errorf("fw detect missing %q in:\n%s", want, res.stdout)
+			if !strings.Contains(res.stderr, want) {
+				t.Errorf("fw detect missing %q in:\n%s", want, res.stderr)
 			}
+		}
+		if res.stdout != "" {
+			t.Errorf("an empty detection prints no rows, got:\n%s", res.stdout)
 		}
 	})
 

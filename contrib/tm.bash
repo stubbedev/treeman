@@ -96,7 +96,7 @@ USAGE
 _tm_complete() {
   local cur names
   cur="${COMP_WORDS[COMP_CWORD]}"
-  mapfile -t names < <(NO_COLOR=1 treeman worktree list 2>/dev/null | awk 'NR>1 {print $2}')
+  mapfile -t names < <(treeman worktree list --plain 2>/dev/null | cut -f3)
   COMPREPLY=($(compgen -W "${names[*]}" -- "$cur"))
 }
 complete -F _tm_complete tm

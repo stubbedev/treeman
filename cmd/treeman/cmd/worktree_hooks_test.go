@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"path/filepath"
 	"strings"
@@ -41,11 +40,9 @@ func TestWorktreeShowNonFatalHookFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var buf bytes.Buffer
-	old := ui.Out
-	ui.Out = &buf
-	defer func() { ui.Out = old }()
-	printWtHookRuns(runs)
+	c := newCapturedOutput(t, ui.ModeHuman)
+	printWtHookRuns(c.out, runs)
+	buf := c.stdout
 	for _, want := range []string{"recent hook runs", "create-before-engines", "7"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Fatalf("missing %q in %s", want, buf.String())
@@ -99,7 +96,7 @@ func TestWorktreeStateReadsSurfaceQueryErrors(t *testing.T) {
 		t.Errorf("worktree show: a failed state query must fail naming the worktree, got %q / %v", line, err)
 	}
 	rows := []wtRow{{ID: wtID, Path: "/tmp/repo/wt"}}
-	if err := enrichWtRows(ctx, st, rows, false, true, false, false); err == nil {
+	if err := enrichWtRows(ctx, st, rows, wtColumns{state: true}, false); err == nil {
 		t.Errorf("worktree list --with-state: a failed state query must fail, got state %q", rows[0].FinalState)
 	}
 }

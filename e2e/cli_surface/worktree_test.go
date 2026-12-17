@@ -112,15 +112,17 @@ func TestWtList(t *testing.T) {
 		}
 	})
 
-	t.Run("--with-state adds STATE column", func(t *testing.T) {
+	t.Run("--with-state adds a state column", func(t *testing.T) {
 		e := newEnv(t)
 		repo, _, _ := makeWorktreeFixture(t, e)
+		plain := e.run(t, repo, "worktree", "list")
 		res := e.run(t, repo, "worktree", "list", "--with-state")
-		if res.err != nil {
-			t.Fatalf("wt list --with-state: %v\nstderr:\n%s", res.err, res.stderr)
+		if res.err != nil || plain.err != nil {
+			t.Fatalf("wt list --with-state: %v / %v\nstderr:\n%s", res.err, plain.err, res.stderr)
 		}
-		if !strings.Contains(res.stdout, "STATE") {
-			t.Errorf("expected STATE header:\n%s", res.stdout)
+		fields := func(out string) int { return strings.Count(strings.SplitN(out, "\n", 2)[0], "\t") }
+		if fields(res.stdout) != fields(plain.stdout)+1 {
+			t.Errorf("expected one more column with --with-state:\n%s\nwithout:\n%s", res.stdout, plain.stdout)
 		}
 	})
 
@@ -350,9 +352,9 @@ func TestWtWait(t *testing.T) {
 	}
 }
 
-// TestColorFlag pins the --color global override: never strips ANSI
-// even on a TTY-shaped run, auto stays quiet on pipes, always forces
-// ANSI (once NO_COLOR is out of the way), and NO_COLOR beats always.
+// TestColorFlag pins the --color global override on a pipe: never and
+// auto emit no ANSI, always does not colour plain output either, and an
+// invalid value is an error.
 func TestColorFlag(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
@@ -367,9 +369,11 @@ func TestColorFlag(t *testing.T) {
 		t.Errorf("auto on a pipe emitted ANSI codes:\n%q", res.stdout)
 	}
 
+	// Piped stdout is plain output, which is never coloured, even when
+	// colour is forced.
 	res = e.runColor(t, repo, "--color=always", "wt", "list")
-	if !strings.Contains(res.stdout+res.stderr, "\x1b[") {
-		t.Errorf("--color=always emitted no ANSI codes:\n%q", res.stdout)
+	if strings.Contains(res.stdout+res.stderr, "\x1b[") {
+		t.Errorf("--color=always coloured plain output:\n%q", res.stdout)
 	}
 
 	// NO_COLOR beats --color=always (ecosystem convention).
@@ -442,7 +446,7 @@ func TestWtDeleteConfirmNonTTY(t *testing.T) {
 		t.Errorf("refused dirty delete should hint at --yes:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
 	}
 	res = e.run(t, repo, "worktree", "list", "--json")
-	if !strings.Contains(res.stdout, `"dirty"`) {
+	if !strings.Contains(res.stdout, `"dirty-branch"`) {
 		t.Errorf("refused delete must leave the worktree registered:\n%s", res.stdout)
 	}
 
@@ -613,7 +617,7 @@ func TestWtDeleteBatchRemovesStaleTarget(t *testing.T) {
 		t.Fatalf("batch delete with a stale target must succeed: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
 	}
 	for _, p := range []string{stale, clean} {
-		if !strings.Contains(res.stdout, "deleting "+p) {
+		if !strings.Contains(res.stderr, "deleting "+p) {
 			t.Errorf("target %s must be deleted:\nstdout:\n%s\nstderr:\n%s", p, res.stdout, res.stderr)
 		}
 	}

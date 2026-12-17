@@ -582,8 +582,8 @@ func TestDoctor(t *testing.T) {
 			t.Logf("doctor reported issues (acceptable, daemon absent in test env):\nstdout:\n%s\nstderr:\n%s",
 				res.stdout, res.stderr)
 		}
-		if !strings.Contains(res.stdout, "config") {
-			t.Errorf("doctor output should mention the config check:\n%s", res.stdout)
+		if !strings.Contains(res.stderr, "config") {
+			t.Errorf("doctor output should mention the config check:\n%s", res.stderr)
 		}
 	})
 }

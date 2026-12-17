@@ -12,6 +12,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/daemonctl"
 	"github.com/stubbedev/treeman/internal/doctor"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
@@ -23,6 +24,7 @@ import (
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	wtpkg "github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -438,16 +440,8 @@ type worktreeListIn struct {
 	Repo  string `json:"repo,omitempty"`
 	Limit int    `json:"limit,omitempty" jsonschema:"max rows returned (default 200, max 1000)"`
 }
-type worktreeRow struct {
-	ID        int64  `json:"id"`
-	RepoPath  string `json:"repo_path"`
-	Path      string `json:"path"`
-	Slug      string `json:"slug"`
-	Branch    string `json:"branch,omitempty"`
-	CreatedAt int64  `json:"created_at_ms"`
-}
 type worktreeListOut struct {
-	Worktrees []worktreeRow `json:"worktrees"`
+	Worktrees []cliout.Worktree `json:"worktrees"`
 }
 
 func worktreeListTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktreeListIn) (*mcpsdk.CallToolResult, worktreeListOut, error) {
@@ -459,8 +453,7 @@ func worktreeListTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktre
 	// Worktrees mid-teardown are excluded — same contract as the CLI's
 	// `worktree list`, so an agent never acts on a path that's about to
 	// disappear.
-	q := `SELECT w.id, r.path, w.path, w.slug, COALESCE(w.branch,''), w.created_at
-		FROM worktrees w JOIN repos r ON r.id = w.repo_id
+	q := `SELECT w.id FROM worktrees w JOIN repos r ON r.id = w.repo_id
 		WHERE w.deleted_at IS NULL AND ` + store.WorktreeNotTearingDown
 	args := []any{}
 	if in.Repo != "" {
@@ -485,15 +478,22 @@ func worktreeListTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktre
 		return nil, worktreeListOut{}, err
 	}
 	defer func() { _ = rows.Close() }()
-	var out []worktreeRow
+	var ids []int64
 	for rows.Next() {
-		var w worktreeRow
-		if err := rows.Scan(&w.ID, &w.RepoPath, &w.Path, &w.Slug, &w.Branch, &w.CreatedAt); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, worktreeListOut{}, err
 		}
-		out = append(out, w)
+		ids = append(ids, id)
 	}
-	return nil, worktreeListOut{Worktrees: out}, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, worktreeListOut{}, err
+	}
+	objs, err := wtpkg.Objects(ctx, st, ids)
+	if err != nil {
+		return nil, worktreeListOut{}, err
+	}
+	return nil, worktreeListOut{Worktrees: objs}, nil
 }
 
 type worktreeShowIn struct {
@@ -501,13 +501,12 @@ type worktreeShowIn struct {
 	Name string `json:"name,omitempty" jsonschema:"slug, branch, or basename of the worktree; omit to resolve the worktree containing the current directory"`
 }
 type worktreeShowOut struct {
-	Worktree worktreeRow       `json:"worktree"`
-	Ports    map[string]uint16 `json:"ports,omitempty"`
+	Worktree cliout.Worktree `json:"worktree"`
 	// BranchScoped lists each branch_scoped database's active namespace
 	// and which branch's data currently occupies it — the swap state an
 	// agent needs to reason about resume/seed behaviour.
 	BranchScoped []store.ActiveBranchRow `json:"branch_scoped,omitempty"`
-	Recent       []store.EventJSON       `json:"recent_events"`
+	Recent       []cliout.Event          `json:"recent_events"`
 }
 
 func worktreeShowTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktreeShowIn) (*mcpsdk.CallToolResult, worktreeShowOut, error) {
@@ -521,28 +520,19 @@ func worktreeShowTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktre
 	if err != nil {
 		return nil, worktreeShowOut{}, err
 	}
-	id := row.ID
-	w := worktreeRow{ID: row.ID, Slug: row.Slug, Branch: row.Branch, Path: row.Path}
-	if w.RepoPath, err = st.RepoPath(ctx, row.RepoID); err != nil {
+	obj, err := wtpkg.Object(ctx, st, row.ID)
+	if err != nil {
 		return nil, worktreeShowOut{}, err
 	}
-	if err := st.DB.QueryRowContext(ctx, `SELECT created_at FROM worktrees WHERE id = ?`, id).Scan(&w.CreatedAt); err != nil {
-		return nil, worktreeShowOut{}, fmt.Errorf("read the creation time of worktree #%d: %w", id, err)
-	}
-
-	ports, err := st.LoadWorktreePorts(ctx, id)
+	branchScoped, err := st.ListActiveBranches(ctx, row.ID)
 	if err != nil {
-		return nil, worktreeShowOut{}, fmt.Errorf("load the ports of worktree #%d: %w", id, err)
+		return nil, worktreeShowOut{}, fmt.Errorf("list the branch_scoped databases of worktree #%d: %w", row.ID, err)
 	}
-	branchScoped, err := st.ListActiveBranches(ctx, id)
+	events, err := st.QueryEvents(ctx, store.EventFilter{WorktreeID: row.ID, Limit: 50, HydrateWT: false})
 	if err != nil {
-		return nil, worktreeShowOut{}, fmt.Errorf("list the branch_scoped databases of worktree #%d: %w", id, err)
+		return nil, worktreeShowOut{}, fmt.Errorf("read the recent events of worktree #%d: %w", row.ID, err)
 	}
-	events, err := st.QueryEvents(ctx, store.EventFilter{WorktreeID: id, Limit: 50, HydrateWT: false})
-	if err != nil {
-		return nil, worktreeShowOut{}, fmt.Errorf("read the recent events of worktree #%d: %w", id, err)
-	}
-	return nil, worktreeShowOut{Worktree: w, Ports: ports, BranchScoped: branchScoped, Recent: store.EventsJSON(events)}, nil
+	return nil, worktreeShowOut{Worktree: obj, BranchScoped: branchScoped, Recent: store.EventsJSON(events)}, nil
 }
 
 // ─── branch_scoped_status ─────────────────────────────────────────
@@ -582,7 +572,7 @@ type logsQueryIn struct {
 	Limit       int      `json:"limit,omitempty"        jsonschema:"default 50, max 1000"`
 }
 type logsQueryOut struct {
-	Events []store.EventJSON `json:"events"`
+	Events []cliout.Event `json:"events"`
 }
 
 func clampLogLimit(limit int) int {
@@ -727,7 +717,7 @@ type logsHooksIn struct {
 	Limit    int    `json:"limit,omitempty"    jsonschema:"default 50"`
 }
 type logsHooksOut struct {
-	Runs []store.HookRunJSON `json:"runs"`
+	Runs []cliout.HookRun `json:"runs"`
 }
 
 func logsHooksTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in logsHooksIn) (*mcpsdk.CallToolResult, logsHooksOut, error) {
@@ -840,16 +830,7 @@ func redisDBRangeOf(ctx context.Context, wt string) (slug.RedisDBRange, error) {
 	return cfg.RedisDBRange(), nil
 }
 
-type (
-	daemonStatusIn  struct{}
-	daemonStatusOut struct {
-		Status   string `json:"status"`
-		Version  string `json:"version,omitempty"`
-		PID      int    `json:"pid,omitempty"`
-		Watchers int    `json:"watchers,omitempty"`
-		Error    string `json:"error,omitempty"`
-	}
-)
+type daemonStatusIn struct{}
 
 // ─── snapshots_list ───────────────────────────────────────────────
 
@@ -952,9 +933,9 @@ type daemonStateIn struct{}
 // daemonStateOut wraps the RPC payload so JSON shape stays stable when
 // the rpc package adds fields later.
 type daemonStateOut struct {
-	Status string                   `json:"status"          jsonschema:"running|not-running"`
-	State  *rpc.DaemonStateSnapshot `json:"state,omitempty"`
-	Error  string                   `json:"error,omitempty"`
+	Status string              `json:"status"          jsonschema:"running|not-running"`
+	State  *cliout.DaemonState `json:"state,omitempty"`
+	Error  string              `json:"error,omitempty"`
 }
 
 func daemonStateTool(ctx context.Context, _ *mcpsdk.CallToolRequest, _ daemonStateIn) (*mcpsdk.CallToolResult, daemonStateOut, error) {
@@ -976,25 +957,18 @@ func collectDaemonState(ctx context.Context) daemonStateOut {
 	if resp.Kind == rpc.KindError {
 		return daemonStateOut{Status: "error", Error: resp.Message}
 	}
-	return daemonStateOut{Status: "running", State: resp.State}
+	if resp.State == nil {
+		return daemonStateOut{Status: "error", Error: "the daemon returned no state snapshot"}
+	}
+	state := resp.State.JSON()
+	return daemonStateOut{Status: "running", State: &state}
 }
 
-func daemonStatusTool(ctx context.Context, _ *mcpsdk.CallToolRequest, _ daemonStatusIn) (*mcpsdk.CallToolResult, daemonStatusOut, error) {
-	resp, err := rpc.Call(ctx, rpc.Request{Method: rpc.MethodStatus})
-	if errors.Is(err, rpc.ErrDaemonUnreachable) {
-		out := daemonStatusOut{Status: "not-running", Error: err.Error()}
-		return nil, out, nil
-	}
-	if err != nil {
-		return nil, daemonStatusOut{}, fmt.Errorf("query daemon status: %w", err)
-	}
-	if resp.Kind == rpc.KindError {
-		return nil, daemonStatusOut{Status: "error", Error: resp.Message}, nil
-	}
-	return nil, daemonStatusOut{
-		Status:   "running",
-		Version:  resp.DaemonVersion,
-		PID:      int(resp.Pid),
-		Watchers: int(resp.WatcherCount),
-	}, nil
+func daemonStatusTool(
+	ctx context.Context,
+	_ *mcpsdk.CallToolRequest,
+	_ daemonStatusIn,
+) (*mcpsdk.CallToolResult, cliout.DaemonStatus, error) {
+	status, err := daemonctl.Status(ctx)
+	return nil, status, err
 }

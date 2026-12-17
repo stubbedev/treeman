@@ -166,7 +166,7 @@ type Config struct {
 //
 // All knobs below feed the `{key}` template syntax used elsewhere in
 // `.treeman.yaml` (no separate templating engine). The built-in
-// `--format` values are `icon`, `hover`, `waybar`, and `json`; entries
+// `--format` values are `table`, `icon`, `hover` and `waybar`; entries
 // in `formats` add or override named single-line formats.
 type StatusConfig struct {
 	// Icons holds the glyph for each bucket. Exposed to format

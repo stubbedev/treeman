@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 func TestExitCode(t *testing.T) {
@@ -15,8 +17,12 @@ func TestExitCode(t *testing.T) {
 		{"untyped", errors.New("boom"), ExitFailure},
 		{"usage", Usagef("x is required"), 2},
 		{"wrapped usage", fmt.Errorf("context: %w", Usagef("x is required")), 2},
-		{"not found", NotFound(errors.New("no worktree matches \"x\"")), 4},
-		{"wrapped not found", fmt.Errorf("show: %w", NotFound(errors.New("gone"))), 4},
+		{"not found", Classify(KindNotFound, errors.New("no worktree matches \"x\"")), 4},
+		{"wrapped not found", fmt.Errorf("show: %w", Classify(KindNotFound, errors.New("gone"))), 4},
+		{"ambiguous", Classify(KindAmbiguous, errors.New("two match")), ExitFailure},
+		{"daemon unavailable", Classify(KindDaemonUnavailable, errors.New("down")), 3},
+		{"timeout", Classify(KindTimeout, errors.New("slow")), 5},
+		{"conflict", Classify(KindConflict, errors.New("dirty")), 6},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,8 +52,43 @@ type causeError struct{ name string }
 
 func (e *causeError) Error() string { return "no " + e.name }
 
-func TestNotFoundKeepsItsCause(t *testing.T) {
-	err := NotFound(&causeError{name: "x"})
+func TestCode(t *testing.T) {
+	cases := []struct {
+		err  error
+		want cliout.ErrorCode
+	}{
+		{errors.New("boom"), cliout.CodeFailed},
+		{Usagef("x is required"), cliout.CodeUsage},
+		{fmt.Errorf("show: %w", Classify(KindNotFound, errors.New("gone"))), cliout.CodeNotFound},
+		{Classify(KindAmbiguous, errors.New("two match")), cliout.CodeAmbiguous},
+		{Classify(KindDaemonUnavailable, errors.New("down")), cliout.CodeDaemonUnavailable},
+		{Classify(KindTimeout, errors.New("slow")), cliout.CodeTimeout},
+		{Classify(KindConflict, errors.New("dirty")), cliout.CodeConflict},
+	}
+	for _, tc := range cases {
+		if got := Code(tc.err); got != tc.want {
+			t.Errorf("Code(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestEveryErrorCodeHasAKind(t *testing.T) {
+	produced := map[cliout.ErrorCode]bool{cliout.CodeFailed: true}
+	for _, k := range Kinds() {
+		produced[k.Code()] = true
+	}
+	for _, code := range cliout.ErrorCodes {
+		if !produced[code] {
+			t.Errorf("error code %q is documented but no error produces it", code)
+		}
+	}
+	if len(produced) != len(cliout.ErrorCodes) {
+		t.Errorf("%d codes are produced, %d documented", len(produced), len(cliout.ErrorCodes))
+	}
+}
+
+func TestClassifyKeepsItsCause(t *testing.T) {
+	err := Classify(KindNotFound, &causeError{name: "x"})
 	var cause *causeError
 	if !errors.As(err, &cause) || cause.name != "x" {
 		t.Fatalf("errors.As(%v) did not reach the cause", err)

@@ -55,12 +55,12 @@ stores:
 		t.Errorf("worktree row missing after --dry-run:\n%s", list.stdout)
 	}
 
-	// db reset --dry-run on a repo without branch_scoped DBs says so.
+	// db reset --dry-run on a repo without a per: branch store says so.
 	reset := e.run(t, repo, "db", "reset", "--dry-run")
 	if reset.err != nil {
 		t.Fatalf("db reset --dry-run: %v\nstderr:\n%s", reset.err, reset.stderr)
 	}
-	if !strings.Contains(reset.stdout+reset.stderr, "no branch_scoped databases") {
+	if !strings.Contains(reset.stderr, "no store has per: branch") {
 		t.Errorf("reset dry run should report the no-op honestly:\n%s", reset.stdout+reset.stderr)
 	}
 }

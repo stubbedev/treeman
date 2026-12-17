@@ -1120,7 +1120,7 @@
       },
       "additionalProperties": false,
       "type": "object",
-      "description": "StatusConfig configures `treeman status` — the bar/waybar widget\nthat aggregates worktree health across every registered repo. Each\nactive worktree falls into one of four buckets:\n\n\tstable  — ready (last finalize succeeded, or never ran)\n\tup      — being prepared (finalize in progress)\n\tdown    — being torn down (teardown in progress)\n\tfailed  — last finalize errored\n\nAll knobs below feed the `{key}` template syntax used elsewhere in\n`.treeman.yaml` (no separate templating engine). The built-in\n`--format` values are `icon`, `hover`, `waybar`, and `json`; entries\nin `formats` add or override named single-line formats."
+      "description": "StatusConfig configures `treeman status` — the bar/waybar widget\nthat aggregates worktree health across every registered repo. Each\nactive worktree falls into one of four buckets:\n\n\tstable  — ready (last finalize succeeded, or never ran)\n\tup      — being prepared (finalize in progress)\n\tdown    — being torn down (teardown in progress)\n\tfailed  — last finalize errored\n\nAll knobs below feed the `{key}` template syntax used elsewhere in\n`.treeman.yaml` (no separate templating engine). The built-in\n`--format` values are `table`, `icon`, `hover` and `waybar`; entries\nin `formats` add or override named single-line formats."
     },
     "Step": {
       "properties": {

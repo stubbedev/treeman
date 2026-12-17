@@ -5,23 +5,28 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // wtShow — `treeman worktree show <name>` prints a per-worktree dossier:
 // metadata, current finalize state, recent events, recent hook runs.
 // Single-page output designed to answer "what's going on with this
 // worktree?" without forcing the operator to compose three queries.
+// With --json it prints the worktree object alone; its history is
+// `logs tail -w` and `logs hooks`.
 func wtShow() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Worktree](&cli.Command{
 		Name:          "show",
 		Usage:         "show details, recent events, and hook runs for a worktree (defaults to the worktree containing the current directory)",
 		ArgsUsage:     worktreeArgUsage,
@@ -29,112 +34,82 @@ func wtShow() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.IntFlag{Name: "events", Value: 10, Usage: "number of recent events to show"},
 			&cli.IntFlag{Name: "hooks", Value: 5, Usage: "number of recent hook runs to show"},
-			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
-			&cli.BoolFlag{Name: "json"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			selector, err := worktreeArg(c, 0)
 			if err != nil {
 				return err
 			}
-			return showWorktree(ctx, showOpts{
-				events:  c.Int("events"),
-				hooks:   c.Int("hooks"),
-				asJSON:  c.Bool("json"),
-				noPager: c.Bool("no-pager"),
-			}, selector)
+			return showWorktree(ctx, showOpts{events: c.Int("events"), hooks: c.Int("hooks")}, selector)
 		},
-	}
+	})
 }
 
 // showOpts carries the show surface's knobs so the bare-`wt` action
 // picker can reuse it without a parsed subcommand.
 type showOpts struct {
-	events  int
-	hooks   int
-	asJSON  bool
-	noPager bool
+	events int
+	hooks  int
 }
 
 // showWorktree renders the `wt show` surface for the worktree target
 // selects.
 func showWorktree(ctx context.Context, opts showOpts, target string) error {
-	pager := newPagerIfEligible(nil, false, opts.asJSON)
-	if opts.noPager {
-		pager = nil
-	}
-	if pager != nil {
-		_ = pager.Start()
-		defer pager.Close()
-	}
 	st, closer, err := openLogStore(ctx)
 	if err != nil {
 		return err
 	}
 	defer closer()
 
-	wt, err := loadWorktreeRow(ctx, st, target)
+	row, err := loadWorktreeRow(ctx, st, target)
 	if err != nil {
 		return err
+	}
+	obj, err := wt.Object(ctx, st, row.ID)
+	if err != nil {
+		return err
+	}
+	out := ui.OutputFrom(ctx)
+	if out.Mode() == ui.ModeJSON {
+		return out.JSON(obj)
 	}
 
 	// Recent events.
 	evs, err := st.QueryEvents(ctx, store.EventFilter{
-		WorktreeID: wt.ID,
+		WorktreeID: row.ID,
 		Limit:      opts.events,
 		HydrateWT:  false,
 	})
 	if err != nil {
-		return fmt.Errorf("read recent events of worktree #%d: %w", wt.ID, err)
+		return fmt.Errorf("read recent events of worktree #%d: %w", row.ID, err)
 	}
 	reverseEvents(evs)
-	runs, err := st.QueryHookRuns(ctx, wt.ID, opts.hooks)
+	runs, err := st.QueryHookRuns(ctx, row.ID, opts.hooks)
 	if err != nil {
-		return fmt.Errorf("read recent hook runs of worktree #%d: %w", wt.ID, err)
+		return fmt.Errorf("read recent hook runs of worktree #%d: %w", row.ID, err)
 	}
-
-	if opts.asJSON {
-		state, detail, err := finalizeState(ctx, st, wt.ID)
-		if err != nil {
-			return err
-		}
-		ports, branches, err := worktreeResources(ctx, st, wt.ID)
-		if err != nil {
-			return err
-		}
-		return jsonStream(map[string]any{
-			"id":            wt.ID,
-			"slug":          wt.Slug,
-			"branch":        wt.Branch,
-			"path":          wt.Path,
-			"created_at":    wt.CreatedAt,
-			"state":         ui.StripANSI(state),
-			"state_detail":  ui.StripANSI(detail),
-			"ports":         ports,
-			"branch_scoped": branches,
-			"events":        evs,
-			"hook_runs":     runs,
-		})
-	}
-
-	if err := printWtHeader(ctx, st, wt); err != nil {
+	header, err := worktreeHeader(ctx, st, row)
+	if err != nil {
 		return err
 	}
-	if err := printWtPrepareSummary(ctx, st, wt.ID); err != nil {
+	prep, err := prepareSummary(ctx, st, row.ID)
+	if err != nil {
 		return err
 	}
-	if len(evs) > 0 {
-		_, _ = fmt.Fprintln(ui.Out, ui.Bold("recent events"))
-		for _, e := range evs {
-			printEvent(false, e)
+	out.Hint("follow live events: treeman worktree logs %s --follow", row.Slug)
+	return out.Result(obj, func(w io.Writer) {
+		_, _ = io.WriteString(w, header)
+		_, _ = io.WriteString(w, prep)
+		if len(evs) > 0 {
+			_, _ = fmt.Fprintln(w, ui.Bold("recent events"))
+			style := styleFor(out, eventStyle{})
+			for _, e := range evs {
+				printEventStyled(w, style, e)
+			}
+			_, _ = fmt.Fprintln(w)
 		}
-		_, _ = fmt.Fprintln(ui.Out)
-	}
-
-	printWtHookRuns(runs)
-
-	ui.Hint("follow live events: treeman worktree logs %s --follow", wt.Slug)
-	return nil
+		printWtHookRuns(out, runs)
+	})
 }
 
 func worktreeResources(ctx context.Context, st *store.Store, wtID int64) (map[string]uint16, []store.ActiveBranchRow, error) {
@@ -149,47 +124,48 @@ func worktreeResources(ctx context.Context, st *store.Store, wtID int64) (map[st
 	return ports, branches, nil
 }
 
-// printWtHeader prints the metadata block (slug, branch, path, state,
-// ports, branch-scoped DBs) for a worktree.
-func printWtHeader(ctx context.Context, st *store.Store, wt worktreeRow) error {
+// worktreeHeader renders the metadata block (slug, branch, path,
+// state, ports, branch-scoped DBs) of a worktree.
+func worktreeHeader(ctx context.Context, st *store.Store, wt worktreeRow) (string, error) {
 	stateLine, err := finalizeStatusLine(ctx, st, wt.ID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	portMap, bs, err := worktreeResources(ctx, st, wt.ID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, _ = fmt.Fprintln(ui.Out, ui.Bold(wt.Slug)+ui.Dim("  #"+strconv.FormatInt(wt.ID, 10)))
-	_, _ = fmt.Fprintf(ui.Out, "  branch: %s\n", wt.Branch)
-	_, _ = fmt.Fprintf(ui.Out, "  path:   %s\n", wt.Path)
-	_, _ = fmt.Fprintf(ui.Out, "  state:  %s\n", stateLine)
+	var b strings.Builder
+	b.WriteString(ui.Bold(wt.Slug) + ui.Dim("  #"+strconv.FormatInt(wt.ID, 10)) + "\n")
+	fmt.Fprintf(&b, "  branch: %s\n", wt.Branch)
+	fmt.Fprintf(&b, "  path:   %s\n", wt.Path)
+	fmt.Fprintf(&b, "  state:  %s\n", stateLine)
 	if len(portMap) > 0 {
-		_, _ = fmt.Fprintf(ui.Out, "  ports:  %s\n", formatPortMap(portMap))
+		fmt.Fprintf(&b, "  ports:  %s\n", formatPortMap(portMap))
 	}
 	for _, r := range bs {
-		_, _ = fmt.Fprintf(ui.Out, "  branch_scoped: %s (%s) → active branch %s\n", r.DBKey, r.Engine, r.Branch)
+		fmt.Fprintf(&b, "  branch_scoped: %s (%s) → active branch %s\n", r.DBKey, r.Engine, r.Branch)
 	}
-	_, _ = fmt.Fprintln(ui.Out)
-	return nil
+	b.WriteString("\n")
+	return b.String(), nil
 }
 
-// printWtPrepareSummary prints the "last prepare" block: per-database
+// prepareSummary renders the "last prepare" block: per-database
 // outcome (cache hit vs cold build + wall-clock + clone count) and the
 // per-phase duration breakdown from that run's prepare:phase events.
 // Everything here was already in the event log — this renders it so
 // "why was that create slow?" doesn't require spelunking `logs tail`.
-func printWtPrepareSummary(ctx context.Context, st *store.Store, wtID int64) error {
+func prepareSummary(ctx context.Context, st *store.Store, wtID int64) (string, error) {
 	ends, err := st.QueryEvents(ctx, store.EventFilter{
 		WorktreeID: wtID,
 		EventTypes: []string{store.EvtPrepareEnd},
 		Limit:      10,
 	})
 	if err != nil {
-		return fmt.Errorf("read the last prepare runs of worktree #%d: %w", wtID, err)
+		return "", fmt.Errorf("read the last prepare runs of worktree #%d: %w", wtID, err)
 	}
 	if len(ends) == 0 {
-		return nil
+		return "", nil
 	}
 	// Newest run per (engine, source_db) — the query returns newest
 	// first, so first sighting wins.
@@ -231,7 +207,7 @@ func printWtPrepareSummary(ctx context.Context, st *store.Store, wtID int64) err
 		Limit:       100,
 	})
 	if err != nil {
-		return fmt.Errorf("read the prepare phases of worktree #%d: %w", wtID, err)
+		return "", fmt.Errorf("read the prepare phases of worktree #%d: %w", wtID, err)
 	}
 	phaseByKey := map[string][]string{}
 	for _, e := range phases {
@@ -241,7 +217,8 @@ func printWtPrepareSummary(ctx context.Context, st *store.Store, wtID int64) err
 			fmt.Sprintf("%s %s", e.Phase, (time.Duration(e.DurationMs.Int64)*time.Millisecond).String()))
 	}
 
-	_, _ = fmt.Fprintln(ui.Out, ui.Bold("last prepare"))
+	var b strings.Builder
+	b.WriteString(ui.Bold("last prepare") + "\n")
 	for _, p := range preps {
 		mode := ui.Yellow("cold build")
 		if p.cacheHit == "true" {
@@ -253,13 +230,13 @@ func printWtPrepareSummary(ctx context.Context, st *store.Store, wtID int64) err
 			line += fmt.Sprintf(" (%s clones)", p.clones)
 		}
 		line += ui.Dim("  " + formatTs(p.ts))
-		_, _ = fmt.Fprintln(ui.Out, line)
+		b.WriteString(line + "\n")
 		if ph := phaseByKey[p.engine+"|"+p.sourceDB]; len(ph) > 0 {
-			_, _ = fmt.Fprintln(ui.Out, ui.Dim("    "+strings.Join(ph, " · ")))
+			b.WriteString(ui.Dim("    "+strings.Join(ph, " · ")) + "\n")
 		}
 	}
-	_, _ = fmt.Fprintln(ui.Out)
-	return nil
+	b.WriteString("\n")
+	return b.String(), nil
 }
 
 // decodePayload unmarshals an event's payload_json into a flat string
@@ -275,11 +252,12 @@ func decodePayload(raw string) map[string]string {
 
 // printWtHookRuns prints the recent hook runs table (nothing when the
 // slice is empty).
-func printWtHookRuns(runs []store.HookRun) {
+func printWtHookRuns(out *ui.Output, runs []store.HookRun) {
 	if len(runs) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintln(ui.Out, ui.Bold("recent hook runs"))
+	w := out.Stdout()
+	_, _ = fmt.Fprintln(w, ui.Bold("recent hook runs"))
 	tbl := ui.NewTable("STARTED", "PHASE", "EXIT", "DURATION")
 	for _, h := range runs {
 		exit := ui.Yellow("running")
@@ -297,22 +275,21 @@ func printWtHookRuns(runs []store.HookRun) {
 		}
 		tbl.Row(ui.Dim(formatTs(h.StartedAt)), ui.Cyan(h.Phase), exit, dur)
 	}
-	tbl.SetWidth(ui.TermWidth()).Render(nil)
-	_, _ = fmt.Fprintln(ui.Out)
+	out.Table(tbl)
+	_, _ = fmt.Fprintln(w)
 }
 
 // wtLogs — `treeman worktree logs <name>` is a convenience wrapper around
 // `treeman logs tail --worktree <name>` so users don't need to know
 // the filter exists.
 func wtLogs() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.Event](&cli.Command{
 		Name:          "logs",
 		Usage:         "tail events scoped to a worktree (shorthand for `logs tail --worktree`)",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
 		Flags: append(eventFilterFlags(),
 			&cli.BoolFlag{Name: "hooks", Usage: "show recent hook_runs rows instead of events"},
-			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
 		),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			selector, err := worktreeArg(c, 0)
@@ -324,20 +301,17 @@ func wtLogs() *cli.Command {
 			// filter surface stays single-source.
 			if c.Bool("hooks") {
 				argv := []string{"logs", "hooks", name}
-				if c.Bool("json") {
-					argv = append(argv, "--json")
+				if c.Bool(pagerFlagName) {
+					argv = append(argv, "--"+pagerFlagName)
 				}
 				return LogsCmd().Run(ctx, argv)
 			}
 			argv := []string{"logs", "tail", "--worktree", name}
-			if c.Bool("follow") {
-				argv = append(argv, "--follow")
+			if c.Bool(followFlagName) {
+				argv = append(argv, "--"+followFlagName)
 			}
-			if c.Bool("json") {
-				argv = append(argv, "--json")
-			}
-			if c.Bool("no-pager") {
-				argv = append(argv, "--no-pager")
+			if c.Bool(pagerFlagName) {
+				argv = append(argv, "--"+pagerFlagName)
 			}
 			if n := c.Int("n"); n > 0 {
 				argv = append(argv, "--n", strconv.Itoa(n))
@@ -356,7 +330,7 @@ func wtLogs() *cli.Command {
 			}
 			return LogsCmd().Run(ctx, argv)
 		},
-	}
+	}, streamOf[cliout.Event](followFlagName), variant[[]cliout.HookRun]("hooks"))
 }
 
 // wtWait — `treeman worktree wait <name>` blocks until the newest
@@ -366,19 +340,19 @@ func wtLogs() *cli.Command {
 // or timeout — so CI scripts can `treeman worktree create FOO && treeman
 // wt wait FOO`.
 func wtWait() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Worktree](&cli.Command{
 		Name:      "wait",
 		Usage:     "block until the daemon's finalize for a worktree completes",
 		ArgsUsage: worktreeArgUsage,
-		Description: `Returns when the worktree's newest finalize ends. The finalize that
-follows a plain create leaves the worktree dormant (no setup hooks, no
-databases), so the wait ends there. To block until its databases exist,
-run ` + "`treeman worktree create <branch> --setup --foreground`" + ` or
+		Description: `Returns when the worktree's newest finalize ends, printing the
+worktree (with --json, its object). The finalize that follows a plain
+create leaves the worktree dormant (no setup hooks, no databases), so
+the wait ends there. To block until its databases exist, run
+` + "`treeman worktree create <branch> --setup --foreground`" + ` or
 ` + "`treeman worktree finalize <worktree> --foreground`" + ` instead.`,
 		ShellComplete: completeWorktrees,
 		Flags: []cli.Flag{
 			&cli.DurationFlag{Name: "timeout", Value: 10 * time.Minute, Usage: "give up after this duration"},
-			&cli.BoolFlag{Name: "quiet", Aliases: []string{"q"}, Usage: "suppress progress output (still exits non-zero on failure)"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			selector, err := worktreeArg(c, 0)
@@ -390,53 +364,41 @@ run ` + "`treeman worktree create <branch> --setup --foreground`" + ` or
 				return err
 			}
 			defer closer()
-			wt, err := loadWorktreeRow(ctx, st, selector)
+			row, err := loadWorktreeRow(ctx, st, selector)
 			if err != nil {
 				return err
 			}
 
-			anchor, err := finalizeAnchor(ctx, st, wt.ID)
+			anchor, err := finalizeAnchor(ctx, st, row.ID)
 			if err != nil {
 				return err
 			}
-			deadline := time.Now().Add(c.Duration("timeout"))
-			if !c.Bool("quiet") {
-				ui.Info("waiting for finalize on %s (timeout %s)…", ui.Cyan(wt.Slug), c.Duration("timeout"))
+			timeout := c.Duration("timeout")
+			ui.OutputFrom(ctx).Info("waiting for finalize on %s (timeout %s)…", ui.Cyan(row.Slug), timeout)
+			if err := pollFinalize(ctx, st, row, anchor, timeout); err != nil {
+				return err
 			}
-
-			return pollFinalize(ctx, st, wt, anchor, deadline, c.Duration("timeout"), c.Bool("quiet"))
+			return printWorktree(ctx, row.Path)
 		},
-	}
+	})
 }
 
 // pollFinalize polls the event log every 500ms until the worktree's
 // finalize opened by anchor (the zero Event: any) completes (success → nil),
 // fails (error event → error), is deferred by an in-progress git
 // operation (deferred event → error, since the re-run waits on the
-// user) or the deadline passes (timeout → error).
+// user) or the timeout passes (timeout error).
 //
-// On a real terminal (and not --quiet) each tick re-renders one wait
-// line in place: a spinner, elapsed/timeout, and the newest prepare /
-// hook event message seen after the anchor — so a 10-minute default
-// wait isn't a frozen prompt (#54). --quiet and piped stderr keep the
-// byte-identical initial-info + final-result pair CI consumers rely
-// on.
-func pollFinalize(
-	ctx context.Context,
-	st *store.Store,
-	wt worktreeRow,
-	anchor store.Event,
-	deadline time.Time,
-	timeout time.Duration,
-	quiet bool,
-) error {
+// With live progress (a terminal on stderr, no --quiet) each tick
+// re-renders one wait line in place: a spinner, elapsed/timeout, and
+// the newest prepare / hook event message seen after the anchor — so a
+// 10-minute default wait isn't a frozen prompt (#54). Otherwise stderr
+// carries only the initial line and the final result.
+func pollFinalize(ctx context.Context, st *store.Store, wt worktreeRow, anchor store.Event, timeout time.Duration) error {
+	out := ui.OutputFrom(ctx)
+	defer out.ClearLive()
 	started := time.Now()
-	spinner := !quiet && ui.IsStderrTTY()
-	finishSpinner := func() {
-		if spinner {
-			ui.EraseLine()
-		}
-	}
+	deadline := started.Add(timeout)
 	frame := 0
 	var lastPhase string
 	lastPhaseMs := int64(0)
@@ -445,12 +407,10 @@ func pollFinalize(
 	defer tick.Stop()
 	for {
 		if time.Now().After(deadline) {
-			finishSpinner()
-			return fmt.Errorf("timed out after %s", timeout)
+			return clierr.Classify(clierr.KindTimeout, fmt.Errorf("timed out after %s waiting for the finalize of %s", timeout, wt.Slug))
 		}
 		select {
 		case <-ctx.Done():
-			finishSpinner()
 			return ctx.Err()
 		case <-tick.C:
 		}
@@ -468,47 +428,41 @@ func pollFinalize(
 			Limit:       50,
 		})
 		if err != nil {
-			finishSpinner()
 			return err
 		}
 		for _, e := range rows {
 			if e.EventType == store.EvtWorktreeCreateEnd || e.EventType == store.EvtWorktreeCreateDormant {
-				finishSpinner()
-				if !quiet {
-					ui.Success("finalize complete for %s", wt.Slug)
-				}
+				out.ClearLive()
+				out.Success("finalize complete for %s", wt.Slug)
 				return nil
 			}
 			if finalizeFailed(e) {
-				finishSpinner()
 				return fmt.Errorf("finalize failed: %s", e.Message)
 			}
 			if e.EventType == store.EvtWorktreeCreateDeferred {
-				finishSpinner()
 				return fmt.Errorf(
 					"finalize deferred: %s\nit re-runs once the git operation finishes; run `treeman worktree wait %s` again then",
 					e.Message, wt.Slug,
 				)
 			}
 		}
-		if spinner {
-			// Newest prepare/hook event after the anchor feeds the
-			// status segment; a newer event replaces the message, an
-			// equal timestamp keeps it (idempotent re-read).
-			if phase, ms := newestProgressEvent(ctx, st, wt.ID, anchor); ms > lastPhaseMs {
-				lastPhase, lastPhaseMs = phase, ms
-			}
-			remaining := time.Until(deadline)
-			line := fmt.Sprintf("%s waiting for finalize on %s — elapsed %s, timeout in %s",
-				ui.Cyan(ui.SpinnerFrames[frame%len(ui.SpinnerFrames)]),
-				wt.Slug, time.Since(started).Round(time.Second), remaining.Round(time.Second))
-			if lastPhase != "" {
-				line += " — " + lastPhase
-			}
-			ui.EraseLine()
-			_, _ = fmt.Fprint(ui.Err, ui.Dim(ui.Truncate(line, ui.TermWidth())))
-			frame++
+		if !out.LiveProgress() {
+			continue
 		}
+		// Newest prepare/hook event after the anchor feeds the status
+		// segment; a newer event replaces the message, an equal
+		// timestamp keeps it (idempotent re-read).
+		if phase, ms := newestProgressEvent(ctx, st, wt.ID, anchor); ms > lastPhaseMs {
+			lastPhase, lastPhaseMs = phase, ms
+		}
+		line := fmt.Sprintf("%s waiting for finalize on %s — elapsed %s, timeout in %s",
+			ui.Cyan(ui.SpinnerFrames[frame%len(ui.SpinnerFrames)]),
+			wt.Slug, time.Since(started).Round(time.Second), time.Until(deadline).Round(time.Second))
+		if lastPhase != "" {
+			line += " — " + lastPhase
+		}
+		out.Live(line)
+		frame++
 	}
 }
 
@@ -592,41 +546,36 @@ func finalizeFailed(ev store.Event) bool {
 	return ev.EventType == store.EvtWorktreeCreateError && ev.Level == store.LevelError
 }
 
-// readyWithWarnings reports whether last is a finalize that completed
-// with non-fatal hook failures.
-func readyWithWarnings(last store.Event) bool {
-	return last.EventType == store.EvtWorktreeCreateEnd && last.Level == store.LevelWarn
-}
-
 // finalizeStateLabel renders the colored state token derived from the
 // newest lifecycle event.
 func finalizeStateLabel(last store.Event) string {
-	if readyWithWarnings(last) {
+	if wt.ReadyWithWarnings(last) {
 		return ui.Yellow("ready (warnings)")
 	}
 	state, _ := store.DeriveWorktreeState(last)
 	return ui.Status(state)
 }
 
-// finalizeStateDetail renders the parenthetical tail for `wt show`.
+// finalizeStateDetail renders the parenthetical tail for `wt show`:
+// what the state is waiting on or failed with, the command that moves
+// it on, or since when it holds.
 func finalizeStateDetail(last store.Event) string {
-	if readyWithWarnings(last) {
-		return "— " + last.Message
+	state, _ := store.DeriveWorktreeState(last)
+	if detail := wt.StateDetail(last); detail != "" {
+		switch state {
+		case store.StateError, store.StateDormant:
+			return "— " + detail + " (treeman worktree finalize)"
+		}
+		return "— " + detail
 	}
-	switch state, _ := store.DeriveWorktreeState(last); state {
+	switch state {
 	case store.StatePreparing, store.StateTeardown:
 		return "(started " + formatTs(last.Ts) + ")"
-	case store.StateQueued, store.StateDeferred:
-		return "— " + last.Message
-	case store.StateError:
-		return "— " + last.Message + " (retry: treeman worktree finalize)"
 	case store.StateReady:
 		if last.ID == 0 {
 			return ""
 		}
 		return "(since " + formatTs(last.Ts) + ")"
-	case store.StateDormant:
-		return "— " + wt.SetupOnFirstUse + " (treeman worktree finalize)"
 	}
 	return ""
 }

@@ -112,6 +112,14 @@ func SetColorMode(mode string) error {
 	}
 }
 
+// DisableColor turns styling off for this invocation's output, as plain
+// and JSON mode require even on a terminal. A picker drawn on stderr may
+// still turn it back on through EnableColorForStderr.
+func DisableColor() {
+	colorOnce.Do(detectColor)
+	colorEnable = false
+}
+
 // EnableColorForStderr turns styling on when stderr is a terminal, for
 // interactive TUIs that render to stderr while stdout is captured by a
 // shell substitution (`cd "$(treeman worktree switch)"`). The default
@@ -246,16 +254,6 @@ func TermWidth() int {
 	return defaultTermWidth
 }
 
-// StdoutIsTerminal reports whether styled output is going to a real
-// terminal. Width-fitting that throws data away (log-line message
-// truncation) is gated on this: piped and captured output must carry
-// full-length lines even though the width is unknown — grep and CI
-// logs break on a mid-message ellipsis — while table alignment keeps
-// the 80-column fallback.
-func StdoutIsTerminal() bool {
-	return isatty.IsTerminal(os.Stdout.Fd()) || isatty.IsCygwinTerminal(os.Stdout.Fd())
-}
-
 // Truncate cuts s to at most w display columns, ending with an
 // ellipsis when anything was cut. ANSI-aware: styled input keeps its
 // escape codes balanced so downstream width math stays correct.
@@ -269,23 +267,14 @@ func Truncate(s string, w int) string {
 	return ansi.Truncate(s, w, "…")
 }
 
-// Out is where styled output goes. Tests override this; PagerStart
-// also retargets it for the duration of a pager session.
-var Out io.Writer = os.Stdout
-
-// Err is where error / warn output goes.
-var Err io.Writer = os.Stderr
-
 // fprintln writes msg + newline to w.
 func fprintln(w io.Writer, msg string) {
 	_, _ = fmt.Fprintln(w, msg)
 }
 
-// IsTTY reports whether stdout is connected to a terminal. Cached
-// via ColorEnabled's detect path. Useful when a command wants to
-// switch behaviour for interactive vs piped use without re-running
-// the syscall.
-func IsTTY() bool {
+// IsStdoutTTY reports whether stdout is attached to a terminal, which
+// makes the default output mode human instead of plain.
+func IsStdoutTTY() bool {
 	return isatty.IsTerminal(os.Stdout.Fd()) || isatty.IsCygwinTerminal(os.Stdout.Fd())
 }
 
@@ -300,10 +289,3 @@ func IsStderrTTY() bool {
 // SpinnerFrames is the braille animation cycle for inline wait lines
 // (e.g. pollFinalize's live `wt wait` status). Indexed modulo len.
 var SpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
-// EraseLine rewinds the cursor to the column start and wipes the
-// current line on stderr — the redraw primitive behind spinner-style
-// in-place updates. Only meaningful on a TTY (see IsStderrTTY).
-func EraseLine() {
-	_, _ = fmt.Fprint(Err, "\r\x1b[2K")
-}

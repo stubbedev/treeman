@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/ui"
 )
 
 // TestFollowLoopBannerAndGapMarker pins the #101 affordances: the
@@ -24,9 +25,9 @@ func TestFollowLoopBannerAndGapMarker(t *testing.T) {
 	t.Run("banner on stderr in human mode, absent in json", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 		defer cancel()
-		sout, serr := captureOutErr(t, func() {
-			_ = followLoop(ctx, st, store.EventFilter{}, 0, eventStyle{})
-		})
+		c := newCapturedOutput(t, ui.ModeHuman)
+		_ = followLoop(ctx, c.out, st, store.EventFilter{}, 0, eventStyle{})
+		sout, serr := c.stdout.String(), c.stderr.String()
 		if !strings.Contains(serr, "following") {
 			t.Errorf("human mode should print the watching banner to stderr, got: %q", serr)
 		}
@@ -38,9 +39,9 @@ func TestFollowLoopBannerAndGapMarker(t *testing.T) {
 	t.Run("json mode stays byte-clean", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 		defer cancel()
-		sout, serr := captureOutErr(t, func() {
-			_ = followLoop(ctx, st, store.EventFilter{}, 0, eventStyle{asJSON: true})
-		})
+		c := newCapturedOutput(t, ui.ModeJSON)
+		_ = followLoop(ctx, c.out, st, store.EventFilter{}, 0, eventStyle{})
+		sout, serr := c.stdout.String(), c.stderr.String()
 		if strings.Contains(sout, "following") || strings.Contains(serr, "following") {
 			t.Errorf("json mode must not print the banner:\nstdout:%s\nstderr:%s", sout, serr)
 		}
@@ -60,9 +61,9 @@ func TestFollowLoopBannerAndGapMarker(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		sout, serr := captureOutErr(t, func() {
-			_ = followLoop(ctx, st, store.EventFilter{}, 0, eventStyle{})
-		})
+		c := newCapturedOutput(t, ui.ModeHuman)
+		_ = followLoop(ctx, c.out, st, store.EventFilter{}, 0, eventStyle{})
+		sout, serr := c.stdout.String(), c.stderr.String()
 		if !strings.Contains(serr, "──── ") {
 			t.Errorf("gap separator expected on stderr:\nstderr:%s\nstdout:%s", serr, sout)
 		}

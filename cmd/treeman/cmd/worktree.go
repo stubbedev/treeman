@@ -3,9 +3,9 @@ package cmd
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -30,6 +30,7 @@ import (
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/internal/wtreg"
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -74,7 +75,7 @@ func worktreeRootAction(ctx context.Context, c *cli.Command) error {
 		// No repo to manage from here — the picker has nothing to list.
 		return cli.ShowSubcommandHelp(c)
 	}
-	return worktreeActionPicker(ctx, c, repoRoot)
+	return worktreeActionPicker(ctx, repoRoot)
 }
 
 // worktreeActionPicker is the bare-`treeman worktree` surface: a
@@ -82,14 +83,15 @@ func worktreeRootAction(ctx context.Context, c *cli.Command) error {
 // Enter resolves + prints the path (stdout carries only the path —
 // the cd-substitution contract), and whose action keys hand the row
 // to the same flows as the named subcommands.
-func worktreeActionPicker(ctx context.Context, c *cli.Command, repoRoot string) error {
+func worktreeActionPicker(ctx context.Context, repoRoot string) error {
+	out := ui.OutputFrom(ctx)
 	occ, err := occupiedWorktrees(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
 	if len(occ) == 0 {
-		ui.Info("No worktrees yet.")
-		ui.Hint("create one with: treeman worktree create <branch>")
+		out.Info("No worktrees yet.")
+		out.Hint("create one with: treeman worktree create <branch>")
 		return nil
 	}
 	branches := slices.Sorted(maps.Keys(occ))
@@ -129,7 +131,7 @@ func worktreeActionPicker(ctx context.Context, c *cli.Command, repoRoot string) 
 		if err != nil {
 			return err
 		}
-		return deleteWorktreeTarget(ctx, c, target, false)
+		return runDelete(ctx, deleteOptions{}, []wt.Checkout{target})
 	case "show":
 		if path == "" {
 			return nil
@@ -140,15 +142,16 @@ func worktreeActionPicker(ctx context.Context, c *cli.Command, repoRoot string) 
 		if werr != nil || name == "" {
 			return werr
 		}
-		_, cerr := spawnWorktree(ctx, repoRoot, rpc.WorktreeCreateArgs{Branch: name, From: base}, false)
-		return cerr
+		created, cerr := spawnWorktree(ctx, repoRoot, rpc.WorktreeCreateArgs{Branch: name, From: base}, false)
+		if cerr != nil {
+			return cerr
+		}
+		return printWorktree(ctx, created)
 	default:
 		if path == "" {
 			return nil
 		}
-		// cd-shim contract: stdout carries only the resolved path.
-		landExisting(ctx, repoRoot, path)
-		return nil
+		return landExisting(ctx, repoRoot, path)
 	}
 }
 
@@ -158,10 +161,11 @@ func worktreeActionPicker(ctx context.Context, c *cli.Command, repoRoot string) 
 // teardown (DB drop + registry row removal). Cleans up after a manual
 // `rm -rf` of a worktree.
 func wtPrune() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Prune](&cli.Command{
 		Name:  "prune",
 		Usage: "prune worktrees whose directory is gone (git worktree prune + registry reconcile)",
 		Action: func(ctx context.Context, c *cli.Command) error {
+			out := ui.OutputFrom(ctx)
 			repoRoot, err := resolveRepo()
 			if err != nil {
 				return err
@@ -169,7 +173,8 @@ func wtPrune() *cli.Command {
 			if err := gitcmd.Run(ctx, repoRoot, "worktree", "prune"); err != nil {
 				return err
 			}
-			pruned, failed := 0, 0
+			result := cliout.Prune{Pruned: []string{}}
+			failed := 0
 			live, err := liveWorktreePaths(ctx, repoRoot)
 			if err != nil {
 				return err
@@ -183,23 +188,23 @@ func wtPrune() *cli.Command {
 				}
 				if _, delErr := wt.Delete(ctx, wt.DeleteRequest{
 					RepoRoot: repoRoot, WtPath: p, Force: true, Env: CaptureInheritedEnv(),
-				}, cliSink{}); delErr != nil {
-					PrintWarn("prune %s: %v", p, delErr)
+				}, cliSink{out}); delErr != nil {
+					out.Warn("prune %s: %v", p, delErr)
 					failed++
 					continue
 				}
-				PrintOK("pruned %s (directory gone)", p)
-				pruned++
+				out.Success("pruned %s (directory gone)", p)
+				result.Pruned = append(result.Pruned, p)
 			}
 			if failed > 0 {
 				return fmt.Errorf("%d worktree(s) whose directory is gone could not be pruned", failed)
 			}
-			if pruned == 0 {
-				PrintInfo("nothing to prune — all registered worktrees present on disk")
+			if len(result.Pruned) == 0 {
+				out.Info("nothing to prune — all registered worktrees present on disk")
 			}
-			return nil
+			return out.Result(result, func(w io.Writer) { printLines(w, result.Pruned) })
 		},
-	}
+	})
 }
 
 func liveWorktreePaths(ctx context.Context, repoRoot string) ([]string, error) {
@@ -237,7 +242,7 @@ func liveWorktreePaths(ctx context.Context, repoRoot string) ([]string, error) {
 // landing policy (worktreeRoute). Prints the destination path on stdout
 // for the shell shim: `cd "$(treeman worktree switch …)"`.
 func wtSwitch() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Destination](&cli.Command{
 		Name:          "switch",
 		Usage:         "switch to or create a branch's worktree — never checks out in the main repo (prints dest path for cd)",
 		ArgsUsage:     "[branch]",
@@ -246,7 +251,7 @@ func wtSwitch() *cli.Command {
 		Action: func(ctx context.Context, c *cli.Command) error {
 			return runSwitch(ctx, c, worktreeRoute)
 		},
-	}
+	})
 }
 
 // createWorktree runs a create task to completion and decodes its
@@ -254,21 +259,12 @@ func wtSwitch() *cli.Command {
 // has to re-derive it from the branch name.
 func createWorktree(ctx context.Context, task rpc.Task) (wt.CreateResult, error) {
 	var res wt.CreateResult
-	payload, err := resultPayload(ctx, task)
-	if err != nil {
-		return res, err
-	}
-	if payload == nil {
-		return res, errors.New("worktree create: daemon returned no result")
-	}
-	if err := json.Unmarshal(payload, &res); err != nil {
-		return res, fmt.Errorf("worktree create: decode result: %w", err)
-	}
-	return res, nil
+	err := taskResult(ctx, task, &res)
+	return res, err
 }
 
 func wtCreate() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Worktree](&cli.Command{
 		Name:      "create",
 		Usage:     "create a worktree end-to-end",
 		ArgsUsage: "<branch>",
@@ -282,11 +278,14 @@ first used: ` + "`treeman worktree go`" + ` into it, ` + "`treeman prepare`" + `
 completes (its live progress lines are plain text on stderr,
 machine-parseable when piped).
 
+Prints the new worktree's path (with --json, the worktree object); its
+progress goes to stderr.
+
 Examples:
   treeman worktree create PROJ-1234
   treeman worktree create feature/x --from origin/develop
   treeman worktree create feature/x --setup --foreground   # block until its databases exist
-  cd "$(treeman worktree create feat --print-path)"`,
+  cd "$(treeman worktree create feat)"`,
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "from", Usage: "base branch"},
 			&cli.StringFlag{Name: "path", Usage: "explicit worktree path"},
@@ -306,30 +305,13 @@ Examples:
 				Name:  "no-fetch",
 				Usage: "skip the pre-create `git fetch origin <base>` (defaults on so new branches pick up upstream commits)",
 			},
-			&cli.BoolFlag{
-				Name:  "print-path",
-				Usage: "print only the new worktree path on stdout; status lines redirect to stderr (enables `cd \"$(treeman worktree create …)\"`)",
-			},
 			foregroundFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.NArg() < 1 {
-				return errors.New("usage: treeman worktree create <branch>")
+				return clierr.Usagef("%s is required", c.ArgsUsage)
 			}
 			branch := c.Args().First()
-
-			// When --print-path is set the shell idiom is
-			// `cd "$(treeman worktree create …)"`; the new path is the
-			// LAST line on stdout. Redirect all status output (Print*,
-			// ui.Success, etc.) to stderr for the rest of this call
-			// so the cd substitution can't pick up an OK marker.
-			printPathOnly := c.Bool("print-path")
-			if printPathOnly {
-				prev := ui.Out
-				ui.Out = os.Stderr
-				defer func() { ui.Out = prev }()
-			}
-
 			repoRoot, err := resolveRepo()
 			if err != nil {
 				return err
@@ -347,12 +329,44 @@ Examples:
 			if err != nil {
 				return err
 			}
-			if printPathOnly {
-				_, _ = fmt.Fprintln(os.Stdout, path)
-			}
-			return nil
+			return printWorktree(ctx, path)
 		},
+	})
+}
+
+// printWorktree prints the registered worktree at path as a command's
+// result: its object with --json, else its path.
+func printWorktree(ctx context.Context, path string) error {
+	obj, found, err := registeredWorktree(ctx, path)
+	if err != nil {
+		return err
 	}
+	if !found {
+		return fmt.Errorf("the worktree at %s is not registered", path)
+	}
+	return printWorktreeObject(ctx, obj)
+}
+
+func printWorktreeObject(ctx context.Context, obj cliout.Worktree) error {
+	return ui.OutputFrom(ctx).Result(obj, func(w io.Writer) { printLines(w, []string{obj.Path}) })
+}
+
+// registeredWorktree is the object of the registered worktree at path,
+// and whether there is one.
+func registeredWorktree(ctx context.Context, path string) (cliout.Worktree, bool, error) {
+	st, err := openSharedStore(ctx)
+	if err != nil {
+		return cliout.Worktree{}, false, fmt.Errorf("open the treeman store to read the worktree at %s: %w", path, err)
+	}
+	row, err := st.LookupActiveWorktreeByPath(ctx, path)
+	if err != nil {
+		return cliout.Worktree{}, false, fmt.Errorf("look up the worktree at %s: %w", path, err)
+	}
+	if row.ID == 0 {
+		return cliout.Worktree{}, false, nil
+	}
+	obj, err := wt.Object(ctx, st, row.ID)
+	return obj, err == nil, err
 }
 
 // spawnWorktree creates the worktree and returns its path. In the
@@ -361,12 +375,13 @@ Examples:
 // checkout is kept); otherwise it reports the queued create and
 // returns at once.
 func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreateArgs, foreground bool) (string, error) {
+	out := ui.OutputFrom(ctx)
 	if !foreground {
 		res, err := createWorktree(ctx, args.Task(repoRoot, CaptureInheritedEnv()))
 		if err != nil {
 			return "", err
 		}
-		printCreateResult(res)
+		printCreateResult(out, res)
 		return res.WtPath, nil
 	}
 	args.Wait = true
@@ -393,52 +408,40 @@ func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreate
 		return "", err
 	}
 	if !setUp {
-		ui.Success("%s: %s (treeman worktree finalize)", path, wt.DormantMessage)
+		out.Success("%s: %s (treeman worktree finalize)", path, wt.DormantMessage)
 		return path, nil
 	}
-	ui.Success("ready: %s", path)
+	out.Success("ready: %s", path)
 	return path, nil
 }
 
-// printCreateResult renders the structured worktree_create outcome to
-// the status stream (stderr under --print-path). The daemon performed
-// the work; this is the CLI's human echo of it.
-func printCreateResult(res wt.CreateResult) {
+// printCreateResult reports the structured worktree_create outcome on
+// stderr. The daemon performed the work; this is the CLI's human echo
+// of it.
+func printCreateResult(out *ui.Output, res wt.CreateResult) {
 	switch res.Status {
 	case wt.CreatedNoop:
-		PrintInfo("worktree already exists at %s — no-op", res.WtPath)
+		out.Info("worktree already exists at %s — no-op", res.WtPath)
 		return
 	case wt.CreatedNoFinalize:
-		PrintOK("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
+		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
 	case wt.CreatedReady:
-		PrintOK("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
-		PrintOK("setup + prepare complete")
+		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
+		out.Success("setup + prepare complete")
 	case wt.CreatedDormant:
-		PrintOK("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
-		PrintOK("%s (treeman worktree finalize)", wt.DormantMessage)
+		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
+		out.Success("%s (treeman worktree finalize)", wt.DormantMessage)
 	default:
-		PrintOK("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
-		PrintOK("queued: finalize on daemon — `treeman worktree wait %s` blocks until it is done and fails if it fails", res.Slug)
+		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
+		out.Success("queued: finalize on daemon — `treeman worktree wait %s` blocks until it is done and fails if it fails", res.Slug)
 	}
 	if len(res.Ports) > 0 {
-		names := make([]string, 0, len(res.Ports))
-		for n := range res.Ports {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		summary := ""
-		for _, n := range names {
-			if summary != "" {
-				summary += " "
-			}
-			summary += fmt.Sprintf("%s=%d", n, res.Ports[n])
-		}
-		PrintInfo("ports: %s", summary)
+		out.Info("ports: %s", formatPortMap(res.Ports))
 	}
 }
 
 func wtDelete() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Deletion](&cli.Command{
 		Name:      "delete",
 		Usage:     "delete a worktree end-to-end",
 		ArgsUsage: worktreesArgUsage,
@@ -461,7 +464,10 @@ Tab-toggle multi-select — both delete every named worktree in one
 invocation.
 
 Each target is resolved before anything is deleted; one that matches
-no worktree fails the whole command.
+no worktree fails the whole command. A target that fails, or whose
+destroy confirmation is declined, is skipped: the others are still
+deleted, the result lists the skipped ones with why, and the command
+exits non-zero.
 
 Examples:
   treeman worktree delete PROJ-1234
@@ -511,42 +517,86 @@ Examples:
 				for i, t := range picked {
 					names[i] = filepath.Base(t)
 				}
-				ui.Hint("selected %d worktree(s): %s", len(picked), strings.Join(names, ", "))
+				ui.OutputFrom(ctx).Hint("selected %d worktree(s): %s", len(picked), strings.Join(names, ", "))
 			}
 
 			targets, err := resolveDeleteTargets(ctx, selectors)
 			if err != nil {
 				return err
 			}
-
-			// Batch confirmation: with several targets, hoist the
-			// dirty/unpushed probes out of the per-target loop so N
-			// risky picks cost ONE question instead of N sequential
-			// ones (#77).
-			preConfirmed := false
-			var declined []string
-			if len(targets) > 1 && !c.Bool("dry-run") {
-				plan, err := confirmBatchDelete(ctx, targets)
-				if err != nil {
-					return err
-				}
-				targets, declined, preConfirmed = plan.proceed, plan.declined, true
+			if c.Bool("dry-run") {
+				return previewDeletes(ctx, targets)
 			}
-
-			// Each target is torn down independently: one failure (or
-			// one declined confirmation) must not strand the rest.
-			var errs []error
-			for _, target := range targets {
-				if derr := deleteWorktreeTarget(ctx, c, target, preConfirmed); derr != nil {
-					errs = append(errs, derr)
-				}
-			}
-			if len(declined) > 0 {
-				errs = append(errs, errDeleteDeclined(declined))
-			}
-			return errors.Join(errs...)
+			return runDelete(ctx, deleteOptions{
+				force:      c.Bool("force"),
+				foreground: c.Bool("foreground"),
+				detached:   c.Bool("detached"),
+			}, targets)
 		},
+	}, variant[[]cliout.StorePlan]("dry-run"))
+}
+
+// deleteOptions are the flags a delete runs with.
+type deleteOptions struct {
+	force      bool
+	foreground bool
+	detached   bool
+}
+
+// runDelete deletes the targets and prints what was deleted and what
+// was skipped — unless nothing was deleted and something failed, which
+// leaves only the error.
+func runDelete(ctx context.Context, opts deleteOptions, targets []wt.Checkout) error {
+	result, err := deleteWorktrees(ctx, opts, targets)
+	if len(result.Deleted) > 0 || err == nil {
+		if perr := ui.OutputFrom(ctx).Result(result, func(w io.Writer) { printLines(w, result.Deleted) }); perr != nil {
+			return errors.Join(err, perr)
+		}
 	}
+	return err
+}
+
+// deleteWorktrees tears every target down independently: one failure
+// or declined confirmation must not strand the rest. It returns what
+// was deleted and what was skipped, and an error naming every skipped
+// target.
+func deleteWorktrees(ctx context.Context, opts deleteOptions, targets []wt.Checkout) (cliout.Deletion, error) {
+	result := cliout.Deletion{Deleted: []string{}, Skipped: []cliout.SkippedTarget{}}
+	batch := len(targets) > 1
+	proceed := targets
+	if batch {
+		// Batch confirmation: hoist the dirty/unpushed probes out of
+		// the per-target loop so N risky picks cost ONE question
+		// instead of N sequential ones (#77).
+		plan, err := confirmBatchDelete(ctx, targets)
+		if err != nil {
+			return result, err
+		}
+		proceed = plan.proceed
+		result.Skipped = append(result.Skipped, plan.declined...)
+	}
+	declined := make([]string, 0, len(result.Skipped))
+	for _, sk := range result.Skipped {
+		declined = append(declined, sk.Worktree)
+	}
+	var errs []error
+	for _, target := range proceed {
+		skipped, err := deleteWorktreeTarget(ctx, opts, target, batch)
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+			result.Skipped = append(result.Skipped, cliout.SkippedTarget{Worktree: target.Path, Reason: err.Error()})
+		case skipped != nil:
+			declined = append(declined, skipped.Worktree)
+			result.Skipped = append(result.Skipped, *skipped)
+		default:
+			result.Deleted = append(result.Deleted, target.Path)
+		}
+	}
+	if len(declined) > 0 {
+		errs = append(errs, errDeleteDeclined(declined))
+	}
+	return result, errors.Join(errs...)
 }
 
 // unregenerableState names what deleting wtPath would destroy beyond
@@ -609,11 +659,11 @@ func resolveDeleteTargets(ctx context.Context, selectors []string) ([]wt.Checkou
 // batchDeletePlan is the outcome of a multi-target delete's single
 // confirmation. proceed holds the targets, in the order given, to tear
 // down without a further prompt: the clean ones, plus the risky ones
-// when the confirmation was accepted. declined labels the risky
+// when the confirmation was accepted. declined holds the risky
 // worktrees left intact because it was not.
 type batchDeletePlan struct {
 	proceed  []wt.Checkout
-	declined []string
+	declined []cliout.SkippedTarget
 }
 
 // confirmBatchDelete hoists the dirty/unpushed probes for a
@@ -623,6 +673,7 @@ type batchDeletePlan struct {
 // them. Declining it skips only those targets, never the clean ones.
 func confirmBatchDelete(ctx context.Context, targets []wt.Checkout) (batchDeletePlan, error) {
 	type finding struct {
+		path    string
 		label   string
 		reasons []string
 	}
@@ -642,7 +693,7 @@ func confirmBatchDelete(ctx context.Context, targets []wt.Checkout) (batchDelete
 		if branch, berr := gitcmd.String(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil && branch != "" {
 			label = fmt.Sprintf("%s (%s)", wtPath, branch)
 		}
-		findings = append(findings, finding{label: label, reasons: reasons})
+		findings = append(findings, finding{path: wtPath, label: label, reasons: reasons})
 	}
 	confirmed := true
 	if len(findings) > 0 {
@@ -668,32 +719,35 @@ func confirmBatchDelete(ctx context.Context, targets []wt.Checkout) (batchDelete
 	}
 	if !confirmed {
 		for _, f := range findings {
-			plan.declined = append(plan.declined, f.label)
+			plan.declined = append(plan.declined, declinedTarget(f.path, f.reasons))
 		}
 	}
 	return plan, nil
 }
 
+// declinedTarget is a worktree left intact because the confirmation to
+// destroy its reasons was declined.
+func declinedTarget(path string, reasons []string) cliout.SkippedTarget {
+	return cliout.SkippedTarget{Worktree: path, Reason: "destroy declined: " + strings.Join(reasons, ", ")}
+}
+
 // errDeleteDeclined reports the worktrees a delete left intact because
-// their destroy confirmation was declined.
-func errDeleteDeclined(labels []string) error {
-	return fmt.Errorf("destroy confirmation declined, %d worktree(s) not deleted: %s", len(labels), strings.Join(labels, ", "))
+// their destroy confirmation was declined: a refusal --yes would have
+// passed.
+func errDeleteDeclined(paths []string) error {
+	return clierr.Classify(clierr.KindConflict, fmt.Errorf("destroy confirmation declined, %d worktree(s) not deleted: %s",
+		len(paths), strings.Join(paths, ", ")))
 }
 
 // deleteWorktreeTarget tears down one resolved worktree: the cwd
 // refusal, the dirty/unpushed confirmation, then the delete itself.
 // preConfirmed suppresses the per-target confirmation (the
-// multi-target batch prompt already covered it). Confirmation lives in
+// multi-target batch prompt already covered it). A declined
+// confirmation returns the target as skipped. Confirmation lives in
 // the CLI — wt.Delete itself is non-interactive.
-func deleteWorktreeTarget(ctx context.Context, c *cli.Command, target wt.Checkout, preConfirmed bool) error {
+func deleteWorktreeTarget(ctx context.Context, opts deleteOptions, target wt.Checkout, preConfirmed bool) (*cliout.SkippedTarget, error) {
+	out := ui.OutputFrom(ctx)
 	wtPath, repoRoot := target.Path, target.RepoRoot
-
-	// --dry-run (#60): resolve the target, show the git state + the
-	// per-engine drop plan, touch nothing. Main-worktree and cwd
-	// refusals still fire — they're guards, not work.
-	if c.Bool("dry-run") {
-		return previewDelete(ctx, c, repoRoot, wtPath)
-	}
 
 	// Refuse to tear down the worktree the shell is standing in —
 	// the daemon would rm -rf it under the user's feet and leave
@@ -703,7 +757,7 @@ func deleteWorktreeTarget(ctx context.Context, c *cli.Command, target wt.Checkou
 	// refusal and that error message must win.
 	if !strings.EqualFold(filepath.Clean(wtPath), filepath.Clean(repoRoot)) {
 		if err := refuseDeletingCurrentWorktree(wtPath); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -715,15 +769,16 @@ func deleteWorktreeTarget(ctx context.Context, c *cli.Command, target wt.Checkou
 	if !preConfirmed {
 		reasons, err := deleteTargetRisks(ctx, wtPath)
 		if err != nil {
-			return fmt.Errorf("delete target %s: %w", wtPath, err)
+			return nil, fmt.Errorf("delete target %s: %w", wtPath, err)
 		}
 		if len(reasons) > 0 {
 			confirmed, err := ui.Confirm(fmt.Sprintf("Worktree %s has %s — destroy?", wtPath, strings.Join(reasons, ", ")), ui.AnswerYes)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if !confirmed {
-				return errDeleteDeclined([]string{wtPath})
+				skipped := declinedTarget(wtPath, reasons)
+				return &skipped, nil
 			}
 		}
 	}
@@ -732,27 +787,27 @@ func deleteWorktreeTarget(ctx context.Context, c *cli.Command, target wt.Checkou
 	// a clean worktree fires no confirmation, so without this line a
 	// wrong-slug delete is only discoverable afterwards via wt list.
 	if branch, berr := gitcmd.String(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil && branch != "" {
-		PrintInfo("deleting %s (branch %s) — DBs + git worktree will be dropped; follow: treeman worktree logs %s --follow",
+		out.Info("deleting %s (branch %s) — DBs + git worktree will be dropped; follow: treeman worktree logs %s --follow",
 			wtPath, branch, wtPath)
 	} else {
-		PrintInfo("deleting %s — DBs + git worktree will be dropped; follow: treeman worktree logs %s --follow",
+		out.Info("deleting %s — DBs + git worktree will be dropped; follow: treeman worktree logs %s --follow",
 			wtPath, wtPath)
 	}
 
-	// --foreground: anchor a teardown poll BEFORE dispatch (the row may
-	// be marked deleted mid-teardown), then block on worktree:delete:end.
-	if c.Bool("foreground") {
-		return deleteForeground(ctx, c, target)
-	}
-
-	_, err := wt.Delete(ctx, wt.DeleteRequest{
+	req := wt.DeleteRequest{
 		RepoRoot: repoRoot,
 		WtPath:   wtPath,
-		Force:    c.Bool("force"),
+		Force:    opts.force,
 		Env:      CaptureInheritedEnv(),
-		Detached: c.Bool("detached"),
-	}, cliSink{})
-	return err
+		Detached: opts.detached,
+	}
+	// --foreground: anchor a teardown poll BEFORE dispatch (the row may
+	// be marked deleted mid-teardown), then block on worktree:delete:end.
+	if opts.foreground {
+		return nil, deleteForeground(ctx, req)
+	}
+	_, err := wt.Delete(ctx, req, cliSink{out})
+	return nil, err
 }
 
 // deleteForeground implements `wt delete --foreground` (#50): dispatch
@@ -760,34 +815,29 @@ func deleteWorktreeTarget(ctx context.Context, c *cli.Command, target wt.Checkou
 // for the row (or the in-process teardown already finished before the
 // poll started — the pre-dispatch anchor sees the terminal event
 // either way).
-func deleteForeground(ctx context.Context, c *cli.Command, target wt.Checkout) error {
+func deleteForeground(ctx context.Context, req wt.DeleteRequest) error {
+	out := ui.OutputFrom(ctx)
 	st, closer, err := openLogStore(ctx)
 	if err != nil {
 		return err
 	}
 	defer closer()
-	row, err := st.LookupActiveWorktreeByPath(ctx, target.Path)
+	row, err := st.LookupActiveWorktreeByPath(ctx, req.WtPath)
 	if err != nil {
-		return fmt.Errorf("resolve %s: %w", target.Path, err)
+		return fmt.Errorf("resolve %s: %w", req.WtPath, err)
 	}
 	if row.ID == 0 {
-		return fmt.Errorf("--foreground needs a registered worktree to follow, and %s is not one", target.Path)
+		return fmt.Errorf("--foreground needs a registered worktree to follow, and %s is not one", req.WtPath)
 	}
 	anchor := time.Now().UnixMilli()
 
-	res, err := wt.Delete(ctx, wt.DeleteRequest{
-		RepoRoot: target.RepoRoot,
-		WtPath:   target.Path,
-		Force:    c.Bool("force"),
-		Env:      CaptureInheritedEnv(),
-		Detached: c.Bool("detached"),
-	}, cliSink{})
+	res, err := wt.Delete(ctx, req, cliSink{out})
 	if err != nil {
 		return err
 	}
 	if res.Status == wt.DeleteInline {
 		// The in-process teardown already completed synchronously.
-		ui.Success("torn down: %s", target.Path)
+		out.Success("torn down: %s", req.WtPath)
 		return nil
 	}
 	return pollTeardown(ctx, st, row, anchor, time.Now().Add(10*time.Minute))
@@ -798,17 +848,15 @@ func deleteForeground(ctx context.Context, c *cli.Command, target wt.Checkout) e
 // twin of pollFinalize. A spinner with elapsed/last-progress renders on
 // a TTY; piped stderr stays silent.
 func pollTeardown(ctx context.Context, st *store.Store, row store.WorktreeRow, anchor int64, deadline time.Time) error {
+	out := ui.OutputFrom(ctx)
+	defer out.ClearLive()
 	started := time.Now()
-	spinner := ui.IsStderrTTY()
 	frame := 0
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			if spinner {
-				ui.EraseLine()
-			}
 			return ctx.Err()
 		case <-tick.C:
 		}
@@ -820,18 +868,13 @@ func pollTeardown(ctx context.Context, st *store.Store, row store.WorktreeRow, a
 			Limit:       50,
 		})
 		if err != nil {
-			if spinner {
-				ui.EraseLine()
-			}
 			return err
 		}
 		for _, e := range rows {
-			if spinner {
-				ui.EraseLine()
-			}
 			switch e.EventType {
 			case store.EvtWorktreeDeleteEnd:
-				ui.Success("torn down: %s", row.Path)
+				out.ClearLive()
+				out.Success("torn down: %s", row.Path)
 				return nil
 			case store.EvtWorktreeDeleteError:
 				if e.Level == store.LevelError {
@@ -840,27 +883,17 @@ func pollTeardown(ctx context.Context, st *store.Store, row store.WorktreeRow, a
 			}
 		}
 		if time.Now().After(deadline) {
-			if spinner {
-				ui.EraseLine()
-			}
-			return fmt.Errorf("timed out waiting for teardown of %s", row.Path)
+			return clierr.Classify(clierr.KindTimeout, fmt.Errorf("timed out waiting for teardown of %s", row.Path))
 		}
-		if spinner {
-			line := fmt.Sprintf("%s waiting for teardown on %s — elapsed %s",
+		if out.LiveProgress() {
+			out.Live(fmt.Sprintf("%s waiting for teardown on %s — elapsed %s",
 				ui.Cyan(ui.SpinnerFrames[frame%len(ui.SpinnerFrames)]),
-				row.Slug, time.Since(started).Round(time.Second))
-			ui.EraseLine()
-			_, _ = fmt.Fprint(ui.Err, ui.Dim(ui.Truncate(line, ui.TermWidth())))
+				row.Slug, time.Since(started).Round(time.Second)))
 			frame++
 		}
 	}
 }
 
-// previewDelete implements `wt delete --dry-run` (#60): the resolved
-// target + git state + the per-engine drop plan PreviewTeardown
-// renders, with NO engine connections. Refusals that would stop the
-// real delete (main worktree, cwd) still error — a preview that lies
-// about being deletable is worse than none.
 // refuseDeletingCurrentWorktree errors when the shell's cwd is inside
 // wtPath: the teardown would remove the directory under the user's feet.
 func refuseDeletingCurrentWorktree(wtPath string) error {
@@ -874,41 +907,74 @@ func refuseDeletingCurrentWorktree(wtPath string) error {
 	return nil
 }
 
-func previewDelete(ctx context.Context, c *cli.Command, repoRoot, wtPath string) error {
+// previewDeletes implements `wt delete --dry-run` (#60): per target the
+// git state and the per-engine drop plan PreviewTeardown renders, with
+// NO engine connections. Refusals that would stop the real delete (main
+// worktree, cwd) still error — a preview that lies about being
+// deletable is worse than none.
+func previewDeletes(ctx context.Context, targets []wt.Checkout) error {
+	plans := make([]cliout.StorePlan, 0, len(targets))
+	for _, target := range targets {
+		plan, err := previewDelete(ctx, target.RepoRoot, target.Path)
+		if err != nil {
+			return err
+		}
+		plans = append(plans, plan)
+	}
+	return ui.OutputFrom(ctx).Result(plans, func(w io.Writer) {
+		for _, plan := range plans {
+			printStorePlan(w, plan, "nothing was removed")
+		}
+	})
+}
+
+func previewDelete(ctx context.Context, repoRoot, wtPath string) (cliout.StorePlan, error) {
 	if strings.EqualFold(filepath.Clean(wtPath), filepath.Clean(repoRoot)) {
-		return fmt.Errorf("refusing to delete %q: it is the repo's main worktree (primary checkout), not a linked worktree", wtPath)
+		return cliout.StorePlan{}, fmt.Errorf(
+			"refusing to delete %q: it is the repo's main worktree (primary checkout), not a linked worktree",
+			wtPath,
+		)
 	}
 	if err := refuseDeletingCurrentWorktree(wtPath); err != nil {
-		return err
+		return cliout.StorePlan{}, err
 	}
 	branch := gitenv.DetectBranch(ctx, wtPath)
 	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, wtPath)
 	if err != nil {
-		return err
+		return cliout.StorePlan{}, err
 	}
 	sl, err := registrySlug(ctx, repoRoot, wtPath)
 	if err != nil {
-		return err
+		return cliout.StorePlan{}, err
 	}
 	dbs, err := prepare.PreviewTeardown(&cfg, repoRoot, wtPath, sl, branch)
 	if err != nil {
-		return err
+		return cliout.StorePlan{}, err
 	}
-	if c.Bool("json") {
-		return json.NewEncoder(ui.Out).Encode(map[string]any{
-			"dry_run": true, "wt_path": wtPath, "branch": branch, "databases": dbs,
-		})
-	}
-	PrintInfo("dry run for %s (branch %s) — nothing was removed:", wtPath, branch)
-	printPlanEntries(dbs)
-	return nil
+	return storePlan(wtPath, branch, dbs), nil
 }
 
-// printPlanEntries renders PreviewTeardown output as one line per
-// database: engine, kind, then the namespace list (clones inlined).
-func printPlanEntries(dbs []prepare.PlanEntry) {
-	for _, d := range dbs {
-		PrintInfo("  %s %s: %s", ui.Bold(d.Engine), ui.Dim(d.Kind), strings.Join(d.Names, ", "))
+// storePlan is the dry-run document of the entries a preview
+// rendered.
+func storePlan(wtPath, branch string, dbs []prepare.PlanEntry) cliout.StorePlan {
+	plan := cliout.StorePlan{Worktree: wtPath, Branch: cliout.String(branch), Stores: make([]cliout.PlannedStore, len(dbs))}
+	for i, d := range dbs {
+		plan.Stores[i] = cliout.PlannedStore{Store: d.Store, Engine: d.Engine, Kind: d.Kind, Names: cliout.Strings(d.Names)}
+	}
+	return plan
+}
+
+// printStorePlan renders a dry-run plan as a heading naming the
+// worktree and one line per database: engine, kind, then the namespace
+// list (clones inlined).
+func printStorePlan(w io.Writer, plan cliout.StorePlan, outcome string) {
+	branch := "detached"
+	if plan.Branch != nil {
+		branch = *plan.Branch
+	}
+	_, _ = fmt.Fprintf(w, "dry run for %s (branch %s) — %s:\n", plan.Worktree, branch, outcome)
+	for _, d := range plan.Stores {
+		_, _ = fmt.Fprintf(w, "  %s (%s) %s: %s\n", ui.Bold(d.Store), d.Engine, ui.Dim(d.Kind), strings.Join(d.Names, ", "))
 	}
 }
 
@@ -931,7 +997,7 @@ func registrySlug(ctx context.Context, repoRoot, wtPath string) (string, error) 
 // previewBranchReset implements `db reset --dry-run` (#60): the
 // branch_scoped namespaces that would be dropped + re-seeded, pure
 // name math — no daemon dispatch, no engine connections.
-func previewBranchReset(ctx context.Context, c *cli.Command, repoRoot, wtPath string) error {
+func previewBranchReset(ctx context.Context, engine, repoRoot, wtPath string) error {
 	branch := gitenv.DetectBranch(ctx, wtPath)
 	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, wtPath)
 	if err != nil {
@@ -945,31 +1011,25 @@ func previewBranchReset(ctx context.Context, c *cli.Command, repoRoot, wtPath st
 	if err != nil {
 		return err
 	}
-	if c.String("engine") != "" {
+	if engine != "" {
 		filtered := dbs[:0]
 		for _, d := range dbs {
-			if strings.EqualFold(d.Engine, c.String("engine")) {
+			if strings.EqualFold(d.Engine, engine) {
 				filtered = append(filtered, d)
 			}
 		}
 		dbs = filtered
 	}
-	if c.Bool("json") {
-		return json.NewEncoder(ui.Out).Encode(map[string]any{
-			"dry_run": true, "wt_path": wtPath, "branch": branch, "would_drop": dbs,
-		})
-	}
-	PrintInfo("dry run for %s (branch %s) — nothing was reset:", wtPath, branch)
+	out := ui.OutputFrom(ctx)
 	if len(dbs) == 0 {
-		ui.Hint("no branch_scoped databases configured — a reset would be a no-op")
-		return nil
+		out.Hint("no store has per: branch — a reset would be a no-op")
 	}
-	printPlanEntries(dbs)
-	return nil
+	plan := storePlan(wtPath, branch, dbs)
+	return out.Result(plan, func(w io.Writer) { printStorePlan(w, plan, "nothing was reset") })
 }
 
 func wtRegister() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Worktree](&cli.Command{
 		Name:      "register",
 		Usage:     "register a worktree path (metadata only)",
 		ArgsUsage: "[path]",
@@ -979,7 +1039,6 @@ func wtRegister() *cli.Command {
 				Name:  "slug",
 				Usage: "adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move",
 			},
-			&cli.BoolFlag{Name: "json"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			path := "."
@@ -1009,34 +1068,23 @@ func wtRegister() *cli.Command {
 				Type: rpc.TaskWorktreeRegister, RepoPath: repoRoot, WorktreePath: path,
 				Params: params,
 			}
-			if c.Bool("json") {
-				return runResultJSON(ctx, task)
-			}
-			payload, err := resultPayload(ctx, task)
-			if err != nil {
+			var r wtreg.RegisterResult
+			if err := taskResult(ctx, task, &r); err != nil {
 				return err
 			}
-			var r wtreg.RegisterResult
-			if err := json.Unmarshal(payload, &r); err != nil {
-				return fmt.Errorf("decode the registration of %s: %w", path, err)
-			}
 			if r.MovedFrom != "" {
-				PrintOK("moved the registration of %s to %s (slug and databases kept)", r.MovedFrom, path)
+				ui.OutputFrom(ctx).Success("moved the registration of %s to %s (slug and databases kept)", r.MovedFrom, path)
 			}
-			PrintInfo("worktree #%d slug=%s repo=#%d (%s)", r.WorktreeID, r.Slug, r.RepoID, repoRoot)
-			return nil
+			return printWorktree(ctx, path)
 		},
-	}
+	})
 }
 
 func wtUnregister() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Unregistration](&cli.Command{
 		Name:      "unregister",
 		Usage:     "mark a worktree deleted in SQLite without touching git",
 		ArgsUsage: "[path]",
-		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
-		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			path := "."
 			if c.NArg() >= 1 {
@@ -1047,25 +1095,22 @@ func wtUnregister() *cli.Command {
 				return err
 			}
 			task := rpc.Task{Type: rpc.TaskWorktreeUnregister, WorktreePath: path}
-			if c.Bool("json") {
-				return runResultJSON(ctx, task)
-			}
-			if _, err := resultPayload(ctx, task); err != nil {
+			var r cliout.Unregistration
+			if err := taskResult(ctx, task, &r); err != nil {
 				return err
 			}
-			PrintOK("unregistered %s (git worktree untouched)", path)
-			return nil
+			out := ui.OutputFrom(ctx)
+			out.Success("unregistered %s (git worktree untouched)", r.Path)
+			return out.Result(r, func(w io.Writer) { printLines(w, []string{r.Path}) })
 		},
-	}
+	})
 }
 
 func wtList() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.Worktree](&cli.Command{
 		Name:  "list",
 		Usage: "list active worktrees",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
-			&cli.BoolFlag{Name: "tsv", Usage: "machine output: one <path>\\t<branch> line per active worktree (for shell consumption)"},
 			&cli.BoolFlag{Name: "with-state", Usage: "include a STATE column derived from the most recent finalize event"},
 			&cli.BoolFlag{
 				Name:  "with-status",
@@ -1076,6 +1121,7 @@ func wtList() *cli.Command {
 			repoFilterFlag("worktrees"),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
+			out := ui.OutputFrom(ctx)
 			st, err := openDefaultStore(ctx)
 			if err != nil {
 				return err
@@ -1086,39 +1132,35 @@ func wtList() *cli.Command {
 			if err != nil {
 				return err
 			}
-
-			withStatus := c.Bool("with-status")
-			withState := c.Bool("with-state")
-			withSize := c.Bool("with-size")
-			if err := enrichAndSortWtRows(ctx, c, st, all, withStatus, withState, withSize); err != nil {
+			cols := wtColumns{status: c.Bool("with-status"), state: c.Bool("with-state"), size: c.Bool("with-size")}
+			if out.Mode() == ui.ModeJSON {
+				cols = wtColumns{}
+			}
+			if err := enrichAndSortWtRows(ctx, st, all, c.String("sort"), cols); err != nil {
 				return err
 			}
-
-			if c.Bool("tsv") {
-				for _, r := range all {
-					_, _ = fmt.Fprintf(ui.Out, "%s\t%s\n", r.Path, r.Branch)
-				}
-				return nil
-			}
-			if c.Bool("json") {
-				return jsonStream(all)
-			}
 			if len(all) == 0 {
-				ui.Info("no active worktrees")
-				ui.Hint("%s", "create one with: treeman worktree create <branch>")
-				return nil
+				out.Info("no active worktrees")
+				out.Hint("%s", "create one with: treeman worktree create <branch>")
 			}
-
-			anyMain := false
-			for _, r := range all {
-				if r.IsMain {
-					anyMain = true
-				}
+			ids := make([]int64, len(all))
+			for i, r := range all {
+				ids[i] = r.ID
 			}
-			renderWtTable(all, anyMain, withStatus, withState, withSize)
-			return nil
+			objs, err := wt.Objects(ctx, st, ids)
+			if err != nil {
+				return err
+			}
+			return out.Result(objs, func(io.Writer) { renderWtTable(out, all, cols) })
 		},
-	}
+	})
+}
+
+// wtColumns are the optional columns of `worktree list`.
+type wtColumns struct {
+	status bool
+	state  bool
+	size   bool
 }
 
 // loadWtRows queries the active-worktree rows the list table (and the
@@ -1180,13 +1222,11 @@ func loadWtRows(ctx context.Context, st *store.Store, repoFilter, sortMode strin
 // list flags (state, status, HEAD ts, sizes) and applies the --sort
 // mode. Extracted from wtList's action to keep it under the
 // complexity gate.
-func enrichAndSortWtRows(ctx context.Context, c *cli.Command, st *store.Store, all []wtRow, withStatus, withState, withSize bool) error {
-	sortMode := c.String("sort")
-	needHeadTs := sortMode == "mtime" || c.Bool("json") || withSize
-	if err := enrichWtRows(ctx, st, all, withStatus, withState, needHeadTs, c.Bool("json") || withSize); err != nil {
+func enrichAndSortWtRows(ctx context.Context, st *store.Store, all []wtRow, sortMode string, cols wtColumns) error {
+	if err := enrichWtRows(ctx, st, all, cols, sortMode == "mtime" || cols.size); err != nil {
 		return err
 	}
-	if withSize {
+	if cols.size {
 		paths := make([]string, len(all))
 		for i := range all {
 			paths[i] = all[i].Path
@@ -1202,38 +1242,37 @@ func enrichAndSortWtRows(ctx context.Context, c *cli.Command, st *store.Store, a
 	return nil
 }
 
-// wtRow is one row of `treeman worktree list` output.
+// wtRow is one row of the `treeman worktree list` table.
 type wtRow struct {
-	ID          int64  `json:"id"`
-	Slug        string `json:"slug"`
-	Branch      string `json:"branch"`
-	Path        string `json:"path"`
-	RepoPath    string `json:"-"` // join column; drives the per-repo git fan-out below
-	IsMain      bool   `json:"is_main"`
-	HeadTs      int64  `json:"head_ts,omitempty"`
-	VisitedTs   int64  `json:"visited_ts,omitempty"`
-	Status      string `json:"status,omitempty"`
-	StatusError string `json:"status_error,omitempty"`
-	Dirty       bool   `json:"dirty,omitempty"`
-	Unpushed    bool   `json:"unpushed,omitempty"`
-	FinalState  string `json:"state,omitempty"`
-	SizeBytes   int64  `json:"size_bytes,omitempty"` // on-disk bytes (populated by --with-size)
+	ID          int64
+	Slug        string
+	Branch      string
+	Path        string
+	RepoPath    string
+	IsMain      bool
+	HeadTs      int64
+	VisitedTs   int64
+	Status      string
+	StatusError string
+	Dirty       bool
+	Unpushed    bool
+	FinalState  string
+	SizeBytes   int64
 }
 
 // enrichWtRows fills in per-row HEAD timestamp, git status and finalize
-// state, honoring which optional columns were requested (or JSON
-// output, which always populates everything).
+// state, honoring which optional columns were requested.
 //
 // HEAD timestamps come from ONE `git for-each-ref refs/heads` per repo
 // (refs are shared across a repo's worktrees) instead of a git log fork
 // per row; dirty/unpushed probes fan out concurrently like the switch
 // menu; finalize states come from one batched events query instead of
 // one query per row.
-func enrichWtRows(ctx context.Context, st *store.Store, all []wtRow, withStatus, withState, needHeadTs, asJSON bool) error {
+func enrichWtRows(ctx context.Context, st *store.Store, all []wtRow, cols wtColumns, needHeadTs bool) error {
 	if needHeadTs {
 		fillHeadTimestamps(ctx, all)
 	}
-	if withState || asJSON {
+	if cols.state {
 		ids := make([]int64, len(all))
 		for i := range all {
 			ids[i] = all[i].ID
@@ -1246,7 +1285,7 @@ func enrichWtRows(ctx context.Context, st *store.Store, all []wtRow, withStatus,
 			all[i].FinalState = finalizeStateLabel(latest[all[i].ID])
 		}
 	}
-	if withStatus || asJSON {
+	if cols.status {
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(8)
 		for i := range all {
@@ -1326,57 +1365,71 @@ func enrichRowStatus(ctx context.Context, r *wtRow) {
 	}
 }
 
-// renderWtTable prints the human-readable `treeman worktree list` table.
-func renderWtTable(all []wtRow, anyMain, withStatus, withState, withSize bool) {
-	// MAIN column only shows up when at least one row is the
-	// main wt — keeps the dominant linked-only output narrow.
+// showMainColumn reports whether a table gets a MAIN column: always in
+// plain mode, so a script's columns do not shift, and for a person only
+// when some row is the main checkout.
+func showMainColumn(out *ui.Output, anyMain bool) bool {
+	return anyMain || out.Mode() == ui.ModePlain
+}
+
+// mainCell is the MAIN cell of a row: a marker for the main checkout.
+func mainCell(isMain bool) string {
+	if !isMain {
+		return ""
+	}
+	return ui.Cyan("*")
+}
+
+// renderWtTable prints the `treeman worktree list` table.
+func renderWtTable(out *ui.Output, all []wtRow, cols wtColumns) {
+	anyMain := false
+	for _, r := range all {
+		anyMain = anyMain || r.IsMain
+	}
+	showMain := showMainColumn(out, anyMain)
 	headers := []string{"ID"}
-	if anyMain {
+	if showMain {
 		headers = append(headers, "MAIN")
 	}
 	headers = append(headers, "SLUG", "BRANCH")
-	if withStatus {
+	if cols.status {
 		headers = append(headers, "STATUS")
 	}
-	if withState {
+	if cols.state {
 		headers = append(headers, "STATE")
 	}
-	if withSize {
+	if cols.size {
 		headers = append(headers, "SIZE")
 	}
 	headers = append(headers, "LAST", "PATH")
 	tbl := ui.NewTable(headers...)
-	anyStatusErr := false
 	for _, r := range all {
 		cells := []string{ui.Dim(strconv.FormatInt(r.ID, 10))}
-		if anyMain {
-			if r.IsMain {
-				cells = append(cells, ui.Cyan("★"))
-			} else {
-				cells = append(cells, "")
-			}
+		if showMain {
+			cells = append(cells, mainCell(r.IsMain))
 		}
 		cells = append(cells, ui.Cyan(r.Slug), r.Branch)
-		if withStatus {
+		if cols.status {
 			if r.StatusError != "" {
-				anyStatusErr = true
 				cells = append(cells, ui.Yellow("?"))
 			} else {
 				cells = append(cells, colorStatus(r.Dirty, r.Unpushed))
 			}
 		}
-		if withState {
+		if cols.state {
 			cells = append(cells, r.FinalState)
 		}
-		if withSize {
+		if cols.size {
 			cells = append(cells, ui.Dim(humanBytes(r.SizeBytes)))
 		}
 		cells = append(cells, ui.Dim(lastLabel(r.HeadTs, r.VisitedTs)), r.Path)
 		tbl.Row(cells...)
 	}
-	tbl.SetWidth(ui.TermWidth()).Render(nil)
-	if anyStatusErr {
-		ui.Hint("%s", "STATUS '?' = git status failed; use --json for the per-row error")
+	out.Table(tbl)
+	for _, r := range all {
+		if r.StatusError != "" {
+			out.Hint("STATUS '?' for %s: %s", r.Path, r.StatusError)
+		}
 	}
 }
 
@@ -1454,7 +1507,7 @@ func lastLabel(headTs, visitedTs int64) string {
 }
 
 func wtFinalize() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Worktree](&cli.Command{
 		Name:          "finalize",
 		Usage:         "set a worktree up now: setup hooks + prepare, also for a dormant one (default via daemon; --local runs inline)",
 		ArgsUsage:     worktreeArgUsage,
@@ -1473,11 +1526,24 @@ func wtFinalize() *cli.Command {
 				return err
 			}
 			if c.Bool("local") {
-				return runLocalFinalizeFlow(ctx, target.RepoRoot, target.Path)
+				err = runLocalFinalizeFlow(ctx, target.RepoRoot, target.Path)
+			} else {
+				err = dispatchTask(ctx, finalizeTask(target.RepoRoot, target.Path), c.Bool("foreground"), "finalize")
 			}
-			return dispatchTask(ctx, finalizeTask(target.RepoRoot, target.Path), c.Bool("foreground"), "finalize")
+			if err != nil {
+				return err
+			}
+			obj, found, err := registeredWorktree(ctx, target.Path)
+			if err != nil {
+				return err
+			}
+			if !found {
+				ui.OutputFrom(ctx).Info("%s is registered by its queued setup (treeman worktree wait)", target.Path)
+				return nil
+			}
+			return printWorktreeObject(ctx, obj)
 		},
-	}
+	})
 }
 
 // runLocalFinalizeFlow runs setup + prepare inline (used by `wt
@@ -1517,7 +1583,7 @@ func runLocalFinalizeFlow(ctx context.Context, repoRoot, wtPath string) error {
 		id.WtID,
 		CaptureInheritedEnv(),
 		false,
-		cliSink{},
+		cliSink{ui.OutputFrom(ctx)},
 	)
 }
 
@@ -1540,7 +1606,7 @@ func resolveRepo() (string, error) {
 // shells out to `treeman worktree delete` so the standard teardown +
 // daemon RPC flow runs.
 func wtBack() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Destination](&cli.Command{
 		Name:  "back",
 		Usage: "print main repo path (with --remove, drop current worktree if clean)",
 		Flags: []cli.Flag{
@@ -1556,98 +1622,76 @@ func wtBack() *cli.Command {
 			if err != nil {
 				return err
 			}
-
-			if !c.Bool("remove") {
-				fmt.Println(repoRoot)
-				return nil
-			}
-
-			// Remove path. Determine the worktree to drop.
-			if !gitenv.IsLinkedWorktree(cwd) {
-				// Already in main repo — nothing to remove.
-				fmt.Fprintln(os.Stderr, "not in a linked worktree; --remove ignored")
-				fmt.Println(repoRoot)
-				return nil
-			}
-
-			// Resolve the worktree root (cwd may be a subdirectory).
-			wtRoot, err := gitenv.WorktreeTop(ctx, cwd)
-			if err != nil {
+			// The main repo path is printed FIRST so the caller can
+			// `cd "$(…)"` whatever the removal below does; it reports
+			// on stderr only.
+			if err := printDestination(ctx, repoRoot); err != nil {
 				return err
 			}
-
-			// The dirty/unpushed gate is NOT bypassable — `--remove` must
-			// never destroy work (the zsh `gwtc` contract; the claude
-			// wrapper runs this automatically on exit). `--force` only
-			// forwards to the git-level removal below, where it exists to
-			// get past gitignored build artifacts (vendor/, node_modules/),
-			// not past uncommitted changes. Explicitly nuking a dirty
-			// worktree is `treeman worktree delete --force`'s job.
-			// Untracked files count: removing the worktree destroys them too.
-			dirty, err := gitenv.HasWorkingTreeChanges(ctx, wtRoot)
-			if err != nil {
-				ui.Warn("git status failed: %v; --remove aborted", err)
-				fmt.Println(repoRoot)
+			if !c.Bool("remove") {
 				return nil
 			}
-			if dirty {
-				fmt.Fprintln(os.Stderr, "keeping worktree (uncommitted changes)")
-				fmt.Println(repoRoot)
-				return nil
-			}
-			unpushed, err := gitenv.HasUnpushedCommits(ctx, wtRoot)
-			if err != nil {
-				ui.Warn("checking for unpushed commits failed: %v; --remove aborted", err)
-				fmt.Println(repoRoot)
-				return nil
-			}
-			if unpushed {
-				fmt.Fprintln(os.Stderr, "keeping worktree (commits ahead of upstream)")
-				fmt.Println(repoRoot)
-				return nil
-			}
-
-			// Print main repo path FIRST so the caller can `cd "$(…)"`;
-			// stdout must carry only the path. The delete below routes
-			// its status through ui.Out, so redirect ui.Out to stderr
-			// for that call to keep stdout path-only.
-			fmt.Println(repoRoot)
-
-			// Leave the worktree BEFORE delegating: wt delete refuses to
-			// tear down the worktree the process is standing in (its
-			// cwd-guard), and here removing the current worktree is the
-			// whole point — the shell cd's to the path we just printed.
-			// Mirrors the old zsh gwtd, which cd'd to the root first.
-			if chdirErr := os.Chdir(repoRoot); chdirErr != nil {
-				ui.Warn("chdir %s failed: %v; skipping --remove", repoRoot, chdirErr)
-				return nil
-			}
-
-			// Delegate to wt delete to keep teardown logic in one
-			// place. Errors are surfaced on stderr; we don't exit
-			// non-zero because the caller already changed directory.
-			// wt back has already verified the worktree is clean and
-			// not ahead of upstream above, so delete has nothing to
-			// confirm.
-			argv := []string{"delete", wtRoot}
-			if c.Bool("force") {
-				argv = append(argv, "--force")
-			}
-			prevOut := ui.Out
-			ui.Out = os.Stderr
-			err = wtDelete().Run(ctx, argv)
-			ui.Out = prevOut
-			if inUse := (*wt.InUseError)(nil); errors.As(err, &inUse) {
-				fmt.Fprintf(os.Stderr, "keeping worktree (%v)\n", inUse)
-				return nil
-			}
-			if err != nil {
-				// wt delete already rendered its own error lines; this is
-				// the back-level echo that the remove step failed.
-				ui.Error("wt delete failed: %v", err)
-			}
+			leaveWorktree(ctx, cwd, repoRoot, c.Bool("force"))
 			return nil
 		},
+	})
+}
+
+// leaveWorktree is `worktree back --remove` after the main repo path
+// was printed: it deletes the linked worktree containing cwd when it
+// is clean, fully pushed and not in use, and otherwise says on stderr
+// why it was kept. It never fails the command: the caller has already
+// changed directory.
+func leaveWorktree(ctx context.Context, cwd, repoRoot string, force bool) {
+	out := ui.OutputFrom(ctx)
+	if !gitenv.IsLinkedWorktree(cwd) {
+		out.Info("not in a linked worktree; --remove ignored")
+		return
+	}
+	// Resolve the worktree root (cwd may be a subdirectory).
+	wtRoot, err := gitenv.WorktreeTop(ctx, cwd)
+	if err != nil {
+		out.Warn("find the worktree containing %s: %v; --remove aborted", cwd, err)
+		return
+	}
+	// The dirty/unpushed gate is NOT bypassable — `--remove` must
+	// never destroy work (the zsh `gwtc` contract; the claude wrapper
+	// runs this automatically on exit). `--force` only forwards to the
+	// git-level removal, where it exists to get past gitignored build
+	// artifacts (vendor/, node_modules/), not past uncommitted changes.
+	// Explicitly nuking a dirty worktree is `treeman worktree delete
+	// --force`'s job. Untracked files count: removing the worktree
+	// destroys them too.
+	reasons, err := unregenerableState(ctx, wtRoot)
+	if err != nil {
+		out.Warn("%v; --remove aborted", err)
+		return
+	}
+	if len(reasons) > 0 {
+		out.Info("keeping worktree (%s)", strings.Join(reasons, ", "))
+		return
+	}
+	// Leave the worktree BEFORE deleting it: delete refuses to tear
+	// down the worktree the process is standing in (its cwd-guard), and
+	// here removing the current worktree is the whole point — the
+	// shell cd's to the path just printed. Mirrors the old zsh gwtd,
+	// which cd'd to the root first.
+	if err := os.Chdir(repoRoot); err != nil {
+		out.Warn("chdir %s failed: %v; skipping --remove", repoRoot, err)
+		return
+	}
+	target, err := targetCheckout(ctx, wtRoot)
+	if err != nil {
+		out.Warn("delete %s: %v", wtRoot, err)
+		return
+	}
+	_, err = deleteWorktrees(ctx, deleteOptions{force: force}, []wt.Checkout{target})
+	if inUse := (*wt.InUseError)(nil); errors.As(err, &inUse) {
+		out.Info("keeping worktree (%v)", inUse)
+		return
+	}
+	if err != nil {
+		out.Error("delete %s: %v", wtRoot, err)
 	}
 }
 
@@ -1656,7 +1700,7 @@ func wtBack() *cli.Command {
 // last_visited_at, excluding cwd). The timestamp lives in SQLite so
 // toggling works across shells.
 func wtPrev() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Destination](&cli.Command{
 		Name:  "prev",
 		Usage: "print previously-visited worktree (registry-tracked; cross-shell)",
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -1670,7 +1714,7 @@ func wtPrev() *cli.Command {
 			}
 			return landWorktree(ctx, st, row)
 		},
-	}
+	})
 }
 
 // wtGo — `treeman worktree go <name-or-branch>`. The navigation verb
@@ -1696,7 +1740,7 @@ func wtPrev() *cli.Command {
 // directory). Status / warnings go to stderr. Touches
 // last_visited_at on every successful resolution so `wt prev` works.
 func wtGo() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Destination](&cli.Command{
 		Name:      "go",
 		Usage:     "resolve/create/checkout a worktree by name or branch (use as cd \"$(treeman worktree go …)\")",
 		ArgsUsage: "<name-or-branch>",
@@ -1757,8 +1801,7 @@ which may check out in the main repo). To always land in a worktree, use
 			// (only registered rows tear down).
 			fsCandidate := filepath.Join(wt.WorktreesRoot(cfg, repoRoot), target)
 			if isGitWorktreeDir(ctx, repoRoot, fsCandidate) {
-				fmt.Println(fsCandidate)
-				return nil
+				return printDestination(ctx, fsCandidate)
 			}
 
 			if !c.Bool("create") {
@@ -1772,7 +1815,7 @@ which may check out in the main repo). To always land in a worktree, use
 			// --create → spawn the worktree, then print its path.
 			return goSpawnWorktree(ctx, repoRoot, target, opts)
 		},
-	}
+	})
 }
 
 // goCheckout runs the branch-checkout auto-routing for `wt go --checkout`.
@@ -1790,8 +1833,7 @@ func goCheckout(ctx context.Context, repoRoot, branch string, create bool, opts 
 		return err
 	}
 	if ok && path != cwdTop {
-		landExisting(ctx, repoRoot, path)
-		return nil
+		return landExisting(ctx, repoRoot, path)
 	}
 
 	mode, base := resolveGoMode(ctx, repoRoot, branch, opts.from, create, opts.noFetch)
@@ -1815,8 +1857,8 @@ func goCheckout(ctx context.Context, repoRoot, branch string, create bool, opts 
 		} else {
 			args = append(args, branch)
 		}
-		// stdout goes to stderr — `wt go` reserves stdout for
-		// the worktree path (consumed by `cd $(treeman worktree go …)`).
+		// git's stdout goes to stderr — stdout carries only the
+		// worktree path (consumed by `cd $(treeman worktree go …)`).
 		if err := gitcmd.RunPiped(ctx, dir, os.Stderr, os.Stderr, args...); err != nil {
 			return err
 		}
@@ -1832,8 +1874,7 @@ func goCheckout(ctx context.Context, repoRoot, branch string, create bool, opts 
 			return err
 		}
 		touchVisitedByPath(ctx, repoRoot)
-		fmt.Println(repoRoot)
-		return nil
+		return printDestination(ctx, repoRoot)
 	}
 
 	// (2) main clean → checkout there.
@@ -1843,8 +1884,7 @@ func goCheckout(ctx context.Context, repoRoot, branch string, create bool, opts 
 			return err
 		}
 		touchVisitedByPath(ctx, repoRoot)
-		fmt.Println(repoRoot)
-		return nil
+		return printDestination(ctx, repoRoot)
 	}
 
 	// (3) main dirty → spawn a fresh worktree.
@@ -1883,19 +1923,19 @@ func resolveGoMode(ctx context.Context, repoRoot, branch, from string, create, n
 // foreground create whose setup fails prints no path and fails, so a
 // cd shim never lands in a half-provisioned worktree.
 func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpts) error {
-	// Create's status lines go to stderr — stdout is reserved for the
-	// destination path (cd "$(treeman worktree go …)").
-	prevOut := ui.Out
-	ui.Out = os.Stderr
 	path, err := spawnWorktree(ctx, repoRoot,
 		rpc.WorktreeCreateArgs{Branch: branch, From: opts.from, NoFetch: opts.noFetch, Setup: true}, opts.foreground)
-	ui.Out = prevOut
 	if err != nil {
 		return err
 	}
 	touchVisitedByPath(ctx, path)
-	fmt.Println(path)
-	return nil
+	return printDestination(ctx, path)
+}
+
+// printDestination prints where a navigation command lands, the only
+// thing on its stdout: `cd "$(treeman worktree go …)"`.
+func printDestination(ctx context.Context, path string) error {
+	return ui.OutputFrom(ctx).Result(cliout.Destination{Path: path}, func(w io.Writer) { printLines(w, []string{path}) })
 }
 
 // landWorktree is landExisting for a resolved registry row.
@@ -1904,28 +1944,28 @@ func landWorktree(ctx context.Context, st *store.Store, row store.WorktreeRow) e
 	if err != nil {
 		return fmt.Errorf("resolve the repo of worktree #%d: %w", row.ID, err)
 	}
-	landExisting(ctx, repoRoot, row.Path)
-	return nil
+	return landExisting(ctx, repoRoot, row.Path)
 }
 
 // landExisting prints an existing worktree's path for the cd shim. A
 // person is about to work there, so a dormant worktree's setup starts in
 // the background; and it warns on stderr when the worktree's last setup
 // failed, so switching into it doesn't hide the failure (#129).
-func landExisting(ctx context.Context, repoRoot, path string) {
+func landExisting(ctx context.Context, repoRoot, path string) error {
+	out := ui.OutputFrom(ctx)
 	touchVisitedByPath(ctx, path)
 	land, err := readLanding(ctx, repoRoot, path)
 	if err != nil {
-		PrintWarn("could not check the setup of %s: %v", path, err)
+		out.Warn("could not check the setup of %s: %v", path, err)
 	}
 	if land.failed {
-		PrintWarn("last setup of %s failed: %s", path, land.message)
-		PrintHint("fix the cause, then run `treeman worktree finalize` in it")
+		out.Warn("last setup of %s failed: %s", path, land.message)
+		out.Hint("fix the cause, then run `treeman worktree finalize` in it")
 	}
 	if land.needsSetup {
 		setUpInBackground(ctx, repoRoot, path)
 	}
-	fmt.Println(path)
+	return printDestination(ctx, path)
 }
 
 // landing is what arriving in a worktree has to act on: whether its
@@ -1981,12 +2021,13 @@ func setUpInBackground(ctx context.Context, repoRoot, path string) {
 	if err == nil {
 		err = resp.Failure()
 	}
+	out := ui.OutputFrom(ctx)
 	if err != nil {
-		PrintWarn("could not start the setup of %s: %v", path, err)
-		PrintHint("run `treeman worktree finalize` in it")
+		out.Warn("could not start the setup of %s: %v", path, err)
+		out.Hint("run `treeman worktree finalize` in it")
 		return
 	}
-	_, _ = fmt.Fprintf(ui.Err, "setting up %s in the background (treeman worktree wait)\n", path)
+	out.Info("setting up %s in the background (treeman worktree wait)", path)
 }
 
 // registryWorktreeForBranch finds the live worktree on <branch> for
@@ -2014,13 +2055,14 @@ func registryWorktreeForBranch(ctx context.Context, repoRoot, branch string) (st
 }
 
 func touchVisitedByPath(ctx context.Context, path string) {
+	out := ui.OutputFrom(ctx)
 	st, err := openSharedStore(ctx)
 	if err != nil {
-		PrintWarn("could not record the visit to %s: open the treeman store: %v", path, err)
+		out.Warn("could not record the visit to %s: open the treeman store: %v", path, err)
 		return
 	}
 	if err := st.TouchWorktreeVisitedByPath(ctx, path); err != nil {
-		PrintWarn("could not record the visit to %s: %v", path, err)
+		out.Warn("could not record the visit to %s: %v", path, err)
 	}
 }
 

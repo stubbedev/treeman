@@ -278,16 +278,16 @@ stores:
 	})
 }
 
-// TestCLIPrintPathStreamDiscipline verifies the shell-shim contract:
+// TestCLICreateStreamDiscipline verifies the shell-shim contract:
 //
-//	cd "$(treeman wt create x --print-path)"
+//	cd "$(treeman wt create x)"
 //
-// must work. The worktree path is the ONLY line on stdout; every
+// must work, with no flag to keep stdout clean. The worktree path is the ONLY line on stdout; every
 // status line ("created worktree #N …", "queued: …", patch
 // announcements, etc.) must go to stderr so the cd substitution
 // never picks up a non-path line. No engine needed — --skip-hooks
 // short-circuits the daemon dispatch.
-func TestCLIPrintPathStreamDiscipline(t *testing.T) {
+func TestCLICreateStreamDiscipline(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
@@ -317,7 +317,7 @@ func TestCLIPrintPathStreamDiscipline(t *testing.T) {
 
 	// Capture stdout + stderr separately so we can assert the split.
 	cmd := exec.Command(filepath.Join(binDir, "treeman"),
-		"worktree", "create", "feature/printpath", "--skip-hooks", "--print-path")
+		"worktree", "create", "feature/printpath", "--skip-hooks")
 	cmd.Dir = mainRepo
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout

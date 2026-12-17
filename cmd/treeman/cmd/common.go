@@ -92,9 +92,6 @@ func absPathFrom(getwd func() (string, error), p string) (string, error) {
 	return filepath.Join(wd, p), nil
 }
 
-// PrintOK / PrintWarn delegate to the ui package's colored helpers.
-// Color auto-disables on pipes, NO_COLOR=1, or dumb terminals — see
-// internal/ui.ColorEnabled.
 const foregroundUsage = "stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return)"
 
 // foregroundFlag is the --foreground switch shared by every command that
@@ -103,8 +100,21 @@ func foregroundFlag() cli.Flag {
 	return &cli.BoolFlag{Name: "foreground", Aliases: []string{"wait", "f"}, Usage: foregroundUsage}
 }
 
-func PrintOK(format string, args ...any)   { ui.Success(format, args...) }
-func PrintWarn(format string, args ...any) { ui.Warn(format, args...) }
-func PrintErr(format string, args ...any)  { ui.Error(format, args...) }
-func PrintInfo(format string, args ...any) { ui.Info(format, args...) }
-func PrintHint(format string, args ...any) { ui.Hint(format, args...) }
+// pagerFlagName opts a command with long output into the pager.
+const pagerFlagName = "pager"
+
+func pagerFlag() cli.Flag {
+	return &cli.BoolFlag{
+		Name:  pagerFlagName,
+		Usage: "page the output through $PAGER (less -FRX when unset) when stdout is a terminal",
+	}
+}
+
+// pageIf runs render with stdout paged when --pager is given.
+func pageIf(ctx context.Context, c *cli.Command, render func(*ui.Output) error) error {
+	out := ui.OutputFrom(ctx)
+	if !c.Bool(pagerFlagName) {
+		return render(out)
+	}
+	return out.Paged(render)
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/ui"
 )
 
 func newBrokenStoreFixture(t *testing.T) (st *store.Store, wtID int64) {
@@ -40,20 +41,23 @@ func dropTable(t *testing.T, st *store.Store, table string) {
 }
 
 func TestWorktreeShowFailsWhenAReadFails(t *testing.T) {
-	for _, tc := range []struct{ table, want string }{
-		{"hook_runs", "hook runs"},
-		{"worktree_ports", "ports"},
-		{"active_branch_db", "branch_scoped"},
+	for _, tc := range []struct {
+		table, want string
+		modes       []ui.Mode
+	}{
+		{"hook_runs", "hook runs", []ui.Mode{ui.ModeHuman}},
+		{"worktree_ports", "ports", []ui.Mode{ui.ModeHuman, ui.ModeJSON}},
+		{"active_branch_db", "branch_scoped", []ui.Mode{ui.ModeHuman}},
 	} {
-		for _, asJSON := range []bool{false, true} {
+		for _, mode := range tc.modes {
 			t.Run(tc.table, func(t *testing.T) {
 				st, _ := newBrokenStoreFixture(t)
 				dropTable(t, st, tc.table)
-				err := showWorktree(context.Background(), showOpts{events: 5, hooks: 5, asJSON: asJSON, noPager: true}, "feat")
+				err := showWorktree(newCapturedOutput(t, mode).ctx, showOpts{events: 5, hooks: 5}, "feat")
 				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "worktree #") {
 					t.Fatalf(
-						"show (json=%v) with %s unreadable: want an error naming %q and the worktree, got %v",
-						asJSON,
+						"show (mode %v) with %s unreadable: want an error naming %q and the worktree, got %v",
+						mode,
 						tc.table,
 						tc.want,
 						err,
@@ -67,7 +71,7 @@ func TestWorktreeShowFailsWhenAReadFails(t *testing.T) {
 func TestPrepareSummaryFailsWhenEventsAreUnreadable(t *testing.T) {
 	st, wtID := newBrokenStoreFixture(t)
 	dropTable(t, st, "events")
-	if err := printWtPrepareSummary(context.Background(), st, wtID); err == nil {
+	if _, err := prepareSummary(context.Background(), st, wtID); err == nil {
 		t.Fatal("an unreadable event log must fail the prepare summary, not print nothing")
 	}
 	if _, err := finalizeAnchor(context.Background(), st, wtID); err == nil {

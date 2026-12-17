@@ -138,8 +138,7 @@ func worktreeRoute(ctx context.Context, repoRoot, branch string, opts spawnOpts)
 		return err
 	}
 	if ok {
-		landExisting(ctx, repoRoot, path)
-		return nil
+		return landExisting(ctx, repoRoot, path)
 	}
 	// Remote-only branch: seed the worktree from its remote tip, not
 	// the repo default (create's pre-fetch resolves it to origin/<b>).
@@ -614,7 +613,7 @@ func pickWorktrees(ctx context.Context, repoRoot, prompt string) ([]string, erro
 		branches = append(branches, branch)
 	}
 	if len(branches) == 0 {
-		ui.Info("No linked worktrees found.")
+		ui.OutputFrom(ctx).Info("No linked worktrees found.")
 		return nil, nil
 	}
 	sort.Strings(branches)

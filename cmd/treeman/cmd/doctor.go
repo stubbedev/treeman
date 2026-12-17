@@ -8,6 +8,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/doctor"
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // DoctorCmd — `treeman doctor` runs a short health probe over the
@@ -24,11 +25,13 @@ import (
 //
 // Non-zero exit when any blocking probe fails so CI can gate.
 func DoctorCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.DoctorCheck](&cli.Command{
 		Name:  "doctor",
 		Usage: "health-check the local treeman setup",
+		Description: `Prints one line per check on stderr and a verdict; the checks are
+the result (with --json, one array). Exits non-zero when a check
+failed.`,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json", Usage: "emit one JSON line per check"},
 			&cli.BoolFlag{
 				Name:  "fix",
 				Usage: "auto-apply remediations: `daemon` (start via daemonctl), `config` (scaffold after confirm), `schema` (install), `registry` (repair), `snapshots` (drop orphans); re-runs the probe so the printed result reflects the post-fix state",
@@ -52,60 +55,65 @@ func DoctorCmd() *cli.Command {
 					return err
 				}
 			}
-
-			if c.Bool("json") {
-				return jsonStream(results)
+			out := ui.OutputFrom(ctx)
+			failed := reportDoctor(out, results, c.Bool("fix"))
+			checks := make([]cliout.DoctorCheck, len(results))
+			for i, r := range results {
+				checks[i] = cliout.DoctorCheck{Name: r.Name, Status: string(r.Status), Detail: r.Detail, Hint: cliout.String(r.Hint)}
 			}
-			failed := 0
-			warned := 0
-			fixable := 0
-			for _, r := range results {
-				switch r.Status {
-				case doctor.StatusOK:
-					ui.Success("%s — %s", ui.Bold(r.Name), r.Detail)
-				case doctor.StatusWarn:
-					warned++
-					if doctor.Fixable(r.Name) {
-						fixable++
-					}
-					ui.Warn("%s — %s", ui.Bold(r.Name), r.Detail)
-					if r.Hint != "" {
-						ui.Hint("%s", r.Hint)
-					}
-				case doctor.StatusFail:
-					failed++
-					if doctor.Fixable(r.Name) {
-						fixable++
-					}
-					ui.Error("%s — %s", ui.Bold(r.Name), r.Detail)
-					if r.Hint != "" {
-						ui.Hint("%s", r.Hint)
-					}
-				case doctor.StatusSkip:
-					ui.Info("%s — %s", ui.Bold(r.Name), r.Detail)
-				}
+			if err := out.Result(checks, noText); err != nil {
+				return err
 			}
-			// One-line summary so the user knows the verdict + next step
-			// without re-reading the per-check list.
-			_, _ = fmt.Fprintln(ui.Out)
-			switch {
-			case failed > 0:
-				ui.Error("%d check(s) failed, %d warning(s)", failed, warned)
-				if fixable > 0 && !c.Bool("fix") {
-					ui.Hint("auto-fixable: re-run with `--fix`")
-				}
+			if failed > 0 {
 				return fmt.Errorf("%d check(s) failed", failed)
-			case warned > 0:
-				ui.Warn("%d warning(s)", warned)
-				if fixable > 0 && !c.Bool("fix") {
-					ui.Hint("auto-fixable: re-run with `--fix`")
-				}
-			default:
-				ui.Success("all checks passed")
 			}
 			return nil
 		},
+	})
+}
+
+// reportDoctor prints one line per check on stderr and a one-line
+// verdict with the next step, and returns how many checks failed.
+func reportDoctor(out *ui.Output, results []doctor.Result, fixed bool) int {
+	failed, warned, fixable := 0, 0, 0
+	for _, r := range results {
+		switch r.Status {
+		case doctor.StatusOK:
+			out.Success("%s — %s", ui.Bold(r.Name), r.Detail)
+		case doctor.StatusWarn:
+			warned++
+			if doctor.Fixable(r.Name) {
+				fixable++
+			}
+			out.Warn("%s — %s", ui.Bold(r.Name), r.Detail)
+			if r.Hint != "" {
+				out.Hint("%s", r.Hint)
+			}
+		case doctor.StatusFail:
+			failed++
+			if doctor.Fixable(r.Name) {
+				fixable++
+			}
+			out.Error("%s — %s", ui.Bold(r.Name), r.Detail)
+			if r.Hint != "" {
+				out.Hint("%s", r.Hint)
+			}
+		case doctor.StatusSkip:
+			out.Info("%s — %s", ui.Bold(r.Name), r.Detail)
+		}
 	}
+	switch {
+	case failed > 0:
+		out.Error("%d check(s) failed, %d warning(s)", failed, warned)
+	case warned > 0:
+		out.Warn("%d warning(s)", warned)
+	default:
+		out.Success("all checks passed")
+	}
+	if fixable > 0 && !fixed && failed+warned > 0 {
+		out.Hint("auto-fixable: re-run with `--fix`")
+	}
+	return failed
 }
 
 var doctorCommands = doctor.Commands{

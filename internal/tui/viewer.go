@@ -48,11 +48,11 @@ type viewerModel struct {
 // ViewContent renders read-only `content` in the interactive viewer:
 // j/k/pgup/pgdn scroll, `/pattern` + Enter jumps to the next match at
 // or below the viewport, n/N repeat forward/backward, q/Esc quits.
-// Same stderr/stdin conventions as the pickers. ErrNotTTY when either
-// end is piped — callers fall back to plain output.
+// Same stderr/stdin conventions as the pickers: without a terminal on
+// both it fails with a usage error, as they do.
 func ViewContent(title, content string) error {
-	if !Interactive() {
-		return ErrNotTTY
+	if err := RequireTerminal(); err != nil {
+		return err
 	}
 	ui.EnableColorForStderr()
 	vp := viewport.New(viewport.WithWidth(80), viewport.WithHeight(24))

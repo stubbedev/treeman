@@ -37,10 +37,6 @@ var ErrCanceled = errors.New("tui: canceled")
 // ErrAborted first and bail out entirely.
 var ErrAborted = fmt.Errorf("esc: %w", ErrCanceled)
 
-// ErrNotTTY is returned by ViewContent when there's no terminal to
-// drive the viewer; callers fall back to plain output.
-var ErrNotTTY = errors.New("the viewer needs a terminal")
-
 // Action is an extra key binding on a picker (e.g. Ctrl+X in the log
 // view). When its key is pressed the picker exits with Result.Action
 // set to Name.

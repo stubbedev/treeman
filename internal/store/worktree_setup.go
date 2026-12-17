@@ -41,14 +41,12 @@ func (s *Store) DormantWorktrees(ctx context.Context, wtIDs []int64) (map[int64]
 	if len(wtIDs) == 0 {
 		return dormant, nil
 	}
-	args := make([]any, len(wtIDs))
-	for i, id := range wtIDs {
-		args[i] = id
+	for _, id := range wtIDs {
 		dormant[id] = struct{}{}
 	}
 	//nolint:gosec // only `?` placeholders are concatenated; values are parameterized
 	rows, err := s.DB.QueryContext(ctx,
-		"SELECT id FROM worktrees WHERE setup_at IS NOT NULL AND id IN ("+placeholders(len(wtIDs))+")", args...)
+		"SELECT id FROM worktrees WHERE setup_at IS NOT NULL AND id IN ("+placeholders(len(wtIDs))+")", int64Args(wtIDs)...)
 	if err != nil {
 		return nil, fmt.Errorf("read the setup marker of worktrees %v: %w", wtIDs, err)
 	}

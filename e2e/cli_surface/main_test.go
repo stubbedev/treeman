@@ -134,7 +134,6 @@ func (e *env) block() []string {
 		"XDG_RUNTIME_DIR=" + e.runtimeDir,
 		"TREEMAN_DB_PATH=" + e.dbPath,
 		"PATH=" + e.daemonDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"TREEMAN_NO_PAGER=1",
 		"NO_COLOR=1",
 	}
 }

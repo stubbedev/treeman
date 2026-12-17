@@ -1,11 +1,12 @@
 package cmd
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stubbedev/treeman/internal/ui"
 )
 
 const globalCustomFramework = "frameworks:\n  sequel:\n    markers: [Rakefile]\n    engine_hint: mysql\n    migrate_run: bundle exec rake db:migrate\n"
@@ -26,14 +27,11 @@ func TestInitHintNamesGlobalCustomFramework(t *testing.T) {
 	writeFile(t, filepath.Join(repo, "Rakefile"), "task :default\n")
 	t.Chdir(repo)
 
-	var runErr error
-	out := captureOut(t, func() {
-		runErr = InitCmd().Run(context.Background(), []string{"init"})
-	})
-	if runErr != nil {
-		t.Fatalf("init: %v", runErr)
+	c := newCapturedOutput(t, ui.ModeHuman)
+	if err := InitCmd().Run(c.ctx, []string{"init"}); err != nil {
+		t.Fatalf("init: %v", err)
 	}
-	if !strings.Contains(out, "detected: sequel") {
+	if out := c.stderr.String(); !strings.Contains(out, "detected: sequel") {
 		t.Errorf("init output does not name the custom framework:\n%s", out)
 	}
 }

@@ -2,11 +2,13 @@ package cmd
 
 import (
 	"context"
+	"io"
 	"strconv"
 
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // ReposCmd — `treeman repos` lists every repo enrolled in the SQLite
@@ -31,44 +33,36 @@ func RegistryListCmd() *cli.Command {
 	return c
 }
 
-// repoRow is one row of `treeman repos` output.
-type repoRow struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Path         string `json:"path"`
-	Worktrees    int    `json:"worktrees"`
-	MainEnrolled bool   `json:"main_enrolled"`
-	Snapshots    int    `json:"snapshots"`
-	RegisteredTs int64  `json:"registered_ts"`
-	LastEventTs  int64  `json:"last_event_ts,omitempty"`
-}
-
 func reposListCommand() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.Repo](&cli.Command{
 		Description: `Reads the SQLite registry directly (no daemon round-trip), so it
 works while the daemon is down. A repo is enrolled the first time
 treeman touches it (worktree create, prepare, or daemon watch); drop one
 with ` + "`treeman registry remove`" + `.`,
-		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
-		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			rows, err := collectRepoRows(ctx)
 			if err != nil {
 				return err
 			}
-			if c.Bool("json") {
-				return jsonStream(rows)
-			}
+			out := ui.OutputFrom(ctx)
 			if len(rows) == 0 {
-				ui.Info("no repos enrolled")
-				ui.Hint("%s", "enroll one by running `treeman init` then `treeman prepare` inside a repo")
-				return nil
+				out.Info("no repos enrolled")
+				out.Hint("%s", "enroll one by running `treeman init` then `treeman prepare` inside a repo")
 			}
-			renderRepoTable(rows)
-			return nil
+			docs := make([]cliout.Repo, len(rows))
+			for i, r := range rows {
+				docs[i] = r.doc
+			}
+			return out.Result(docs, func(io.Writer) { renderRepoTable(out, rows) })
 		},
-	}
+	})
+}
+
+// repoRow is one registered repo: its document, and the newest event
+// time the table renders as an age.
+type repoRow struct {
+	doc         cliout.Repo
+	lastEventMs int64
 }
 
 // collectRepoRows reads every registered repo plus its aggregate
@@ -96,52 +90,50 @@ func collectRepoRows(ctx context.Context) ([]repoRow, error) {
 	var out []repoRow
 	for rows.Next() {
 		var (
-			r     repoRow
-			mains int
+			r            repoRow
+			mains        int
+			registeredMs int64
 		)
-		if err := rows.Scan(&r.ID, &r.Name, &r.Path, &r.RegisteredTs, &r.Worktrees, &mains, &r.Snapshots, &r.LastEventTs); err != nil {
+		if err := rows.Scan(&r.doc.ID, &r.doc.Name, &r.doc.Path, &registeredMs,
+			&r.doc.Worktrees, &mains, &r.doc.Snapshots, &r.lastEventMs); err != nil {
 			return nil, err
 		}
-		r.MainEnrolled = mains > 0
+		r.doc.MainEnrolled = mains > 0
+		r.doc.RegisteredAt = cliout.UnixMilli(registeredMs)
+		r.doc.LastEventAt = cliout.UnixMilli(r.lastEventMs)
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
-// renderRepoTable prints the human-readable `treeman repos` table.
-// Column style mirrors renderWtTable: cyan identity column, dim
-// timestamps and paths, ★ marker for main-mode enrollment.
-func renderRepoTable(all []repoRow) {
+// renderRepoTable prints the `treeman repos` table. Column style
+// mirrors renderWtTable: cyan identity column, dim timestamps and
+// paths, the main marker for main-mode enrollment.
+func renderRepoTable(out *ui.Output, all []repoRow) {
 	anyMain := false
 	for _, r := range all {
-		if r.MainEnrolled {
-			anyMain = true
-			break
-		}
+		anyMain = anyMain || r.doc.MainEnrolled
 	}
+	showMain := showMainColumn(out, anyMain)
 	headers := []string{"REPO"}
-	if anyMain {
+	if showMain {
 		headers = append(headers, "MAIN")
 	}
 	headers = append(headers, "WORKTREES", "SNAPSHOTS", "LAST", "PATH")
 	tbl := ui.NewTable(headers...)
 	for _, r := range all {
-		cells := []string{ui.Cyan(r.Name)}
-		if anyMain {
-			if r.MainEnrolled {
-				cells = append(cells, ui.Cyan("★"))
-			} else {
-				cells = append(cells, "")
-			}
+		cells := []string{ui.Cyan(r.doc.Name)}
+		if showMain {
+			cells = append(cells, mainCell(r.doc.MainEnrolled))
 		}
 		// lastLabel's second arg is epoch millis — matches events.ts.
 		cells = append(cells,
-			strconv.Itoa(r.Worktrees),
-			strconv.Itoa(r.Snapshots),
-			ui.Dim(lastLabel(0, r.LastEventTs)),
-			r.Path,
+			strconv.Itoa(r.doc.Worktrees),
+			strconv.Itoa(r.doc.Snapshots),
+			ui.Dim(lastLabel(0, r.lastEventMs)),
+			r.doc.Path,
 		)
 		tbl.Row(cells...)
 	}
-	tbl.SetWidth(ui.TermWidth()).Render(nil)
+	out.Table(tbl)
 }

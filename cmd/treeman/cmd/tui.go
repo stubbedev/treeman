@@ -34,7 +34,7 @@ func tuiCmd() *cli.Command {
 		Usage: "full-screen dashboard: worktrees + live daemon events (needs a TTY)",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if err := tui.RequireTerminal(); err != nil {
-				ui.Hint("%s", "when piping use `worktree list`, `logs tail --follow` and `daemon state` instead")
+				ui.OutputFrom(ctx).Hint("%s", "when piping use `worktree list`, `logs tail --follow` and `daemon state` instead")
 				return err
 			}
 			return runDashboard(ctx)
@@ -273,7 +273,7 @@ func (d *dashboard) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if err != nil {
 				return d, nil
 			}
-			show := exec.CommandContext(d.ctx, self, "worktree", "show", rows[d.cursor].Slug, "--no-pager")
+			show := exec.CommandContext(d.ctx, self, "worktree", "show", rows[d.cursor].Slug)
 			return d, tea.ExecProcess(show, func(error) tea.Msg { return tickMsg{} })
 		}
 	}

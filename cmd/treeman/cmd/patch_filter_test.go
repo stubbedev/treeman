@@ -11,6 +11,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/fspath"
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/ui"
 )
 
 func gitT(t *testing.T, dir string, args ...string) {
@@ -60,13 +61,11 @@ func TestPatchFilterLeavesTheFileUnpatchedAndWarnsWhenTheRegistryIsUnreadable(t 
 
 	in := "DB_DATABASE=placeholder\n"
 	var out bytes.Buffer
-	var filterErr error
-	_, warnings := captureOutErr(t, func() {
-		filterErr = runPatchFilter(ctx, "smudge", ".env", strings.NewReader(in), &out)
-	})
-	if filterErr != nil {
-		t.Fatal(filterErr)
+	c := newCapturedOutput(t, ui.ModeHuman)
+	if err := runPatchFilter(c.ctx, "smudge", ".env", strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
 	}
+	warnings := c.stderr.String()
 	if out.String() != in {
 		t.Fatalf("smudge with an unreadable registry rendered %q; want the bytes unchanged instead of a guessed slug", out.String())
 	}

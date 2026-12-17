@@ -250,10 +250,9 @@ func TestDoctorFixStartsDaemon(t *testing.T) {
 
 	// Before the fix: the daemon check must name the socket path AND
 	// the override in its detail.
+	// A failing check (an engine of this repo's config that is not
+	// running) exits non-zero; the checks are printed either way.
 	before := run("doctor", "--json")
-	if before.err != nil {
-		t.Fatalf("doctor (down daemon): %v", before.err)
-	}
 	if !strings.Contains(before.stdout, sock) || !strings.Contains(before.stdout, "TREEMAN_SOCKET="+sock) {
 		t.Errorf("unreachable detail must name the socket path + override:\n%s", before.stdout)
 	}
@@ -262,9 +261,6 @@ func TestDoctorFixStartsDaemon(t *testing.T) {
 	// with --json so the ok status is greppable, and --yes because
 	// without a terminal a fix's consent is otherwise a usage error (#314).
 	fixRes := run("--yes", "doctor", "--fix", "--json")
-	if fixRes.err != nil {
-		t.Fatalf("doctor --fix failed: %v\nstdout:%s\nstderr:%s", fixRes.err, fixRes.stdout, fixRes.stderr)
-	}
 	// daemon start may print a pid line; reap the process if we can.
 	if m := pidRe.FindStringSubmatch(fixRes.stdout); m != nil {
 		if pid, perr := strconv.Atoi(m[1]); perr == nil {

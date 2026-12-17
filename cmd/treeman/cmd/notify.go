@@ -9,6 +9,8 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/notify"
+	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // NotifyCmd — `treeman notify …`. Houses helpers for the opt-in desktop
@@ -31,7 +33,7 @@ func NotifyCmd() *cli.Command {
 // Deliberately does NOT gate on `notifications.enabled` — the whole
 // point is to verify the backend before turning the feature on.
 func notifyTestCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Notification](&cli.Command{
 		Name:  "test",
 		Usage: "send a sample desktop notification to verify the backend",
 		Description: `Fires a single test banner through the configured (or
@@ -53,9 +55,11 @@ the opt-in. Use --backend to probe a specific sender.`,
 			if backend == "" {
 				// Fall back to the global config's choice; LoadGlobal
 				// already applies defaults, so an unset key is "auto".
-				if gcfg, err := config.LoadGlobal(); err == nil {
-					backend = gcfg.Notifications.Backend
+				gcfg, err := config.LoadGlobal()
+				if err != nil {
+					return err
 				}
+				backend = gcfg.Notifications.Backend
 			}
 			if backend == "none" {
 				return errors.New(
@@ -79,10 +83,11 @@ the opt-in. Use --backend to probe a specific sender.`,
 			if err := sender.Send(ctx, n); err != nil {
 				return fmt.Errorf("send test notification: %w", err)
 			}
-			PrintOK("sent a test notification via %s", displayBackend(backend))
-			return nil
+			out := ui.OutputFrom(ctx)
+			out.Success("sent a test notification via %s", displayBackend(backend))
+			return out.Result(cliout.Notification{Backend: displayBackend(backend)}, noText)
 		},
-	}
+	})
 }
 
 // displayBackend renders the backend selector for user output, naming

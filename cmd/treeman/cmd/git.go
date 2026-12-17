@@ -21,6 +21,7 @@ import (
 	"github.com/stubbedev/treeman/internal/gitx"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // GitCmd — `treeman git <verb>`. Ports the git workflow that used to
@@ -230,7 +231,7 @@ func gitAdd() *cli.Command {
 				return err
 			}
 			if len(rows) == 0 {
-				ui.Info("Nothing to stage.")
+				ui.OutputFrom(ctx).Info("Nothing to stage.")
 				return nil
 			}
 			sortStageRows(rows)
@@ -370,7 +371,7 @@ func gitDiff() *cli.Command {
 				if err := os.WriteFile(filepath.Join(dir, name), out, 0o644); err != nil {
 					return err
 				}
-				ui.Success("patch written: %s", name)
+				ui.OutputFrom(ctx).Success("patch written: %s", name)
 				return nil
 			}
 			return runGit(ctx, dir, "diff", spec)
@@ -501,7 +502,7 @@ func gitStash() *cli.Command {
 					}
 					list, _ := gitcmd.String(ctx, dir, "stash", "list")
 					if strings.TrimSpace(list) == "" {
-						ui.Info("No stashes found.")
+						ui.OutputFrom(ctx).Info("No stashes found.")
 						return nil
 					}
 					lines := strings.Split(list, "\n")
@@ -529,7 +530,7 @@ func gitStash() *cli.Command {
 					}
 					list, _ := gitcmd.String(ctx, dir, "stash", "list")
 					if strings.TrimSpace(list) == "" {
-						ui.Info("Stash is empty.")
+						ui.OutputFrom(ctx).Info("Stash is empty.")
 						return nil
 					}
 					n := len(strings.Split(list, "\n"))
@@ -591,7 +592,7 @@ func gitWipe() *cli.Command {
 				return err
 			}
 			if !wiped {
-				ui.Info("Nothing git stash can wipe (e.g. only submodule changes).")
+				ui.OutputFrom(ctx).Info("Nothing git stash can wipe (e.g. only submodule changes).")
 			}
 			return nil
 		},
@@ -651,7 +652,7 @@ func gitLog() *cli.Command {
 				return err
 			}
 			if strings.TrimSpace(out) == "" {
-				ui.Info("No commits.")
+				ui.OutputFrom(ctx).Info("No commits.")
 				return nil
 			}
 			lines := strings.Split(out, "\n")
@@ -680,10 +681,10 @@ func gitLog() *cli.Command {
 					return nil
 				}
 				if err := copyClipboard(hashOf(res.Index)); err != nil {
-					ui.Warn("copy failed: %v", err)
+					ui.OutputFrom(ctx).Warn("copy failed: %v", err)
 					return nil
 				}
-				ui.Success("copied %s", hashOf(res.Index))
+				ui.OutputFrom(ctx).Success("copied %s", hashOf(res.Index))
 				return nil
 			case "cherry-pick", "revert":
 				// git log is newest-first; replay oldest-first so history
@@ -712,14 +713,14 @@ func gitLog() *cli.Command {
 // destination path on stdout for the shell `cd` shim; a bare invocation
 // with no branch runs the interactive picker + wizard (see wt switch).
 func gitSwitch() *cli.Command {
-	return &cli.Command{
+	return withResult[cliout.Destination](&cli.Command{
 		Name:          "switch",
 		Usage:         "checkout or create a branch, worktree-aware (prints dest path for cd)",
 		ArgsUsage:     "[branch]",
 		Flags:         switchFlags(),
 		ShellComplete: branchArgComplete,
 		Action:        switchAction,
-	}
+	})
 }
 
 // copyClipboard writes s to the system clipboard via whichever tool is

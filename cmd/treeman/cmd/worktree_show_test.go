@@ -1,14 +1,12 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/ui"
 )
 
 // TestTearingDownPaths asserts the picker-side filter: a worktree
@@ -57,7 +55,7 @@ func TestTearingDownPaths(t *testing.T) {
 // and asserts the "last prepare" block renders the newest run per
 // database — outcome, duration, clone count, and the per-phase
 // breakdown — without leaking older runs.
-func TestPrintWtPrepareSummary(t *testing.T) {
+func TestPrepareSummary(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
 	if err != nil {
@@ -84,15 +82,10 @@ func TestPrintWtPrepareSummary(t *testing.T) {
 			"cache_hit": "true", "duration_ms": "412", "clones": "2",
 		})
 
-	var buf bytes.Buffer
-	oldOut := ui.Out
-	ui.Out = &buf
-	defer func() { ui.Out = oldOut }()
-
-	if err := printWtPrepareSummary(ctx, st, wtID); err != nil {
+	out, err := prepareSummary(ctx, st, wtID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	out := buf.String()
 	for _, want := range []string{"last prepare", "postgres", "app_x", "cache hit", "412ms", "2 clones", "migrate 1.2s"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary missing %q:\n%s", want, out)

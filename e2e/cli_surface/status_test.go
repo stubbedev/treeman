@@ -96,7 +96,7 @@ func writeGlobalConfig(t *testing.T, e *env, body string) {
 	}
 }
 
-// statusJSON mirrors the `--format json` shape we assert against.
+// statusJSON mirrors the `status --json` shape we assert against.
 type statusJSON struct {
 	Total  int    `json:"total"`
 	Stable int    `json:"stable"`
@@ -120,9 +120,9 @@ func TestStatusJSON(t *testing.T) {
 	e := newEnv(t)
 	apiRepo, webRepo := seedStatusFixture(t, e)
 
-	res := e.run(t, apiRepo, "status", "--format", "json")
+	res := e.run(t, apiRepo, "status", "--json")
 	if res.err != nil {
-		t.Fatalf("status --format json: %v\nstderr:\n%s", res.err, res.stderr)
+		t.Fatalf("status --json: %v\nstderr:\n%s", res.err, res.stderr)
 	}
 	var got statusJSON
 	if err := json.Unmarshal([]byte(strings.TrimSpace(res.stdout)), &got); err != nil {

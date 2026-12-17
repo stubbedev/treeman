@@ -73,6 +73,33 @@ type resolvedConn[T any] struct {
 	Source Source
 }
 
+// Connection is one engine's resolved connection and where it came
+// from; Conn is nil when the engine resolved to none.
+type Connection struct {
+	Engine string
+	Conn   any
+	Source Source
+}
+
+// Connections lists every engine of r, in a fixed order.
+func (r Resolved) Connections() []Connection {
+	return []Connection{
+		connection("mysql", r.Mysql),
+		connection("postgres", r.Postgres),
+		connection("mongodb", r.Mongodb),
+		connection("redis", r.Redis),
+		connection("elasticsearch", r.Elasticsearch),
+		connection("s3", r.S3),
+	}
+}
+
+func connection[T any](engine string, c *resolvedConn[T]) Connection {
+	if c == nil {
+		return Connection{Engine: engine}
+	}
+	return Connection{Engine: engine, Conn: c.Conn, Source: c.Source}
+}
+
 // Resolve walks the layers and returns every connection that has a
 // non-empty value. When `cfg.EnvSources` is set, those paths are
 // read in order (last wins); otherwise the default search order is

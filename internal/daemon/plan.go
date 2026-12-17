@@ -25,6 +25,7 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/internal/wtreg"
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 	"github.com/stubbedev/treeman/pkg/safego"
 )
@@ -247,14 +248,6 @@ func resolveTaskIdentity(ctx context.Context, st *State, repoPath, wtPath string
 	return taskIdentity{cfg: cfg, sl: id.Slug, repoID: repoID, wtID: id.WtID, isMain: id.IsMain}, nil
 }
 
-// engineTaskResult is the payload of a prepare or db reset task: the
-// per-database outcomes, or SetUp when the worktree was dormant and the
-// task set it up instead.
-type engineTaskResult struct {
-	Outcomes []prepare.Outcome `json:"outcomes"`
-	SetUp    bool              `json:"set_up,omitempty"`
-}
-
 // setUpDormant sets the task's worktree up when it never was and
 // reports whether it did. A dormant worktree has neither its
 // dependencies nor its databases, so a prepare or db reset alone would
@@ -286,14 +279,14 @@ func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		id.sl.Value, id.isMain, id.repoID, id.wtID, task.InheritedEnv); err != nil {
 		return nil, err
 	}
-	return json.Marshal(engineTaskResult{Outcomes: outs})
+	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
 }
 
 func setUpResult(err error) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(engineTaskResult{SetUp: true})
+	return json.Marshal(cliout.Preparation{Outcomes: []cliout.PrepareOutcome{}, SetUp: true})
 }
 
 // lockedPrepare runs prepare.RunFiltered for a task under the worktree's
@@ -328,7 +321,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		id.sl.Value, id.isMain, id.repoID, id.wtID, task.InheritedEnv); err != nil {
 		return nil, err
 	}
-	return json.Marshal(engineTaskResult{Outcomes: outs})
+	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
 }
 
 func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
@@ -344,7 +337,7 @@ func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"saved": saves})
+	return json.Marshal(cliout.BranchSaves{Saved: prepare.SavesJSON(saves)})
 }
 
 func runTaskHookRun(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
@@ -361,7 +354,7 @@ func runTaskHookRun(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"phase": trigger, "outcome": out})
+	return json.Marshal(out.JSON(trigger))
 }
 
 // resolveRepoTask is the preamble for repo-scoped tasks (no worktree):
@@ -389,7 +382,7 @@ func runTaskSnapshotsPurge(ctx context.Context, st *State, task rpc.Task) (json.
 		slog.Warn("snapshots purge", "repo", task.RepoPath, "err", e)
 		msgs = append(msgs, e.Error())
 	}
-	payload, mErr := json.Marshal(map[string]any{"repo": task.RepoPath, "dropped": dropped, "errors": msgs})
+	payload, mErr := json.Marshal(cliout.SnapshotsPurge{Repo: task.RepoPath, Dropped: dropped, Errors: msgs})
 	if mErr != nil {
 		return nil, mErr
 	}
@@ -410,7 +403,11 @@ func runTaskSnapshotsPrune(ctx context.Context, st *State, task rpc.Task) (json.
 		slog.Warn("snapshots prune", "repo", task.RepoPath, "err", e)
 		msgs = append(msgs, e.Error())
 	}
-	payload, mErr := json.Marshal(map[string]any{"repo": task.RepoPath, "pruned": pruned, "count": len(pruned), "errors": msgs})
+	templates := make([]string, len(pruned))
+	for i, p := range pruned {
+		templates[i] = p.Template
+	}
+	payload, mErr := json.Marshal(cliout.SnapshotsPrune{Repo: task.RepoPath, Pruned: templates, Errors: msgs})
 	if mErr != nil {
 		return nil, mErr
 	}
@@ -469,7 +466,7 @@ func runTaskWorktreeUnregister(ctx context.Context, st *State, task rpc.Task) (j
 	if err := st.Store.MarkWorktreeDeleted(ctx, id); err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"worktree_id": id, "path": task.WorktreePath})
+	return json.Marshal(cliout.Unregistration{WorktreeID: id, Path: task.WorktreePath})
 }
 
 func runTaskLogsPurge(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
@@ -514,7 +511,7 @@ func runTaskLogsPurge(ctx context.Context, st *State, task rpc.Task) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"rows_removed": n})
+	return json.Marshal(cliout.LogsPurge{RowsRemoved: n})
 }
 
 func runTaskRegistryRepair(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {

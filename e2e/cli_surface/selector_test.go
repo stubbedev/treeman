@@ -65,7 +65,7 @@ func TestEveryWorktreeCommandTakesTheSameSelector(t *testing.T) {
 		{"worktree logs", func(s string) []string { return []string{"worktree", "logs", s, "--json"} }, "seeded for feat_a", ""},
 		{"logs tail -w", func(s string) []string { return []string{"logs", "tail", "-w", s, "--json"} }, "seeded for feat_a", ""},
 		{"logs hooks", func(s string) []string { return []string{"logs", "hooks", s, "--json"} }, "", ""},
-		{"db status", func(s string) []string { return []string{"db", "status", s, "--json"} }, `"databases"`, ""},
+		{"db status", func(s string) []string { return []string{"db", "status", s, "--json"} }, "", ""},
 		{"prepare --dry-run", func(s string) []string { return []string{"prepare", s, "--dry-run", "--json"} }, "", ""},
 		{
 			"worktree delete --dry-run",

@@ -61,7 +61,7 @@ func gitUndo() *cli.Command {
 				return err
 			}
 			if subject != "" {
-				ui.Success("undid %s — changes kept staged", subject)
+				ui.OutputFrom(ctx).Success("undid %s — changes kept staged", subject)
 			}
 			return nil
 		},
@@ -89,7 +89,7 @@ func gitDiscard() *cli.Command {
 				return err
 			}
 			if len(rows) == 0 {
-				ui.Info("Nothing to discard.")
+				ui.OutputFrom(ctx).Info("Nothing to discard.")
 				return nil
 			}
 			sortStageRows(rows)
@@ -119,11 +119,11 @@ func gitDiscard() *cli.Command {
 				switch r.Kind {
 				case gitx.StageAdded: // untracked → remove from disk
 					if err := os.RemoveAll(filepath.Join(dir, r.Path)); err != nil {
-						ui.Warn("rm %s: %v", r.Path, err)
+						ui.OutputFrom(ctx).Warn("rm %s: %v", r.Path, err)
 					}
 				default: // StageModified, StageDeleted → restore from index
 					if err := gitcmd.Run(ctx, dir, "restore", "--", r.Path); err != nil {
-						ui.Warn("restore %s: %v", r.Path, err)
+						ui.OutputFrom(ctx).Warn("restore %s: %v", r.Path, err)
 					}
 				}
 			}
@@ -162,7 +162,7 @@ func gitBranchDelete() *cli.Command {
 				items = append(items, label)
 			}
 			if len(names) == 0 {
-				ui.Info("No other local branches to delete.")
+				ui.OutputFrom(ctx).Info("No other local branches to delete.")
 				return nil
 			}
 			// Rows carry a dim " (merged)" marker; match the raw names.
@@ -184,9 +184,9 @@ func gitBranchDelete() *cli.Command {
 				// -D (force): the user explicitly picked these, and the
 				// (merged) marker already flags the unmerged ones.
 				if err := gitcmd.Run(ctx, dir, "branch", "-D", names[idx]); err != nil {
-					ui.Warn("delete %s: %v", names[idx], err)
+					ui.OutputFrom(ctx).Warn("delete %s: %v", names[idx], err)
 				} else {
-					ui.Success("deleted %s", names[idx])
+					ui.OutputFrom(ctx).Success("deleted %s", names[idx])
 				}
 			}
 			return nil
@@ -262,7 +262,7 @@ func gitFixup() *cli.Command {
 				return err
 			}
 			if c.Bool("no-rebase") {
-				ui.Hint("run `git rebase -i --autosquash %s^` to fold it in", hash)
+				ui.OutputFrom(ctx).Hint("run `git rebase -i --autosquash %s^` to fold it in", hash)
 				return nil
 			}
 			// Non-interactive autosquash: GIT_SEQUENCE_EDITOR=true accepts

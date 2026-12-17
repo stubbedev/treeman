@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // BranchesCmd — `treeman branches`. Unified local + remote-only
@@ -19,11 +21,10 @@ import (
 // from one JSON call instead of forking `git for-each-ref` plus a
 // per-branch `git worktree list` filter.
 func BranchesCmd() *cli.Command {
-	return &cli.Command{
+	return withResult[[]cliout.Branch](&cli.Command{
 		Name:  "branches",
 		Usage: "list local + remote-only branches with worktree occupancy",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "local-only", Usage: "only branches with a local ref"},
 			&cli.BoolFlag{Name: "remote-only", Usage: "only branches that exist on origin but not locally"},
 			&cli.BoolFlag{Name: "available", Usage: "only branches not currently occupying a live worktree"},
@@ -55,27 +56,13 @@ func BranchesCmd() *cli.Command {
 				available:  c.Bool("available"),
 			})
 
-			if c.Bool("json") {
-				return jsonStream(rows)
-			}
+			out := ui.OutputFrom(ctx)
 			if len(rows) == 0 {
-				ui.Info("no branches match the given filters")
-				return nil
+				out.Info("no branches match the given filters")
 			}
-			renderBranchTable(rows)
-			return nil
+			return out.Result(rows, func(io.Writer) { renderBranchTable(out, rows) })
 		},
-	}
-}
-
-// branchRow is one merged local+remote branch entry with worktree
-// occupancy info.
-type branchRow struct {
-	Branch      string `json:"branch"`
-	Local       bool   `json:"local"`
-	Remote      bool   `json:"remote"`
-	Worktree    string `json:"worktree,omitempty"`
-	HasWorktree bool   `json:"has_worktree"`
+	})
 }
 
 // branchFilter captures the CLI include/exclude flags for branches.
@@ -86,15 +73,14 @@ type branchFilter struct {
 }
 
 // mergeBranchRows folds the local set, remote set and occupancy map
-// into a sorted, filtered slice of branchRow.
-func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]string, f branchFilter) []branchRow {
-	seen := make(map[string]*branchRow)
+// into a sorted, filtered slice of branches.
+func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]string, f branchFilter) []cliout.Branch {
+	seen := make(map[string]*cliout.Branch)
 	for b := range localSet {
-		r := &branchRow{Branch: b, Local: true}
+		r := &cliout.Branch{Branch: b, Local: true}
 		_, r.Remote = remoteSet[b]
 		if p, ok := occ[b]; ok {
-			r.Worktree = p
-			r.HasWorktree = true
+			r.Worktree = &p
 		}
 		seen[b] = r
 	}
@@ -102,10 +88,10 @@ func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]str
 		if _, ok := seen[b]; ok {
 			continue
 		}
-		seen[b] = &branchRow{Branch: b, Remote: true}
+		seen[b] = &cliout.Branch{Branch: b, Remote: true}
 	}
 
-	var rows []branchRow
+	rows := []cliout.Branch{}
 	for _, r := range seen {
 		if f.localOnly && !r.Local {
 			continue
@@ -113,7 +99,7 @@ func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]str
 		if f.remoteOnly && (r.Local || !r.Remote) {
 			continue
 		}
-		if f.available && r.HasWorktree {
+		if f.available && r.Worktree != nil {
 			continue
 		}
 		rows = append(rows, *r)
@@ -122,8 +108,8 @@ func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]str
 	return rows
 }
 
-// renderBranchTable prints the human-readable branch table.
-func renderBranchTable(rows []branchRow) {
+// renderBranchTable prints the branch table.
+func renderBranchTable(out *ui.Output, rows []cliout.Branch) {
 	tbl := ui.NewTable("BRANCH", "ORIGIN", "WORKTREE")
 	for _, r := range rows {
 		origin := "-"
@@ -136,12 +122,12 @@ func renderBranchTable(rows []branchRow) {
 			origin = ui.Dim("remote-only")
 		}
 		wt := ui.Dim("-")
-		if r.Worktree != "" {
-			wt = ui.Cyan(r.Worktree)
+		if r.Worktree != nil {
+			wt = ui.Cyan(*r.Worktree)
 		}
 		tbl.Row(r.Branch, origin, wt)
 	}
-	tbl.SetWidth(ui.TermWidth()).Render(nil)
+	out.Table(tbl)
 }
 
 // listGitBranches returns local branch names (or origin-remote
