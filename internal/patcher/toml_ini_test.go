@@ -134,7 +134,7 @@ func TestApply_AutoDetectsTOMLAndINI(t *testing.T) {
 		{"pyproject.toml", "tool.poetry.name", "toml"},
 		{"config.ini", "db.name", "ini"},
 	} {
-		patch := config.Patch{
+		patch := config.PatchRule{
 			File: tc.file,
 			Set:  map[string]string{tc.key: "app_{slug}"},
 		}

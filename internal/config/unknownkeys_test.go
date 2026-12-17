@@ -33,6 +33,7 @@ var handDecodedKeys = map[reflect.Type]reflect.Type{
 	reflect.TypeFor[Action]():            reflect.TypeFor[plainAction](),
 	reflect.TypeFor[FilteredAction]():    reflect.TypeFor[filteredActionKeys](),
 	reflect.TypeFor[ConnectionsConfig](): reflect.TypeFor[ConnectionsConfig](),
+	reflect.TypeFor[FileRule]():          reflect.TypeFor[plainFileRule](),
 }
 
 // keyProbe is a document that sets probeKey in the mapping at path,
@@ -200,7 +201,7 @@ func TestUnknownKeyErrorText(t *testing.T) {
 		{
 			name: "misspelt top-level key",
 			doc:  "storse:\n  app:\n    engine: mysql\n",
-			want: `c.yaml:1: unknown key "storse" at top level; valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, patches, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
+			want: `c.yaml:1: unknown key "storse" at top level; valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
 		},
 		{
 			name: "stale hook trigger",
@@ -225,7 +226,7 @@ func TestUnknownKeyErrorText(t *testing.T) {
 		{
 			name: "old databases list",
 			doc:  "databases:\n  - engine: mysql\n    name_template: app_{slug}\n",
-			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, patches, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
+			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
 		},
 		{
 			name: "file-change action keeps match",
@@ -264,6 +265,9 @@ func TestRemovedKeysGiveTheirHint(t *testing.T) {
 		"hooks.*[].steps":                "hooks:\n  file-change:\n    - steps: [x]\n",
 		"hooks.*[].in_container":         "hooks:\n  delete-after-engines:\n    - run: x\n      in_container: app\n",
 		"hooks.*[].engine":               "hooks:\n  create-after-engines:\n    - run: x\n      engine: podman\n",
+		"worktrees.links":                "worktrees:\n  links: [vendor]\n",
+		"worktrees.copies":               "worktrees:\n  copies: [.env]\n",
+		"patches":                        "patches:\n  - file: .env\n    set: {DB: x}\n",
 	}
 	for removed, hint := range removedKeys {
 		t.Run(removed, func(t *testing.T) {

@@ -27,7 +27,7 @@ func TestApplyEnvInterpolationInSetValues(t *testing.T) {
 	}
 
 	tplCtx := template.FromSlug(slug.Slug{Value: "wt_demo", Source: slug.SourceTicket}, slug.DefaultRedisDBRange())
-	p := config.Patch{
+	p := config.PatchRule{
 		File: "app.env",
 		Set: map[string]string{
 			"LOG_PATH": "/tmp/${USER}/{slug}.log",

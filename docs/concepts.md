@@ -82,8 +82,8 @@ and its retention rules.
 
 ## Lifecycle
 
-`treeman worktree create` checks the branch out, applies `copies`,
-`links` and `patches`, allocates ports and registers the worktree. The
+`treeman worktree create` checks the branch out, applies its `files:`
+links, copies and patches, allocates ports and registers the worktree. The
 worktree is then **dormant**: it does checkout-level work only, in
 about a second and without waiting for a lifecycle slot. Its setup runs
 on first use:

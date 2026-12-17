@@ -118,7 +118,7 @@ func TestApplyRefusesTargetOutsideWorktree(t *testing.T) {
 	if err := os.Symlink(filepath.Join(main, "config"), filepath.Join(wt, "config")); err != nil {
 		t.Fatal(err)
 	}
-	p := config.Patch{File: "config/.env", Set: map[string]string{"DB_NAME": "wt_{slug}"}}
+	p := config.PatchRule{File: "config/.env", Set: map[string]string{"DB_NAME": "wt_{slug}"}}
 	_, err := Apply(p, wt, template.FromSlug(slug.Slug{Value: "x_00000000"}, slug.DefaultRedisDBRange()))
 	if err == nil || !strings.Contains(err.Error(), "outside the worktree") {
 		t.Fatalf("Apply through a linked dir: err = %v, want refusal", err)

@@ -502,14 +502,14 @@ func TestSchemaDumpScoped(t *testing.T) {
 			t.Errorf("global schema missing %q", k)
 		}
 	}
-	for _, k := range []string{"stores", "patches", "hooks"} {
+	for _, k := range []string{"stores", "files", "hooks"} {
 		if _, ok := g[k]; ok {
 			t.Errorf("global schema should drop repo-only %q", k)
 		}
 	}
 
 	r := props("repo")
-	for _, k := range []string{"stores", "patches", "hooks"} {
+	for _, k := range []string{"stores", "files", "hooks"} {
 		if _, ok := r[k]; !ok {
 			t.Errorf("repo schema missing %q", k)
 		}
@@ -549,7 +549,7 @@ func TestInitGlobal(t *testing.T) {
 			t.Errorf("global config missing %q:\n%s", k, bs)
 		}
 	}
-	for _, k := range []string{"stores:", "patches:", "hooks:"} {
+	for _, k := range []string{"stores:", "files:", "hooks:"} {
 		if strings.Contains(bs, k) {
 			t.Errorf("global config should not contain repo-only %q:\n%s", k, bs)
 		}

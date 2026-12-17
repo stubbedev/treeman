@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -67,8 +68,8 @@ func (c *Config) Validate() error {
 		errs = appendIfErr(errs, validatePortSlot(name, spec))
 	}
 
-	for i := range c.Patches {
-		errs = appendIfErr(errs, validatePatch(c.Patches[i], fmt.Sprintf("patches[%d]", i), template.Scope{Refs: &refs}))
+	for _, path := range slices.Sorted(maps.Keys(c.Files)) {
+		errs = appendIfErr(errs, validateFileRule(path, c.Files[path], template.Scope{Refs: &refs}))
 	}
 
 	errs = appendIfErr(errs, validateNotifications(c.Notifications))
@@ -234,10 +235,17 @@ func validateTemplate(path, tmpl string, sc template.Scope) error {
 	return nil
 }
 
-func validatePatch(p Patch, path string, sc template.Scope) error {
+func validateFileRule(file string, rule FileRule, sc template.Scope) error {
+	if len(rule.Set) == 0 {
+		return nil
+	}
+	at := "files." + file
+	if HasGlobMeta(file) {
+		return fmt.Errorf("%s: a glob path cannot use set (set needs a literal path)", at)
+	}
 	var errs []error
-	for k, v := range p.Set {
-		errs = appendIfErr(errs, validateTemplate(fmt.Sprintf("%s.set[%s]", path, k), v, sc))
+	for _, k := range slices.Sorted(maps.Keys(rule.Set)) {
+		errs = appendIfErr(errs, validateTemplate(fmt.Sprintf("%s.set[%s]", at, k), rule.Set[k], sc))
 	}
 	return errors.Join(errs...)
 }

@@ -50,7 +50,7 @@ snapshot and log retention sweeps do not run in this mode.
 `--config /absolute/path/config.yaml` (or `TREEMAN_CONFIG`; the flag
 wins) replaces the default **global** config layer. Unlike the default
 global file, an explicit file may also carry repo-scoped settings
-(`databases`, `patches`, `hooks`, …), so a repository can commit its CI
+(`stores`, `files`, `hooks`, …), so a repository can commit its CI
 config and pass it with `--config` instead of shipping a
 `.treeman.yaml`. A repository `.treeman.yaml` still loads afterwards and
 wins for repo-scoped settings. Global-only settings (`snapshots`,

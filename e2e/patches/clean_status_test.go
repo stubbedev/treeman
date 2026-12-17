@@ -64,24 +64,24 @@ func TestCleanFilterKeepsGitStatusClean(t *testing.T) {
 		"config.toml": "[database]\nname = \"placeholder\"\nhost = \"127.0.0.1\"\n",
 		"config.ini":  "[database]\nname=placeholder\nhost=127.0.0.1\n",
 	}
-	treemanYAML := `patches:
-  - file: .env
+	treemanYAML := `files:
+  .env:
     set:
       DB_DATABASE: app_{slug}
-  - file: phpunit.xml
+  phpunit.xml:
     format: phpunit
     set:
       DB_DATABASE: app_{slug}
-  - file: config.yaml
+  config.yaml:
     set:
       database.name: app_{slug}
-  - file: config.json
+  config.json:
     set:
       database.name: app_{slug}
-  - file: config.toml
+  config.toml:
     set:
       database.name: app_{slug}
-  - file: config.ini
+  config.ini:
     set:
       database.name: app_{slug}
 `
@@ -106,14 +106,15 @@ func TestCleanFilterKeepsGitStatusClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}
-	if len(cfg.Patches) != len(files) {
-		t.Fatalf("expected %d patches, got %d", len(files), len(cfg.Patches))
+	rules := cfg.PatchRules()
+	if len(rules) != len(files) {
+		t.Fatalf("expected %d patches, got %d", len(files), len(rules))
 	}
 
 	// Apply each patch (per-worktree rewrite) + wire the real filter.
 	tplCtx := template.FromSlug(slug.For(wt, ""), slug.DefaultRedisDBRange())
-	rel := make([]string, 0, len(cfg.Patches))
-	for _, p := range cfg.Patches {
+	rel := make([]string, 0, len(rules))
+	for _, p := range rules {
 		if _, err := patcher.Apply(p, wt, tplCtx); err != nil {
 			t.Fatalf("apply %s: %v", p.File, err)
 		}

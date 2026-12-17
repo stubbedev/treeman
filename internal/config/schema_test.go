@@ -29,7 +29,7 @@ func TestSchemaCoversKnownYAMLKeys(t *testing.T) {
 	}
 	body := string(b)
 	for _, key := range []string{
-		`"worktrees"`, `"connections"`, `"stores"`,
+		`"worktrees"`, `"connections"`, `"stores"`, `"files"`,
 		`"hooks"`, `"snapshots"`, `"debounce_ms"`, `"env_sources"`,
 	} {
 		if !strings.Contains(body, key) {
@@ -52,7 +52,7 @@ func TestFieldScopesCoversEveryTopLevelKey(t *testing.T) {
 		"status":        "global",
 		"notifications": "global",
 		"env_sources":   "repo",
-		"patches":       "repo",
+		"files":         "repo",
 		"stores":        "repo",
 		"hooks":         "repo",
 		"main_worktree": "repo",

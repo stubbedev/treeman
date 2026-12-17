@@ -438,7 +438,7 @@ work) and falls back to a literal string otherwise.
 
 Examples:
   treeman config set stores.app.engine mariadb
-  treeman config set worktrees.links '["./.env", "./.envrc"]'
+  treeman config set files.vendor link
   treeman config set --global snapshots.gc_interval_minutes 30`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},

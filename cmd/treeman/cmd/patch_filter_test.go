@@ -33,7 +33,7 @@ func TestPatchFilterLeavesTheFileUnpatchedAndWarnsWhenTheRegistryIsUnreadable(t 
 	gitT(t, "", "init", "-q", "-b", "main", repo)
 	gitT(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"),
-		[]byte("patches:\n  - file: .env\n    set:\n      DB_DATABASE: app_{slug}\n"), 0o600); err != nil {
+		[]byte("files:\n  .env:\n    set:\n      DB_DATABASE: app_{slug}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	wt := filepath.Join(repo, ".worktrees", "feat")

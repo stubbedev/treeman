@@ -166,8 +166,8 @@ func TestRunLocalFinalizeAllocatesPortsBeforePatching(t *testing.T) {
 	}
 	cfg := &config.Config{
 		Ports: map[string]config.PortSpec{"webpack": {Range: config.PortRange{Min: port, Max: port}}},
-		Patches: []config.Patch{
-			{File: ".env", Set: map[string]string{"WEBPACK_DEV_SERVER_PORT": "{port.webpack}"}},
+		Files: map[string]config.FileRule{
+			".env": {Mode: config.FilePatch, Set: map[string]string{"WEBPACK_DEV_SERVER_PORT": "{port.webpack}"}},
 		},
 	}
 

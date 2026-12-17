@@ -27,7 +27,7 @@ Later layers override earlier ones. Each top-level key has a **scope** that dete
 | `durables` | both |
 | `worktrees` | both |
 | `env_sources` | repo |
-| `patches` | repo |
+| `files` | repo |
 | `stores` | repo |
 | `hooks` | repo |
 | `debounce_ms` | both |
@@ -83,13 +83,9 @@ snapshots:
 # Retention for `per: branch` durable copies: how long a branch's
 durables:
     max_age_days: 0
-# Worktree creation behaviour: root path, symlinked mirrors
+# Worktree creation behaviour: root path and when setup runs.
 worktrees:
     root: '...'
-    links:
-        - '...'
-    copies:
-        - '...'
     setup: on-use
 # DebounceMs is the file-watcher debounce window in
 debounce_ms: 0
@@ -177,23 +173,16 @@ connections:
 # Retention for `per: branch` durable copies: how long a branch's
 durables:
     max_age_days: 0
-# Worktree creation behaviour: root path, symlinked mirrors
+# Worktree creation behaviour: root path and when setup runs.
 worktrees:
     root: '...'
-    links:
-        - '...'
-    copies:
-        - '...'
     setup: on-use
 # EnvSources is the ordered list of `.env*` files the credential
 env_sources:
     - '...'
-# Files to rewrite inside each worktree with per-worktree values
-patches:
-    - file: '...'
-      format: dotenv
-      set:
-        <name>: '...'
+# Files declares what treeman does to paths in each worktree,
+files:
+    <name>: link
 # Stores the project owns, keyed by id. An id matches
 stores:
     <name>:
@@ -356,8 +345,7 @@ preserved databases survive unused while the branch still exists.
 
 ### `worktrees` *([WorktreesConfig](#worktreesconfig))* _[both]_
 
-Worktree creation behaviour: root path, symlinked mirrors
-(links), and copied files (copies).
+Worktree creation behaviour: root path and when setup runs.
 
 ### `env_sources` *(array of string)* _[repo]_
 
@@ -366,15 +354,24 @@ resolver consults when looking up DB passwords and other
 secrets. Later entries override earlier ones. Empty means no
 env files are read — `treeman init` scaffolds a
 framework-tailored `env_sources` list.
-Per-worktree rewriting of these files lives in `patches:`.
+Per-worktree rewriting of these files lives in `files:`.
 
-### `patches` *(array of [Patch](#patch))* _[repo]_
+### `files` *(map of name → [FileRule](#filerule))* _[repo]_
 
-Files to rewrite inside each worktree with per-worktree values
-(slug-substituted DB names, cache prefixes, etc.). Supports
-dotenv key=value files, phpunit.xml `<env>` blocks, generic
-YAML, JSON, TOML, and INI. Each patched file is wired through
-git's clean/smudge filter so the rewrite is hidden from
+Files declares what treeman does to paths in each worktree,
+keyed by path relative to the worktree root: `link` (symlink
+from the main worktree), `copy` (copy from the main worktree),
+or a mapping with `copy: true` and `set` (copy, then patch the
+copy), `format:` (driver; default from the extension) and `set`
+(key path → template). A bare link or copy key may be a glob
+expanded against the main worktree; a key with `set` must be a
+literal path. Values are applied in lexical key order: links,
+then copies, then patches. Nothing here applies to the main
+worktree.
+
+Supports dotenv key=value files, phpunit.xml `<env>` blocks,
+generic YAML, JSON, TOML, and INI. Each patched file is wired
+through git's clean/smudge filter so the rewrite is hidden from
 `git status` while still letting `git pull` / `git checkout`
 overwrite the file on incoming changes (the smudge filter
 re-applies the per-worktree value on the way back to the
@@ -444,8 +441,8 @@ repo root.
 Ports declares per-worktree port slots. Each entry is a named
 slot with a port range; treeman allocates a free port per slot
 at `worktree create` time and exposes it via the `{port.<slot>}`
-template token (usable in `patches[].set[*]` and step `env`
-values) and the TREEMAN_PORT_<SLOT> variable of hooks.
+template token (usable in `files.<path>.set` values and step
+`env` values) and the TREEMAN_PORT_<SLOT> variable of hooks.
 Persisted in SQLite so the assignment survives across daemon
 restarts; freed on `worktree delete`.
 
@@ -704,6 +701,10 @@ keeps durables forever. Default 30.
 
 elasticsearch connection — bare URL string OR structured object.
 
+### FileRule
+
+What treeman does to this path in a new worktree: `link`, `copy`, or a mapping with copy/format/set.
+
 ### FilteredAction
 
 On-file-change action with optional label filter. Same shape as a hook Action plus a `match:` field (string or list).
@@ -941,68 +942,6 @@ Allowed values: auto (default), notify-send, osascript, none.
 mute notifications on one host while keeping the shared config.
 
 _Allowed: `auto`, `notify-send`, `osascript`, `none`_
-
-### Patch
-
-Patch — one entry in the top-level `patches:` block. Each entry
-targets one file under the worktree root and rewrites it with
-per-worktree values via the `set:` map. Values are template
-strings that accept `{slug}`, `{slug_dash}`,
-`{slug_redis_queue}`, `{slug_redis_cache}`. Validated at
-config-load time — unknown keys fail loud.
-
-The driver is picked from `format:` when set, otherwise auto-
-detected from the file extension:
-
-	dotenv  — `.env`, `.env.*`
-	phpunit — `.xml`, `.xml.dist` (phpunit.xml `<env>` blocks)
-	yaml    — `.yaml`, `.yml`
-	json    — `.json`
-	toml    — `.toml`
-	ini     — `.ini`, `.cfg`
-
-Path syntax inside `set:` is uniform across drivers:
-
-	dotenv / phpunit  — flat key (e.g. `DB_DATABASE`)
-	ini               — `section.key` (top-level keys allowed too)
-	yaml / json / toml — dotted path, optionally with `[N]` indices
-	                    (e.g. `services[0].host`)
-
-Each patched file is wired through git's clean/smudge filter so
-the rewrite is hidden from `git status` while still letting
-`git pull` / `git checkout` overwrite the file on incoming
-changes — the daemon's HEAD watcher (or the smudge filter itself)
-re-applies the patch after. The file must be tracked by git for
-the filter to engage; gitignored files are patched in-place
-without any git interaction.
-
-Tools that do not run git filters (libgit2, and through it Nix)
-must still see a patched file as modified, or Nix caches the
-patched content under the commit and other worktrees at that
-commit fail with a narHash mismatch. treeman therefore sets
-`core.checkStat=minimal` in the repository and moves each patched
-file to a fresh inode after staging: git compares only mtime and
-size and keeps the file clean, while libgit2 compares the inode,
-rehashes the file and reports the tree dirty. Nix warns that the
-tree is dirty in patched worktrees, and libgit2-based git clients
-list patched files as modified.
-
-#### `file` *(string)* — **required**
-
-File path relative to the worktree root. Required.
-
-#### `format` *(string)*
-
-Driver name. Optional — leave unset to auto-detect from the
-file extension. Explicit when the extension is ambiguous
-(e.g. `phpunit` for a `.xml` that isn't standard XML).
-
-_Allowed: `dotenv`, `phpunit`, `yaml`, `json`, `toml`, `ini`_
-
-#### `set` *(object)*
-
-Key → value-template map. Path syntax depends on the driver
-(see the type doc-comment).
 
 ### PortSpec
 
@@ -1539,31 +1478,12 @@ Path (relative to the main worktree) where new worktrees are
 created. Defaults to `.worktrees`. Override with e.g.
 `../foo-worktrees` for the sibling-dir convention.
 
-#### `links` *(array of string)*
-
-Paths (relative to the main worktree) to *symlink* into each
-new worktree on create. Use for committed-in-main-only caches
-that the worktree should read but never mutate per-branch —
-e.g. `node_modules`, `vendor`. The symlink points at the main
-worktree's copy so all worktrees share one on-disk cache.
-Glob meta-characters expand against the main worktree root.
-
-#### `copies` *(array of string)*
-
-Paths (relative to the main worktree) to *copy* into each new
-worktree on create. Use for gitignored files that the worktree
-needs in its own copy so it can be patched per-branch without
-affecting the main worktree's copy — e.g. `.env`, `.env.local`.
-Glob meta-characters expand against the main worktree root.
-Directories are recursed; existing destinations are left alone
-(idempotent re-runs).
-
 #### `setup` *(string)*
 
 When a new worktree runs its setup (create-before-engines hooks,
 engine prepare, create-after-engines hooks). `on-use` (the
 default) leaves a new worktree dormant, with only its checkout,
-links, copies, ports and patches, until its setup is asked for.
+files, ports and patches, until its setup is asked for.
 `on-create` runs setup as soon as the worktree is created.
 
 _Allowed: `on-use`, `on-create`_

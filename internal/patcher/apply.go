@@ -1,4 +1,4 @@
-// Apply orchestrates one top-level `patches:` entry: pick the driver
+// Apply orchestrates one `files:` set rule: pick the driver
 // (explicit `format:` or extension auto-detect), render every value
 // template through the template package, dispatch the in-memory
 // rewrite, and write the result to disk. Git's clean/smudge filter
@@ -30,7 +30,7 @@ type ApplyResult struct {
 // Missing+nil error when the target file isn't present (caller may
 // log + continue). Returns an error only on bad config or write
 // failure.
-func Apply(p config.Patch, worktreePath string, tplCtx template.Context) (ApplyResult, error) {
+func Apply(p config.PatchRule, worktreePath string, tplCtx template.Context) (ApplyResult, error) {
 	if len(p.Set) == 0 {
 		return ApplyResult{}, fmt.Errorf("patch %s: `set:` is empty", p.File)
 	}
@@ -73,7 +73,7 @@ func Apply(p config.Patch, worktreePath string, tplCtx template.Context) (ApplyR
 }
 
 // insideWorktree refuses a patch target that resolves outside the
-// worktree — through a worktrees.links entry or any other symlink —
+// worktree — through a files link entry or any other symlink —
 // since patching it would write this worktree's values into another
 // checkout's file. A missing target passes; the driver reports it.
 func insideWorktree(worktreePath, target string) error {
@@ -91,7 +91,7 @@ func insideWorktree(worktreePath, target string) error {
 	rel, err := filepath.Rel(root, resolved)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf(
-			"%s resolves to %s, outside the worktree %s (through a symlink or worktrees.links entry); refusing to patch another checkout's file",
+			"%s resolves to %s, outside the worktree %s (through a symlink or files link entry); refusing to patch another checkout's file",
 			target,
 			resolved,
 			root,

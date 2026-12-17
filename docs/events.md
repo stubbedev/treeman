@@ -9,7 +9,7 @@ the `logs_query` MCP tool. Naming scheme: `domain:object:stage` — the
 `domain` is the config option the event relates to or the subsystem
 that emits it.
 
-## worktrees.copies / worktrees.links — bring-in passes
+## files: copy and link bring-in passes
 
 | Event | Constant |
 |-------|----------|
@@ -27,7 +27,7 @@ that emits it.
 | `ports:allocate` | `store.EvtPortsAllocate` |
 | `ports:error` | `store.EvtPortsError` |
 
-## patches
+## files: set patches
 
 | Event | Constant |
 |-------|----------|

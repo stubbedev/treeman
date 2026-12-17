@@ -181,7 +181,7 @@ func TestReflectScopedGlobalDropsRepoOnlyKeys(t *testing.T) {
 		}
 	}
 	// Repo-only keys dropped.
-	for _, k := range []string{"stores", "patches", "hooks", "main_worktree", "env_sources"} {
+	for _, k := range []string{"stores", "files", "hooks", "main_worktree", "env_sources"} {
 		if g[k] {
 			t.Errorf("global schema should not contain repo-only key %q", k)
 		}
@@ -191,7 +191,7 @@ func TestReflectScopedGlobalDropsRepoOnlyKeys(t *testing.T) {
 func TestReflectScopedRepoDropsGlobalOnlyKeys(t *testing.T) {
 	r := scopedKeys(t, ScopeRepo)
 	// Repo-only + both keys present.
-	for _, k := range []string{"stores", "patches", "hooks", "main_worktree", "env_sources", "connections", "worktrees"} {
+	for _, k := range []string{"stores", "files", "hooks", "main_worktree", "env_sources", "connections", "worktrees"} {
 		if !r[k] {
 			t.Errorf("repo schema missing expected key %q", k)
 		}
@@ -362,5 +362,57 @@ func TestInstallTargetRepoWritesFile(t *testing.T) {
 	}
 	if _, err := os.Stat(want); err != nil {
 		t.Errorf("schema file not written: %v", err)
+	}
+}
+
+func TestFileRuleSchemaShape(t *testing.T) {
+	b, err := Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Properties struct {
+			Files struct {
+				Type                 string `json:"type"`
+				AdditionalProperties struct {
+					Ref string `json:"$ref"`
+				} `json:"additionalProperties"`
+			} `json:"files"`
+		} `json:"properties"`
+		Defs struct {
+			FileRule struct {
+				OneOf []struct {
+					Type                 string                     `json:"type"`
+					Enum                 []string                   `json:"enum"`
+					Properties           map[string]json.RawMessage `json:"properties"`
+					AdditionalProperties json.RawMessage            `json:"additionalProperties"`
+				} `json:"oneOf"`
+			} `json:"FileRule"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatalf("rendered schema is not valid JSON: %v", err)
+	}
+	files := s.Properties.Files
+	if files.Type != "object" || files.AdditionalProperties.Ref != "#/$defs/FileRule" {
+		t.Fatalf("files schema = %+v, want object of FileRule", files)
+	}
+	forms := s.Defs.FileRule.OneOf
+	if len(forms) != 2 {
+		t.Fatalf("FileRule schema has %d forms, want scalar + mapping", len(forms))
+	}
+	if forms[0].Type != "string" || !reflect.DeepEqual(forms[0].Enum, []string{"link", "copy"}) {
+		t.Errorf("FileRule scalar form = %+v, want string enum link/copy", forms[0])
+	}
+	if forms[1].Type != "object" {
+		t.Errorf("FileRule mapping form = %+v, want object", forms[1])
+	}
+	for _, k := range []string{"copy", "format", "set"} {
+		if _, ok := forms[1].Properties[k]; !ok {
+			t.Errorf("FileRule mapping form missing %q", k)
+		}
+	}
+	if string(forms[1].AdditionalProperties) != "false" {
+		t.Errorf("FileRule mapping allows unknown keys: %s", forms[1].AdditionalProperties)
 	}
 }

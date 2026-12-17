@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -391,11 +392,11 @@ func TestRealisticLaravelStyleConfig(t *testing.T) {
 	d := writeTmp(t, `
 worktrees:
   root: .worktrees
-  copies: [.env]
-  links: [vendor]
 env_sources: [.env, .env.testing]
-patches:
-  - file: .env.testing
+files:
+  .env: copy
+  vendor: link
+  .env.testing:
     set:
       DB_TEST_DATABASE: "myapp_testing_{slug}"
 stores:
@@ -437,8 +438,14 @@ hooks:
 	if w := cfg.Stores["mysql"].Workers; w == nil || !w.Count.Auto {
 		t.Error("workers.count should be auto")
 	}
-	if len(cfg.Patches) != 1 || cfg.Patches[0].File != ".env.testing" {
-		t.Errorf("patches: %#v", cfg.Patches)
+	if want := []string{".env"}; !slices.Equal(cfg.CopyPaths(), want) {
+		t.Errorf("CopyPaths = %v, want %v", cfg.CopyPaths(), want)
+	}
+	if want := []string{"vendor"}; !slices.Equal(cfg.LinkPaths(), want) {
+		t.Errorf("LinkPaths = %v, want %v", cfg.LinkPaths(), want)
+	}
+	if rules := cfg.PatchRules(); len(rules) != 1 || rules[0].File != ".env.testing" {
+		t.Errorf("PatchRules: %#v", rules)
 	}
 	// Spot-check that the 3rd create-before-engines action is the grouped one with cwd.
 	a := cfg.Hooks.OnCreateBeforeEngines[2]

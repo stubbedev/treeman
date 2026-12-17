@@ -1,4 +1,4 @@
-// Filter is the git clean/smudge implementation for `patches:`. It
+// Filter is the git clean/smudge implementation for `files:` set rules. It
 // replaces the v2.4 `--skip-worktree` mechanism so that `git pull` /
 // `git checkout` can overwrite a patched file without the
 // "Your local changes would be overwritten by merge" refusal —
@@ -55,7 +55,7 @@ var reSectionHeader = regexp.MustCompile(`(?m)^\[`)
 // renderTemplates flow — but returns a string instead of writing
 // to disk. Git invokes this via `filter.treeman-patch.smudge` when
 // populating the working tree from the index.
-func Smudge(p config.Patch, content string, tplCtx template.Context) (string, error) {
+func Smudge(p config.PatchRule, content string, tplCtx template.Context) (string, error) {
 	driver, err := patchDriver(p)
 	if err != nil {
 		return "", err
@@ -85,7 +85,7 @@ func Smudge(p config.Patch, content string, tplCtx template.Context) (string, er
 // `headContent` empty (file not in HEAD) bypasses clean entirely:
 // there's nothing to project from, and on a never-committed file
 // stripping every patched key would zero useful content.
-func Clean(p config.Patch, content, headContent string) (string, error) {
+func Clean(p config.PatchRule, content, headContent string) (string, error) {
 	driver, err := patchDriver(p)
 	if err != nil {
 		return "", err
@@ -100,7 +100,7 @@ func Clean(p config.Patch, content, headContent string) (string, error) {
 	}
 	// Two-phase clean:
 	//
-	//   1. Drop keys that `patches[].set` owns but HEAD does NOT
+	//   1. Drop keys that `files:` set owns but HEAD does NOT
 	//      define. These were APPENDED by Apply (dotenv adds the line,
 	//      phpunit injects `<env .../>` before `</php>`, yaml/json/
 	//      toml/ini create the path). Leaving them in clean's output
@@ -670,7 +670,7 @@ func jsonValueBytes(doc string, segs []yamlpatch.Segment) (string, bool) {
 // auto-detect into a single canonical driver name. Mirrors the
 // switch in Apply so the filter and the legacy file-write path
 // pick the same driver for the same input.
-func patchDriver(p config.Patch) (string, error) {
+func patchDriver(p config.PatchRule) (string, error) {
 	d := strings.ToLower(strings.TrimSpace(p.Format))
 	if d == "" {
 		d = detectFormat(p.File)
@@ -746,12 +746,12 @@ func extractContent(driver, content string, keys []string) (map[string]string, e
 
 // removeContent strips `keys` from `content` using the driver's
 // parser. Used by Clean to undo Apply's "append if missing" behaviour
-// for any key in `patches[].set` that HEAD doesn't define — without
+// for any key in `files:` set that HEAD doesn't define — without
 // this step the appended lines persist in the index after
 // `git add --renormalize` and the file shows as permanently modified.
 //
 // Removal is a deliberate write: treeman owns the keys in
-// `patches[].set` end-to-end, so stripping them on clean is symmetric
+// `files:` set end-to-end, so stripping them on clean is symmetric
 // with Apply having created them on smudge. Keys that aren't present
 // in `content` to begin with are silently skipped.
 func removeContent(driver, content string, keys []string) (string, error) {
@@ -1129,7 +1129,7 @@ func extractINI(content string, keys []string) (map[string]string, error) {
 // ─── remove (per-driver) ─────────────────────────────────────────────
 //
 // Each remover deletes the named keys from `content`, idempotent on
-// missing keys. Called by Clean for any `patches[].set` key that
+// missing keys. Called by Clean for any `files:` set key that
 // HEAD doesn't define — strip the appended form so `clean(working)
 // == HEAD` and the file stops showing as dirty.
 
@@ -1310,7 +1310,7 @@ func deleteJSONPath(root any, segs []yamlpatch.Segment) {
 	last := segs[len(segs)-1]
 	// Note: slice-typed terminals can't be removed in place without
 	// re-pointing the parent. Treeman patches only ever target
-	// scalar leaves in `patches[].set`, so that branch isn't
+	// scalar leaves in `files:` set, so that branch isn't
 	// reachable; if a future driver path needs it, surface the
 	// parent + index up here.
 	if p, ok := parent.(map[string]any); ok {

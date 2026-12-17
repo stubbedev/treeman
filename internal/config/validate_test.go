@@ -270,9 +270,8 @@ func TestValidate(t *testing.T) {
 			name: "patch may reference declared port slot",
 			cfg: Config{
 				Ports: map[string]PortSpec{"octane": {Range: PortRange{Min: 8000, Max: 8999}}},
-				Patches: []Patch{{
-					File: ".env",
-					Set:  map[string]string{"OCTANE_PORT": "{port.octane}"},
+				Files: map[string]FileRule{".env": {
+					Set: map[string]string{"OCTANE_PORT": "{port.octane}"},
 				}},
 			},
 			want: "",
@@ -281,9 +280,8 @@ func TestValidate(t *testing.T) {
 			name: "patch referencing undeclared port slot fails",
 			cfg: Config{
 				Ports: map[string]PortSpec{"octane": {Range: PortRange{Min: 8000, Max: 8999}}},
-				Patches: []Patch{{
-					File: ".env",
-					Set:  map[string]string{"WEBPACK_PORT": "{port.webpack}"},
+				Files: map[string]FileRule{".env": {
+					Set: map[string]string{"WEBPACK_PORT": "{port.webpack}"},
 				}},
 			},
 			want: "unknown template key {port.webpack} (declared ports: slots: octane)",
@@ -291,9 +289,8 @@ func TestValidate(t *testing.T) {
 		{
 			name: "patch port token without any ports declared fails",
 			cfg: Config{
-				Patches: []Patch{{
-					File: ".env",
-					Set:  map[string]string{"OCTANE_PORT": "{port.octane}"},
+				Files: map[string]FileRule{".env": {
+					Set: map[string]string{"OCTANE_PORT": "{port.octane}"},
 				}},
 			},
 			want: "unknown template key {port.octane} (no ports: slots are declared)",

@@ -41,7 +41,7 @@ func (f tokenField) config(token string) Config {
 		cache.Migrate = &Step{Run: "true", Env: map[string]string{"V": token}}
 		stores["cache"] = cache
 	case fieldPatch:
-		cfg.Patches = []Patch{{File: ".env", Set: map[string]string{"V": token}}}
+		cfg.Files = map[string]FileRule{".env": {Mode: FilePatch, Set: map[string]string{"V": token}}}
 	}
 	stores["app"] = app
 	cfg.Stores = stores
@@ -97,11 +97,11 @@ func TestTokensFollowTheFieldTable(t *testing.T) {
 func TestOldTokensFailWithTheirReplacement(t *testing.T) {
 	const head = "ports:\n  web: [8000, 8099]\nstores:\n  app:\n    engine: mysql\n    name: app_{slug}\n  logs:\n    engine: mongodb\n    name: logs_{slug}\n"
 	for _, tc := range []struct{ doc, want string }{
-		{head + "patches:\n  - file: .env\n    set: {DB: \"{db:0}\"}\n", "unknown template key {db:0} (replaced by {store.app.name})"},
-		{head + "patches:\n  - file: .env\n    set: {DB: \"{db:1}\"}\n", "unknown template key {db:1} (replaced by {store.logs.name})"},
-		{head + "patches:\n  - file: .env\n    set: {H: \"{db_host:0}\"}\n", "unknown template key {db_host:0} (replaced by {store.app.host})"},
-		{head + "patches:\n  - file: .env\n    set: {P: \"{db_port:0}\"}\n", "unknown template key {db_port:0} (replaced by {store.app.port})"},
-		{head + "patches:\n  - file: .env\n    set: {URL: \"{port_web}\"}\n", "unknown template key {port_web} (replaced by {port.web})"},
+		{head + "files:\n  .env:\n    set: {DB: \"{db:0}\"}\n", "unknown template key {db:0} (replaced by {store.app.name})"},
+		{head + "files:\n  .env:\n    set: {DB: \"{db:1}\"}\n", "unknown template key {db:1} (replaced by {store.logs.name})"},
+		{head + "files:\n  .env:\n    set: {H: \"{db_host:0}\"}\n", "unknown template key {db_host:0} (replaced by {store.app.host})"},
+		{head + "files:\n  .env:\n    set: {P: \"{db_port:0}\"}\n", "unknown template key {db_port:0} (replaced by {store.app.port})"},
+		{head + "files:\n  .env:\n    set: {URL: \"{port_web}\"}\n", "unknown template key {port_web} (replaced by {port.web})"},
 		{strings.Replace(head, "name: app_{slug}\n", "name: app_{slug}\n    migrate: {run: x, env: {DB: \"{target_db}\"}}\n", 1), "unknown template key {target_db} (replaced by {name})"},
 		{strings.Replace(head, "name: app_{slug}\n", "name: app_{slug}\n    migrate: {run: x, env: {H: \"{target_host}\"}}\n", 1), "unknown template key {target_host} (replaced by {host})"},
 		{strings.Replace(head, "name: app_{slug}\n", "name: app_{slug}\n    migrate: {run: x, env: {P: \"{target_port}\"}}\n", 1), "unknown template key {target_port} (replaced by {port})"},

@@ -18,7 +18,7 @@ func LinkPaths(ctx context.Context, cfg *config.Config, repoRoot, wtPath string)
 	if err != nil {
 		return nil, err
 	}
-	out := slices.Clone(cfg.Worktrees.Links)
+	out := slices.Clone(cfg.LinkPaths())
 	for _, p := range dumps {
 		if !slices.Contains(out, p) {
 			out = append(out, p)

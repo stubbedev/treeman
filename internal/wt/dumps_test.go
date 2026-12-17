@@ -98,7 +98,7 @@ func TestLinkPathsSkipsMissingOptionalAndTrackedDumps(t *testing.T) {
 	app := cfg.Stores["sqlite"]
 	app.Dump = append(app.Dump, config.DumpSpec{Path: "tracked.sql"})
 	cfg.Stores["sqlite"] = app
-	cfg.Worktrees.Links = []string{"vendor"}
+	cfg.Files = map[string]config.FileRule{"vendor": {Mode: config.FileLink}}
 	got, err := LinkPaths(context.Background(), cfg, repo, wtPath)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestLinkPathsAddsNoDumpLinksForTheMainCheckout(t *testing.T) {
 	cfg := &config.Config{
 		Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Dump: config.DumpList{{Path: ignoredDumpRel}}}},
 	}
-	cfg.Worktrees.Links = []string{"vendor"}
+	cfg.Files = map[string]config.FileRule{"vendor": {Mode: config.FileLink}}
 	got, err := LinkPaths(context.Background(), cfg, notARepo, notARepo+"/")
 	if err != nil {
 		t.Fatalf("LinkPaths on the main checkout must not consult git: %v", err)

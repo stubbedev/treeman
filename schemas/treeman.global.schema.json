@@ -494,6 +494,50 @@
       ],
       "description": "elasticsearch connection — bare URL string OR structured object."
     },
+    "FileRule": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "link",
+            "copy"
+          ],
+          "description": "Symlink (`link`) or copy (`copy`) from the main worktree. The key may be a glob."
+        },
+        {
+          "properties": {
+            "copy": {
+              "type": "boolean",
+              "description": "Copy the path from the main worktree before applying set.",
+              "default": false
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "dotenv",
+                "phpunit",
+                "yaml",
+                "json",
+                "toml",
+                "ini"
+              ],
+              "description": "Rewrite driver. Omit to auto-detect from the file extension."
+            },
+            "set": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object",
+              "description": "Key path → template of the per-worktree values to rewrite. Needs a literal path, not a glob."
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "Mapping: `copy: true` and/or `set:`, with an optional `format:`. A mapping needs copy: true or a non-empty set."
+        }
+      ],
+      "description": "What treeman does to this path in a new worktree: `link`, `copy`, or a mapping with copy/format/set."
+    },
     "FilteredAction": {
       "properties": {
         "run": {
@@ -808,39 +852,6 @@
       "additionalProperties": false,
       "type": "object",
       "description": "NotificationsConfig — `notifications:` block. Opt-in desktop\nnotifications fired by the daemon when a worktree crosses a lifecycle\nstatus boundary. Backend is auto-detected per OS (notify-send on\nLinux, `osascript -e 'display notification'` on macOS); platforms\nwithout a known sender silently no-op.\n\nEach notification is keyed to one of the four `treeman status`\nbuckets:\n  - stable: a worktree finished preparing and is ready (finalize done)\n  - up:     a worktree began preparing (finalize started)\n  - down:   a worktree began tearing down\n  - failed: a worktree's finalize errored\n\n`up` and `down` are transient and chatty, so the default\n(`events:` unset) only notifies on `stable` + `failed` — ready and\nerrored, the two resting states worth surfacing. Set `events:`\nexplicitly to opt into the transient ones, or to a subset."
-    },
-    "Patch": {
-      "properties": {
-        "file": {
-          "type": "string",
-          "description": "File path relative to the worktree root. Required."
-        },
-        "format": {
-          "type": "string",
-          "enum": [
-            "dotenv",
-            "phpunit",
-            "yaml",
-            "json",
-            "toml",
-            "ini"
-          ],
-          "description": "Driver name. Optional — leave unset to auto-detect from the\nfile extension. Explicit when the extension is ambiguous\n(e.g. `phpunit` for a `.xml` that isn't standard XML)."
-        },
-        "set": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object",
-          "description": "Key → value-template map. Path syntax depends on the driver\n(see the type doc-comment)."
-        }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "file"
-      ],
-      "description": "Patch — one entry in the top-level `patches:` block. Each entry\ntargets one file under the worktree root and rewrites it with\nper-worktree values via the `set:` map. Values are template\nstrings that accept `{slug}`, `{slug_dash}`,\n`{slug_redis_queue}`, `{slug_redis_cache}`. Validated at\nconfig-load time — unknown keys fail loud.\n\nThe driver is picked from `format:` when set, otherwise auto-\ndetected from the file extension:\n\n\tdotenv  — `.env`, `.env.*`\n\tphpunit — `.xml`, `.xml.dist` (phpunit.xml `\u003cenv\u003e` blocks)\n\tyaml    — `.yaml`, `.yml`\n\tjson    — `.json`\n\ttoml    — `.toml`\n\tini     — `.ini`, `.cfg`\n\nPath syntax inside `set:` is uniform across drivers:\n\n\tdotenv / phpunit  — flat key (e.g. `DB_DATABASE`)\n\tini               — `section.key` (top-level keys allowed too)\n\tyaml / json / toml — dotted path, optionally with `[N]` indices\n\t                    (e.g. `services[0].host`)\n\nEach patched file is wired through git's clean/smudge filter so\nthe rewrite is hidden from `git status` while still letting\n`git pull` / `git checkout` overwrite the file on incoming\nchanges — the daemon's HEAD watcher (or the smudge filter itself)\nre-applies the patch after. The file must be tracked by git for\nthe filter to engage; gitignored files are patched in-place\nwithout any git interaction.\n\nTools that do not run git filters (libgit2, and through it Nix)\nmust still see a patched file as modified, or Nix caches the\npatched content under the commit and other worktrees at that\ncommit fail with a narHash mismatch. treeman therefore sets\n`core.checkStat=minimal` in the repository and moves each patched\nfile to a fresh inode after staging: git compares only mtime and\nsize and keeps the file clean, while libgit2 compares the inode,\nrehashes the file and reports the tree dirty. Nix warns that the\ntree is dirty in patched worktrees, and libgit2-based git clients\nlist patched files as modified."
     },
     "PortSpec": {
       "oneOf": [
@@ -1324,27 +1335,13 @@
           "type": "string",
           "description": "Path (relative to the main worktree) where new worktrees are\ncreated. Defaults to `.worktrees`. Override with e.g.\n`../foo-worktrees` for the sibling-dir convention."
         },
-        "links": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "description": "Paths (relative to the main worktree) to *symlink* into each\nnew worktree on create. Use for committed-in-main-only caches\nthat the worktree should read but never mutate per-branch —\ne.g. `node_modules`, `vendor`. The symlink points at the main\nworktree's copy so all worktrees share one on-disk cache.\nGlob meta-characters expand against the main worktree root."
-        },
-        "copies": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "description": "Paths (relative to the main worktree) to *copy* into each new\nworktree on create. Use for gitignored files that the worktree\nneeds in its own copy so it can be patched per-branch without\naffecting the main worktree's copy — e.g. `.env`, `.env.local`.\nGlob meta-characters expand against the main worktree root.\nDirectories are recursed; existing destinations are left alone\n(idempotent re-runs)."
-        },
         "setup": {
           "type": "string",
           "enum": [
             "on-use",
             "on-create"
           ],
-          "description": "When a new worktree runs its setup (create-before-engines hooks,\nengine prepare, create-after-engines hooks). `on-use` (the\ndefault) leaves a new worktree dormant, with only its checkout,\nlinks, copies, ports and patches, until its setup is asked for.\n`on-create` runs setup as soon as the worktree is created.",
+          "description": "When a new worktree runs its setup (create-before-engines hooks,\nengine prepare, create-after-engines hooks). `on-use` (the\ndefault) leaves a new worktree dormant, with only its checkout,\nfiles, ports and patches, until its setup is asked for.\n`on-create` runs setup as soon as the worktree is created.",
           "default": "on-use"
         }
       },
@@ -1379,7 +1376,7 @@
     },
     "worktrees": {
       "$ref": "#/$defs/WorktreesConfig",
-      "description": "Worktree creation behaviour: root path, symlinked mirrors\n(links), and copied files (copies)."
+      "description": "Worktree creation behaviour: root path and when setup runs."
     },
     "debounce_ms": {
       "type": "integer",
@@ -1409,7 +1406,7 @@
         "pattern": "^[a-z][a-z0-9_]*$"
       },
       "type": "object",
-      "description": "Ports declares per-worktree port slots. Each entry is a named\nslot with a port range; treeman allocates a free port per slot\nat `worktree create` time and exposes it via the `{port.\u003cslot\u003e}`\ntemplate token (usable in `patches[].set[*]` and step `env`\nvalues) and the TREEMAN_PORT_\u003cSLOT\u003e variable of hooks.\nPersisted in SQLite so the assignment survives across daemon\nrestarts; freed on `worktree delete`.\n\nUse slot names that match the role they fill in your app (e.g.\n`octane`, `webpack`, `reverb`) — the name shows up in every\n`{port.\u003cslot\u003e}` reference and in `wt show` output. A slot name\nmatches ^[a-z][a-z0-9_]*$, like a store id."
+      "description": "Ports declares per-worktree port slots. Each entry is a named\nslot with a port range; treeman allocates a free port per slot\nat `worktree create` time and exposes it via the `{port.\u003cslot\u003e}`\ntemplate token (usable in `files.\u003cpath\u003e.set` values and step\n`env` values) and the TREEMAN_PORT_\u003cSLOT\u003e variable of hooks.\nPersisted in SQLite so the assignment survives across daemon\nrestarts; freed on `worktree delete`.\n\nUse slot names that match the role they fill in your app (e.g.\n`octane`, `webpack`, `reverb`) — the name shows up in every\n`{port.\u003cslot\u003e}` reference and in `wt show` output. A slot name\nmatches ^[a-z][a-z0-9_]*$, like a store id."
     },
     "status": {
       "$ref": "#/$defs/StatusConfig",

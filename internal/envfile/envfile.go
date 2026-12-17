@@ -150,7 +150,7 @@ func expand(s string, locals map[string]string) string {
 // ExpandVars resolves `${VAR}` against `locals`, then the process
 // env. Unresolvable references are left verbatim. Exported for config
 // surfaces that allow env interpolation after `{key}` rendering —
-// patches[].set values and step env (#78).
+// files: set values and step env (#78).
 func ExpandVars(s string, locals map[string]string) string {
 	var b strings.Builder
 	b.Grow(len(s))

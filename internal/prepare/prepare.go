@@ -943,7 +943,7 @@ func checkRunPreconditions(ctx context.Context, st *store.Store, worktreeID int6
 // WithStores renders every store of this context, keyed by id, and
 // the server holding each one served at a host and port, for
 // `{store.<id>.name}`, `{store.<id>.host}` and `{store.<id>.port}` in
-// step env and patches. cfg is already Config.ForMain when the context
+// step env and files: set values. cfg is already Config.ForMain when the context
 // is the main worktree's, so a sibling resolves to the name it
 // actually has there. File engines resolve to the path `{name}` would
 // give that store's own steps. A store a private server currently

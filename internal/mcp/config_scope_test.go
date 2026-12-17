@@ -58,8 +58,8 @@ func TestConfigGlobal_RejectsRepoOnlyKey(t *testing.T) {
 	if _, _, err := configSetTool(ctx, nil, configSetIn{Scope: "global", Path: "stores.app.engine", Value: "mysql"}); err == nil {
 		t.Errorf("config_set stores in global should be rejected")
 	}
-	if _, _, err := configWriteTool(ctx, nil, configWriteIn{Scope: "global", Body: "patches:\n  - file: .env\n"}); err == nil {
-		t.Errorf("config_write with repo-only patches: in global should be rejected")
+	if _, _, err := configWriteTool(ctx, nil, configWriteIn{Scope: "global", Body: "files:\n  .env: copy\n"}); err == nil {
+		t.Errorf("config_write with repo-only files: in global should be rejected")
 	}
 }
 

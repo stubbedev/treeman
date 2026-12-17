@@ -13,18 +13,10 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/fsclone"
 	"github.com/stubbedev/treeman/internal/progress"
 )
-
-// hasGlobMeta reports whether `p` carries any glob meta-character we
-// support — including `{` (brace alternation) and the second `*` of a
-// `**` recursive segment. Kept in sync with the doublestar matcher
-// used to expand it, so a pattern is never treated as a literal path
-// when doublestar would have expanded it.
-func hasGlobMeta(p string) bool {
-	return strings.ContainsAny(p, "*?[{")
-}
 
 // BringInResult is the per-entry outcome of a BringInFiles pass: one
 // per configured `paths` entry, aggregated across any glob matches.
@@ -143,7 +135,7 @@ func bringInOneEntry(ctx context.Context, repoRoot, wtPath, rel, mode string, si
 	start := time.Now()
 	var broughtRels []string
 	var matches []string
-	if hasGlobMeta(rel) {
+	if config.HasGlobMeta(rel) {
 		// doublestar (not stdlib filepath.Glob) so `**` matches
 		// zero-or-more path segments and `{a,b}` alternation works,
 		// matching the semantics documented for links/copies globs.
@@ -156,7 +148,7 @@ func bringInOneEntry(ctx context.Context, repoRoot, wtPath, rel, mode string, si
 	for _, src := range matches {
 		info, err := os.Stat(src)
 		if err != nil {
-			if !hasGlobMeta(rel) {
+			if !config.HasGlobMeta(rel) {
 				sink.Warn("%s source missing, skipping: %s", mode, src)
 				res.Missing++
 			}

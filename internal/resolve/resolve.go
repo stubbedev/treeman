@@ -113,7 +113,7 @@ func Resolve(cfg *config.Config, repoRoot string) Resolved {
 // last-wins, see envfile.ReadLayered). Lets a worktree's own env files
 // shadow the main checkout's while the main files fill any gap — a
 // fresh worktree's `.env` copy only lands mid-finalize
-// (worktrees.copies), so resolving against the worktree root alone
+// (files copies), so resolving against the worktree root alone
 // would read nothing and `$NAME` refs would go empty.
 func resolveRoots(cfg *config.Config, roots ...string) Resolved {
 	env := loadRepoEnvRoots(roots, cfg.EnvSources)

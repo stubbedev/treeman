@@ -10,7 +10,7 @@ import (
 
 // tryPathClone attempts an APFS copy-on-write clone of src into a
 // not-yet-existing dst path via fclonefileat — a constant-time clone
-// that makes `worktrees.copies` bring-in of large gitignored files
+// that makes `files:` copy bring-in of large gitignored files
 // (.env bundles, vendor dirs, seeded dumps) effectively free on macOS
 // (#96). Returns the cloned size and true on success; (0, false) on
 // any failure (non-APFS volume, cross-device, dst exists) so the

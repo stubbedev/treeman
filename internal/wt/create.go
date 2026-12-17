@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bmatcuk/doublestar/v4"
-
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/gitenv"
@@ -202,7 +200,7 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 	sl := slug.For(wtPath, req.Branch)
 
 	// Register the worktree row + allocate ports up front. File bring-in
-	// (worktrees.links / .copies) and patch render run in the daemon
+	// (files: links / copies) and patch render run in the daemon
 	// finalize tail so the CLI never blocks on a recursive copy; the row
 	// + ports must exist first because the daemon keys its work off them.
 	reg, err := registerAndAllocate(ctx, req, &cfg, wtPath, sl, st)
@@ -271,11 +269,11 @@ func resolveCreateTail(
 	return result, true, nil
 }
 
-// frontloadPatches applies `patches:` + wires the clean/smudge filter
-// inline, before the create call returns. Only the `copies:` entries a
-// patch actually targets are brought in first (typically `.env`, which
-// has to exist before it can be patched); the rest stay on the daemon so
-// the CLI never blocks on a vendor/ or node_modules/ copy.
+// frontloadPatches applies the `files:` patch rules + wires the
+// clean/smudge filter inline, before the create call returns. Only the
+// copy-then-patch rules are brought in first (typically `.env`, which has
+// to exist before it can be patched); every other copy stays on the
+// daemon so the CLI never blocks on a vendor/ or node_modules/ copy.
 //
 // Best-effort: every failure is a warning, never a create error. The
 // daemon's finalize tail runs the same two steps right after and is the
@@ -287,55 +285,42 @@ func frontloadPatches(
 	tplCtx template.Context,
 	sink Sink,
 ) {
-	if len(cfg.Patches) == 0 {
+	rules := cfg.PatchRules()
+	if len(rules) == 0 {
 		return
 	}
-	if need := copiesCoveringPatches(cfg); len(need) > 0 {
+	var need []string
+	for _, r := range rules {
+		if r.Mode == config.FileCopy {
+			need = append(need, r.File)
+		}
+	}
+	if len(need) > 0 {
 		if err := BringInFiles(ctx, repoRoot, wtPath, need, "copy", sink); err != nil {
 			sink.Warn("copy patch targets: %v", err)
 			return
 		}
 	}
-	if err := applyPatches(ctx, cfg.Patches, wtPath, tplCtx, sink); err != nil {
+	if err := applyPatches(ctx, rules, wtPath, tplCtx, sink); err != nil {
 		sink.Warn("apply patches: %v", err)
 	}
-}
-
-// copiesCoveringPatches returns the `worktrees.copies` entries that
-// supply at least one patch target — an exact match, a glob match, or a
-// directory entry the target sits under. Anything else is left to the
-// daemon's bring-in.
-func copiesCoveringPatches(cfg *config.Config) []string {
-	out := make([]string, 0, len(cfg.Patches))
-	for _, entry := range cfg.Worktrees.Copies {
-		for _, p := range cfg.Patches {
-			file := filepath.ToSlash(p.File)
-			match, _ := doublestar.Match(filepath.ToSlash(entry), file)
-			if match || strings.HasPrefix(file, filepath.ToSlash(entry)+"/") {
-				out = append(out, entry)
-				break
-			}
-		}
-	}
-	return out
 }
 
 // createNeedsWork reports whether a finalize tail has anything to do.
 func createNeedsWork(cfg *config.Config, req CreateRequest) bool {
 	return len(cfg.Hooks.OnCreateBeforeEngines) > 0 ||
 		len(cfg.Hooks.OnCreateAfterEngines) > 0 ||
-		len(cfg.Worktrees.Links) > 0 ||
-		len(cfg.Worktrees.Copies) > 0 ||
-		len(cfg.Patches) > 0 ||
+		len(cfg.LinkPaths()) > 0 ||
+		len(cfg.CopyPaths()) > 0 ||
+		len(cfg.PatchRules()) > 0 ||
 		(!req.SkipPrepare && len(cfg.Stores) > 0)
 }
 
 // bringInAndPatch materializes the per-worktree files `wt create` used to
-// handle inline: symlink worktrees.links, copy worktrees.copies, then
-// render patches against the allocated ports (tplCtx). Normally this work
-// is offloaded to the daemon (FinalizeWorktree) so the CLI never blocks
-// on a recursive copy; this inline variant backs the SkipHooks path,
-// which dispatches no daemon tail.
+// handle inline: link, copy, then patch in lexical key order. Normally
+// this work is offloaded to the daemon (FinalizeWorktree) so the CLI
+// never blocks on a recursive copy; this inline variant backs the
+// SkipHooks path, which dispatches no daemon tail.
 func bringInAndPatch(
 	ctx context.Context,
 	cfg *config.Config,
@@ -350,10 +335,10 @@ func bringInAndPatch(
 	if err := BringInFiles(ctx, repoRoot, wtPath, links, "link", sink); err != nil {
 		return err
 	}
-	if err := BringInFiles(ctx, repoRoot, wtPath, cfg.Worktrees.Copies, "copy", sink); err != nil {
+	if err := BringInFiles(ctx, repoRoot, wtPath, cfg.CopyPaths(), "copy", sink); err != nil {
 		return err
 	}
-	return applyPatches(ctx, cfg.Patches, wtPath, tplCtx, sink)
+	return applyPatches(ctx, cfg.PatchRules(), wtPath, tplCtx, sink)
 }
 
 // addGitWorktree decides the base ref, runs `git worktree add`, and
@@ -486,11 +471,11 @@ func registerAndAllocate(
 	return registration{repoID: repoID, wtID: wtID, allocs: allocs, portMap: portMap}, nil
 }
 
-// applyPatches runs every configured top-level patch against the new
+// applyPatches runs every configured patch rule against the new
 // worktree, then wires git's clean/smudge filter for the same files so
 // `git pull` can overwrite them without tripping the merge guard.
 // Extracted from Create as a mechanical lift of the patch phase.
-func applyPatches(ctx context.Context, patches []config.Patch, wtPath string, tplCtx template.Context, sink Sink) error {
+func applyPatches(ctx context.Context, patches []config.PatchRule, wtPath string, tplCtx template.Context, sink Sink) error {
 	for _, p := range patches {
 		res, err := patcher.Apply(p, wtPath, tplCtx)
 		if err != nil {

@@ -441,11 +441,10 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 	// worktrees:
 	mapSet(root, "worktrees", mapNode(
 		"root", scalar(".worktrees"),
-		"copies", seqNode(scalar(".env")),
 	))
 
 	// env_sources: read-list for the credential resolver (patches
-	// live in the top-level `patches:` block).
+	// live in the top-level `files:` block).
 	envSources := defaultEnvSourcesFor(detected, has)
 	if len(envSources) > 0 {
 		sources := seqNode()
@@ -456,22 +455,19 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 		mapSet(root, "env_sources", sources)
 	}
 
-	// patches: — generic file-rewriting block. For Laravel projects
-	// the canonical patch is `.env.testing` → DB_TEST_DATABASE.
-	// Each patched file is wired through git's clean/smudge filter
-	// so it doesn't appear dirty in `git status` but pulls can still
-	// overwrite it. Driver is auto-detected from the `.env`
+	// files: — what treeman does to paths in each new worktree. `.env`
+	// is copied from the main worktree; for Laravel projects
+	// `.env.testing` is patched with DB_TEST_DATABASE through the
+	// clean/smudge filter. Driver is auto-detected from the `.env`
 	// extension.
+	files := mapNode(".env", scalar("copy"))
 	if hasFrameworkNamed(detected, "laravel") {
-		setMap := mapNode(
-			"DB_TEST_DATABASE", scalar(testingName(name)),
+		files.Content = append(files.Content,
+			scalar(".env.testing"),
+			mapNode("set", mapNode("DB_TEST_DATABASE", scalar(testingName(name)))),
 		)
-		patch := mapNode(
-			"file", scalar(".env.testing"),
-			"set", setMap,
-		)
-		mapSet(root, "patches", seqNode(patch))
 	}
+	mapSet(root, "files", files)
 
 	// stores: — one store per detected framework with a non-empty
 	// EngineHint, deduped by engine family (#70: the old code took

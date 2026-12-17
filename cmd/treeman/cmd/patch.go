@@ -22,7 +22,7 @@ import (
 	"github.com/stubbedev/treeman/internal/ui"
 )
 
-// PatchFilterCmd backs git's clean/smudge filter for `patches:`.
+// PatchFilterCmd backs git's clean/smudge filter for `files:` set rules.
 // Invoked by git via `filter.treeman-patch.{clean,smudge}` for each
 // patched file on every status/diff/add/checkout/merge. Reads the
 // file content from stdin, writes the transformed bytes to stdout.
@@ -33,7 +33,7 @@ import (
 //	         HEAD's value so git sees the file as unchanged for
 //	         those keys (lets pull / merge overwrite without
 //	         tripping "would be overwritten" refusals).
-//	smudge : index → working tree. Apply patches.<set> with the
+//	smudge : index → working tree. Apply the files: set values with the
 //	         current worktree's template context (slug, ports).
 //
 // Hidden from `--help`: this is a git internal, not a user command.
@@ -43,7 +43,7 @@ func PatchFilterCmd() *cli.Command {
 	return &cli.Command{
 		Name:      "patch-filter",
 		Hidden:    true,
-		Usage:     "git clean/smudge filter for patches: — invoked by git, not by users",
+		Usage:     "git clean/smudge filter for files: set — invoked by git, not by users",
 		ArgsUsage: "<clean|smudge> <relative-path>",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.NArg() < 2 {
@@ -61,7 +61,7 @@ func PatchFilterCmd() *cli.Command {
 
 // runPatchFilter is the testable core. Reads input from `in`, writes
 // to `out`. Resolves the worktree from cwd, finds the matching
-// patches[] entry, dispatches Smudge or Clean.
+// files: set rule, dispatches Smudge or Clean.
 //
 // Pass-through semantics: no matching patch entry and the main
 // worktree output stdin unchanged. A failure to work out what to
@@ -93,7 +93,7 @@ func runPatchFilter(ctx context.Context, mode, relPath string, in io.Reader, out
 	if err != nil {
 		return unchanged("load the treeman config of "+worktreePath, err)
 	}
-	patch, ok := findPatchEntry(cfg.Patches, relPath)
+	patch, ok := findPatchEntry(cfg.PatchRules(), relPath)
 	if !ok {
 		return passthrough(out, body)
 	}
@@ -137,17 +137,17 @@ func passthrough(out io.Writer, body []byte) error {
 	return err
 }
 
-// findPatchEntry returns the patches[] entry whose File matches
+// findPatchEntry returns the patch rule whose File matches
 // `relPath`. Match is by-path equality after cleanup — both sides
 // normalised so `./.env` and `.env` resolve the same.
-func findPatchEntry(patches []config.Patch, relPath string) (config.Patch, bool) {
+func findPatchEntry(patches []config.PatchRule, relPath string) (config.PatchRule, bool) {
 	want := filepath.Clean(relPath)
 	for _, p := range patches {
 		if filepath.Clean(p.File) == want {
 			return p, true
 		}
 	}
-	return config.Patch{}, false
+	return config.PatchRule{}, false
 }
 
 // isMainWorktreePath reports whether `worktreePath` is the repo's

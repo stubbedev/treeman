@@ -111,7 +111,7 @@ func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (setupFinis
 		if err := BringInFiles(ctx, r.repoRoot, r.wtPath, links, "link", r.sink); err != nil {
 			return false, err
 		}
-		if err := BringInFiles(ctx, r.repoRoot, r.wtPath, r.cfg.Worktrees.Copies, "copy", r.sink); err != nil {
+		if err := BringInFiles(ctx, r.repoRoot, r.wtPath, r.cfg.CopyPaths(), "copy", r.sink); err != nil {
 			return false, err
 		}
 		if _, err := ports.New().Allocate(ctx, r.st, r.cfg, r.repoID, r.wtID); err != nil {
@@ -121,7 +121,7 @@ func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (setupFinis
 		if err != nil {
 			return false, fmt.Errorf("build the patch context of %s: %w", r.wtPath, err)
 		}
-		if err := applyPatches(ctx, r.cfg.Patches, r.wtPath, tplCtx, r.sink); err != nil {
+		if err := applyPatches(ctx, r.cfg.PatchRules(), r.wtPath, tplCtx, r.sink); err != nil {
 			return false, err
 		}
 	}

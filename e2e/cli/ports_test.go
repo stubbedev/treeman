@@ -61,17 +61,16 @@ func setupPortsRepo(t *testing.T) (binDir, repoRoot string) {
 	write(".treeman.yaml", `
 worktrees:
   root: .worktrees
-  copies:
-    - .env
+files:
+  .env:
+    copy: true
+    set:
+      OCTANE_PORT: "{port.octane}"
+      WEBPACK_PORT: "{port.webpack}"
 ports:
   octane:
     range: [8200, 8299]
   webpack: [3200, 3299]
-patches:
-  - file: .env
-    set:
-      OCTANE_PORT: "{port.octane}"
-      WEBPACK_PORT: "{port.webpack}"
 `)
 	mustGit(t, repoRoot, "add", "-A")
 	mustGit(t, repoRoot, "commit", "-q", "-m", "init")

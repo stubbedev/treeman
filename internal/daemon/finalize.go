@@ -381,7 +381,7 @@ func finalizeWorktree(
 	// fails against the half-merged tree (#168).
 	headWatcher().ensure(ctx, st, repoRoot, wtRoot, repoID, wtID)
 
-	// Bring in worktrees.links / worktrees.copies. Offloaded from the CLI
+	// Bring in files: links and copies. Offloaded from the CLI
 	// (`wt create`) to here so the CLI returns immediately instead of
 	// blocking on a recursive copy of e.g. a vendor/ tree. Idempotent —
 	// existing destinations are skipped. Done before port alloc + patches
@@ -401,7 +401,7 @@ func finalizeWorktree(
 		}
 	}
 
-	// Re-apply top-level patches: every finalize evaluates them
+	// Re-apply files: patches: every finalize evaluates them
 	// against the current HEAD's slug. Idempotent — Unchanged is a
 	// no-op write, and EnsureFilter re-asserts the git clean/smudge
 	// config + info/attributes whether or not the content changed
@@ -409,7 +409,7 @@ func finalizeWorktree(
 	// fiddled with .git/config). Failures are logged but non-fatal
 	// so a broken patch driver doesn't block the rest of finalize.
 	//
-	// Skipped for the main worktree: `patches:` describe how to derive
+	// Skipped for the main worktree: `files:` patches describe how to derive
 	// a per-worktree checkout (rewriting its `.env` DB name, ports,
 	// etc.) from the canonical repo-root clone. The main checkout IS
 	// that clone — rewriting its files would clobber the developer's
@@ -427,7 +427,7 @@ func finalizeWorktree(
 		allocatePortsWithEvents(ctx, st, &cfg, wtRoot, repoID, wtID)
 	}
 
-	if len(cfg.Patches) > 0 && !isMain {
+	if len(cfg.PatchRules()) > 0 && !isMain {
 		applyFinalizePatches(ctx, st, &cfg, wtRoot, sl, repoID, wtID)
 	}
 
@@ -587,7 +587,7 @@ func bringInWithEvents(
 	if err := emit(store.EvtLinksStart, store.EvtLinksPath, store.EvtLinksEnd, "link", links); err != nil {
 		return err
 	}
-	return emit(store.EvtCopiesStart, store.EvtCopiesPath, store.EvtCopiesEnd, "copy", cfg.Worktrees.Copies)
+	return emit(store.EvtCopiesStart, store.EvtCopiesPath, store.EvtCopiesEnd, "copy", cfg.CopyPaths())
 }
 
 // allocatePortsWithEvents allocates the configured port slots for a
@@ -619,7 +619,7 @@ func allocatePortsWithEvents(
 	}
 }
 
-// applyFinalizePatches re-applies the top-level `patches:` against the
+// applyFinalizePatches re-applies the files: patches against the
 // current HEAD's slug and re-asserts the git clean/smudge filter.
 // Idempotent; failures are logged but non-fatal. Extracted from
 // FinalizeWorktree to keep that function under the complexity gate.
@@ -638,8 +638,9 @@ func applyFinalizePatches(
 			"patches skipped: "+err.Error(), repoID, wtID, "", 0, map[string]string{"error": err.Error()})
 		return
 	}
-	files := make([]string, 0, len(cfg.Patches))
-	for _, p := range cfg.Patches {
+	rules := cfg.PatchRules()
+	files := make([]string, 0, len(rules))
+	for _, p := range rules {
 		files = append(files, p.File)
 		res, err := patcher.Apply(p, wtRoot, tplCtx)
 		if err != nil {
@@ -1161,7 +1162,7 @@ func rePrepareForWatch(
 	// modified in `git status` forever.
 	// Skipped for the main worktree — see FinalizeWorktree for why
 	// the canonical clone's files are left untouched.
-	if len(cfg.Patches) > 0 && !id.IsMain {
+	if len(cfg.PatchRules()) > 0 && !id.IsMain {
 		applyFinalizePatches(ctx, st, &cfg, wtRoot, sl, repoID, wtID)
 	}
 

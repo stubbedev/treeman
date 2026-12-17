@@ -79,8 +79,8 @@ treeman doctor             # checks daemon, config, schema and registry drift
 
 `treeman init` detects the package manager and migration framework and
 writes a `.treeman.yaml` with a `stores:` block, the migrate command
-and its inputs, and the patches that point your env files at the
-per-worktree databases. Review it, then commit it. The
+and its inputs, and the `files:` patches that point your env files at
+the per-worktree databases. Review it, then commit it. The
 [configuration guide](configuration.md) explains every block.
 
 ## The daily loop
@@ -88,7 +88,7 @@ per-worktree databases. Review it, then commit it. The
 ```sh
 treeman worktree create PROJ-123
 #   git worktree add .worktrees/PROJ-123 -b PROJ-123 origin/HEAD
-#   copies .env, links node_modules, patches env files to the new DB names
+#   copies .env, links node_modules, patches env files (all under files:)
 #   the worktree is dormant: no create hooks, no databases yet
 
 cd "$(treeman worktree go PROJ-123)"
@@ -117,6 +117,6 @@ migration applies it as a delta instead of rebuilding.
 ## Next steps
 
 - [Concepts](concepts.md): slugs, the prepare pipeline, the daemon.
-- [Configuration](configuration.md): databases, patches, hooks, ports.
+- [Configuration](configuration.md): stores, files, hooks, ports.
 - [Git workflow](git-workflow.md): pickers and `cd` helpers.
 - [AI integration](mcp.md): drive treeman from Claude Code or Cursor.

@@ -3,7 +3,7 @@
 // Package cli_e2e drives the actual `treeman` + `treemand` binaries
 // end-to-end. This is the "full stack" test — RPC over the unix
 // socket, real worktree creation via `git worktree add`, real Links
-// and Copies bring-in, real Patches apply. The other e2e suites
+// and Copies bring-in, real patch apply. The other e2e suites
 // shortcut via the prepare/daemon Go API; this one is the canonical
 // user-experience test.
 //
@@ -13,7 +13,7 @@
 //   - worktree.Links symlinks resolve correctly
 //   - worktree.Copies files are duplicated
 //   - patches block rewrites .env-style file
-//   - patches.skip_worktree applies git update-index
+//   - patched files stay clean through the git clean/smudge filter
 //   - engine prepare completes (DB exists with expected table)
 //   - `treeman wt delete` tears down DB + clones + git worktree
 package cli_e2e
@@ -144,14 +144,12 @@ func TestCLIEndToEnd(t *testing.T) {
 worktrees:
   root: .worktrees
   setup: on-create
-  copies:
-    - .env
-  links:
-    - vendor
 env_sources:
   - .env
-patches:
-  - file: phpunit.xml
+files:
+  .env: copy
+  vendor: link
+  phpunit.xml:
     format: phpunit
     set:
       DB_DATABASE: app_{slug}

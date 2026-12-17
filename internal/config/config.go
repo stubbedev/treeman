@@ -53,8 +53,7 @@ type Config struct {
 	// preserved databases survive unused while the branch still exists.
 	Durables DurablesConfig `yaml:"durables,omitempty" scope:"both"`
 
-	// Worktree creation behaviour: root path, symlinked mirrors
-	// (links), and copied files (copies).
+	// Worktree creation behaviour: root path and when setup runs.
 	Worktrees WorktreesConfig `yaml:"worktrees,omitempty" scope:"both"`
 
 	// EnvSources is the ordered list of `.env*` files the credential
@@ -62,14 +61,23 @@ type Config struct {
 	// secrets. Later entries override earlier ones. Empty means no
 	// env files are read — `treeman init` scaffolds a
 	// framework-tailored `env_sources` list.
-	// Per-worktree rewriting of these files lives in `patches:`.
+	// Per-worktree rewriting of these files lives in `files:`.
 	EnvSources []string `yaml:"env_sources,omitempty" scope:"repo"`
 
-	// Files to rewrite inside each worktree with per-worktree values
-	// (slug-substituted DB names, cache prefixes, etc.). Supports
-	// dotenv key=value files, phpunit.xml `<env>` blocks, generic
-	// YAML, JSON, TOML, and INI. Each patched file is wired through
-	// git's clean/smudge filter so the rewrite is hidden from
+	// Files declares what treeman does to paths in each worktree,
+	// keyed by path relative to the worktree root: `link` (symlink
+	// from the main worktree), `copy` (copy from the main worktree),
+	// or a mapping with `copy: true` and `set` (copy, then patch the
+	// copy), `format:` (driver; default from the extension) and `set`
+	// (key path → template). A bare link or copy key may be a glob
+	// expanded against the main worktree; a key with `set` must be a
+	// literal path. Values are applied in lexical key order: links,
+	// then copies, then patches. Nothing here applies to the main
+	// worktree.
+	//
+	// Supports dotenv key=value files, phpunit.xml `<env>` blocks,
+	// generic YAML, JSON, TOML, and INI. Each patched file is wired
+	// through git's clean/smudge filter so the rewrite is hidden from
 	// `git status` while still letting `git pull` / `git checkout`
 	// overwrite the file on incoming changes (the smudge filter
 	// re-applies the per-worktree value on the way back to the
@@ -78,7 +86,7 @@ type Config struct {
 	// Re-applied on every `treeman worktree finalize` so a branch switch
 	// inside an existing worktree re-evaluates each patch against
 	// the new HEAD's slug.
-	Patches []Patch `yaml:"patches,omitempty" scope:"repo"`
+	Files map[string]FileRule `yaml:"files,omitempty" scope:"repo"`
 
 	// Stores the project owns, keyed by id. An id matches
 	// `^[a-z][a-z0-9_]*$` and names the store in events, CLI filters
@@ -131,8 +139,8 @@ type Config struct {
 	// Ports declares per-worktree port slots. Each entry is a named
 	// slot with a port range; treeman allocates a free port per slot
 	// at `worktree create` time and exposes it via the `{port.<slot>}`
-	// template token (usable in `patches[].set[*]` and step `env`
-	// values) and the TREEMAN_PORT_<SLOT> variable of hooks.
+	// template token (usable in `files.<path>.set` values and step
+	// `env` values) and the TREEMAN_PORT_<SLOT> variable of hooks.
 	// Persisted in SQLite so the assignment survives across daemon
 	// restarts; freed on `worktree delete`.
 	//
@@ -1218,27 +1226,10 @@ type WorktreesConfig struct {
 	// `../foo-worktrees` for the sibling-dir convention.
 	Root string `yaml:"root,omitempty"`
 
-	// Paths (relative to the main worktree) to *symlink* into each
-	// new worktree on create. Use for committed-in-main-only caches
-	// that the worktree should read but never mutate per-branch —
-	// e.g. `node_modules`, `vendor`. The symlink points at the main
-	// worktree's copy so all worktrees share one on-disk cache.
-	// Glob meta-characters expand against the main worktree root.
-	Links []string `yaml:"links,omitempty"`
-
-	// Paths (relative to the main worktree) to *copy* into each new
-	// worktree on create. Use for gitignored files that the worktree
-	// needs in its own copy so it can be patched per-branch without
-	// affecting the main worktree's copy — e.g. `.env`, `.env.local`.
-	// Glob meta-characters expand against the main worktree root.
-	// Directories are recursed; existing destinations are left alone
-	// (idempotent re-runs).
-	Copies []string `yaml:"copies,omitempty"`
-
 	// When a new worktree runs its setup (create-before-engines hooks,
 	// engine prepare, create-after-engines hooks). `on-use` (the
 	// default) leaves a new worktree dormant, with only its checkout,
-	// links, copies, ports and patches, until its setup is asked for.
+	// files, ports and patches, until its setup is asked for.
 	// `on-create` runs setup as soon as the worktree is created.
 	Setup SetupMode `yaml:"setup,omitempty" jsonschema:"enum=on-use,enum=on-create,default=on-use"`
 }
@@ -1265,12 +1256,29 @@ func (m *SetupMode) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// Patch — one entry in the top-level `patches:` block. Each entry
-// targets one file under the worktree root and rewrites it with
-// per-worktree values via the `set:` map. Values are template
-// strings that accept `{slug}`, `{slug_dash}`,
-// `{slug_redis_queue}`, `{slug_redis_cache}`. Validated at
-// config-load time — unknown keys fail loud.
+// FileMode is what treeman does to one path in a new worktree: link
+// it from the main worktree, copy it from the main worktree, or patch
+// it in place with per-worktree values.
+type FileMode string
+
+const (
+	FileLink  FileMode = "link"
+	FileCopy  FileMode = "copy"
+	FilePatch FileMode = "patch"
+)
+
+// FileRule is the value of one `files:` entry. It is the bare string
+// `link` or `copy`, or a mapping with `copy` (bool, default false),
+// `format` (driver; default from the extension) and `set` (key path →
+// template). A mapping with `copy: true` copies from the main worktree
+// and then patches the copy; `set` alone patches a tracked file through
+// git's clean/smudge filter. A mapping needs `copy: true` or a non-empty
+// `set`; `set` needs a literal path, not a glob.
+//
+// Values in `set:` accept `{slug}`, `{slug_dash}`, `{slug_redis_queue}`,
+// `{slug_redis_cache}`, `{port.<slot>}`, `{store.<id>.name}`, and
+// `{store.<id>.host}` / `{store.<id>.port}`. Validated at config-load
+// time — unknown keys fail loud.
 //
 // The driver is picked from `format:` when set, otherwise auto-
 // detected from the file extension:
@@ -1307,18 +1315,115 @@ func (m *SetupMode) UnmarshalYAML(node *yaml.Node) error {
 // rehashes the file and reports the tree dirty. Nix warns that the
 // tree is dirty in patched worktrees, and libgit2-based git clients
 // list patched files as modified.
-type Patch struct {
-	// File path relative to the worktree root. Required.
-	File string `yaml:"file"`
+type FileRule struct {
+	// Mode is link, copy, or patch.
+	Mode FileMode
 
-	// Driver name. Optional — leave unset to auto-detect from the
-	// file extension. Explicit when the extension is ambiguous
-	// (e.g. `phpunit` for a `.xml` that isn't standard XML).
-	Format string `yaml:"format,omitempty" jsonschema:"enum=dotenv,enum=phpunit,enum=yaml,enum=json,enum=toml,enum=ini"`
+	// Format is the rewrite driver. Optional — leave unset to
+	// auto-detect from the file extension. Explicit when the extension
+	// is ambiguous (e.g. `phpunit` for a `.xml` that isn't standard XML).
+	Format string
 
-	// Key → value-template map. Path syntax depends on the driver
-	// (see the type doc-comment).
-	Set map[string]string `yaml:"set,omitempty"`
+	// Set is the key path → value-template map. Path syntax depends on
+	// the driver (see the type doc-comment).
+	Set map[string]string
+}
+
+// plainFileRule is the mapping form of FileRule.
+type plainFileRule struct {
+	Copy   bool              `yaml:"copy,omitempty"`
+	Format string            `yaml:"format,omitempty" jsonschema:"enum=dotenv,enum=phpunit,enum=yaml,enum=json,enum=toml,enum=ini"`
+	Set    map[string]string `yaml:"set,omitempty"`
+}
+
+// UnmarshalYAML accepts the bare strings `link` and `copy`, or a
+// `{copy, format, set}` mapping.
+func (r *FileRule) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		switch mode := FileMode(node.Value); mode {
+		case FileLink, FileCopy:
+			r.Mode = mode
+			return nil
+		default:
+			return fmt.Errorf("files (line %d): want %q, %q, or a mapping with copy/set, got %q",
+				node.Line, FileLink, FileCopy, node.Value)
+		}
+	case yaml.MappingNode:
+		var p plainFileRule
+		if err := node.Decode(&p); err != nil {
+			return err
+		}
+		if !p.Copy && len(p.Set) == 0 {
+			return fmt.Errorf("files (line %d): a mapping needs copy: true or a non-empty set", node.Line)
+		}
+		if len(p.Set) == 0 && p.Format != "" {
+			return fmt.Errorf("files (line %d): format needs set", node.Line)
+		}
+		r.Format = p.Format
+		r.Set = p.Set
+		if p.Copy {
+			r.Mode = FileCopy
+		} else {
+			r.Mode = FilePatch
+		}
+		return nil
+	default:
+		return fmt.Errorf("files (line %d): want %q, %q, or a mapping with copy/set", node.Line, FileLink, FileCopy)
+	}
+}
+
+func (*FileRule) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainFileRule](w, node, at)
+}
+
+// MarshalYAML emits the same value shape the rule is written in: the
+// bare strings `link` and `copy`, or the `{copy, format, set}` mapping.
+func (r FileRule) MarshalYAML() (any, error) {
+	if (r.Mode == FileLink || r.Mode == FileCopy) && len(r.Set) == 0 && r.Format == "" {
+		return string(r.Mode), nil
+	}
+	return plainFileRule{
+		Copy:   r.Mode == FileCopy,
+		Format: r.Format,
+		Set:    r.Set,
+	}, nil
+}
+
+// JSONSchema documents the bare-string-or-mapping shape.
+func (FileRule) JSONSchema() *jsonschema.Schema {
+	props := orderedmap.New[string, *jsonschema.Schema]()
+	props.Set("copy", &jsonschema.Schema{
+		Type:        "boolean",
+		Default:     false,
+		Description: "Copy the path from the main worktree before applying set.",
+	})
+	props.Set("format", &jsonschema.Schema{
+		Type:        "string",
+		Enum:        []any{"dotenv", "phpunit", "yaml", "json", "toml", "ini"},
+		Description: "Rewrite driver. Omit to auto-detect from the file extension.",
+	})
+	props.Set("set", &jsonschema.Schema{
+		Type:                 "object",
+		AdditionalProperties: &jsonschema.Schema{Type: "string"},
+		Description:          "Key path → template of the per-worktree values to rewrite. Needs a literal path, not a glob.",
+	})
+	return &jsonschema.Schema{
+		OneOf: []*jsonschema.Schema{
+			{
+				Type:        "string",
+				Enum:        []any{string(FileLink), string(FileCopy)},
+				Description: "Symlink (`link`) or copy (`copy`) from the main worktree. The key may be a glob.",
+			},
+			{
+				Type:                 "object",
+				Properties:           props,
+				AdditionalProperties: jsonschema.FalseSchema,
+				Description:          "Mapping: `copy: true` and/or `set:`, with an optional `format:`. A mapping needs copy: true or a non-empty set.",
+			},
+		},
+		Description: "What treeman does to this path in a new worktree: `link`, `copy`, or a mapping with copy/format/set.",
+	}
 }
 
 // HooksConfig — `hooks:` block. A flat set of trigger-keyed action

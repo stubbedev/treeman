@@ -17,7 +17,7 @@ config against the global-scoped one (`treeman schema install` /
 | Scope | Keys | Lives in |
 |-------|------|----------|
 | **global** | `daemon`, `snapshots`, `logs`, `status`, `notifications` | `~/.config/treeman/config.yaml` only |
-| **repo** | `stores`, `patches`, `hooks`, `main_worktree`, `env_sources` | `.treeman.yaml` only |
+| **repo** | `stores`, `files`, `hooks`, `main_worktree`, `env_sources` | `.treeman.yaml` only |
 | **both** | `connections`, `worktrees`, `auto_fetch`, `ports`, `frameworks`, `debounce_ms` | either (global = default, repo overrides) |
 
 For the full per-key reference + auto-generated examples see
@@ -30,9 +30,14 @@ For the full per-key reference + auto-generated examples see
 
 worktrees:
   root: .worktrees                # default
-  copies: [".env"]                # copied into each worktree (patched per-branch; never shared)
-  links: ["node_modules"]         # symlinked from main (shared read-only cache)
   setup: on-use                   # default; `on-create` runs setup as soon as a worktree is created
+
+files:                            # what treeman does to paths in each worktree, keyed by path
+  .env: copy                      # copied from main (patched per-branch with copy: true + set:)
+  node_modules: link              # symlinked from main (shared read-only cache)
+  .env.testing:
+    set:
+      DB_TEST_DATABASE: "myapp_testing_{slug}"
 
 env_sources:                       # credential-resolver READ list
   - .env
@@ -170,7 +175,7 @@ Where each is valid:
 | `stores.<id>.name`, `.main` | yes | no | no | no | no |
 | `stores.<id>.workers.name` | yes | no | no | `{name}` only | exactly once |
 | step `env` values | yes | yes | yes | yes | no |
-| `patches[].set` values | yes | yes | yes | no | no |
+| `files.<path>.set` values | yes | yes | yes | no | no |
 | hook `run`, `cwd` | not templated; hooks get environment variables instead | | | | |
 
 A token that names an undeclared store or port slot fails at config
@@ -206,7 +211,7 @@ store's `main` as prepare names them. A worker count is at most 128;
 
 `{store.<id>.name}` is for a step that migrates more than one engine at
 once (Laravel runs MySQL and MongoDB migrations in one `php artisan
-migrate`), and for patches, so a store's name is written once. Every
+migrate`), and for `files:` set values, so a store's name is written once. Every
 connection the step does not redirect falls through to the worktree's
 `.env`, i.e. the dev databases, so point each sibling at its own store.
 It resolves after each store's `main` applies, so the main worktree gets
@@ -245,15 +250,15 @@ custom layouts.
 ### When setup runs
 
 A new worktree is **dormant** until its setup is asked for: it has its
-checkout, `links`, `copies`, ports and `patches`, but no hook has run
-and no engine holds anything for it. Setup is the
+checkout, `files:` links and copies, ports and patches, but no hook has
+run and no engine holds anything for it. Setup is the
 `create-before-engines` hooks, prepare and the `create-after-engines`
 hooks. It runs for a dormant worktree when you ask for it
 (`treeman worktree finalize`). Once a worktree has
 been set up, a branch switch re-runs setup as before; in a dormant
-worktree a branch switch only re-applies links, copies, ports and
-patches, and an edited input has no database to rebuild. Deleting a
-dormant worktree runs no delete hook and connects to no engine.
+worktree a branch switch only re-applies `files:`, ports and patches,
+and an edited input has no database to rebuild. Deleting a dormant
+worktree runs no delete hook and connects to no engine.
 
 `worktrees.setup: on-create` restores eager setup: every new worktree
 runs its setup right after it is created. The main worktree is always
@@ -377,7 +382,7 @@ report actual exit codes, including opted-in failures.
 
 ### The `create-before-engines` contract
 
-`create-before-engines` runs after patches + bring-in but **before the
+`create-before-engines` runs after `files:` bring-in + patches but **before the
 engine databases exist**. Dependency installs belong there so `migrate`
 finds `vendor/` — but a package manager whose post-install script boots
 the framework (Laravel's `post-autoload-dump` → `artisan
@@ -654,8 +659,8 @@ MySQL store with `workers` skips that wait.
   minutes). The private server only runs between a create or
   migration change and that catch-up.
 
-Patches must reach the database through tokens, so treeman can point
-them at whichever server serves it, and the steps must target the
+`files:` patches must reach the database through tokens, so treeman can
+point them at whichever server serves it, and the steps must target the
 server they run against. `port` names the `ports:` slot of the private
 server, and the connection must be a container (or compose service)
 whose image the private server runs:
@@ -675,8 +680,8 @@ stores:
     migrate:
       run: php artisan migrate --force
       env: {DB_DATABASE: "{name}", DB_HOST: "{host}", DB_PORT: "{port}"}
-patches:
-  - file: .env.testing
+files:
+  .env.testing:
     format: dotenv
     set: {DB_DATABASE: "{store.test.name}", DB_HOST: "{store.test.host}", DB_PORT: "{store.test.port}"}
 ```
@@ -799,7 +804,7 @@ still uses built-in defaults. Repo / repo-local / worktree-local precedence
 is unchanged.
 
 The default global file accepts only global and shared keys. An explicit
-file may also carry repo-scoped keys (`stores`, `patches`, `hooks`,
+file may also carry repo-scoped keys (`stores`, `files`, `hooks`,
 `main_worktree`, `env_sources`), so a checkout without a `.treeman.yaml`
 of its own, such as a CI build, can be driven by one committed file:
 `treeman --config ci/treeman.yaml prepare --no-daemon`. The repo's

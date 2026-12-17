@@ -25,10 +25,11 @@ const checkStatKey = "core.checkstat"
 
 // attrsHeader marks the treeman-managed block in `info/attributes`.
 // EnsureFilter strips any existing block before appending so
-// repeated invocations don't leave stale lines for removed patches.
+// repeated invocations don't leave stale lines for removed files: set rules.
 const attrsHeader = "# treeman-managed: clean/smudge for patches: DO NOT EDIT — regenerated on every finalize"
 
-// EnsureFilter wires git's clean/smudge for `files` in this worktree:
+// EnsureFilter wires git's clean/smudge for the tracked paths in `files`
+// in this worktree (untracked paths get no filter):
 //
 //   - Configures filter.<FilterName>.{clean,smudge,required} via
 //     `git config --local` so the filter program is bound to this
@@ -79,10 +80,14 @@ func EnsureFilter(ctx context.Context, worktreePath string, files []string) erro
 		return errors.New("rev-parse --git-common-dir: empty output")
 	}
 
+	tracked, pinned := indexTags(ctx, worktreePath, files)
+	if len(tracked) == 0 {
+		return nil
+	}
 	if err := ensureGitConfig(ctx, worktreePath); err != nil {
 		return err
 	}
-	if err := writeAttributes(commonDir, files); err != nil {
+	if err := writeAttributes(commonDir, tracked); err != nil {
 		return err
 	}
 	// Legacy migration: treeman <= 2.4.1 wrote `info/attributes`
@@ -99,12 +104,6 @@ func EnsureFilter(ctx context.Context, worktreePath string, files []string) erro
 			_ = stripTreemanBlock(legacy)
 		}
 	}
-	// One `ls-files -v -z` answers both questions at once — which
-	// paths are tracked, and which still carry a legacy
-	// `--skip-worktree` bit from treeman < 2.5 (lowercase tag / `S`).
-	// The old shape spent two subprocesses per file to learn the
-	// same thing.
-	tracked, pinned := indexTags(ctx, worktreePath, files)
 	if len(pinned) > 0 {
 		// Best-effort legacy migration. Failure is not fatal — the
 		// worst case is the file stays pinned and the user clears it
@@ -148,9 +147,6 @@ func EnsureFilter(ctx context.Context, worktreePath string, files []string) erro
 	// "nothing poisoned", so it costs two subprocesses regardless of how
 	// many files are patched, and the per-file walk below only runs when
 	// that batch diff reports a difference.
-	if len(tracked) == 0 {
-		return nil
-	}
 	if _, err := gitcmd.OutputRW(ctx, worktreePath, false,
 		append([]string{"add", "--renormalize", "--"}, tracked...)...); err != nil {
 		return nil //nolint:nilerr // best-effort: gitignored / filter unreachable — nothing staged

@@ -12,7 +12,7 @@ package store
 // Stage vocabulary is closed: start / end / error / skip / cancel for
 // bracketed operations; a bare present-tense verb for one-shots.
 const (
-	// worktrees.copies / worktrees.links — bring-in passes.
+	// files: copy and link bring-in passes.
 	EvtCopiesStart = "copies:start"
 	EvtCopiesPath  = "copies:path"
 	EvtCopiesEnd   = "copies:end"
@@ -24,7 +24,7 @@ const (
 	EvtPortsAllocate = "ports:allocate"
 	EvtPortsError    = "ports:error"
 
-	// patches
+	// files: set patches
 	EvtPatchesApply = "patches:apply"
 
 	// hooks

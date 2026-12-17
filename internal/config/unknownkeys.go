@@ -33,6 +33,9 @@ var removedKeys = map[string]string{
 	"stores.*.watch":                 "replaced by stores.<id>.inputs",
 	"stores.*.workers.clones":        "renamed to stores.<id>.workers.count",
 	"stores.*.workers.name_template": "renamed to stores.<id>.workers.name",
+	"worktrees.links":                "replaced by files: {<path>: link}; run `treeman config migrate --write` to convert",
+	"worktrees.copies":               "replaced by files: {<path>: copy}; run `treeman config migrate --write` to convert",
+	"patches":                        "replaced by files: {<path>: {copy: true, format: ..., set: ...}}; run `treeman config migrate --write` to convert",
 }
 
 // reworked is the hint of a key the config rework (#274) replaced.
@@ -113,8 +116,8 @@ func (e *UnknownKeysError) Error() string {
 }
 
 // keyPath locates a node twice: concretely for the message
-// (`patches[2].set`) and generically for the removedKeys lookup
-// (`patches[].set`).
+// (`files.app.set`) and generically for the removedKeys lookup
+// (`stores.*.name_template`).
 type keyPath struct {
 	concrete string
 	generic  string

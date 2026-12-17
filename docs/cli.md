@@ -885,7 +885,7 @@ work) and falls back to a literal string otherwise.
 
 Examples:
   treeman config set stores.app.engine mariadb
-  treeman config set worktrees.links '["./.env", "./.envrc"]'
+  treeman config set files.vendor link
   treeman config set --global snapshots.gc_interval_minutes 30
 ```
 
@@ -903,8 +903,8 @@ Usage: `treeman config unset <path>`
 
 ```
 Examples:
-  treeman config unset worktrees.links
-  treeman config unset patches[0]
+  treeman config unset files.vendor
+  treeman config unset files.node_modules
   treeman config unset --global daemon.log_level
 ```
 

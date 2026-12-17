@@ -257,7 +257,7 @@ func TestHeadWatcherFiresOnIndexRewriteOnly(t *testing.T) {
 }
 
 func TestPatchedIndexHookOnlyForPatchedLinkedWorktrees(t *testing.T) {
-	patched := &config.Config{Patches: []config.Patch{{File: ".env"}}}
+	patched := &config.Config{Files: map[string]config.FileRule{".env": {Mode: config.FilePatch, Set: map[string]string{"K": "v"}}}}
 	if patchedIndexHook("/repo", "/repo", patched) != nil {
 		t.Error("the main checkout is never patched, so it needs no index hook")
 	}

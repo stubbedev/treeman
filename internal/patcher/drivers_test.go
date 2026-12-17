@@ -106,7 +106,7 @@ func TestApply_AutoDetectsDotenv(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("DB=old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	patch := config.Patch{
+	patch := config.PatchRule{
 		File: ".env",
 		Set:  map[string]string{"DB": "app_{slug}"},
 	}
@@ -134,7 +134,7 @@ func TestApply_AutoDetectsYAMLAndJSON(t *testing.T) {
 	}
 	tplCtx := template.Context{Slug: "f-x", SlugDash: "f-x"}
 	for _, file := range []string{"c.yaml", "c.json"} {
-		patch := config.Patch{File: file, Set: map[string]string{"database.name": "app_{slug}"}}
+		patch := config.PatchRule{File: file, Set: map[string]string{"database.name": "app_{slug}"}}
 		res, err := Apply(patch, dir, tplCtx)
 		if err != nil {
 			t.Fatalf("%s: %v", file, err)
@@ -151,7 +151,7 @@ func TestApply_AutoDetectsPHPUnitXML(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "phpunit.xml.dist"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	patch := config.Patch{File: "phpunit.xml.dist", Set: map[string]string{"DB_DATABASE": "app_{slug}"}}
+	patch := config.PatchRule{File: "phpunit.xml.dist", Set: map[string]string{"DB_DATABASE": "app_{slug}"}}
 	res, err := Apply(patch, dir, template.Context{Slug: "f-x", SlugDash: "f-x"})
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestApply_ExplicitFormatOverridesExtension(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "settings.txt"), []byte("X=1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	patch := config.Patch{File: "settings.txt", Format: "dotenv", Set: map[string]string{"X": "app_{slug}"}}
+	patch := config.PatchRule{File: "settings.txt", Format: "dotenv", Set: map[string]string{"X": "app_{slug}"}}
 	res, err := Apply(patch, dir, template.Context{Slug: "f-x", SlugDash: "f-x"})
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestApply_ExplicitFormatOverridesExtension(t *testing.T) {
 
 func TestApply_RejectsEmptySet(t *testing.T) {
 	dir := t.TempDir()
-	patch := config.Patch{File: ".env"}
+	patch := config.PatchRule{File: ".env"}
 	_, err := Apply(patch, dir, template.Context{Slug: "s", SlugDash: "s"})
 	if err == nil || !strings.Contains(err.Error(), "set:") {
 		t.Errorf("expected empty-set error, got %v", err)
@@ -195,7 +195,7 @@ func TestApply_RejectsUnknownExtension(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "settings.txt"), []byte(""), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	patch := config.Patch{File: "settings.txt", Set: map[string]string{"X": "y"}}
+	patch := config.PatchRule{File: "settings.txt", Set: map[string]string{"X": "y"}}
 	_, err := Apply(patch, dir, template.Context{Slug: "s", SlugDash: "s"})
 	if err == nil || !strings.Contains(err.Error(), "cannot infer format") {
 		t.Errorf("expected unknown-extension error, got %v", err)

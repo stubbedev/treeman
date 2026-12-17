@@ -728,8 +728,8 @@ func configUnset() *cli.Command {
 		Usage:     "remove a key or sequence element from the config by dotted path (comments preserved, prior content lands in history)",
 		ArgsUsage: "<path>",
 		Description: `Examples:
-  treeman config unset worktrees.links
-  treeman config unset patches[0]
+  treeman config unset files.vendor
+  treeman config unset files.node_modules
   treeman config unset --global daemon.log_level`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},

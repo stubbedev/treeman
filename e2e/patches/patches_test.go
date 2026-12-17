@@ -31,14 +31,14 @@ func TestPatchesEveryDriver(t *testing.T) {
 		name     string
 		filename string
 		initial  string
-		patch    config.Patch
+		patch    config.PatchRule
 		assert   func(t *testing.T, body string)
 	}{
 		{
 			name:     "dotenv",
 			filename: ".env",
 			initial:  "DB_HOST=127.0.0.1\nDB_DATABASE=old_value\n",
-			patch: config.Patch{
+			patch: config.PatchRule{
 				File: ".env",
 				Set:  map[string]string{"DB_DATABASE": "app_{slug}"},
 			},
@@ -62,7 +62,7 @@ func TestPatchesEveryDriver(t *testing.T) {
   </php>
 </phpunit>
 `,
-			patch: config.Patch{
+			patch: config.PatchRule{
 				File:   "phpunit.xml",
 				Format: "phpunit",
 				Set:    map[string]string{"DB_DATABASE": "app_{slug}_test"},
@@ -83,7 +83,7 @@ func TestPatchesEveryDriver(t *testing.T) {
   name: old
   host: 127.0.0.1
 `,
-			patch: config.Patch{
+			patch: config.PatchRule{
 				File: "config.yaml",
 				Set:  map[string]string{"database.name": "yaml_{slug}"},
 			},
@@ -100,7 +100,7 @@ func TestPatchesEveryDriver(t *testing.T) {
 			name:     "json",
 			filename: "config.json",
 			initial:  `{"database":{"name":"old","host":"127.0.0.1"}}`,
-			patch: config.Patch{
+			patch: config.PatchRule{
 				File: "config.json",
 				Set:  map[string]string{"database.name": "json_{slug}"},
 			},
@@ -121,7 +121,7 @@ func TestPatchesEveryDriver(t *testing.T) {
 name = "old"
 host = "127.0.0.1"
 `,
-			patch: config.Patch{
+			patch: config.PatchRule{
 				File: "config.toml",
 				Set:  map[string]string{"database.name": "toml_{slug}"},
 			},
@@ -141,7 +141,7 @@ host = "127.0.0.1"
 name=old
 host=127.0.0.1
 `,
-			patch: config.Patch{
+			patch: config.PatchRule{
 				File: "config.ini",
 				Set:  map[string]string{"database.name": "ini_{slug}"},
 			},

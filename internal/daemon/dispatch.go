@@ -864,11 +864,12 @@ func startInputsWatcher(ctx context.Context, st *State, repoPath, wtPath string)
 }
 
 func patchedIndexHook(wtPath, repoPath string, cfg *config.Config) func(context.Context) {
-	if wtPath == repoPath || len(cfg.Patches) == 0 {
+	rules := cfg.PatchRules()
+	if wtPath == repoPath || len(rules) == 0 {
 		return nil
 	}
-	files := make([]string, 0, len(cfg.Patches))
-	for _, p := range cfg.Patches {
+	files := make([]string, 0, len(rules))
+	for _, p := range rules {
 		files = append(files, p.File)
 	}
 	return func(ctx context.Context) {

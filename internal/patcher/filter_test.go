@@ -31,7 +31,7 @@ func tplCtx() template.Context {
 // to a separately-marshalled canonical for those drivers).
 func TestSmudgeCleanRoundtripDotenv(t *testing.T) {
 	canonical := "DB_DATABASE=app\nFOO=bar\n"
-	p := config.Patch{File: ".env", Set: map[string]string{"DB_DATABASE": "app_{slug}"}}
+	p := config.PatchRule{File: ".env", Set: map[string]string{"DB_DATABASE": "app_{slug}"}}
 
 	smudged, err := Smudge(p, canonical, tplCtx())
 	if err != nil {
@@ -61,7 +61,7 @@ func TestSmudgeCleanRoundtripPhpunit(t *testing.T) {
 	</php>
 </phpunit>
 `
-	p := config.Patch{File: "phpunit.xml", Format: "phpunit", Set: map[string]string{"DB_TEST_DATABASE": "app_testing_{slug}"}}
+	p := config.PatchRule{File: "phpunit.xml", Format: "phpunit", Set: map[string]string{"DB_TEST_DATABASE": "app_testing_{slug}"}}
 
 	smudged, err := Smudge(p, canonical, tplCtx())
 	if err != nil {
@@ -82,7 +82,7 @@ func TestSmudgeCleanRoundtripPhpunit(t *testing.T) {
 
 func TestSmudgeCleanRoundtripINI(t *testing.T) {
 	canonical := "[database]\nname = app\nport = 3306\n"
-	p := config.Patch{File: "config.ini", Set: map[string]string{"database.name": "app_{slug}"}}
+	p := config.PatchRule{File: "config.ini", Set: map[string]string{"database.name": "app_{slug}"}}
 
 	smudged, err := Smudge(p, canonical, tplCtx())
 	if err != nil {
@@ -108,7 +108,7 @@ func TestSmudgeCleanRoundtripINI(t *testing.T) {
 func TestCleanLeavesNonPatchedKeys(t *testing.T) {
 	canonical := "DB_DATABASE=app\nFOO=bar\n"
 	working := "DB_DATABASE=app_feat-x\nFOO=user-edited\n"
-	p := config.Patch{File: ".env", Set: map[string]string{"DB_DATABASE": "app_{slug}"}}
+	p := config.PatchRule{File: ".env", Set: map[string]string{"DB_DATABASE": "app_{slug}"}}
 
 	clean, err := Clean(p, working, canonical)
 	if err != nil {
@@ -136,7 +136,7 @@ func TestCleanLeavesNonPatchedKeys(t *testing.T) {
 func TestCleanStripsKeysAbsentFromHEAD_Dotenv(t *testing.T) {
 	canonical := "FOO=bar\n"
 	working := "FOO=bar\nDB_DATABASE=app_feat-x\nREDIS_QUEUE_DATABASE=13\n"
-	p := config.Patch{File: ".env", Set: map[string]string{
+	p := config.PatchRule{File: ".env", Set: map[string]string{
 		"DB_DATABASE":          "app_{slug}",
 		"REDIS_QUEUE_DATABASE": "{slug_redis_queue}",
 	}}
@@ -166,7 +166,7 @@ func TestCleanStripsKeysAbsentFromHEAD_Phpunit(t *testing.T) {
 	</php>
 </phpunit>
 `
-	p := config.Patch{File: "phpunit.xml", Format: "phpunit", Set: map[string]string{
+	p := config.PatchRule{File: "phpunit.xml", Format: "phpunit", Set: map[string]string{
 		"DB_DATABASE": "app_{slug}",
 	}}
 	clean, err := Clean(p, working, canonical)
@@ -184,7 +184,7 @@ func TestCleanStripsKeysAbsentFromHEAD_Mixed(t *testing.T) {
 	// non-patched user line that's also present in HEAD.
 	canonical := "EXISTING=v1\nKEPT=user\n"
 	working := "EXISTING=v1_feat-x\nKEPT=user\nAPPENDED=feat-x\n"
-	p := config.Patch{File: ".env", Set: map[string]string{
+	p := config.PatchRule{File: ".env", Set: map[string]string{
 		"EXISTING": "v1_{slug}",
 		"APPENDED": "{slug}",
 	}}
@@ -200,7 +200,7 @@ func TestCleanStripsKeysAbsentFromHEAD_Mixed(t *testing.T) {
 func TestCleanStripsKeysAbsentFromHEAD_YAML(t *testing.T) {
 	canonical := "kept: v1\n"
 	working := "kept: v1\nappended: feat-x\n"
-	p := config.Patch{File: "config.yml", Set: map[string]string{
+	p := config.PatchRule{File: "config.yml", Set: map[string]string{
 		"appended": "{slug}",
 	}}
 	clean, err := Clean(p, working, canonical)
@@ -215,7 +215,7 @@ func TestCleanStripsKeysAbsentFromHEAD_YAML(t *testing.T) {
 func TestCleanStripsKeysAbsentFromHEAD_JSON(t *testing.T) {
 	canonical := `{"kept":"v1"}`
 	working := `{"kept":"v1","appended":"feat-x"}`
-	p := config.Patch{File: "config.json", Set: map[string]string{
+	p := config.PatchRule{File: "config.json", Set: map[string]string{
 		"appended": "{slug}",
 	}}
 	clean, err := Clean(p, working, canonical)
@@ -233,7 +233,7 @@ func TestCleanStripsKeysAbsentFromHEAD_JSON(t *testing.T) {
 func TestCleanStripsKeysAbsentFromHEAD_INI(t *testing.T) {
 	canonical := "[database]\nkept = v1\n"
 	working := "[database]\nkept = v1\nappended = feat-x\n"
-	p := config.Patch{File: "config.ini", Set: map[string]string{
+	p := config.PatchRule{File: "config.ini", Set: map[string]string{
 		"database.appended": "{slug}",
 	}}
 	clean, err := Clean(p, working, canonical)
@@ -279,7 +279,7 @@ func TestCleanRestoresPhpunitElementBytesVerbatim(t *testing.T) {
 	</php>
 </phpunit>
 `
-	p := config.Patch{File: "phpunit.xml", Format: "phpunit", Set: map[string]string{
+	p := config.PatchRule{File: "phpunit.xml", Format: "phpunit", Set: map[string]string{
 		"DB_DATABASE":       "kontainer_testing_{slug}",
 		"MONGO_DB_DATABASE": "mongodb_testing_{slug}",
 	}}
@@ -299,7 +299,7 @@ func TestCleanRestoresPhpunitElementBytesVerbatim(t *testing.T) {
 // (and subsequent pulls work normally).
 func TestCleanWithoutHEADContentLeavesWorkingTree(t *testing.T) {
 	working := "DB_DATABASE=app_feat-x\nFOO=bar\n"
-	p := config.Patch{File: ".env", Set: map[string]string{"DB_DATABASE": "app_{slug}"}}
+	p := config.PatchRule{File: ".env", Set: map[string]string{"DB_DATABASE": "app_{slug}"}}
 
 	clean, err := Clean(p, working, "")
 	if err != nil {

@@ -70,7 +70,7 @@ func TestPullOverwritesPatchedFile_DotenvIdentitySmudge(t *testing.T) {
 
 	// Patch the local .env.testing as treeman would on wt create.
 	tplCtx := template.FromSlug(slug.Slug{Value: "feat-x", Source: slug.SourceTicket}, slug.DefaultRedisDBRange())
-	patch := config.Patch{
+	patch := config.PatchRule{
 		File: ".env.testing",
 		Set:  map[string]string{"DB_TEST_DATABASE": "app_testing_{slug}"},
 	}

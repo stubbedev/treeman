@@ -71,6 +71,21 @@ func TestRenderTemplateContainsModeline(t *testing.T) {
 	}
 }
 
+func TestRenderTemplateEmitsFilesMap(t *testing.T) {
+	dir := t.TempDir()
+	body := renderDetected(dir)
+	if strings.Contains(body, "copies:") || strings.Contains(body, "patches:") {
+		t.Fatalf("rendered template still uses removed keys:\n%s", body)
+	}
+	var cfg config.Config
+	if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
+		t.Fatalf("rendered template does not decode as config.Config: %v\n%s", err, body)
+	}
+	if rule, ok := cfg.Files[".env"]; !ok || rule.Mode != config.FileCopy {
+		t.Fatalf("files[.env] = %+v (present %v), want copy", rule, ok)
+	}
+}
+
 func TestRenderGlobalTemplateScopeAndParse(t *testing.T) {
 	body := RenderGlobalTemplate()
 
@@ -87,7 +102,7 @@ func TestRenderGlobalTemplateScopeAndParse(t *testing.T) {
 		}
 	}
 	// Omits repo-only blocks.
-	for _, k := range []string{"stores:", "patches:", "hooks:", "main_worktree:", "env_sources:"} {
+	for _, k := range []string{"stores:", "files:", "hooks:", "main_worktree:", "env_sources:"} {
 		if strings.Contains(body, k) {
 			t.Errorf("global template should not contain repo-only %q:\n%s", k, body)
 		}
@@ -175,7 +190,7 @@ func TestWriteYAMLOverwritesWithForce(t *testing.T) {
 // covering both migration globs and the lockfile, and no `framework:`,
 // `migrations:`, or `watcher:` blocks.
 //
-//nolint:cyclop // end-to-end scaffolding test: many small assertions on one fixture is exactly the shape this needs; splitting would just spread the same conditions across helper functions
+//nolint:cyclop,gocognit // end-to-end scaffolding test: many small assertions on one fixture is exactly the shape this needs; splitting would just spread the same conditions across helper functions
 func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	must := func(p string, body string) {
@@ -198,6 +213,22 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 	var doc map[string]any
 	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
 		t.Fatalf("rendered template is not valid YAML: %v\n%s", err, body)
+	}
+
+	files, ok := doc["files"].(map[string]any)
+	if !ok {
+		t.Fatalf("files: missing or wrong type\n%s", body)
+	}
+	if files[".env"] != "copy" {
+		t.Errorf("files[.env] = %v, want copy", files[".env"])
+	}
+	envTesting, ok := files[".env.testing"].(map[string]any)
+	if !ok {
+		t.Fatalf("files[.env.testing] missing or wrong type: %v\n%s", files[".env.testing"], body)
+	}
+	set, ok := envTesting["set"].(map[string]any)
+	if !ok || set["DB_TEST_DATABASE"] != filepath.Base(dir)+"_testing_{slug}" {
+		t.Errorf("files[.env.testing].set = %v, want DB_TEST_DATABASE %q", envTesting["set"], filepath.Base(dir)+"_testing_{slug}")
 	}
 
 	stores, ok := doc["stores"].(map[string]any)
