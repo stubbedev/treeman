@@ -145,8 +145,8 @@ func Stop(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if resp.Kind == rpc.KindError {
-		return fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("daemon: %w", err)
 	}
 	return nil
 }
@@ -160,8 +160,8 @@ func StopViaRPC(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if resp.Kind == rpc.KindError {
-		return fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("daemon: %w", err)
 	}
 	return nil
 }

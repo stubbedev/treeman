@@ -45,32 +45,36 @@ import (
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
-// PrepareCmd — `treeman prepare` runs the full pipeline foreground.
+// PrepareCmd — `treeman prepare` runs the full pipeline.
 func PrepareCmd() *cli.Command {
 	return withResult[cliout.Preparation](&cli.Command{
 		Name:          "prepare",
 		Usage:         "ensure → dump → migrate → snapshot → replicate",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
-		Description: `Default is dispatch-and-return; --foreground blocks until the
+		Description: `Default is dispatch-and-return; --wait blocks until the
 prepare finished. With --json it always runs to completion and prints
 the per-database outcomes.`,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			&cli.BoolFlag{
 				Name:  "no-daemon",
 				Usage: "run synchronously in this process without connecting to or starting a daemon (for CI)",
 			},
 			&cli.BoolFlag{
-				Name:  "dry-run",
-				Usage: "render the per-database pipeline plan (source dbs, dumps, migrate/seed commands, fanout) without executing anything",
+				Name:    "dry-run",
+				Aliases: []string{"n"},
+				Usage:   "render the per-database pipeline plan (source dbs, dumps, migrate/seed commands, fanout) without executing anything",
 			},
 			&cli.BoolFlag{
 				Name:  "fresh",
 				Usage: "restore every templated database and its test clones from the cached template even when they are already at the current fingerprint (discards state left by earlier test runs)",
 			},
-			foregroundFlag(),
-		},
+		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			selector, err := worktreeArg(c, 0)
 			if err != nil {
 				return err
@@ -96,20 +100,20 @@ the per-database outcomes.`,
 				}
 				return printPreparation(ctx, "prepare", prep)
 			}
-			return runResultTask[cliout.Preparation](ctx, task, c.Bool("foreground"), "prepare")
+			return runResultTask[cliout.Preparation](ctx, task, wait, "prepare")
 		},
 	}, variant[cliout.PreparePlan]("dry-run"))
 }
 
 // runResultTask dispatches task like any other, or with --json runs it
 // to completion and prints its result, a T.
-func runResultTask[T any](ctx context.Context, task rpc.Task, foreground bool, label string) error {
+func runResultTask[T any](ctx context.Context, task rpc.Task, w waitSpec, label string) error {
 	out := ui.OutputFrom(ctx)
 	if out.Mode() != ui.ModeJSON {
-		return dispatchTask(ctx, task, foreground, label)
+		return dispatchTask(ctx, task, w, label)
 	}
 	var v T
-	if err := taskResult(ctx, task, &v); err != nil {
+	if err := w.await(ctx, label, func(ctx context.Context) error { return taskResult(ctx, task, &v) }); err != nil {
 		return err
 	}
 	return out.JSON(v)
@@ -142,45 +146,46 @@ func printPreparation(ctx context.Context, label string, prep cliout.Preparation
 // and dispatches it. When no daemon is reachable the same plan runs
 // in-process (submitPlan), so every command works daemon-less.
 
-// dispatchTask submits a single-task plan. When foreground is false it
-// queues the task on the daemon and returns at once; when no daemon is
-// reachable it runs the task in-process and reports the outcome. When
-// foreground is true it streams the daemon's live event tail (subscribing
-// before dispatch so no event is missed), or runs in-process when there's
-// no daemon. label is the human noun for messages.
-func dispatchTask(ctx context.Context, task rpc.Task, foreground bool, label string) error {
-	if foreground {
-		return foregroundTask(ctx, task, label)
+// dispatchTask submits a single-task plan. Without --wait it queues the
+// task on the daemon and returns at once; when no daemon is reachable
+// it runs the task in-process and reports the outcome. With --wait it
+// blocks on the task (waitTask). label is the human noun for messages.
+func dispatchTask(ctx context.Context, task rpc.Task, w waitSpec, label string) error {
+	if w.block {
+		return waitTask(ctx, task, w, label)
 	}
 	resp := submitPlan(ctx, rpc.Plan(false, rpc.One(task)))
 	switch resp.Kind {
 	case rpc.KindPlanQueued:
 		ui.OutputFrom(ctx).
-			Success("queued: %s detached to daemon — follow with `treeman logs tail --follow` (or re-run with --foreground)", label)
+			Success("queued: %s detached to daemon — follow with `treeman logs tail --follow` (or re-run with --wait)", label)
 		return nil
 	case rpc.KindPlanResult:
 		return reportInlineResult(ctx, resp, label) // ran in-process (no daemon)
 	default:
-		return fmt.Errorf("%s: %s", label, resp.Message)
+		return fmt.Errorf("%s: %w", label, resp.Failure())
 	}
 }
 
-// foregroundTask streams the daemon's live events to completion, or — when
-// no daemon is reachable — runs the plan in-process and reports the outcome.
-// The subscription is acknowledged before dispatch (rpc.SubscribeEvents
+// waitTask dispatches the task and streams the daemon's live events to
+// completion within w's timeout, or — when no daemon is reachable —
+// runs the plan in-process within it and reports the outcome. The
+// subscription is acknowledged before dispatch (rpc.SubscribeEvents
 // returns only once the daemon's filter is live), so even a plan that
 // fails instantly delivers its terminal event. Only an unreachable
 // daemon falls back in-process; any other subscribe or dispatch failure
 // is surfaced, since the daemon may be running the plan and a second,
 // in-process run would race its writer.
-func foregroundTask(ctx context.Context, task rpc.Task, label string) error {
+func waitTask(ctx context.Context, task rpc.Task, w waitSpec, label string) error {
 	runID := runid.New()
 	ch, cancel, err := subscribeRun(ctx, runID)
 	if err != nil {
 		if !errors.Is(err, rpc.ErrDaemonUnreachable) {
 			return fmt.Errorf("%s: %w", label, err)
 		}
-		return reportInlineResult(ctx, submitPlan(ctx, rpc.Plan(true, rpc.One(task))), label)
+		return w.await(ctx, label, func(ctx context.Context) error {
+			return reportInlineResult(ctx, submitPlan(ctx, rpc.Plan(true, rpc.One(task))), label)
+		})
 	}
 	defer cancel()
 	req := rpc.Plan(false, rpc.One(task))
@@ -188,13 +193,13 @@ func foregroundTask(ctx context.Context, task rpc.Task, label string) error {
 	resp := submitPlan(ctx, req)
 	switch resp.Kind {
 	case rpc.KindPlanQueued:
-		return streamPlanEvents(ui.OutputFrom(ctx), ch, label)
+		return w.await(ctx, label, func(ctx context.Context) error { return streamPlanEvents(ctx, ch, label) })
 	case rpc.KindPlanResult:
 		// The daemon went away between subscribe and dispatch;
 		// submitPlan ran the plan in-process to completion.
 		return reportInlineResult(ctx, resp, label)
 	default:
-		return fmt.Errorf("%s: %s", label, resp.Message)
+		return fmt.Errorf("%s: %w", label, resp.Failure())
 	}
 }
 
@@ -220,15 +225,15 @@ func taskResult(ctx context.Context, task rpc.Task, v any) error {
 func decodeTaskResult(resp rpc.Response, label string, v any) error {
 	switch {
 	case resp.Kind == rpc.KindError:
-		return fmt.Errorf("%s: %s", label, resp.Message)
+		return fmt.Errorf("%s: %w", label, resp.Failure())
 	case resp.Kind != rpc.KindPlanResult:
 		return fmt.Errorf("%s: unexpected response %q", label, resp.Kind)
 	case len(resp.TaskResults) != 1:
 		return fmt.Errorf("%s: the plan returned %d task results, want 1", label, len(resp.TaskResults))
 	}
 	r := resp.TaskResults[0]
-	if !r.OK {
-		return fmt.Errorf("%s: %s", r.Type, r.Message)
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("%s: %w", r.Type, err)
 	}
 	if err := json.Unmarshal([]byte(r.PayloadJSON), v); err != nil {
 		return fmt.Errorf("%s: decode the task result: %w", label, err)
@@ -289,13 +294,11 @@ func submitPlan(ctx context.Context, req rpc.Request) rpc.Response {
 	// it in-process would put a second writer on the same rows and race
 	// the daemon (e.g. UNIQUE constraint on worktrees.path). Surface it.
 	if !errors.Is(err, rpc.ErrDaemonUnreachable) {
-		return rpc.Response{Kind: rpc.KindError, Message: err.Error()}
+		return rpc.ErrorResponse(err)
 	}
 	if StrictDaemon() {
-		return rpc.Response{
-			Kind:    rpc.KindError,
-			Message: err.Error() + " — strict mode (--require-daemon): refusing to run in-process; start it with `treeman daemon start`",
-		}
+		return rpc.ErrorResponse(fmt.Errorf(
+			"%w — strict mode (--require-daemon): refusing to run in-process; start it with `treeman daemon start`", err))
 	}
 	// Say so BEFORE running: without this line a task the user expects
 	// to queue detached silently blocks the terminal for the whole
@@ -304,7 +307,7 @@ func submitPlan(ctx context.Context, req rpc.Request) rpc.Response {
 		Warn("daemon unreachable — running in-process (blocks until done; `treeman daemon start` restores detached dispatch)")
 	resp, err = daemon.RunPlanInProcess(ctx, *req.RunPlan)
 	if err != nil {
-		return rpc.Response{Kind: rpc.KindError, Message: err.Error()}
+		return rpc.ErrorResponse(err)
 	}
 	return resp
 }
@@ -325,12 +328,23 @@ func subscribeRun(ctx context.Context, runID string) (<-chan rpc.EventEnvelope, 
 	return rpc.SubscribeEvents(ctx, args)
 }
 
-// streamPlanEvents prints the live event tail for a foreground plan and
-// returns when the daemon emits the terminal event: nil on plan:end,
-// an error on a run_plan error event. A closed channel (daemon gone)
-// returns a best-effort error.
-func streamPlanEvents(out *ui.Output, ch <-chan rpc.EventEnvelope, label string) error {
-	for ev := range ch {
+// streamPlanEvents prints the live event tail of a plan run with --wait
+// and returns when the daemon emits the terminal event: nil on
+// plan:end, an error on a run_plan error event. It stops early when
+// ctx ends or the daemon goes away.
+func streamPlanEvents(ctx context.Context, ch <-chan rpc.EventEnvelope, label string) error {
+	out := ui.OutputFrom(ctx)
+	for {
+		var ev rpc.EventEnvelope
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for %s: %w", label, ctx.Err())
+		case got, open := <-ch:
+			if !open {
+				return fmt.Errorf("%s: daemon closed the event stream before completion", label)
+			}
+			ev = got
+		}
 		switch ev.EventType {
 		case store.EvtPlanEnd:
 			return nil
@@ -341,10 +355,9 @@ func streamPlanEvents(out *ui.Output, ch <-chan rpc.EventEnvelope, label string)
 		}
 		printTaskEvent(out, ev)
 	}
-	return fmt.Errorf("%s: daemon closed the event stream before completion", label)
 }
 
-// printTaskEvent renders one streamed event line for a foreground plan.
+// printTaskEvent renders one streamed event line of a plan run with --wait.
 func printTaskEvent(out *ui.Output, ev rpc.EventEnvelope) {
 	switch ev.Level {
 	case store.LevelError, store.LevelWarn:
@@ -412,18 +425,22 @@ func dbResetCmd() *cli.Command {
 		Usage:         "re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			&cli.StringFlag{
 				Name:  "engine",
 				Usage: "restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
 			},
 			&cli.BoolFlag{
-				Name:  "dry-run",
-				Usage: "list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere",
+				Name:    "dry-run",
+				Aliases: []string{"n"},
+				Usage:   "list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere",
 			},
-			foregroundFlag(),
-		},
+		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			selector, err := worktreeArg(c, 0)
 			if err != nil {
 				return err
@@ -444,7 +461,7 @@ func dbResetCmd() *cli.Command {
 				Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
 				InheritedEnv: shellenv.Inherited(),
 			}
-			return runResultTask[cliout.Preparation](ctx, task, c.Bool("foreground"), "db reset")
+			return runResultTask[cliout.Preparation](ctx, task, wait, "db reset")
 		},
 	}, variant[cliout.StorePlan]("dry-run"))
 }
@@ -455,14 +472,17 @@ func dbSaveCmd() *cli.Command {
 		Usage:         "capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			&cli.StringFlag{
 				Name:  "engine",
 				Usage: "restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
 			},
-			foregroundFlag(),
-		},
+		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			selector, err := worktreeArg(c, 0)
 			if err != nil {
 				return err
@@ -477,7 +497,7 @@ func dbSaveCmd() *cli.Command {
 				Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
 				InheritedEnv: shellenv.Inherited(),
 			}
-			return runResultTask[cliout.BranchSaves](ctx, task, c.Bool("foreground"), "db save")
+			return runResultTask[cliout.BranchSaves](ctx, task, wait, "db save")
 		},
 	})
 }
@@ -557,16 +577,18 @@ func HookCmd() *cli.Command {
 			Name:      "run",
 			Usage:     "run a hook phase in a worktree using its repo's config",
 			ArgsUsage: "<" + hooks.JoinTriggers(hooks.ManualTriggers()) + "> " + worktreeArgUsage,
-			Flags: []cli.Flag{
-				foregroundFlag(),
-			},
+			Flags:     waitFlags(),
 			Action: func(ctx context.Context, c *cli.Command) error {
+				wait, err := waitFrom(c)
+				if err != nil {
+					return err
+				}
 				if c.NArg() < 1 {
 					return clierr.Usagef("<%s> is required", hooks.JoinTriggers(hooks.ManualTriggers()))
 				}
 				trigger, err := hooks.ParseManualTrigger(c.Args().First())
 				if err != nil {
-					return err
+					return clierr.Usagef("%v", err)
 				}
 				phase := trigger.String()
 				selector, err := worktreeArg(c, 1)
@@ -583,7 +605,7 @@ func HookCmd() *cli.Command {
 					Params:       map[string]string{rpc.ParamPhase: phase},
 					InheritedEnv: shellenv.Inherited(),
 				}
-				return runResultTask[cliout.HookTriggerRun](ctx, task, c.Bool("foreground"), "hook "+phase)
+				return runResultTask[cliout.HookTriggerRun](ctx, task, wait, "hook "+phase)
 			},
 		})},
 	}
@@ -1001,7 +1023,7 @@ func SchemaCmd() *cli.Command {
 
 func schemaInstall(ctx context.Context, c *cli.Command) error {
 	if c.Bool("global") && c.Bool("url") {
-		return errors.New("--global and --url are mutually exclusive")
+		return clierr.Usagef("--global and --url are mutually exclusive")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -1118,8 +1140,8 @@ func daemonReload(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return daemonCallError(err)
 	}
-	if resp.Kind == rpc.KindError {
-		return fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("daemon: %w", err)
 	}
 	out := ui.OutputFrom(ctx)
 	if repoPath == "" {
@@ -1130,11 +1152,11 @@ func daemonReload(ctx context.Context, c *cli.Command) error {
 	return nil
 }
 
-// daemonCallError classifies the failure of an RPC to treemand: an
-// unreachable daemon is daemon_unavailable, naming how to start it.
+// daemonCallError names how to start treemand when an RPC to it failed
+// because it is not running.
 func daemonCallError(err error) error {
 	if errors.Is(err, rpc.ErrDaemonUnreachable) {
-		return clierr.Classify(clierr.KindDaemonUnavailable, fmt.Errorf("%w (start it with `treeman daemon start`)", err))
+		return fmt.Errorf("%w (start it with `treeman daemon start`)", err)
 	}
 	return err
 }
@@ -1148,8 +1170,8 @@ func daemonState(ctx context.Context, _ *cli.Command) error {
 	if err != nil {
 		return daemonCallError(err)
 	}
-	if resp.Kind == rpc.KindError {
-		return fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("daemon: %w", err)
 	}
 	if resp.State == nil {
 		return errors.New("daemon returned no state snapshot")
@@ -1276,12 +1298,8 @@ func daemonInstall(ctx context.Context, c *cli.Command) error {
 }
 
 func daemonUninstall(ctx context.Context, _ *cli.Command) error {
-	confirmed, err := ui.Confirm("remove the treemand systemd/launchd auto-start unit?", ui.AnswerNo)
-	if err != nil {
+	if err := ui.RequireConfirmation("remove the treemand systemd/launchd auto-start unit?", ui.AnswerNo); err != nil {
 		return err
-	}
-	if !confirmed {
-		return errors.New("aborted")
 	}
 	uninstall := daemonctl.UninstallSystemd
 	if runtime.GOOS == "darwin" {
@@ -1481,7 +1499,7 @@ func InitCmd() *cli.Command {
 	return withResult[cliout.Scaffold](&cli.Command{
 		Name: "init",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "force"},
+			&cli.BoolFlag{Name: "force", Usage: "overwrite an existing config file"},
 			&cli.BoolFlag{
 				Name:  "global",
 				Usage: "scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml",

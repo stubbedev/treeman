@@ -31,6 +31,7 @@ func MainCmd() *cli.Command {
 			withResult[cliout.MainWorktree](&cli.Command{
 				Name:   "enable",
 				Usage:  "opt the repo root into the watcher lifecycle",
+				Flags:  waitFlags(),
 				Action: mainEnableAction,
 			}),
 			withResult[cliout.MainWorktree](&cli.Command{
@@ -54,6 +55,10 @@ func MainCmd() *cli.Command {
 }
 
 func mainEnableAction(ctx context.Context, c *cli.Command) error {
+	wait, err := waitFrom(c)
+	if err != nil {
+		return err
+	}
 	repoRoot, err := resolveRepo()
 	if err != nil {
 		return err
@@ -64,23 +69,18 @@ func mainEnableAction(ctx context.Context, c *cli.Command) error {
 	if err := patchMainWorktreeConfig(ctx, repoRoot, true); err != nil {
 		return err
 	}
+	ui.OutputFrom(ctx).Success("main worktree enabled (%s)", repoRoot)
 	// Kick off setup hooks + prepare for the freshly-enrolled main row.
 	// The reload above is synchronous: by the time it returns, Enroll
 	// MainWorktree has run and the row exists, so FinalizeWorktree
 	// routes through the main-wt path (slug.ForMain + Config.ForMain) and
 	// fires create-* hooks with $TREEMAN_IS_MAIN=1.
-	resp := submitPlan(ctx, rpc.Plan(false, rpc.One(finalizeTask(repoRoot, repoRoot))))
-	if err := resp.Failure(); err != nil {
+	if err := dispatchTask(ctx, finalizeTask(repoRoot, repoRoot), wait, "main worktree setup"); err != nil {
 		return fmt.Errorf(
-			"main worktree enabled (%s), but its setup hooks + prepare failed: %w\nretry with `treeman worktree finalize .` at the repo root",
+			"main worktree enabled (%s), but its setup hooks + prepare failed: %w\nretry with `treeman worktree finalize main --wait`",
 			repoRoot,
 			err,
 		)
-	}
-	if resp.Kind == rpc.KindPlanQueued {
-		ui.OutputFrom(ctx).Success("main worktree enabled (%s) — setup hooks + prepare queued (see `treeman logs tail --follow`)", repoRoot)
-	} else {
-		ui.OutputFrom(ctx).Success("main worktree enabled (%s) — setup hooks + prepare complete", repoRoot)
 	}
 	return printMainStatus(ctx, repoRoot)
 }
@@ -92,13 +92,13 @@ func mainDisableAction(ctx context.Context, c *cli.Command) error {
 	}
 	// Purge runs in the daemon, BEFORE we patch the config: the daemon
 	// loads config from disk, so it must see the still-enabled engine +
-	// template defs that the purge needs. Streamed foreground so the
+	// template defs that the purge needs. Waited on so the
 	// disable below only fires once the per-branch DROP loop has finished.
 	if c.Bool("purge") {
 		if err := dispatchTask(ctx, rpc.Task{
 			Type: rpc.TaskMainPurgeDBs, RepoPath: repoRoot,
 			InheritedEnv: shellenv.Inherited(),
-		}, true, "main purge"); err != nil {
+		}, waitSpec{block: true}, "main purge"); err != nil {
 			ui.OutputFrom(ctx).Warn("purge: %v", err)
 			ui.OutputFrom(ctx).Hint("config left enabled; re-run `treeman main disable --purge` after fixing the engine reachability issue")
 			return nil

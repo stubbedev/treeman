@@ -95,7 +95,7 @@ func Dispatch(ctx context.Context, st *State, shutdown chan<- struct{}, req rpc.
 		return handleRunPlan(ctx, st, req)
 
 	default:
-		return errResp("unknown method: " + req.Method)
+		return rpc.ErrorResponse(fmt.Errorf("unknown method: %s", req.Method))
 	}
 }
 
@@ -112,11 +112,11 @@ func stampIdentity(resp *rpc.Response) {
 // handleRepoRegister ensures the repo row exists and returns its ID.
 func handleRepoRegister(ctx context.Context, st *State, req rpc.Request) rpc.Response {
 	if req.RepoRegister == nil {
-		return errResp("repo_register: missing args")
+		return rpc.ErrorResponse(errors.New("repo_register: missing args"))
 	}
 	id, err := st.Store.EnsureRepo(ctx, req.RepoRegister.Path, req.RepoRegister.Name)
 	if err != nil {
-		return errResp(err.Error())
+		return rpc.ErrorResponse(err)
 	}
 	return rpc.Response{Kind: rpc.KindRepoRegistered, RepoID: id}
 }
@@ -136,13 +136,13 @@ func handleWatcherList(st *State) rpc.Response {
 func handleWatcherStart(ctx context.Context, st *State, req rpc.Request) rpc.Response {
 	args := req.WatcherStart
 	if args == nil {
-		return errResp("watcher_start: missing args")
+		return rpc.ErrorResponse(errors.New("watcher_start: missing args"))
 	}
 	if args.RepoPath == "" {
-		return errResp("watcher_start: empty repo_path")
+		return rpc.ErrorResponse(errors.New("watcher_start: empty repo_path"))
 	}
 	if err := StartWorktreeWatcher(ctx, st, args.RepoPath, args.WorktreePath); err != nil {
-		return errResp(fmt.Sprintf("watcher_start of %s: %v", args.WorktreePath, err))
+		return rpc.ErrorResponse(fmt.Errorf("watcher_start of %s: %w", args.WorktreePath, err))
 	}
 	return rpc.Response{Kind: rpc.KindOk}
 }
@@ -154,7 +154,7 @@ func handleConfigReload(st *State, req rpc.Request) rpc.Response {
 		repoPath = req.ConfigReload.RepoPath
 	}
 	if st.ConfigReloader == nil {
-		return errResp("config_reload: reloader not initialised")
+		return rpc.ErrorResponse(errors.New("config_reload: reloader not initialised"))
 	}
 	var err error
 	if repoPath == "" {
@@ -163,7 +163,7 @@ func handleConfigReload(st *State, req rpc.Request) rpc.Response {
 		err = st.ConfigReloader.ReloadRepo(st.BgCtx, repoPath)
 	}
 	if err != nil {
-		return errResp(err.Error())
+		return rpc.ErrorResponse(err)
 	}
 	return rpc.Response{Kind: rpc.KindOk}
 }
@@ -171,10 +171,10 @@ func handleConfigReload(st *State, req rpc.Request) rpc.Response {
 // handleRepoRemove validates args and removes a repo from the registry.
 func handleRepoRemove(ctx context.Context, st *State, req rpc.Request) rpc.Response {
 	if req.RepoRemove == nil || req.RepoRemove.RepoPath == "" {
-		return errResp("repo_remove: missing repo_path")
+		return rpc.ErrorResponse(errors.New("repo_remove: missing repo_path"))
 	}
 	if err := removeRepoFromRegistry(ctx, st, req.RepoRemove.RepoPath, req.RepoRemove.Force); err != nil {
-		return errResp(err.Error())
+		return rpc.ErrorResponse(err)
 	}
 	return rpc.Response{Kind: rpc.KindOk}
 }
@@ -182,11 +182,11 @@ func handleRepoRemove(ctx context.Context, st *State, req rpc.Request) rpc.Respo
 // handleWorktreeList validates args and lists the repo's active worktrees.
 func handleWorktreeList(ctx context.Context, st *State, req rpc.Request) rpc.Response {
 	if req.WorktreeList == nil {
-		return errResp("worktree_list: missing args")
+		return rpc.ErrorResponse(errors.New("worktree_list: missing args"))
 	}
 	paths, err := listWorktreePaths(ctx, st, req.WorktreeList.RepoPath)
 	if err != nil {
-		return errResp(err.Error())
+		return rpc.ErrorResponse(err)
 	}
 	return rpc.Response{
 		Kind:      rpc.KindWorktreeList,
@@ -230,7 +230,7 @@ func DispatchStreaming(ctx context.Context, st *State, conn net.Conn, req rpc.Re
 		// Best-effort error envelope; a failed write means the client
 		// has likely already closed.
 		if err := json.NewEncoder(conn).
-			Encode(&rpc.Response{Kind: rpc.KindError, Message: "not a streaming method: " + req.Method}); err != nil {
+			Encode(new(rpc.ErrorResponse(fmt.Errorf("not a streaming method: %s", req.Method)))); err != nil {
 			slog.Debug("streaming error envelope dropped", "method", req.Method, "err", err)
 		}
 	}
@@ -268,7 +268,7 @@ func streamEvents(ctx context.Context, st *State, conn net.Conn, req rpc.Request
 	}
 	repoID, worktreeID, err := resolveSubscribeIDs(ctx, st, args)
 	if err != nil {
-		refusal := rpc.Response{Kind: rpc.KindError, Message: err.Error()}
+		refusal := rpc.ErrorResponse(err)
 		stampIdentity(&refusal)
 		if werr := json.NewEncoder(conn).Encode(&refusal); werr != nil {
 			slog.Warn("event subscribe: send refusal", "err", werr, "refusal", err)
@@ -569,16 +569,12 @@ func handleSyncStatus(ctx context.Context, st *State, req rpc.Request) rpc.Respo
 	}
 	statuses, err := SyncStatusSnapshot(ctx, st, filter)
 	if err != nil {
-		return errResp(err.Error())
+		return rpc.ErrorResponse(err)
 	}
 	return rpc.Response{
 		Kind:        rpc.KindSyncStatus,
 		SyncedRepos: statuses,
 	}
-}
-
-func errResp(msg string) rpc.Response {
-	return rpc.Response{Kind: rpc.KindError, Message: msg}
 }
 
 // listWorktreePaths returns the active worktree paths for a repo,

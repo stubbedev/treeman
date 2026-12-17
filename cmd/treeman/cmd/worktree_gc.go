@@ -15,6 +15,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/store"
@@ -70,20 +71,24 @@ func WtGcCmd() *cli.Command {
 
 With no selector, --stale 30d applies (the safe default). --dry-run
 prints the plan and reclaimable bytes without touching anything.`,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			repoFilterFlag("worktrees"),
 			&cli.StringFlag{
 				Name:  "merged",
 				Usage: "delete worktrees whose branch is merged into the default branch (or =<ref>)",
 			},
 			&cli.StringFlag{Name: "stale", Usage: "duration without activity after which caches are reclaimed (e.g. 30d; '' disables)"},
-			&cli.BoolFlag{Name: "dry-run", Usage: "print the plan + reclaimable bytes; change nothing"},
-		},
+			&cli.BoolFlag{Name: "dry-run", Aliases: []string{"n"}, Usage: "print the plan + reclaimable bytes; change nothing"},
+		}, waitFlags()...),
 		Action: runWorktreeGc,
 	})
 }
 
 func runWorktreeGc(ctx context.Context, c *cli.Command) error {
+	wait, err := waitFrom(c)
+	if err != nil {
+		return err
+	}
 	stale, deleteMerged, mergedRef, err := gcSelectors(c.String("stale"), c.String("merged"), c.IsSet("merged"))
 	if err != nil {
 		return err
@@ -133,15 +138,10 @@ func runWorktreeGc(ctx context.Context, c *cli.Command) error {
 	if dryRun {
 		return out.Result(plan, func(w io.Writer) { printLines(w, lines) })
 	}
-	confirmed, err := ui.Confirm(fmt.Sprintf("Reclaim %s?", humanBytes(plan.Bytes)), ui.AnswerYes, lines...)
-	if err != nil {
+	if err := ui.RequireConfirmation(fmt.Sprintf("Reclaim %s?", humanBytes(plan.Bytes)), ui.AnswerYes, lines...); err != nil {
 		return err
 	}
-	if !confirmed {
-		out.Info("aborted: nothing touched")
-		return nil
-	}
-	done, err := gcExecute(ctx, cands)
+	done, err := gcExecute(ctx, cands, wait)
 	if len(done.Candidates) > 0 || err == nil {
 		done.Skipped = skipped
 		if perr := out.Result(done, func(w io.Writer) {
@@ -177,7 +177,7 @@ func gcSelectors(staleStr, mergedStr string, mergedSet bool) (stale time.Duratio
 	if staleStr != "" {
 		stale, err = parseDaysDuration(staleStr)
 		if err != nil {
-			return 0, false, "", fmt.Errorf("--stale: %w", err)
+			return 0, false, "", clierr.Usagef("--stale: %v", err)
 		}
 	}
 	if mergedSet {
@@ -374,18 +374,18 @@ func mergedIntoRef(ctx context.Context, repoRoot, ref string) map[string]bool {
 // teardown (hooks + databases + git worktree remove + registry row);
 // caches candidates just remove the regenerable dirs. It returns what
 // was reclaimed, and every failure.
-func gcExecute(ctx context.Context, cands []gcCandidate) (cliout.Reclaim, error) {
+func gcExecute(ctx context.Context, cands []gcCandidate, w waitSpec) (cliout.Reclaim, error) {
 	out := ui.OutputFrom(ctx)
 	done := cliout.Reclaim{Candidates: []cliout.ReclaimedSpace{}}
 	var errs []error
 	for _, cand := range cands {
 		switch cand.action {
 		case "delete":
-			if _, err := wt.Delete(ctx, wt.DeleteRequest{
+			if err := teardown(ctx, wt.DeleteRequest{
 				RepoRoot: cand.repoPath,
 				WtPath:   cand.row.Path,
 				Env:      shellenv.Inherited(),
-			}, cliSink{out}); err != nil {
+			}, w); err != nil {
 				errs = append(errs, fmt.Errorf("delete %s: %w", cand.row.Path, err))
 				continue
 			}

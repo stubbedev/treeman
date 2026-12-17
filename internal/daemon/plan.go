@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/stubbedev/treeman/internal/atomicfile"
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/hooks"
@@ -39,7 +40,7 @@ import (
 // subscriber knows when it finished.
 func handleRunPlan(ctx context.Context, st *State, req rpc.Request) rpc.Response {
 	if req.RunPlan == nil {
-		return errResp("run_plan: missing args")
+		return rpc.ErrorResponse(errors.New("run_plan: missing args"))
 	}
 	args := *req.RunPlan
 	id := args.RunID
@@ -55,7 +56,7 @@ func handleRunPlan(ctx context.Context, st *State, req rpc.Request) rpc.Response
 	}
 
 	if err := announceQueuedFinalizes(withTrigger(runid.With(ctx, id), requested), st, args.Groups); err != nil {
-		return errResp("run_plan: " + err.Error())
+		return rpc.ErrorResponse(fmt.Errorf("run_plan: %w", err))
 	}
 	safeGo(lblPlanRun, "", func() {
 		bg := withTrigger(runid.With(st.BgCtx, id), requested)
@@ -138,6 +139,7 @@ func ExecutePlan(ctx context.Context, st *State, groups [][]rpc.Task) []rpc.Task
 				res := rpc.TaskResult{Type: task.Type, OK: err == nil, PayloadJSON: string(payload)}
 				if err != nil {
 					res.Message = err.Error()
+					res.Code = clierr.Code(err)
 				}
 				laneResults[i] = append(laneResults[i], res)
 				if err != nil {

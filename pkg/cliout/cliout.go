@@ -77,12 +77,13 @@ const (
 	CodeDaemonUnavailable ErrorCode = "daemon_unavailable"
 	CodeTimeout           ErrorCode = "timeout"
 	CodeConflict          ErrorCode = "conflict"
+	CodeInterrupted       ErrorCode = "interrupted"
 	CodeFailed            ErrorCode = "failed"
 )
 
 // ErrorCodes lists every ErrorCode, in documentation order.
 var ErrorCodes = []ErrorCode{
-	CodeUsage, CodeNotFound, CodeAmbiguous, CodeDaemonUnavailable, CodeTimeout, CodeConflict, CodeFailed,
+	CodeUsage, CodeNotFound, CodeAmbiguous, CodeDaemonUnavailable, CodeTimeout, CodeConflict, CodeInterrupted, CodeFailed,
 }
 
 // Error is the one line a failed command writes to stderr with --json.

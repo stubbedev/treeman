@@ -16,6 +16,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/gitx"
@@ -169,15 +170,16 @@ func gitPush() *cli.Command {
 				return errors.New("detached HEAD; nothing to push")
 			}
 			if reason := gitx.ProtectedPush(branch, gpProtectedGlobs(ctx, dir)); reason != "" {
-				confirmed, err := ui.Confirm("Push: "+reason+" — continue?", ui.AnswerYes)
-				if err != nil || !confirmed {
+				if err := ui.RequireConfirmation("Push: "+reason+" — continue?", ui.AnswerYes); err != nil {
 					return err
 				}
 			}
 			// Divergence: upstream ahead → push will be rejected without --force.
 			if n, _ := gitcmd.String(ctx, dir, "rev-list", "--count", "HEAD..@{u}"); n != "" && n != "0" {
-				confirmed, err := ui.Confirm(fmt.Sprintf("Push: upstream is ahead by %s commit(s) — continue?", n), ui.AnswerYes)
-				if err != nil || !confirmed {
+				if err := ui.RequireConfirmation(
+					fmt.Sprintf("Push: upstream is ahead by %s commit(s) — continue?", n),
+					ui.AnswerYes,
+				); err != nil {
 					return err
 				}
 			}
@@ -342,7 +344,7 @@ func gitDiff() *cli.Command {
 			}
 			if target == "" {
 				if c.Bool("patch") {
-					return errors.New("--patch needs a comparison branch (pass one or use --pick)")
+					return clierr.Usagef("--patch needs a comparison branch (pass one or use --pick)")
 				}
 				// plain working-tree diff; git pages itself
 				return runGit(ctx, dir, "diff")
@@ -413,7 +415,7 @@ func gitPull() *cli.Command {
 			}
 			if c.Bool("base") {
 				if c.Bool("all") || c.Bool("pick") {
-					return errors.New("--base cannot be combined with --all or --pick")
+					return clierr.Usagef("--base cannot be combined with --all or --pick")
 				}
 				base, err := currentBranchBase(ctx, dir)
 				if err != nil {
@@ -534,8 +536,7 @@ func gitStash() *cli.Command {
 						return nil
 					}
 					n := len(strings.Split(list, "\n"))
-					confirmed, err := ui.Confirm(fmt.Sprintf("Drop all %d stash(es)?", n), ui.AnswerYes)
-					if err != nil || !confirmed {
+					if err := ui.RequireConfirmation(fmt.Sprintf("Drop all %d stash(es)?", n), ui.AnswerYes); err != nil {
 						return err
 					}
 					return runGit(ctx, dir, "stash", "clear")
@@ -567,8 +568,7 @@ func gitWipe() *cli.Command {
 				return err
 			}
 			if c.Bool("all") {
-				confirmed, err := ui.Confirm("Wipe working changes + entire stash stack?", ui.AnswerYes)
-				if err != nil || !confirmed {
+				if err := ui.RequireConfirmation("Wipe working changes + entire stash stack?", ui.AnswerYes); err != nil {
 					return err
 				}
 				if err := gitcmd.Run(ctx, dir, "stash", "push", "-u"); err != nil {
@@ -583,8 +583,7 @@ func gitWipe() *cli.Command {
 			if !dirty {
 				return nil
 			}
-			confirmed, err := ui.Confirm("Wipe non-pushed changes on local branch?", ui.AnswerYes)
-			if err != nil || !confirmed {
+			if err := ui.RequireConfirmation("Wipe non-pushed changes on local branch?", ui.AnswerYes); err != nil {
 				return err
 			}
 			wiped, err := wipeChanges(ctx, dir)

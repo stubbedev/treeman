@@ -105,7 +105,7 @@ the worktree dormant until it is first used: going into it, `treeman
 prepare` or `treeman db reset` in it, or `treeman worktree finalize`.
 Creating twenty worktrees to read code costs twenty checkouts, not
 twenty dependency installs. `treeman worktree create PROJ-123 --setup`
-sets it up right away; add `--foreground` to stream progress and block
+sets it up right away; add `--wait` to stream progress and block
 until its databases exist, or run `treeman worktree wait PROJ-123`
 later. `treeman status` and
 `treeman tui` show every worktree's health at a glance.

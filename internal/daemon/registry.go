@@ -7,8 +7,35 @@ import (
 	"log/slog"
 	"strconv"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/store"
 )
+
+// RemovableRepo is the registry id of repoPath for `registry remove`. It
+// fails with a not-found error when the repo is not enrolled and, unless
+// force, with a conflict error while any of its worktrees is active, so
+// a routine removal does not silently orphan running services.
+func RemovableRepo(ctx context.Context, st *store.Store, repoPath string, force bool) (int64, error) {
+	repoID, err := st.LookupRepoID(ctx, repoPath)
+	if err != nil {
+		return 0, fmt.Errorf("look up the registry id of %s: %w", repoPath, err)
+	}
+	if repoID == 0 {
+		return 0, clierr.Classify(clierr.KindNotFound, fmt.Errorf("repo not enrolled: %s", repoPath))
+	}
+	if force {
+		return repoID, nil
+	}
+	n, err := st.CountActiveWorktreesForRepo(ctx, repoID)
+	if err != nil {
+		return 0, fmt.Errorf("count the active worktrees of %s: %w", repoPath, err)
+	}
+	if n > 0 {
+		return 0, clierr.Classify(clierr.KindConflict, fmt.Errorf(
+			"repo has %d active worktree(s); run `treeman worktree delete` first or re-run with --force", n))
+	}
+	return repoID, nil
+}
 
 // removeRepoFromRegistry tears down every live watcher attached to
 // `repoPath`, then deletes the repo row and its child rows (worktrees,
@@ -19,29 +46,14 @@ import (
 // "stop tracking" operation, not the destructive teardown. Callers
 // who want everything purged run `treeman worktree delete --all` first.
 //
-// When `force` is false and any worktree row still has `deleted_at IS
-// NULL`, the call fails with an explanatory error so a routine
-// invocation doesn't silently orphan running services.
+// RemovableRepo decides whether the repo may be removed.
 func removeRepoFromRegistry(ctx context.Context, st *State, repoPath string, force bool) error {
 	if repoPath == "" {
 		return errors.New("repo_remove: empty repo_path")
 	}
-	repoID, err := st.Store.LookupRepoID(ctx, repoPath)
+	repoID, err := RemovableRepo(ctx, st.Store, repoPath, force)
 	if err != nil {
-		return fmt.Errorf("lookup repo: %w", err)
-	}
-	if repoID == 0 {
-		return fmt.Errorf("repo not enrolled: %s", repoPath)
-	}
-
-	if !force {
-		n, err := st.Store.CountActiveWorktreesForRepo(ctx, repoID)
-		if err != nil {
-			return fmt.Errorf("count active worktrees: %w", err)
-		}
-		if n > 0 {
-			return fmt.Errorf("repo has %d active worktree(s); run `treeman worktree delete` first or re-run with --force", n)
-		}
+		return err
 	}
 
 	// Stop watchers BEFORE deleting rows. A live watcher

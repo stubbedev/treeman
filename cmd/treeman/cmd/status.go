@@ -106,10 +106,9 @@ Icons, labels, separators, the hover header/row templates, and custom
 formats are all configured under the global config's status: block.`,
 		Flags: []cli.Flag{
 			&cli.StringFlag{
-				Name:    "format",
-				Aliases: []string{"f"},
-				Value:   "",
-				Usage:   "table | icon | hover | waybar | <name from status.formats> (default: table on a TTY, else icon)",
+				Name:  "format",
+				Value: "",
+				Usage: "table | icon | hover | waybar | <name from status.formats> (default: table on a TTY, else icon)",
 			},
 			repoFilterFlag("worktrees"),
 			&cli.BoolFlag{

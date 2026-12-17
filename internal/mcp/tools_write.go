@@ -1104,8 +1104,8 @@ func daemonControlTool(
 		if err != nil {
 			return nil, daemonControlOut{}, err
 		}
-		if resp.Kind == rpc.KindError {
-			return nil, daemonControlOut{}, fmt.Errorf("daemon: %s", resp.Message)
+		if err := resp.Failure(); err != nil {
+			return nil, daemonControlOut{}, fmt.Errorf("daemon: %w", err)
 		}
 		detail := "config reloaded for all registered repos"
 		if in.Repo != "" {
@@ -1557,8 +1557,8 @@ func repoRemoveViaDaemon(ctx context.Context, repoRoot string, force bool) (bool
 	if err != nil {
 		return false, fmt.Errorf("remove repo %s via the daemon: %w", repoRoot, err)
 	}
-	if resp.Kind == rpc.KindError {
-		return false, fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return false, fmt.Errorf("daemon: %w", err)
 	}
 	writeMCPEvent(context.Background(), store.EvtMCPRegistryRemove, "removed "+repoRoot, 0, map[string]string{
 		"repo": repoRoot,

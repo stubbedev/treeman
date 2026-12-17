@@ -23,6 +23,10 @@ func TestExitCode(t *testing.T) {
 		{"daemon unavailable", Classify(KindDaemonUnavailable, errors.New("down")), 3},
 		{"timeout", Classify(KindTimeout, errors.New("slow")), 5},
 		{"conflict", Classify(KindConflict, errors.New("dirty")), 6},
+		{"interrupted", Classify(KindInterrupted, errors.New("signal")), 130},
+		{"coded by another process", fmt.Errorf("daemon: %w", remoteError{cliout.CodeNotFound}), 4},
+		{"coded as failed", remoteError{cliout.CodeFailed}, ExitFailure},
+		{"coded with an unknown code", remoteError{"from_a_newer_daemon"}, ExitFailure},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,5 +99,24 @@ func TestClassifyKeepsItsCause(t *testing.T) {
 	}
 	if err.Error() != "no x" {
 		t.Errorf("message = %q, want the cause's", err.Error())
+	}
+}
+
+type remoteError struct{ code cliout.ErrorCode }
+
+func (e remoteError) Error() string { return "remote " + string(e.code) }
+
+func (e remoteError) ErrorCode() cliout.ErrorCode { return e.code }
+
+func TestEveryKindHasADistinctCode(t *testing.T) {
+	seen := map[cliout.ErrorCode]Kind{}
+	for _, k := range Kinds() {
+		if prev, dup := seen[k.Code()]; dup {
+			t.Errorf("kinds %d and %d share the code %q", prev, k, k.Code())
+		}
+		seen[k.Code()] = k
+		if got, ok := kindOfCode(k.Code()); !ok || got != k {
+			t.Errorf("kindOfCode(%q) = %d, %v; want %d", k.Code(), got, ok, k)
+		}
 	}
 }

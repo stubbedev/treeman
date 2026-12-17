@@ -9,7 +9,7 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-func TestTeardownDoneFollowsTheEngineCleanupPastDeleteEnd(t *testing.T) {
+func TestTeardownEndedFollowsTheEngineCleanupPastDeleteEnd(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
 	if err != nil {
@@ -20,24 +20,25 @@ func TestTeardownDoneFollowsTheEngineCleanupPastDeleteEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newRow := func(name string) store.WorktreeRow {
+	newRow := func(name string) worktreeRow {
 		t.Helper()
 		id, err := st.EnsureWorktree(ctx, repoID, "/tmp/repo/"+name, name, name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return store.WorktreeRow{ID: id, Path: "/tmp/repo/" + name, Slug: name}
+		return worktreeRow{ID: id, Path: "/tmp/repo/" + name, Slug: name}
 	}
-	write := func(row store.WorktreeRow, level, eventType string) {
+	write := func(row worktreeRow, level, eventType string) {
 		t.Helper()
 		if err := st.WriteEvent(ctx, level, eventType, eventType, repoID, row.ID, "", 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		st.FlushEvents(ctx)
 	}
-	done := func(row store.WorktreeRow) (bool, error) {
+	done := func(row worktreeRow) (bool, error) {
 		t.Helper()
-		return teardownDone(ctx, st, row, 0)
+		ended, err := teardownEnded(ctx, st, row, store.Event{})
+		return ended && err == nil, err
 	}
 
 	row := newRow("ok")

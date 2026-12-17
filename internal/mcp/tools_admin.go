@@ -67,11 +67,11 @@ func submitMCPPlan(ctx context.Context, req rpc.Request) rpc.Response {
 		return resp
 	}
 	if !errors.Is(err, rpc.ErrDaemonUnreachable) {
-		return rpc.Response{Kind: rpc.KindError, Message: "submit plan to the daemon: " + err.Error()}
+		return rpc.ErrorResponse(fmt.Errorf("submit plan to the daemon: %w", err))
 	}
 	resp, err = daemon.RunPlanInProcess(ctx, *req.RunPlan)
 	if err != nil {
-		return rpc.Response{Kind: rpc.KindError, Message: err.Error()}
+		return rpc.ErrorResponse(err)
 	}
 	return resp
 }
@@ -277,8 +277,8 @@ func requestConfigReload(ctx context.Context, repoRoot string) error {
 	if err != nil {
 		return err
 	}
-	if resp.Kind == rpc.KindError {
-		return fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("daemon: %w", err)
 	}
 	return nil
 }

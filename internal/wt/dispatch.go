@@ -43,8 +43,8 @@ func startDaemonWatchers(ctx context.Context, repoRoot, wtPath string) error {
 	if err != nil {
 		return fmt.Errorf("ask the daemon to watch the inputs of %s: %w", wtPath, err)
 	}
-	if resp.Kind == rpc.KindError {
-		return fmt.Errorf("ask the daemon to watch the inputs of %s: %s", wtPath, resp.Message)
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("ask the daemon to watch the inputs of %s: %w", wtPath, err)
 	}
 	return nil
 }

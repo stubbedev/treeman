@@ -110,8 +110,10 @@ func gitDiscard() *cli.Command {
 			if len(res.Indices) == 0 {
 				return nil
 			}
-			confirmed, err := ui.Confirm("Discard changes on "+plural(len(res.Indices), "file", "files")+" (irreversible)?", ui.AnswerNo)
-			if err != nil || !confirmed {
+			if err := ui.RequireConfirmation(
+				"Discard changes on "+plural(len(res.Indices), "file", "files")+" (irreversible)?",
+				ui.AnswerNo,
+			); err != nil {
 				return err
 			}
 			for _, idx := range res.Indices {
@@ -176,8 +178,10 @@ func gitBranchDelete() *cli.Command {
 			if len(res.Indices) == 0 {
 				return nil
 			}
-			confirmed, err := ui.Confirm("Delete "+plural(len(res.Indices), "local branch", "local branches")+"?", ui.AnswerNo)
-			if err != nil || !confirmed {
+			if err := ui.RequireConfirmation(
+				"Delete "+plural(len(res.Indices), "local branch", "local branches")+"?",
+				ui.AnswerNo,
+			); err != nil {
 				return err
 			}
 			for _, idx := range res.Indices {

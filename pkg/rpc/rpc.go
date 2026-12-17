@@ -16,8 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/sunpath"
 
+	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/safego"
 )
 
@@ -26,8 +28,27 @@ import (
 // "daemon absent" (safe to fall back to in-process execution) from a
 // post-dial I/O failure (encode/decode/timeout), where the daemon MAY
 // already be running the plan and re-running it in-process would race
-// the daemon's writer. Only the former is safe to retry locally.
-var ErrDaemonUnreachable = errors.New("daemon unreachable")
+// the daemon's writer. Only the former is safe to retry locally. It
+// carries the daemon_unavailable code, so a command that fails with it
+// exits with that code's status.
+var ErrDaemonUnreachable error = &CodedError{Code: cliout.CodeDaemonUnavailable, Message: "daemon unreachable"}
+
+// CodedError is a failure with its stable error code, as treemand
+// reports it over the socket, so the class of a failure survives the
+// process boundary.
+type CodedError struct {
+	Code    cliout.ErrorCode
+	Message string
+}
+
+func (e *CodedError) Error() string {
+	return e.Message
+}
+
+// ErrorCode is the stable error code of e.
+func (e *CodedError) ErrorCode() cliout.ErrorCode {
+	return e.Code
+}
 
 // ProtocolMismatchError reports a daemon whose wire protocol predates
 // (or postdates) this CLI. Method/args the CLI sends may not exist on
@@ -486,10 +507,11 @@ func CurrentRequester() *Requester {
 // PayloadJSON carries the task-specific structured result (e.g. prepare
 // outcomes) for callers that asked for --json.
 type TaskResult struct {
-	Type        string `json:"type"`
-	OK          bool   `json:"ok"`
-	Message     string `json:"message,omitempty"`
-	PayloadJSON string `json:"payload_json,omitempty"`
+	Type        string           `json:"type"`
+	OK          bool             `json:"ok"`
+	Message     string           `json:"message,omitempty"`
+	Code        cliout.ErrorCode `json:"code,omitempty"`
+	PayloadJSON string           `json:"payload_json,omitempty"`
 }
 
 // ─────────────────────────── Response ───────────────────────────
@@ -500,14 +522,21 @@ type TaskResult struct {
 // succeeded.
 func (r Response) Failure() error {
 	if r.Kind == KindError {
-		return errors.New(r.Message)
+		return &CodedError{Code: r.Code, Message: r.Message}
 	}
 	for _, t := range r.TaskResults {
 		if !t.OK {
-			return errors.New(t.Message)
+			return &CodedError{Code: t.Code, Message: t.Message}
 		}
 	}
 	return nil
+}
+
+// ErrorResponse is the error envelope of err, carrying its stable error
+// code so the receiving CLI exits with the same status as it would for
+// err in-process.
+func ErrorResponse(err error) Response {
+	return Response{Kind: KindError, Message: err.Error(), Code: clierr.Code(err)}
 }
 
 // Response kinds. Wire shape: {"kind": "ok", ...}.
@@ -565,7 +594,8 @@ type Response struct {
 	// per matching event.
 	Event *EventEnvelope `json:"event,omitempty"`
 	// Error
-	Message string `json:"message,omitempty"`
+	Message string           `json:"message,omitempty"`
+	Code    cliout.ErrorCode `json:"code,omitempty"`
 }
 
 // DaemonStateSnapshot is the rich runtime view returned by
@@ -634,7 +664,7 @@ func SubscribeEvents(ctx context.Context, args EventSubscribeArgs) (<-chan Event
 	d := net.Dialer{Timeout: 1500 * time.Millisecond}
 	conn, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("dial %s — is treemand running? %w: %w", path, ErrDaemonUnreachable, err)
+		return nil, nil, dialError(ctx, path, err)
 	}
 	req := Request{Method: MethodEventSubscribe, EventSubscribe: &args}
 	if err := json.NewEncoder(conn).Encode(&req); err != nil {
@@ -729,6 +759,16 @@ func awaitSubscribed(ctx context.Context, conn net.Conn, dec *json.Decoder) erro
 	}
 }
 
+// dialError is the failure to dial the daemon socket at path: an
+// unreachable daemon, unless ctx ended first — the caller gave up, which
+// says nothing about whether treemand runs.
+func dialError(ctx context.Context, path string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("dial %s: %w", path, err)
+	}
+	return fmt.Errorf("dial %s — is treemand running? %w: %w", path, ErrDaemonUnreachable, err)
+}
+
 // Call dials the daemon, sends one Request, reads one Response,
 // closes. Default timeout 5s for I/O.
 func Call(ctx context.Context, req Request) (Response, error) {
@@ -739,7 +779,7 @@ func Call(ctx context.Context, req Request) (Response, error) {
 	d := net.Dialer{Timeout: 1500 * time.Millisecond}
 	conn, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
-		return Response{}, fmt.Errorf("dial %s — is treemand running? %w: %w", path, ErrDaemonUnreachable, err)
+		return Response{}, dialError(ctx, path, err)
 	}
 	defer func() { _ = conn.Close() }()
 

@@ -52,8 +52,8 @@ func syncNowTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in syncNowIn) (
 	if err != nil {
 		return nil, syncNowOut{}, fmt.Errorf("daemon: %w", err)
 	}
-	if resp.Kind == rpc.KindError {
-		return nil, syncNowOut{}, fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return nil, syncNowOut{}, fmt.Errorf("daemon: %w", err)
 	}
 	return nil, syncNowOut{Repos: resp.SyncedRepos, Errors: resp.SyncErrors}, nil
 }
@@ -84,8 +84,8 @@ func syncStatusTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in syncStatu
 	if err != nil {
 		return nil, syncStatusOut{}, fmt.Errorf("daemon: %w", err)
 	}
-	if resp.Kind == rpc.KindError {
-		return nil, syncStatusOut{}, fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return nil, syncStatusOut{}, fmt.Errorf("daemon: %w", err)
 	}
 	return nil, syncStatusOut{Repos: resp.SyncedRepos}, nil
 }

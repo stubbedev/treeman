@@ -13,6 +13,13 @@ import (
 	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
+// awaitFinalize is `worktree wait --timeout timeout` on wt after anchor.
+func awaitFinalize(ctx context.Context, st *store.Store, wt worktreeRow, anchor store.Event, timeout time.Duration) error {
+	return waitSpec{block: true, timeout: timeout}.await(ctx, "the finalize of "+wt.Slug, func(ctx context.Context) error {
+		return awaitDaemonWork(ctx, st, finalizeWork, wt, anchor)
+	})
+}
+
 // waitCtx carries an Output whose stderr is not a terminal, as under a
 // script.
 func waitCtx(t *testing.T) context.Context {
@@ -21,7 +28,7 @@ func waitCtx(t *testing.T) context.Context {
 }
 
 // TestPollFinalizeQuietPipedOutput pins the scripting contract (#54):
-// with piped stderr pollFinalize must stay byte-conservative — no
+// with piped stderr awaitDaemonWork must stay byte-conservative — no
 // spinner redraws on stderr, only the final result. It must also succeed the moment the
 // worktree:create:end event lands, and surface the failure message on
 // an error event.
@@ -41,9 +48,9 @@ func TestPollFinalizeQuietPipedOutput(t *testing.T) {
 			time.Sleep(600 * time.Millisecond)
 			_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateEnd, "done", repoID, wtID, "", 0, nil)
 		}()
-		err := pollFinalize(waitCtx(t), st, wt, store.Event{}, 5*time.Second)
+		err := awaitFinalize(waitCtx(t), st, wt, store.Event{}, 5*time.Second)
 		if err != nil {
-			t.Fatalf("pollFinalize should succeed on create:end, got %v", err)
+			t.Fatalf("awaitDaemonWork should succeed on create:end, got %v", err)
 		}
 	})
 
@@ -63,8 +70,8 @@ func TestPollFinalizeQuietPipedOutput(t *testing.T) {
 		); err != nil {
 			t.Fatal(err)
 		}
-		if err := pollFinalize(waitCtx(t), st, wtDormant, store.Event{}, 5*time.Second); err != nil {
-			t.Fatalf("pollFinalize should succeed on create:dormant, got %v", err)
+		if err := awaitFinalize(waitCtx(t), st, wtDormant, store.Event{}, 5*time.Second); err != nil {
+			t.Fatalf("awaitDaemonWork should succeed on create:dormant, got %v", err)
 		}
 	})
 
@@ -86,15 +93,15 @@ func TestPollFinalizeQuietPipedOutput(t *testing.T) {
 		); err != nil {
 			t.Fatal(err)
 		}
-		err := pollFinalize(waitCtx(t), st, wtErr, store.Event{}, 5*time.Second)
+		err := awaitFinalize(waitCtx(t), st, wtErr, store.Event{}, 5*time.Second)
 		if err == nil || !strings.Contains(err.Error(), "migrate exploded") {
 			t.Fatalf("want failure carrying the event message, got %v", err)
 		}
 	})
 
 	t.Run("timeout", func(t *testing.T) {
-		err := pollFinalize(waitCtx(t), st, wt, store.Event{ID: 1 << 62, Ts: 1 << 62}, time.Second)
-		if err == nil || !strings.Contains(err.Error(), "timed out") {
+		err := awaitFinalize(waitCtx(t), st, wt, store.Event{ID: 1 << 62, Ts: 1 << 62}, time.Second)
+		if err == nil || !strings.Contains(err.Error(), "gave up waiting for the finalize of slug after 1s") {
 			t.Fatalf("want timeout error, got %v", err)
 		}
 		if code := clierr.Code(err); code != cliout.CodeTimeout {
@@ -122,7 +129,7 @@ func TestPollFinalizeSpinnerOnlyOnTTY(t *testing.T) {
 		_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateEnd, "done", repoID, wtID, "", 0, nil)
 	}()
 	c := newCapturedOutput(t, ui.ModePlain)
-	if err := pollFinalize(c.ctx, st, wt, store.Event{}, 5*time.Second); err != nil {
+	if err := awaitFinalize(c.ctx, st, wt, store.Event{}, 5*time.Second); err != nil {
 		t.Fatalf("piped poll should succeed: %v", err)
 	}
 	if got := c.stderr.String(); strings.Contains(got, "\r") || strings.Count(got, "\n") != 1 {
@@ -162,7 +169,7 @@ func TestWaitIgnoresThePreviousFinalizeOnceANewOneIsQueued(t *testing.T) {
 		time.Sleep(600 * time.Millisecond)
 		_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateEnd, "done", repoID, wtID, "", 0, nil)
 	}()
-	if err := pollFinalize(waitCtx(t), st, wt, anchor, 5*time.Second); err != nil {
+	if err := awaitFinalize(waitCtx(t), st, wt, anchor, 5*time.Second); err != nil {
 		t.Fatalf("wait must report the queued run, not the previous run's failure: %v", err)
 	}
 }
@@ -196,7 +203,7 @@ func TestWaitFailsFastWhenTheFinalizeIsDeferred(t *testing.T) {
 	}
 
 	started := time.Now()
-	err = pollFinalize(waitCtx(t), st, wt, anchor, 30*time.Second)
+	err = awaitFinalize(waitCtx(t), st, wt, anchor, 30*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "rebase in progress") || !strings.Contains(err.Error(), "deferred") {
 		t.Fatalf("want a deferral error carrying the event message, got %v", err)
 	}

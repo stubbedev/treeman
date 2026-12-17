@@ -10,19 +10,18 @@ import (
 	"testing"
 )
 
-// TestForegroundFlags pins the #50 wait-semantics acceptance criteria
-// that don't need engines or a TTY: `wt create --foreground --json`
-// still prints the payload; piped foreground output stays plain (no
-// ANSI escapes); `wt delete --foreground` on a queued teardown exits
-// only after worktree:delete:end (the row is gone); and --foreground
-// composes with --yes/--force.
-func TestForegroundFlags(t *testing.T) {
-	t.Run("delete --foreground blocks until delete:end", func(t *testing.T) {
+// TestWaitFlag pins the #50 wait-semantics acceptance criteria
+// that don't need engines or a TTY: piped --wait output stays plain
+// (no ANSI escapes); `wt delete --wait` on a queued teardown exits
+// only after the teardown, its engine cleanup included (the row is
+// gone); and --wait composes with --yes.
+func TestWaitFlag(t *testing.T) {
+	t.Run("delete --wait blocks until delete:end", func(t *testing.T) {
 		e := newEnv(t)
 		repo, wtA, _ := makeWorktreeFixture(t, e)
-		res := e.run(t, repo, "wt", "delete", wtA, "--foreground", "--yes")
+		res := e.run(t, repo, "wt", "delete", wtA, "--wait", "--yes")
 		if res.err != nil {
-			t.Fatalf("delete --foreground: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
+			t.Fatalf("delete --wait: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
 		}
 		if !strings.Contains(res.stdout+res.stderr, "torn down") {
 			t.Errorf("expected the torn-down confirmation line:\n%s\n%s", res.stdout, res.stderr)
@@ -31,14 +30,14 @@ func TestForegroundFlags(t *testing.T) {
 		// for the teardown instead of returning at dispatch time.
 		list := e.run(t, repo, "wt", "list", "--json")
 		if strings.Contains(list.stdout, "wtA-fixture") {
-			t.Errorf("worktree row still present after delete --foreground:\n%s", list.stdout)
+			t.Errorf("worktree row still present after delete --wait:\n%s", list.stdout)
 		}
 		if strings.Contains(list.stdout, filepath.Base(wtA)) {
-			t.Errorf("worktree %s still listed after delete --foreground:\n%s", wtA, list.stdout)
+			t.Errorf("worktree %s still listed after delete --wait:\n%s", wtA, list.stdout)
 		}
 	})
 
-	t.Run("delete --foreground blocks until the engine cleanup is done", func(t *testing.T) {
+	t.Run("delete --wait blocks until the engine cleanup is done", func(t *testing.T) {
 		e := newEnv(t)
 		repo, wtA, _ := makeWorktreeFixture(t, e)
 		marker := filepath.Join(t.TempDir(), "after-engines-ran")
@@ -51,21 +50,21 @@ func TestForegroundFlags(t *testing.T) {
 		if err := st.MarkWorktreeSetUp(context.Background(), row.ID); err != nil {
 			t.Fatal(err)
 		}
-		res := e.run(t, repo, "wt", "delete", wtA, "--foreground", "--yes")
+		res := e.run(t, repo, "wt", "delete", wtA, "--wait", "--yes")
 		if res.err != nil {
-			t.Fatalf("delete --foreground: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
+			t.Fatalf("delete --wait: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
 		}
 		if _, err := os.Stat(marker); err != nil {
-			t.Fatalf("delete --foreground returned before the background engine cleanup ran its delete-after-engines hook: %v", err)
+			t.Fatalf("delete --wait returned before the background engine cleanup ran its delete-after-engines hook: %v", err)
 		}
 	})
 
-	t.Run("piped foreground output is plain", func(t *testing.T) {
+	t.Run("piped --wait output is plain", func(t *testing.T) {
 		e := newEnv(t)
 		repo, wtA, _ := makeWorktreeFixture(t, e)
-		res := e.run(t, repo, "wt", "delete", wtA, "--foreground", "--yes")
+		res := e.run(t, repo, "wt", "delete", wtA, "--wait", "--yes")
 		if res.err != nil {
-			t.Fatalf("delete --foreground: %v", res.err)
+			t.Fatalf("delete --wait: %v", res.err)
 		}
 		if strings.Contains(res.stdout+res.stderr, "\x1b[") {
 			t.Errorf("piped output must carry no ANSI escapes:\n%s\n%s", res.stdout, res.stderr)

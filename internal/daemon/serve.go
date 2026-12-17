@@ -95,7 +95,7 @@ func readRequestLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 // reject answers a request that could not be read with an error
 // envelope, best effort: the peer may already be gone.
 func reject(enc *json.Encoder, err error) {
-	if eerr := enc.Encode(&rpc.Response{Kind: rpc.KindError, Message: err.Error()}); eerr != nil {
+	if eerr := enc.Encode(new(rpc.ErrorResponse(err))); eerr != nil {
 		slog.Debug("request rejection dropped", "err", err, "write_err", eerr)
 	}
 }

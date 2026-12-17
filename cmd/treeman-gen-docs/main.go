@@ -59,20 +59,6 @@ var shellIntegrationSection = strings.Join([]string{
 	"    tm - --remove        # cd back + drop current worktree if clean",
 	"    tm list              # passthrough to `treeman worktree list`",
 	"",
-	"## Exit codes",
-	"",
-	"Scripts can rely on the following process exit codes:",
-	"",
-	"| Code | Meaning |",
-	"|---|---|",
-	"| 0 | Command succeeded — including informational results like `daemon status` reporting the daemon down (a status, not a failure) |",
-	"| 1 | Command failed: unreachable engine, denied confirmation, a worktree name that matches several worktrees, any hard error |",
-	"| 2 | Usage: an unknown flag (a removed spelling such as `--repo` names its replacement), an extra argument, or a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |",
-	"| 3 | Daemon unavailable: `daemon status --fail-if-down` with the daemon down, or a command that only talks to the daemon (`daemon state`, `daemon reload`, `sync`) while it is not reachable |",
-	"| 4 | Not found: a `[worktree]` (or `-w`) that matches no registered worktree; the message lists up to five close names |",
-	"| 5 | Timeout: a wait (`worktree wait`, `worktree delete --foreground`) gave up; the work may still be running |",
-	"| 6 | Conflict: refused by a safety check — a destroy confirmation was declined, or the worktree is in use by another process |",
-	"",
 	"",
 }, "\n")
 
@@ -133,6 +119,7 @@ func main() {
 		renderCommand(&b, sub, []string{app.Name})
 	}
 	b.WriteString(shellIntegrationSection)
+	b.WriteString(exitCodesSection())
 
 	write(os.Args[1], b.String())
 	write(os.Args[2], jsonReference(app))

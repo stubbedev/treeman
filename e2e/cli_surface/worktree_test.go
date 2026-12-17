@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stubbedev/treeman/internal/clierr"
 )
 
 // makeWorktreeFixture lays down a git repo + .treeman.yaml, registers
@@ -347,9 +349,7 @@ func TestWtWait(t *testing.T) {
 	// blocking the test suite. A missing finalize event = the wait
 	// should NOT find one in the registry and should report so.
 	res := e.run(t, repo, "worktree", "wait", "feat_a", "--timeout", "1s", "--quiet")
-	if res.err == nil {
-		t.Errorf("expected wt wait to error when no finalize event present, got stdout:\n%s", res.stdout)
-	}
+	wantExit(t, res, clierr.KindTimeout.ExitCode())
 }
 
 // TestColorFlag pins the --color global override on a pipe: never and
@@ -745,29 +745,29 @@ func TestWtAlias(t *testing.T) {
 	})
 }
 
-// TestWtCreateForegroundSurfacesFailure pins #117: a create whose plan
+// TestWtCreateWaitSurfacesFailure pins #117: a create whose plan
 // fails instantly (here: a .treeman.yaml that does not parse) must exit
-// non-zero with the cause under --foreground, not hang waiting for a
+// non-zero with the cause under --wait, not hang waiting for a
 // terminal event the subscription missed — and must not have dispatched
 // the create twice.
-func TestWtCreateForegroundSurfacesFailure(t *testing.T) {
+func TestWtCreateWaitSurfacesFailure(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
 	t.Cleanup(func() { stopDaemon(t, e) })
 	writeConfig(t, repo, "connections:\n  mysql: {host: 127.0.0.1, port: not-a-port}\n")
 
 	done := make(chan cliResult, 1)
-	go func() { done <- e.run(t, repo, "worktree", "create", "feature/x", "--foreground") }()
+	go func() { done <- e.run(t, repo, "worktree", "create", "feature/x", "--wait") }()
 	select {
 	case res := <-done:
 		if res.err == nil {
-			t.Fatalf("create --foreground succeeded on a broken config\nstdout:\n%s", res.stdout)
+			t.Fatalf("create --wait succeeded on a broken config\nstdout:\n%s", res.stdout)
 		}
 		if !strings.Contains(res.stderr, "connections.mysql") {
 			t.Errorf("stderr lacks the config error:\n%s", res.stderr)
 		}
 	case <-time.After(60 * time.Second):
-		t.Fatal("create --foreground hung on a failing plan")
+		t.Fatal("create --wait hung on a failing plan")
 	}
 	if out := gitOut(t, repo, "worktree", "list", "--porcelain"); strings.Contains(out, "feature/x") {
 		t.Errorf("worktree created despite the failed plan:\n%s", out)
@@ -775,10 +775,10 @@ func TestWtCreateForegroundSurfacesFailure(t *testing.T) {
 }
 
 // TestSwitchSurfacesSetupFailure pins issue #129: a create whose setup
-// hook fails must not look like a success. `switch --foreground` blocks
+// hook fails must not look like a success. `switch --wait` blocks
 // until setup ends and exits non-zero naming the hook, without handing
 // the cd shim a path; a later plain switch into that worktree warns on
-// stderr; and a foreground create only reports ready once its hooks ran.
+// stderr; and a create with --wait only reports ready once its hooks ran.
 func TestSwitchSurfacesSetupFailure(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
@@ -793,15 +793,15 @@ hooks:
     - run: "touch setup-ran"
 `)
 
-	failed := e.run(t, repo, "worktree", "switch", "feature/x", "--foreground")
+	failed := e.run(t, repo, "worktree", "switch", "feature/x", "--wait")
 	if failed.err == nil {
-		t.Fatalf("switch --foreground with a failing hook exited 0\nstdout:\n%s\nstderr:\n%s", failed.stdout, failed.stderr)
+		t.Fatalf("switch --wait with a failing hook exited 0\nstdout:\n%s\nstderr:\n%s", failed.stdout, failed.stderr)
 	}
 	if !strings.Contains(failed.stderr, "create-before-engines") {
 		t.Errorf("failure does not name the hook:\n%s", failed.stderr)
 	}
 	if strings.TrimSpace(failed.stdout) != "" {
-		t.Errorf("failed foreground switch printed a path for the cd shim: %q", failed.stdout)
+		t.Errorf("failed switch --wait printed a path for the cd shim: %q", failed.stdout)
 	}
 	wtX := filepath.Join(repo, ".worktrees", "feature", "x")
 	if _, err := os.Stat(wtX); err != nil {
@@ -822,11 +822,11 @@ hooks:
 	if err := os.WriteFile(gate, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ok := e.run(t, repo, "worktree", "create", "feature/y", "--foreground")
+	ok := e.run(t, repo, "worktree", "create", "feature/y", "--wait")
 	if ok.err != nil {
-		t.Fatalf("create --foreground: %v\nstderr:\n%s", ok.err, ok.stderr)
+		t.Fatalf("create --wait: %v\nstderr:\n%s", ok.err, ok.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".worktrees", "feature", "y", "setup-ran")); err != nil {
-		t.Errorf("create --foreground returned before its setup hooks ran: %v", err)
+		t.Errorf("create --wait returned before its setup hooks ran: %v", err)
 	}
 }

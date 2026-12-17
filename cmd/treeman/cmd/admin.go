@@ -19,6 +19,7 @@ import (
 	"github.com/stubbedev/treeman/internal/atomicfile"
 	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/daemon"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/snapshot"
@@ -96,11 +97,11 @@ to remove anyway; this only deletes registry rows and never destroys
 external resources.
 
 Examples:
-  treeman registry remove --repo /abs/path
-  treeman registry remove --repo /abs/path --force
-  treeman registry remove --repo /abs/path --yes`,
+  treeman -C /abs/path registry remove
+  treeman -C /abs/path registry remove --force
+  treeman -C /abs/path registry remove --yes`,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "force", Aliases: []string{"f"}, Usage: "remove even when active worktrees exist"},
+			&cli.BoolFlag{Name: "force", Usage: "remove even when active worktrees exist"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			repoRoot, err := resolveRepo()
@@ -108,12 +109,8 @@ Examples:
 				return err
 			}
 			force := c.Bool("force")
-			confirmed, err := ui.Confirm(fmt.Sprintf("remove %s from the treeman registry?", repoRoot), ui.AnswerNo)
-			if err != nil {
+			if err := ui.RequireConfirmation(fmt.Sprintf("remove %s from the treeman registry?", repoRoot), ui.AnswerNo); err != nil {
 				return err
-			}
-			if !confirmed {
-				return errors.New("aborted")
 			}
 
 			// Daemon path first — preferred so live watchers stop in
@@ -132,21 +129,9 @@ Examples:
 				return err
 			}
 			defer func() { _ = st.Close() }()
-			repoID, err := st.LookupRepoID(ctx, repoRoot)
+			repoID, err := daemon.RemovableRepo(ctx, st, repoRoot, force)
 			if err != nil {
 				return err
-			}
-			if repoID == 0 {
-				return fmt.Errorf("repo not enrolled: %s", repoRoot)
-			}
-			if !force {
-				n, err := st.CountActiveWorktreesForRepo(ctx, repoID)
-				if err != nil {
-					return err
-				}
-				if n > 0 {
-					return fmt.Errorf("repo has %d active worktree(s); run `treeman worktree delete` first or re-run with --force", n)
-				}
 			}
 			if err := st.RemoveRepo(ctx, repoID); err != nil {
 				return err
@@ -177,8 +162,8 @@ func registryRemoveViaDaemon(ctx context.Context, repoRoot string, force bool) (
 		ui.OutputFrom(ctx).Warn("daemon RPC failed (%v) — falling back to direct SQLite", err)
 		return false, nil
 	}
-	if resp.Kind == rpc.KindError {
-		return false, fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return false, fmt.Errorf("daemon: %w", err)
 	}
 	return true, nil
 }
@@ -207,10 +192,12 @@ func SnapshotsCmd() *cli.Command {
 			withResult[cliout.SnapshotsPurge](&cli.Command{
 				Name:  "purge",
 				Usage: "drop every cached snapshot for this repo and force the next prepare to rebuild",
-				Flags: []cli.Flag{
-					foregroundFlag(),
-				},
+				Flags: waitFlags(),
 				Action: func(ctx context.Context, c *cli.Command) error {
+					wait, err := waitFrom(c)
+					if err != nil {
+						return err
+					}
 					repoRoot, err := resolveRepo()
 					if err != nil {
 						return err
@@ -219,7 +206,7 @@ func SnapshotsCmd() *cli.Command {
 						Type: rpc.TaskSnapshotsPurge, RepoPath: repoRoot,
 						InheritedEnv: shellenv.Inherited(),
 					}
-					return runResultTask[cliout.SnapshotsPurge](ctx, task, c.Bool("foreground"), "snapshots purge")
+					return runResultTask[cliout.SnapshotsPurge](ctx, task, wait, "snapshots purge")
 				},
 			}),
 		},
@@ -350,10 +337,12 @@ func snapshotsPruneCmd() *cli.Command {
 	return withResult[cliout.SnapshotsPrune](&cli.Command{
 		Name:  "prune",
 		Usage: "delete snapshot rows whose engine-side template no longer exists (orphans); live templates untouched",
-		Flags: []cli.Flag{
-			foregroundFlag(),
-		},
+		Flags: waitFlags(),
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			repoRoot, err := resolveRepo()
 			if err != nil {
 				return err
@@ -362,7 +351,7 @@ func snapshotsPruneCmd() *cli.Command {
 				Type: rpc.TaskSnapshotsPrune, RepoPath: repoRoot,
 				InheritedEnv: shellenv.Inherited(),
 			}
-			return runResultTask[cliout.SnapshotsPrune](ctx, task, c.Bool("foreground"), "snapshots prune")
+			return runResultTask[cliout.SnapshotsPrune](ctx, task, wait, "snapshots prune")
 		},
 	})
 }

@@ -8,7 +8,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/urfave/cli/v3"
 
@@ -21,9 +23,21 @@ import (
 func main() {
 	app := treemanapp.New()
 	wireCommandNotFound(app)
-	if err := app.Run(context.Background(), os.Args); err != nil {
-		fail(app, err)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	err := app.Run(ctx, os.Args)
+	interrupted := ctx.Err() != nil
+	stop()
+	if err == nil {
+		return
 	}
+	if interrupted {
+		err = clierr.Classify(clierr.KindInterrupted, err)
+	}
+	fail(app, err)
 }
 
 // fail reports err on stderr — as the one JSON line of --json, else

@@ -73,3 +73,16 @@ func TestConfirmReadsTheAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireConfirmationRefusesADecline(t *testing.T) {
+	var out strings.Builder
+	env := promptEnv{in: strings.NewReader("n\n"), out: &out, terminal: true}
+	err := requireConfirmation(env, "drop it?", AnswerYes, nil)
+	if clierr.ExitCode(err) != clierr.KindConflict.ExitCode() || !strings.Contains(err.Error(), "drop it?") {
+		t.Fatalf("err = %v, want a conflict naming the question", err)
+	}
+	env = promptEnv{in: strings.NewReader("y\n"), out: &out, terminal: true}
+	if err := requireConfirmation(env, "drop it?", AnswerNo, nil); err != nil {
+		t.Fatalf("an accepted confirmation must proceed, got %v", err)
+	}
+}

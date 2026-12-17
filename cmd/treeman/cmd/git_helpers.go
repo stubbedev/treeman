@@ -104,19 +104,18 @@ type switchRoute func(ctx context.Context, repoRoot, branch string, opts spawnOp
 // spawnOpts are the create knobs shared by every path that may spawn a
 // worktree for a branch.
 type spawnOpts struct {
-	from       string
-	noFetch    bool
-	foreground bool
+	from    string
+	noFetch bool
+	wait    waitSpec
 }
 
 // switchFlags is the flag set both switch commands share (runSwitch
 // reads exactly these).
 func switchFlags() []cli.Flag {
-	return []cli.Flag{
+	return append([]cli.Flag{
 		&cli.StringFlag{Name: "from", Usage: "base branch when creating"},
 		&cli.BoolFlag{Name: "no-fetch", Usage: "skip the pre-checkout fetch"},
-		&cli.BoolFlag{Name: "foreground", Aliases: []string{"wait"}, Usage: foregroundUsage},
-	}
+	}, waitFlags()...)
 }
 
 // checkoutRoute — the `git switch` policy (was gcb): branch live in a
@@ -291,12 +290,16 @@ func switchAction(ctx context.Context, c *cli.Command) error {
 }
 
 func runSwitch(ctx context.Context, c *cli.Command, route switchRoute) error {
+	wait, err := waitFrom(c)
+	if err != nil {
+		return err
+	}
 	repoRoot, err := resolveRepo()
 	if err != nil {
 		return err
 	}
 	branch := c.Args().First()
-	opts := spawnOpts{from: c.String("from"), noFetch: c.Bool("no-fetch"), foreground: c.Bool("foreground")}
+	opts := spawnOpts{from: c.String("from"), noFetch: c.Bool("no-fetch"), wait: wait}
 	if branch == "" {
 		return switchInteractive(ctx, repoRoot, opts, route)
 	}

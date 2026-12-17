@@ -32,8 +32,10 @@ const (
 	// KindTimeout is a wait that gave up; the work may still be running.
 	KindTimeout
 	// KindConflict is a refusal by a safety check: a dirty worktree, one
-	// in use by another process, or a destroy that was declined.
+	// in use by another process, or a confirmation that was declined.
 	KindConflict
+	// KindInterrupted is a command stopped by SIGINT or SIGTERM.
+	KindInterrupted
 )
 
 type kindInfo struct {
@@ -48,6 +50,7 @@ var kinds = [...]kindInfo{
 	KindDaemonUnavailable: {3, cliout.CodeDaemonUnavailable},
 	KindTimeout:           {5, cliout.CodeTimeout},
 	KindConflict:          {6, cliout.CodeConflict},
+	KindInterrupted:       {130, cliout.CodeInterrupted},
 }
 
 // Kinds lists every Kind.
@@ -85,6 +88,29 @@ func (e *Error) Unwrap() error {
 	return e.Cause
 }
 
+// ErrorCode is the stable --json error code of e's Kind.
+func (e *Error) ErrorCode() cliout.ErrorCode {
+	return e.Kind.Code()
+}
+
+// Coded is an error that carries its stable error code: an *Error, or
+// one decoded from another process, such as a failure treemand reported
+// over its socket.
+type Coded interface {
+	error
+	ErrorCode() cliout.ErrorCode
+}
+
+// kindOfCode is the Kind whose stable error code is code.
+func kindOfCode(code cliout.ErrorCode) (Kind, bool) {
+	for _, k := range Kinds() {
+		if k.Code() == code {
+			return k, true
+		}
+	}
+	return 0, false
+}
+
 // Usagef builds a KindUsage error.
 func Usagef(format string, args ...any) error {
 	return &Error{Kind: KindUsage, Message: fmt.Sprintf(format, args...)}
@@ -96,13 +122,14 @@ func Classify(k Kind, err error) error {
 	return &Error{Kind: k, Message: err.Error(), Cause: err}
 }
 
-// KindOf reports the Kind of the first Error in err's chain.
+// KindOf reports the Kind of the first Coded error in err's chain whose
+// code names one.
 func KindOf(err error) (Kind, bool) {
-	var e *Error
+	var e Coded
 	if !errors.As(err, &e) {
 		return 0, false
 	}
-	return e.Kind, true
+	return kindOfCode(e.ErrorCode())
 }
 
 // ExitCode maps err to the process exit status: its Kind's code, or

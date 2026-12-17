@@ -38,17 +38,8 @@ With `--json` it writes one line to stderr and nothing to stdout:
 
 A command acting on several targets (`worktree delete a b`,
 `worktree gc`) prints its result for the targets it completed even when
-others failed, and then exits non-zero.
-
-| Code | Exit | When |
-|---|---|---|
-| `usage` | 2 | the command cannot run as given: an unknown flag or argument, a missing argument, or a confirmation or picker without a terminal |
-| `not_found` | 4 | a name matches nothing: no such worktree, repo, generation or log |
-| `ambiguous` | 1 | a name matches several worktrees equally well; the message lists them |
-| `daemon_unavailable` | 3 | the command needs treemand and it is not reachable |
-| `timeout` | 5 | a wait gave up; the work may still be running |
-| `conflict` | 6 | a safety check refused: a declined destroy confirmation, or a worktree in use by another process |
-| `failed` | 1 | the operation ran and failed |
+others failed, and then exits non-zero. [Exit codes](#exit-codes) lists
+every code with its exit status.
 
 **Pager.** Nothing is paged by default. `--pager` pages the output of the
 commands with long output (`logs`, `config show`) through `$PAGER`
@@ -120,7 +111,7 @@ The worktree stays dormant (no setup hooks, no databases) until it is
 first used: `treeman worktree go` into it, `treeman prepare`,
 `treeman db reset` or `treeman worktree finalize` sets it up.
 --setup sets it up right away instead. Default is dispatch-and-return;
---foreground subscribes to the run's events and blocks until finalize
+--wait subscribes to the run's events and blocks until finalize
 completes (its live progress lines are plain text on stderr,
 machine-parseable when piped).
 
@@ -130,7 +121,7 @@ progress goes to stderr.
 Examples:
   treeman worktree create PROJ-1234
   treeman worktree create feature/x --from origin/develop
-  treeman worktree create feature/x --setup --foreground   # block until its databases exist
+  treeman worktree create feature/x --setup --wait   # block until its databases exist
   cd "$(treeman worktree create feat)"
 ```
 
@@ -144,7 +135,8 @@ Examples:
 | `--skip-hooks` | checkout only: no create hooks, no databases (links/copies/patches still applied inline) |
 | `--skip-prepare` | run hooks/links/copies/patches but provision no databases |
 | `--no-fetch` | skip the pre-create `git fetch origin <base>` (defaults on so new branches pick up upstream commits) |
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree delete`
 
@@ -157,9 +149,9 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 ```
 Runs teardown hooks + DB teardown + git worktree remove, then
 removes the registry row. The teardown is dispatched to the daemon
-over the RPC socket — the CLI returns immediately. --foreground
-instead blocks until the teardown's worktree:delete:end event lands
-(live spinner on a TTY). If the daemon can't be reached (even after
+over the RPC socket — the CLI returns immediately. --wait instead
+blocks until the teardown is complete, its background engine cleanup
+included (live spinner on a TTY). If the daemon can't be reached (even after
 autostart), the teardown runs in-process instead (blocks until done).
 
 A worktree that another process is still using (its working
@@ -181,7 +173,7 @@ exits non-zero.
 
 Examples:
   treeman worktree delete PROJ-1234
-  treeman worktree delete PROJ-1234 --foreground   # block until dropped
+  treeman worktree delete PROJ-1234 --wait         # block until dropped
   treeman worktree delete PROJ-1234 PROJ-5678       # several at once
   treeman worktree delete '#12'                     # by registry id
   treeman worktree delete /path/to/wt --force      # remove stale registry entry
@@ -191,10 +183,11 @@ Examples:
 
 | Flag | Usage |
 |---|---|
-| `-f`, `--force` |  |
-| `--foreground` | block until the daemon's teardown completes, its background engine cleanup included; -f stays force, as in git |
-| `--dry-run` | resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere |
+| `--force` | delete although the directory is gone (a stale registry entry) or a teardown already looks in progress, and carry on past a failed git worktree remove |
+| `-n`, `--dry-run` | resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere |
 | `--detached` |  |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree register`
 
@@ -282,15 +275,15 @@ Returns when the worktree's newest finalize ends, printing the
 worktree (with --json, its object). The finalize that follows a plain
 create leaves the worktree dormant (no setup hooks, no databases), so
 the wait ends there. To block until its databases exist, run
-`treeman worktree create <branch> --setup --foreground` or
-`treeman worktree finalize <worktree> --foreground` instead.
+`treeman worktree create <branch> --setup --wait` or
+`treeman worktree finalize <worktree> --wait` instead.
 ```
 
 `--json`: see [treeman worktree wait](cli-json.md#treeman-worktree-wait).
 
 | Flag | Usage |
 |---|---|
-| `--timeout` | give up after this duration |
+| `--timeout` | give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree finalize`
 
@@ -305,7 +298,8 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | Flag | Usage |
 |---|---|
 | `--local` | run setup + prepare in this process instead of dispatching to the daemon |
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree back`
 
@@ -345,7 +339,8 @@ which may check out in the main repo). To always land in a worktree, use
 | `--checkout` | git checkout the branch (auto-routes main vs new worktree) instead of pure path resolution |
 | `--from` | base branch (with --create/--checkout) |
 | `--no-fetch` | skip the pre-checkout `git fetch origin <base>` |
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree switch`
 
@@ -359,13 +354,19 @@ Usage: `treeman worktree switch [branch]`
 |---|---|
 | `--from` | base branch when creating |
 | `--no-fetch` | skip the pre-checkout fetch |
-| `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree prune`
 
 prune worktrees whose directory is gone (git worktree prune + registry reconcile)
 
 `--json`: see [treeman worktree prune](cli-json.md#treeman-worktree-prune).
+
+| Flag | Usage |
+|---|---|
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree gc`
 
@@ -396,7 +397,9 @@ prints the plan and reclaimable bytes without touching anything.
 | `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
 | `--merged` | delete worktrees whose branch is merged into the default branch (or =<ref>) |
 | `--stale` | duration without activity after which caches are reclaimed (e.g. 30d; '' disables) |
-| `--dry-run` | print the plan + reclaimable bytes; change nothing |
+| `-n`, `--dry-run` | print the plan + reclaimable bytes; change nothing |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman git`
 
@@ -493,7 +496,8 @@ Usage: `treeman git switch [branch]`
 |---|---|
 | `--from` | base branch when creating |
 | `--no-fetch` | skip the pre-checkout fetch |
-| `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman git amend`
 
@@ -573,7 +577,7 @@ formats are all configured under the global config's status: block.
 
 | Flag | Usage |
 |---|---|
-| `-f`, `--format` | table \| icon \| hover \| waybar \| <name from status.formats> (default: table on a TTY, else icon) |
+| `--format` | table \| icon \| hover \| waybar \| <name from status.formats> (default: table on a TTY, else icon) |
 | `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
 | `--watch` | re-render in place on an interval until Ctrl-C (terminal formats only; see --watch-interval) |
 | `--watch-interval` | refresh interval for --watch (e.g. 2s, 500ms) |
@@ -587,6 +591,11 @@ manage main-worktree enrollment (per-branch DBs at repo root)
 opt the repo root into the watcher lifecycle
 
 `--json`: see [treeman main enable](cli-json.md#treeman-main-enable).
+
+| Flag | Usage |
+|---|---|
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman main disable`
 
@@ -625,7 +634,7 @@ Usage: `treeman prepare [worktree]`
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 ```
-Default is dispatch-and-return; --foreground blocks until the
+Default is dispatch-and-return; --wait blocks until the
 prepare finished. With --json it always runs to completion and prints
 the per-database outcomes.
 ```
@@ -635,9 +644,10 @@ the per-database outcomes.
 | Flag | Usage |
 |---|---|
 | `--no-daemon` | run synchronously in this process without connecting to or starting a daemon (for CI) |
-| `--dry-run` | render the per-database pipeline plan (source dbs, dumps, migrate/seed commands, fanout) without executing anything |
+| `-n`, `--dry-run` | render the per-database pipeline plan (source dbs, dumps, migrate/seed commands, fanout) without executing anything |
 | `--fresh` | restore every templated database and its test clones from the cached template even when they are already at the current fingerprint (discards state left by earlier test runs) |
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman db`
 
@@ -656,8 +666,9 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | Flag | Usage |
 |---|---|
 | `--engine` | restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
-| `--dry-run` | list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere |
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `-n`, `--dry-run` | list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman db save`
 
@@ -672,7 +683,8 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | Flag | Usage |
 |---|---|
 | `--engine` | restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman db status`
 
@@ -713,7 +725,8 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 | Flag | Usage |
 |---|---|
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman logs`
 
@@ -1017,7 +1030,7 @@ Usage: `treeman slug [path]`
 
 | Flag | Usage |
 |---|---|
-| `--force` |  |
+| `--force` | overwrite an existing config file |
 | `--global` | scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml |
 | `--engine` | comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework |
 | `--interactive` | pick engines from a terminal picker instead of --engine (needs a terminal) |
@@ -1076,16 +1089,16 @@ to remove anyway; this only deletes registry rows and never destroys
 external resources.
 
 Examples:
-  treeman registry remove --repo /abs/path
-  treeman registry remove --repo /abs/path --force
-  treeman registry remove --repo /abs/path --yes
+  treeman -C /abs/path registry remove
+  treeman -C /abs/path registry remove --force
+  treeman -C /abs/path registry remove --yes
 ```
 
 `--json`: see [treeman registry remove](cli-json.md#treeman-registry-remove).
 
 | Flag | Usage |
 |---|---|
-| `-f`, `--force` | remove even when active worktrees exist |
+| `--force` | remove even when active worktrees exist |
 
 ### `treeman snapshots`
 
@@ -1105,7 +1118,8 @@ delete snapshot rows whose engine-side template no longer exists (orphans); live
 
 | Flag | Usage |
 |---|---|
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman snapshots purge`
 
@@ -1115,7 +1129,8 @@ drop every cached snapshot for this repo and force the next prepare to rebuild
 
 | Flag | Usage |
 |---|---|
-| `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman mcp`
 
@@ -1185,15 +1200,17 @@ All three expose the same `tm` usage matrix:
 
 ## Exit codes
 
-Scripts can rely on the following process exit codes:
+A script can branch on the exit status alone:
 
-| Code | Meaning |
-|---|---|
-| 0 | Command succeeded — including informational results like `daemon status` reporting the daemon down (a status, not a failure) |
-| 1 | Command failed: unreachable engine, denied confirmation, a worktree name that matches several worktrees, any hard error |
-| 2 | Usage: an unknown flag (a removed spelling such as `--repo` names its replacement), an extra argument, or a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |
-| 3 | Daemon unavailable: `daemon status --fail-if-down` with the daemon down, or a command that only talks to the daemon (`daemon state`, `daemon reload`, `sync`) while it is not reachable |
-| 4 | Not found: a `[worktree]` (or `-w`) that matches no registered worktree; the message lists up to five close names |
-| 5 | Timeout: a wait (`worktree wait`, `worktree delete --foreground`) gave up; the work may still be running |
-| 6 | Conflict: refused by a safety check — a destroy confirmation was declined, or the worktree is in use by another process |
+| Exit | Code | Meaning |
+|---|---|---|
+| 0 | | done — including informational results such as `daemon status` reporting the daemon down |
+| 1 | `ambiguous` | a name matches several worktrees equally well; the message lists them |
+| 1 | `failed` | the operation ran and failed: a hook exited non-zero, an engine refused |
+| 2 | `usage` | the command cannot run as given: an unknown flag (a removed spelling such as `--foreground` names its replacement), an extra or missing argument, `--timeout` without `--wait`, or a picker or confirmation without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |
+| 3 | `daemon_unavailable` | the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon state`, `daemon reload`, `sync`) |
+| 4 | `not_found` | a name matches nothing: no such worktree (the message lists up to five close names), repo, generation or log |
+| 5 | `timeout` | a wait (`--wait --timeout`, `worktree wait --timeout`) gave up; the work may still be running |
+| 6 | `conflict` | a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, a worktree in use by another process or the one you are in, a file `init` would overwrite, a repo with active worktrees |
+| 130 | `interrupted` | SIGINT or SIGTERM stopped the command; a second signal stops it at once |
 

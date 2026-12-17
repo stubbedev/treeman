@@ -143,7 +143,7 @@ func worktreeActionPicker(ctx context.Context, repoRoot string) error {
 		if werr != nil || name == "" {
 			return werr
 		}
-		created, cerr := spawnWorktree(ctx, repoRoot, rpc.WorktreeCreateArgs{Branch: name, From: base}, false)
+		created, cerr := spawnWorktree(ctx, repoRoot, rpc.WorktreeCreateArgs{Branch: name, From: base}, waitSpec{})
 		if cerr != nil {
 			return cerr
 		}
@@ -165,7 +165,12 @@ func wtPrune() *cli.Command {
 	return withResult[cliout.Prune](&cli.Command{
 		Name:  "prune",
 		Usage: "prune worktrees whose directory is gone (git worktree prune + registry reconcile)",
+		Flags: waitFlags(),
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			out := ui.OutputFrom(ctx)
 			repoRoot, err := resolveRepo()
 			if err != nil {
@@ -187,9 +192,9 @@ func wtPrune() *cli.Command {
 				if _, statErr := os.Stat(p); statErr == nil {
 					continue // directory still present
 				}
-				if _, delErr := wt.Delete(ctx, wt.DeleteRequest{
+				if delErr := teardown(ctx, wt.DeleteRequest{
 					RepoRoot: repoRoot, WtPath: p, Force: true, Env: shellenv.Inherited(),
-				}, cliSink{out}); delErr != nil {
+				}, wait); delErr != nil {
 					out.Warn("prune %s: %v", p, delErr)
 					failed++
 					continue
@@ -275,7 +280,7 @@ The worktree stays dormant (no setup hooks, no databases) until it is
 first used: ` + "`treeman worktree go`" + ` into it, ` + "`treeman prepare`" + `,
 ` + "`treeman db reset`" + ` or ` + "`treeman worktree finalize`" + ` sets it up.
 --setup sets it up right away instead. Default is dispatch-and-return;
---foreground subscribes to the run's events and blocks until finalize
+--wait subscribes to the run's events and blocks until finalize
 completes (its live progress lines are plain text on stderr,
 machine-parseable when piped).
 
@@ -285,9 +290,9 @@ progress goes to stderr.
 Examples:
   treeman worktree create PROJ-1234
   treeman worktree create feature/x --from origin/develop
-  treeman worktree create feature/x --setup --foreground   # block until its databases exist
+  treeman worktree create feature/x --setup --wait   # block until its databases exist
   cd "$(treeman worktree create feat)"`,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			&cli.StringFlag{Name: "from", Usage: "base branch"},
 			&cli.StringFlag{Name: "path", Usage: "explicit worktree path"},
 			&cli.BoolFlag{
@@ -306,9 +311,12 @@ Examples:
 				Name:  "no-fetch",
 				Usage: "skip the pre-create `git fetch origin <base>` (defaults on so new branches pick up upstream commits)",
 			},
-			foregroundFlag(),
-		},
+		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			if c.NArg() < 1 {
 				return clierr.Usagef("%s is required", c.ArgsUsage)
 			}
@@ -326,7 +334,7 @@ Examples:
 				SkipPrepare: c.Bool("skip-prepare"),
 				Setup:       c.Bool("setup"),
 			}
-			path, err := spawnWorktree(ctx, repoRoot, createArgs, c.Bool("foreground"))
+			path, err := spawnWorktree(ctx, repoRoot, createArgs, wait)
 			if err != nil {
 				return err
 			}
@@ -343,7 +351,7 @@ func printWorktree(ctx context.Context, path string) error {
 		return err
 	}
 	if !found {
-		return fmt.Errorf("the worktree at %s is not registered", path)
+		return clierr.Classify(clierr.KindNotFound, fmt.Errorf("the worktree at %s is not registered", path))
 	}
 	return printWorktreeObject(ctx, obj)
 }
@@ -370,14 +378,14 @@ func registeredWorktree(ctx context.Context, path string) (cliout.Worktree, bool
 	return obj, err == nil, err
 }
 
-// spawnWorktree creates the worktree and returns its path. In the
-// foreground it streams the daemon's progress and returns only once
+// spawnWorktree creates the worktree and returns its path. With --wait
+// it streams the daemon's progress and returns only once
 // setup hooks + prepare have finished, failing when they failed (the
 // checkout is kept); otherwise it reports the queued create and
 // returns at once.
-func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreateArgs, foreground bool) (string, error) {
+func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreateArgs, w waitSpec) (string, error) {
 	out := ui.OutputFrom(ctx)
-	if !foreground {
+	if !w.block {
 		res, err := createWorktree(ctx, args.Task(repoRoot, shellenv.Inherited()))
 		if err != nil {
 			return "", err
@@ -386,7 +394,7 @@ func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreate
 		return res.WtPath, nil
 	}
 	args.Wait = true
-	if err := foregroundTask(ctx, args.Task(repoRoot, shellenv.Inherited()), "worktree create"); err != nil {
+	if err := dispatchTask(ctx, args.Task(repoRoot, shellenv.Inherited()), w, "worktree create"); err != nil {
 		return "", err
 	}
 	path, ok, err := registryWorktreeForBranch(ctx, repoRoot, args.Branch)
@@ -448,9 +456,9 @@ func wtDelete() *cli.Command {
 		ArgsUsage: worktreesArgUsage,
 		Description: `Runs teardown hooks + DB teardown + git worktree remove, then
 removes the registry row. The teardown is dispatched to the daemon
-over the RPC socket — the CLI returns immediately. --foreground
-instead blocks until the teardown's worktree:delete:end event lands
-(live spinner on a TTY). If the daemon can't be reached (even after
+over the RPC socket — the CLI returns immediately. --wait instead
+blocks until the teardown is complete, its background engine cleanup
+included (live spinner on a TTY). If the daemon can't be reached (even after
 autostart), the teardown runs in-process instead (blocks until done).
 
 A worktree that another process is still using (its working
@@ -472,28 +480,32 @@ exits non-zero.
 
 Examples:
   treeman worktree delete PROJ-1234
-  treeman worktree delete PROJ-1234 --foreground   # block until dropped
+  treeman worktree delete PROJ-1234 --wait         # block until dropped
   treeman worktree delete PROJ-1234 PROJ-5678       # several at once
   treeman worktree delete '#12'                     # by registry id
   treeman worktree delete /path/to/wt --force      # remove stale registry entry`,
-		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "force", Aliases: []string{"f"}},
+		Flags: append([]cli.Flag{
 			&cli.BoolFlag{
-				Name:  "foreground",
-				Usage: "block until the daemon's teardown completes, its background engine cleanup included; -f stays force, as in git",
+				Name:  "force",
+				Usage: "delete although the directory is gone (a stale registry entry) or a teardown already looks in progress, and carry on past a failed git worktree remove",
 			},
 			&cli.BoolFlag{
-				Name:  "dry-run",
-				Usage: "resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere",
+				Name:    "dry-run",
+				Aliases: []string{"n"},
+				Usage:   "resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere",
 			},
 			// `--detached` runs the teardown inline in this process
 			// instead of dispatching it to the daemon over the socket.
 			// Kept as a manual escape hatch (debugging / daemon-less
 			// teardown); nothing sets it automatically. Not in help.
 			&cli.BoolFlag{Name: "detached", Hidden: true},
-		},
+		}, waitFlags()...),
 		ShellComplete: completeWorktrees,
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			selectors := c.Args().Slice()
 
 			// No target → interactive multi-select over the repo's
@@ -529,9 +541,9 @@ Examples:
 				return previewDeletes(ctx, targets)
 			}
 			return runDelete(ctx, deleteOptions{
-				force:      c.Bool("force"),
-				foreground: c.Bool("foreground"),
-				detached:   c.Bool("detached"),
+				force:    c.Bool("force"),
+				wait:     wait,
+				detached: c.Bool("detached"),
 			}, targets)
 		},
 	}, variant[[]cliout.StorePlan]("dry-run"))
@@ -539,9 +551,9 @@ Examples:
 
 // deleteOptions are the flags a delete runs with.
 type deleteOptions struct {
-	force      bool
-	foreground bool
-	detached   bool
+	force    bool
+	wait     waitSpec
+	detached bool
 }
 
 // runDelete deletes the targets and prints what was deleted and what
@@ -802,22 +814,25 @@ func deleteWorktreeTarget(ctx context.Context, opts deleteOptions, target wt.Che
 		Env:      shellenv.Inherited(),
 		Detached: opts.detached,
 	}
-	// --foreground: anchor a teardown poll BEFORE dispatch (the row may
-	// be marked deleted mid-teardown), then block until the teardown and
-	// its engine cleanup are done.
-	if opts.foreground {
-		return nil, deleteForeground(ctx, req)
-	}
-	_, err := wt.Delete(ctx, req, cliSink{out})
-	return nil, err
+	return nil, teardown(ctx, req, opts.wait)
 }
 
-// deleteForeground implements `wt delete --foreground` (#50): dispatch
-// the teardown, then block until pollTeardown sees it complete, engine
-// cleanup included (or the in-process teardown already finished before
-// the poll started — the pre-dispatch anchor sees the terminal event
-// either way).
-func deleteForeground(ctx context.Context, req wt.DeleteRequest) error {
+// teardown deletes the worktree req names: dispatched to the daemon, or
+// with --wait blocking until its teardown ended.
+func teardown(ctx context.Context, req wt.DeleteRequest, w waitSpec) error {
+	if !w.block {
+		_, err := wt.Delete(ctx, req, cliSink{ui.OutputFrom(ctx)})
+		return err
+	}
+	return deleteAndWait(ctx, req, w)
+}
+
+// deleteAndWait implements `wt delete --wait` (#50): anchor the
+// teardown's events BEFORE dispatch (the row may be marked deleted
+// mid-teardown), dispatch it, then block within w's timeout until the
+// teardown is complete, engine cleanup included — or return at once
+// when the teardown ran in-process.
+func deleteAndWait(ctx context.Context, req wt.DeleteRequest, w waitSpec) error {
 	out := ui.OutputFrom(ctx)
 	st, closer, err := openLogStore(ctx)
 	if err != nil {
@@ -829,100 +844,22 @@ func deleteForeground(ctx context.Context, req wt.DeleteRequest) error {
 		return fmt.Errorf("resolve %s: %w", req.WtPath, err)
 	}
 	if row.ID == 0 {
-		return fmt.Errorf("--foreground needs a registered worktree to follow, and %s is not one", req.WtPath)
+		return clierr.Usagef("--%s needs a registered worktree to follow, and %s is not one", waitFlagName, req.WtPath)
 	}
-	anchor := time.Now().UnixMilli()
+	anchor := store.Event{Ts: time.Now().UnixMilli()}
 
 	res, err := wt.Delete(ctx, req, cliSink{out})
 	if err != nil {
 		return err
 	}
 	if res.Status == wt.DeleteInline {
-		// The in-process teardown already completed synchronously.
 		out.Success("torn down: %s", req.WtPath)
 		return nil
 	}
-	return pollTeardown(ctx, st, row, anchor, time.Now().Add(10*time.Minute))
-}
-
-// pollTeardown blocks until the teardown of the row anchored at
-// `anchor` is complete: worktree:delete:end has removed the checkout and
-// the background engine cleanup has cleared the row's teardown_error.
-// worktree:delete:error, or a db:teardown:error once the checkout is
-// gone, fails it. The delete twin of pollFinalize. A spinner with the
-// elapsed time renders on a TTY; piped stderr stays silent.
-func pollTeardown(ctx context.Context, st *store.Store, row store.WorktreeRow, anchor int64, deadline time.Time) error {
-	out := ui.OutputFrom(ctx)
-	defer out.ClearLive()
-	started := time.Now()
-	frame := 0
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-		done, err := teardownDone(ctx, st, row, anchor)
-		if err != nil {
-			return err
-		}
-		if done {
-			out.ClearLive()
-			out.Success("torn down: %s", row.Path)
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return clierr.Classify(clierr.KindTimeout, fmt.Errorf("timed out waiting for teardown of %s", row.Path))
-		}
-		if out.LiveProgress() {
-			out.Live(fmt.Sprintf("%s waiting for teardown on %s — elapsed %s",
-				ui.Cyan(ui.SpinnerFrames[frame%len(ui.SpinnerFrames)]),
-				row.Slug, time.Since(started).Round(time.Second)))
-			frame++
-		}
-	}
-}
-
-// teardownDone reads how far the teardown of row anchored at anchor has
-// come: done once its checkout is removed and no engine cleanup is
-// pending, an error once either step failed.
-func teardownDone(ctx context.Context, st *store.Store, row store.WorktreeRow, anchor int64) (bool, error) {
-	rows, err := st.QueryEvents(ctx, store.EventFilter{
-		WorktreeID:  row.ID,
-		EventTypes:  []string{store.EvtWorktreeDeleteEnd, store.EvtWorktreeDeleteError, store.EvtDBTeardownError},
-		SinceMs:     anchor,
-		OldestFirst: true,
-		Limit:       50,
+	target := worktreeRow{ID: row.ID, Slug: row.Slug, Branch: row.Branch, Path: row.Path}
+	return w.await(ctx, "the teardown of "+req.WtPath, func(ctx context.Context) error {
+		return awaitDaemonWork(ctx, st, teardownWork, target, anchor)
 	})
-	if err != nil {
-		return false, err
-	}
-	removed := false
-	for _, e := range rows {
-		switch e.EventType {
-		case store.EvtWorktreeDeleteEnd:
-			removed = true
-		case store.EvtWorktreeDeleteError:
-			if e.Level == store.LevelError {
-				return false, fmt.Errorf("teardown failed: %s", e.Message)
-			}
-		case store.EvtDBTeardownError:
-			if removed {
-				return false, fmt.Errorf("checkout of %s removed, but its engine cleanup failed (the daemon retries it): %s",
-					row.Path, e.Message)
-			}
-		}
-	}
-	if !removed {
-		return false, nil
-	}
-	pending, err := st.TeardownPending(ctx, row.ID)
-	if err != nil {
-		return false, err
-	}
-	return !pending, nil
 }
 
 // refuseDeletingCurrentWorktree errors when the shell's cwd is inside
@@ -933,7 +870,8 @@ func refuseDeletingCurrentWorktree(wtPath string) error {
 		return fmt.Errorf("check whether %s is the worktree you're in: %w", wtPath, err)
 	}
 	if top == wtPath {
-		return errors.New("refusing to delete the worktree you're in — use `cd \"$(treeman worktree back --remove)\"`")
+		return clierr.Classify(clierr.KindConflict,
+			errors.New("refusing to delete the worktree you're in — use `cd \"$(treeman worktree back --remove)\"`"))
 	}
 	return nil
 }
@@ -1228,7 +1166,7 @@ func loadWtRows(ctx context.Context, st *store.Store, repoFilter, sortMode strin
 	case "mtime", "id", "":
 		orderBy = "ORDER BY w.id"
 	default:
-		return nil, fmt.Errorf("unknown --sort %q (id|mtime|visited)", sortMode)
+		return nil, clierr.Usagef("unknown --sort %q (id|mtime|visited)", sortMode)
 	}
 	//nolint:gosec // where/orderBy are fixed fragments; values are parameterized via args
 	q := `SELECT w.id, w.slug, COALESCE(w.branch,'-'), w.path, COALESCE(w.last_visited_at, 0), w.is_main, r.path
@@ -1543,11 +1481,14 @@ func wtFinalize() *cli.Command {
 		Usage:         "set a worktree up now: setup hooks + prepare, also for a dormant one (default via daemon; --local runs inline)",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			&cli.BoolFlag{Name: "local", Usage: "run setup + prepare in this process instead of dispatching to the daemon"},
-			foregroundFlag(),
-		},
+		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			selector, err := worktreeArg(c, 0)
 			if err != nil {
 				return err
@@ -1559,7 +1500,7 @@ func wtFinalize() *cli.Command {
 			if c.Bool("local") {
 				err = runLocalFinalizeFlow(ctx, target.RepoRoot, target.Path)
 			} else {
-				err = dispatchTask(ctx, finalizeTask(target.RepoRoot, target.Path), c.Bool("foreground"), "finalize")
+				err = dispatchTask(ctx, finalizeTask(target.RepoRoot, target.Path), wait, "finalize")
 			}
 			if err != nil {
 				return err
@@ -1780,7 +1721,7 @@ spawn the worktree, --checkout for full branch routing (the ` + "`git switch`" +
 which may check out in the main repo). To always land in a worktree, use
 ` + "`worktree switch`" + `.`,
 		ShellComplete: completeWorktrees,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			&cli.BoolFlag{Name: "create", Usage: "create the worktree if nothing matches"},
 			&cli.BoolFlag{
 				Name:  "checkout",
@@ -1788,9 +1729,12 @@ which may check out in the main repo). To always land in a worktree, use
 			},
 			&cli.StringFlag{Name: "from", Usage: "base branch (with --create/--checkout)"},
 			&cli.BoolFlag{Name: "no-fetch", Usage: "skip the pre-checkout `git fetch origin <base>`"},
-			foregroundFlag(),
-		},
+		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
 			if c.NArg() < 1 {
 				return clierr.Usagef("%s is required", c.ArgsUsage)
 			}
@@ -1799,7 +1743,7 @@ which may check out in the main repo). To always land in a worktree, use
 			if err != nil {
 				return err
 			}
-			opts := spawnOpts{from: c.String("from"), noFetch: c.Bool("no-fetch"), foreground: c.Bool("foreground")}
+			opts := spawnOpts{from: c.String("from"), noFetch: c.Bool("no-fetch"), wait: wait}
 
 			if c.Bool("checkout") {
 				return goCheckout(ctx, repoRoot, target, c.Bool("create"), opts)
@@ -1951,11 +1895,11 @@ func resolveGoMode(ctx context.Context, repoRoot, branch, from string, create, n
 
 // goSpawnWorktree creates a fresh worktree for <branch> and prints its
 // resolved path on stdout (create status/ports stream to stderr). A
-// foreground create whose setup fails prints no path and fails, so a
+// create with --wait whose setup fails prints no path and fails, so a
 // cd shim never lands in a half-provisioned worktree.
 func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpts) error {
 	path, err := spawnWorktree(ctx, repoRoot,
-		rpc.WorktreeCreateArgs{Branch: branch, From: opts.from, NoFetch: opts.noFetch, Setup: true}, opts.foreground)
+		rpc.WorktreeCreateArgs{Branch: branch, From: opts.from, NoFetch: opts.noFetch, Setup: true}, opts.wait)
 	if err != nil {
 		return err
 	}

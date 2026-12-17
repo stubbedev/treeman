@@ -10,6 +10,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/fspath"
 	"github.com/stubbedev/treeman/internal/gitcmd"
@@ -51,7 +52,7 @@ func PatchFilterCmd() *cli.Command {
 			mode := c.Args().Get(0)
 			relPath := c.Args().Get(1)
 			if mode != "clean" && mode != "smudge" {
-				return fmt.Errorf("patch-filter: mode must be clean or smudge (got %q)", mode)
+				return clierr.Usagef("patch-filter: mode must be clean or smudge (got %q)", mode)
 			}
 			return runPatchFilter(ctx, mode, relPath, os.Stdin, os.Stdout)
 		},

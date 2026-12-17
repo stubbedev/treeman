@@ -6,7 +6,6 @@ package treemanapp
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 
@@ -56,8 +55,8 @@ func enterDir(c *cli.Command) error {
 	return nil
 }
 
-// removedFlags names the replacement of each flag spelling #309
-// removed, for the usage error of a command that no longer takes it.
+// removedFlags names the replacement of each flag spelling #309, #312
+// and #313 removed, for the usage error of a command that no longer takes it.
 // A flag a command still declares (status --repo, logs tail -w) never
 // reaches this table.
 var removedFlags = map[string]string{
@@ -68,6 +67,8 @@ var removedFlags = map[string]string{
 	"print-path": "--print-path was removed: stdout carries only the result, so `cd \"$(treeman worktree create <branch>)\"` works as is",
 	"tsv":        "--tsv was removed: pass the global --plain (tab-separated, no header), or --json",
 	"no-pager":   "--no-pager was removed: nothing is paged unless --pager is given",
+	"foreground": "--foreground was removed: pass --wait to block until the work is done (--timeout bounds it)",
+	"f":          "-f was removed: it is --follow on the log commands only; block on daemon work with --wait, pass a safety check with --force, pick a status format with --format",
 }
 
 // undefinedFlagPrefix is how urfave/cli words a flag the command does
@@ -138,7 +139,7 @@ func rejectStrayArgs(c *cli.Command) {
 	before := c.Before
 	c.Before = func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
 		if cmd.NArg() > 0 {
-			return ctx, fmt.Errorf("unexpected argument %q: `%s` takes no positional arguments",
+			return ctx, clierr.Usagef("unexpected argument %q: `%s` takes no positional arguments",
 				cmd.Args().First(), cmd.FullName())
 		}
 		if before != nil {

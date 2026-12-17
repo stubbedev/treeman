@@ -12,7 +12,6 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
@@ -333,12 +332,11 @@ func wtLogs() *cli.Command {
 	}, streamOf[cliout.Event](followFlagName), variant[[]cliout.HookRun]("hooks"))
 }
 
-// wtWait — `treeman worktree wait <name>` blocks until the newest
+// wtWait — `treeman worktree wait [worktree]` blocks until the newest
 // finalize for that worktree — queued or running — has either succeeded
-// (`worktree:create:end`) or failed (level=error, event_type=worktree:create:error).
-// Exit code reflects the outcome — 0 on success, non-zero on failure
-// or timeout — so CI scripts can `treeman worktree create FOO && treeman
-// wt wait FOO`.
+// (`worktree:create:end`) or failed (level=error, event_type=worktree:create:error):
+// the way to wait for work another process started. The exit code is
+// that of --wait: 0 on success, 1 on failure, 5 on --timeout.
 func wtWait() *cli.Command {
 	return withResult[cliout.Worktree](&cli.Command{
 		Name:      "wait",
@@ -348,13 +346,15 @@ func wtWait() *cli.Command {
 worktree (with --json, its object). The finalize that follows a plain
 create leaves the worktree dormant (no setup hooks, no databases), so
 the wait ends there. To block until its databases exist, run
-` + "`treeman worktree create <branch> --setup --foreground`" + ` or
-` + "`treeman worktree finalize <worktree> --foreground`" + ` instead.`,
+` + "`treeman worktree create <branch> --setup --wait`" + ` or
+` + "`treeman worktree finalize <worktree> --wait`" + ` instead.`,
 		ShellComplete: completeWorktrees,
-		Flags: []cli.Flag{
-			&cli.DurationFlag{Name: "timeout", Value: 10 * time.Minute, Usage: "give up after this duration"},
-		},
+		Flags:         []cli.Flag{timeoutFlag("")},
 		Action: func(ctx context.Context, c *cli.Command) error {
+			w, err := waitFor(c)
+			if err != nil {
+				return err
+			}
 			selector, err := worktreeArg(c, 0)
 			if err != nil {
 				return err
@@ -373,114 +373,16 @@ the wait ends there. To block until its databases exist, run
 			if err != nil {
 				return err
 			}
-			timeout := c.Duration("timeout")
-			ui.OutputFrom(ctx).Info("waiting for finalize on %s (timeout %s)…", ui.Cyan(row.Slug), timeout)
-			if err := pollFinalize(ctx, st, row, anchor, timeout); err != nil {
+			ui.OutputFrom(ctx).Info("waiting for finalize on %s…", ui.Cyan(row.Slug))
+			what := "the finalize of " + row.Slug
+			if err := w.await(ctx, what, func(ctx context.Context) error {
+				return awaitDaemonWork(ctx, st, finalizeWork, row, anchor)
+			}); err != nil {
 				return err
 			}
 			return printWorktree(ctx, row.Path)
 		},
 	})
-}
-
-// pollFinalize polls the event log every 500ms until the worktree's
-// finalize opened by anchor (the zero Event: any) completes (success → nil),
-// fails (error event → error), is deferred by an in-progress git
-// operation (deferred event → error, since the re-run waits on the
-// user) or the timeout passes (timeout error).
-//
-// With live progress (a terminal on stderr, no --quiet) each tick
-// re-renders one wait line in place: a spinner, elapsed/timeout, and
-// the newest prepare / hook event message seen after the anchor — so a
-// 10-minute default wait isn't a frozen prompt (#54). Otherwise stderr
-// carries only the initial line and the final result.
-func pollFinalize(ctx context.Context, st *store.Store, wt worktreeRow, anchor store.Event, timeout time.Duration) error {
-	out := ui.OutputFrom(ctx)
-	defer out.ClearLive()
-	started := time.Now()
-	deadline := started.Add(timeout)
-	frame := 0
-	var lastPhase string
-	lastPhaseMs := int64(0)
-
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if time.Now().After(deadline) {
-			return clierr.Classify(clierr.KindTimeout, fmt.Errorf("timed out after %s waiting for the finalize of %s", timeout, wt.Slug))
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-		rows, err := st.QueryEvents(ctx, store.EventFilter{
-			WorktreeID: wt.ID,
-			EventTypes: []string{
-				store.EvtWorktreeCreateEnd,
-				store.EvtWorktreeCreateDormant,
-				store.EvtWorktreeCreateError,
-				store.EvtWorktreeCreateDeferred,
-			},
-			SinceMs:     anchor.Ts,
-			AfterID:     anchor.ID,
-			OldestFirst: true,
-			Limit:       50,
-		})
-		if err != nil {
-			return err
-		}
-		for _, e := range rows {
-			if e.EventType == store.EvtWorktreeCreateEnd || e.EventType == store.EvtWorktreeCreateDormant {
-				out.ClearLive()
-				out.Success("finalize complete for %s", wt.Slug)
-				return nil
-			}
-			if finalizeFailed(e) {
-				return fmt.Errorf("finalize failed: %s", e.Message)
-			}
-			if e.EventType == store.EvtWorktreeCreateDeferred {
-				return fmt.Errorf(
-					"finalize deferred: %s\nit re-runs once the git operation finishes; run `treeman worktree wait %s` again then",
-					e.Message, wt.Slug,
-				)
-			}
-		}
-		if !out.LiveProgress() {
-			continue
-		}
-		// Newest prepare/hook event after the anchor feeds the status
-		// segment; a newer event replaces the message, an equal
-		// timestamp keeps it (idempotent re-read).
-		if phase, ms := newestProgressEvent(ctx, st, wt.ID, anchor); ms > lastPhaseMs {
-			lastPhase, lastPhaseMs = phase, ms
-		}
-		line := fmt.Sprintf("%s waiting for finalize on %s — elapsed %s, timeout in %s",
-			ui.Cyan(ui.SpinnerFrames[frame%len(ui.SpinnerFrames)]),
-			wt.Slug, time.Since(started).Round(time.Second), time.Until(deadline).Round(time.Second))
-		if lastPhase != "" {
-			line += " — " + lastPhase
-		}
-		out.Live(line)
-		frame++
-	}
-}
-
-// newestProgressEvent returns the newest prepare:phase / hooks:start /
-// hooks:end message for the worktree after `anchor` (with its ts), or
-// "" when none exists yet.
-func newestProgressEvent(ctx context.Context, st *store.Store, wtID int64, anchor store.Event) (string, int64) {
-	rows, err := st.QueryEvents(ctx, store.EventFilter{
-		WorktreeID: wtID,
-		EventTypes: []string{store.EvtPreparePhase, store.EvtHooksStart, store.EvtHooksEnd},
-		SinceMs:    anchor.Ts,
-		AfterID:    anchor.ID,
-		Limit:      1,
-	})
-	if err != nil || len(rows) == 0 {
-		return "", 0
-	}
-	return rows[0].Message, rows[0].Ts
 }
 
 // worktreeRow is the slim record loadWorktreeRow returns.

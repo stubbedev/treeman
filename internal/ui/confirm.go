@@ -49,13 +49,35 @@ type promptEnv struct {
 // can answer: it returns a clierr usage error naming --yes and
 // carrying the question and details, so the caller can decide.
 func Confirm(question string, def Answer, details ...string) (bool, error) {
-	env := promptEnv{
+	return confirm(terminalEnv(), question, def, details)
+}
+
+// RequireConfirmation asks question like Confirm and fails with a
+// conflict error when it is declined: a refusal --yes would have
+// passed.
+func RequireConfirmation(question string, def Answer, details ...string) error {
+	return requireConfirmation(terminalEnv(), question, def, details)
+}
+
+// terminalEnv is the process's stdin and stderr, and --yes.
+func terminalEnv() promptEnv {
+	return promptEnv{
 		in:        os.Stdin,
 		out:       os.Stderr,
 		terminal:  isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd()),
 		assumeYes: assumeYes,
 	}
-	return confirm(env, question, def, details)
+}
+
+func requireConfirmation(env promptEnv, question string, def Answer, details []string) error {
+	confirmed, err := confirm(env, question, def, details)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		return clierr.Classify(clierr.KindConflict, fmt.Errorf("declined: %s", question))
+	}
+	return nil
 }
 
 func confirm(env promptEnv, question string, def Answer, details []string) (bool, error) {

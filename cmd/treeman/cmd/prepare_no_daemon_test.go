@@ -19,7 +19,7 @@ import (
 
 func TestPrepareNoDaemon(t *testing.T) {
 	for _, socketState := range []string{"absent", "stale", "reachable"} {
-		for _, mode := range []string{"human", "json", "foreground", "foreground-json", "failure", "failure-json"} {
+		for _, mode := range []string{"human", "json", "wait", "wait-json", "failure", "failure-json"} {
 			t.Run(socketState+"/"+mode, func(t *testing.T) {
 				root := t.TempDir()
 				repo := filepath.Join(root, "repo")
@@ -61,8 +61,8 @@ func TestPrepareNoDaemon(t *testing.T) {
 				setupPrepareNoDaemonSocket(t, root, socketPath, socketState)
 
 				args := []string{"treeman", "prepare", "--no-daemon", repo}
-				if strings.Contains(mode, "foreground") {
-					args = append(args, "--foreground")
+				if strings.Contains(mode, "wait") {
+					args = append(args, "--wait")
 				}
 				outputMode := ui.ModePlain
 				if strings.Contains(mode, "json") {

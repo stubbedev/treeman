@@ -19,6 +19,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	enginepkg "github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/hooks"
@@ -47,7 +48,7 @@ func WriteYAML(cwd string, force bool, detected []framework.Spec) (path string, 
 	_, statErr := os.Stat(target)
 	exists := statErr == nil
 	if exists && !force {
-		return target, false, "", fmt.Errorf("%s already exists (pass force to overwrite)", target)
+		return target, false, "", clierr.Classify(clierr.KindConflict, fmt.Errorf("%s already exists (pass --force to overwrite)", target))
 	}
 	body = RenderTemplate(cwd, detected)
 	if err := os.WriteFile(target, []byte(body), 0o644); err != nil {
@@ -287,7 +288,7 @@ func WriteGlobalYAML(force bool) (path string, created bool, body string, err er
 	_, statErr := os.Stat(target)
 	exists := statErr == nil
 	if exists && !force {
-		return target, false, "", fmt.Errorf("%s already exists (pass force to overwrite)", target)
+		return target, false, "", clierr.Classify(clierr.KindConflict, fmt.Errorf("%s already exists (pass --force to overwrite)", target))
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return target, false, "", err

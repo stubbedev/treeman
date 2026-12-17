@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/enginecleanup"
 	"github.com/stubbedev/treeman/internal/gitcmd"
@@ -76,8 +77,8 @@ func Delete(ctx context.Context, req DeleteRequest, sink Sink) (DeleteResult, er
 	}
 	wtPath := req.WtPath
 	if _, err := os.Stat(wtPath); err != nil && !req.Force {
-		return DeleteResult{}, fmt.Errorf(
-			"worktree directory %s is unavailable (use --force to remove a stale registry entry): %w", wtPath, err)
+		return DeleteResult{}, clierr.Classify(clierr.KindConflict, fmt.Errorf(
+			"worktree directory %s is unavailable (use --force to remove a stale registry entry): %w", wtPath, err))
 	}
 
 	// Refuse to delete the repo's primary checkout. The main worktree IS
@@ -104,8 +105,8 @@ func Delete(ctx context.Context, req DeleteRequest, sink Sink) (DeleteResult, er
 			return DeleteResult{}, err
 		}
 		if inFlight {
-			return DeleteResult{}, fmt.Errorf(
-				"teardown already in progress for %s (use --force to run it again)", wtPath)
+			return DeleteResult{}, clierr.Classify(clierr.KindConflict, fmt.Errorf(
+				"teardown already in progress for %s (use --force to run it again)", wtPath))
 		}
 	}
 

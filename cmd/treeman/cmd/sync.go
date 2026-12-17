@@ -9,6 +9,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
@@ -48,8 +49,8 @@ func SyncCmd() *cli.Command {
 			if err != nil {
 				return daemonCallError(err)
 			}
-			if resp.Kind == rpc.KindError {
-				return fmt.Errorf("daemon: %s", resp.Message)
+			if err := resp.Failure(); err != nil {
+				return fmt.Errorf("daemon: %w", err)
 			}
 			out := ui.OutputFrom(ctx)
 			for _, e := range resp.SyncErrors {
@@ -68,7 +69,7 @@ func SyncCmd() *cli.Command {
 func resolveSyncTarget(path string, all bool) (string, error) {
 	switch {
 	case path != "" && all:
-		return "", fmt.Errorf("--all and a path (%s) are mutually exclusive", path)
+		return "", clierr.Usagef("--all and a path (%s) are mutually exclusive", path)
 	case all:
 		return "", nil
 	case path != "":
@@ -93,8 +94,8 @@ func syncStatusAction(ctx context.Context, target string) error {
 	if err != nil {
 		return daemonCallError(err)
 	}
-	if resp.Kind == rpc.KindError {
-		return fmt.Errorf("daemon: %s", resp.Message)
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("daemon: %w", err)
 	}
 	out := ui.OutputFrom(ctx)
 	return out.Result(rpc.SyncReposJSON(resp.SyncedRepos), func(w io.Writer) { renderSyncStatuses(out, w, resp.SyncedRepos) })

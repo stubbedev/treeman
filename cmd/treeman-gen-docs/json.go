@@ -16,13 +16,54 @@ import (
 
 // codeMeanings says when each stable error code is returned.
 var codeMeanings = map[cliout.ErrorCode]string{
-	cliout.CodeUsage:             "the command cannot run as given: an unknown flag or argument, a missing argument, or a confirmation or picker without a terminal",
-	cliout.CodeNotFound:          "a name matches nothing: no such worktree, repo, generation or log",
+	cliout.CodeUsage: "the command cannot run as given: an unknown flag (a removed spelling such as `--foreground` names its replacement), " +
+		"an extra or missing argument, `--timeout` without `--wait`, or a picker or confirmation without a terminal. " +
+		"Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature " +
+		"(`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal",
+	cliout.CodeNotFound:          "a name matches nothing: no such worktree (the message lists up to five close names), repo, generation or log",
 	cliout.CodeAmbiguous:         "a name matches several worktrees equally well; the message lists them",
-	cliout.CodeDaemonUnavailable: "the command needs treemand and it is not reachable",
-	cliout.CodeTimeout:           "a wait gave up; the work may still be running",
-	cliout.CodeConflict:          "a safety check refused: a declined destroy confirmation, or a worktree in use by another process",
-	cliout.CodeFailed:            "the operation ran and failed",
+	cliout.CodeDaemonUnavailable: "the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon state`, `daemon reload`, `sync`)",
+	cliout.CodeTimeout:           "a wait (`--wait --timeout`, `worktree wait --timeout`) gave up; the work may still be running",
+	cliout.CodeConflict: "a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, a worktree in use by another process " +
+		"or the one you are in, a file `init` would overwrite, a repo with active worktrees",
+	cliout.CodeInterrupted: "SIGINT or SIGTERM stopped the command; a second signal stops it at once",
+	cliout.CodeFailed:      "the operation ran and failed: a hook exited non-zero, an engine refused",
+}
+
+// exitStatuses maps each stable error code to its process exit status.
+func exitStatuses() map[cliout.ErrorCode]int {
+	exits := map[cliout.ErrorCode]int{cliout.CodeFailed: clierr.ExitFailure}
+	for _, k := range clierr.Kinds() {
+		exits[k.Code()] = k.ExitCode()
+	}
+	return exits
+}
+
+// meaningOf is the documented meaning of code.
+func meaningOf(code cliout.ErrorCode) string {
+	meaning, ok := codeMeanings[code]
+	if !ok {
+		panic(fmt.Sprintf("error code %q has no documented meaning", code))
+	}
+	return meaning
+}
+
+// exitCodesSection is the Exit codes section of docs/cli.md: per exit
+// status, the error codes that produce it.
+func exitCodesSection() string {
+	var b strings.Builder
+	b.WriteString("## Exit codes\n\n")
+	b.WriteString("A script can branch on the exit status alone:\n\n")
+	b.WriteString("| Exit | Code | Meaning |\n|---|---|---|\n")
+	b.WriteString("| 0 | | done — including informational results such as `daemon status` reporting the daemon down |\n")
+	exits := exitStatuses()
+	codes := slices.Clone(cliout.ErrorCodes)
+	slices.SortStableFunc(codes, func(a, b cliout.ErrorCode) int { return exits[a] - exits[b] })
+	for _, code := range codes {
+		fmt.Fprintf(&b, "| %d | `%s` | %s |\n", exits[code], code, meaningOf(code))
+	}
+	b.WriteString("\n")
+	return b.String()
 }
 
 // contractSection is the output contract every command follows, the
@@ -64,23 +105,9 @@ With ` + "`--json`" + ` it writes one line to stderr and nothing to stdout:
 
 A command acting on several targets (` + "`worktree delete a b`" + `,
 ` + "`worktree gc`" + `) prints its result for the targets it completed even when
-others failed, and then exits non-zero.
+others failed, and then exits non-zero. [Exit codes](#exit-codes) lists
+every code with its exit status.
 
-| Code | Exit | When |
-|---|---|---|
-`)
-	exits := map[cliout.ErrorCode]int{cliout.CodeFailed: clierr.ExitFailure}
-	for _, k := range clierr.Kinds() {
-		exits[k.Code()] = k.ExitCode()
-	}
-	for _, code := range cliout.ErrorCodes {
-		meaning, ok := codeMeanings[code]
-		if !ok {
-			panic(fmt.Sprintf("error code %q has no documented meaning", code))
-		}
-		fmt.Fprintf(&b, "| `%s` | %d | %s |\n", code, exits[code], meaning)
-	}
-	b.WriteString(`
 **Pager.** Nothing is paged by default. ` + "`--pager`" + ` pages the output of the
 commands with long output (` + "`logs`" + `, ` + "`config show`" + `) through ` + "`$PAGER`" + `
 (` + "`less -FRX`" + ` when unset) when stdout is a terminal.

@@ -16,8 +16,8 @@ subscribes to events or starts a daemon, even if one is reachable or a
 stale socket exists. A failed pipeline or a fatal hook exits non-zero;
 `--json` prints the usual structured outcomes.
 
-`--no-daemon` beats `--foreground`. Without it, bare `prepare` may use
-daemon RPC, and `--foreground` streams live daemon progress and may
+`--no-daemon` beats `--wait`. Without it, bare `prepare` may use
+daemon RPC, and `--wait` streams live daemon progress and may
 start a daemon. Don't substitute daemon-backed `worktree` lifecycle
 commands in CI.
 
@@ -95,6 +95,7 @@ is unreachable, distinct from `1` for a broken command. `treeman
 worktree finalize <name> --wait` re-runs a worktree's finalize and
 blocks until it completes; `treeman worktree wait <name>` blocks until
 the newest finalize already queued or running completes. Both exit
-non-zero if it failed. `worktree wait` also exits non-zero at once when
-the finalize is deferred by a merge, rebase, cherry-pick or revert in
-progress, rather than waiting out its timeout. See [exit codes](cli.md#exit-codes).
+non-zero if it failed, and `--timeout <duration>` makes either give up
+with exit `5` while the work keeps running. `worktree wait` also exits
+non-zero at once when the finalize is deferred by a merge, rebase,
+cherry-pick or revert in progress. See [exit codes](cli.md#exit-codes).

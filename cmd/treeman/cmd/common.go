@@ -11,6 +11,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
@@ -49,11 +50,11 @@ func DiscoverRepoRoot(start string) (string, error) {
 		// The common way to land here is running treeman outside any
 		// git repo — say so plainly instead of a bare git error, and
 		// point at the doc that records the git-only boundary (#106).
-		return "", fmt.Errorf(
+		return "", clierr.Classify(clierr.KindNotFound, fmt.Errorf(
 			"discover repo root from %s: %w — treeman only runs inside a git repository (it manages git worktrees; see docs/internals.md, \"Scope and non-goals\")",
 			start,
 			err,
-		)
+		))
 	}
 	return root, nil
 }
@@ -73,14 +74,6 @@ func absPathFrom(getwd func() (string, error), p string) (string, error) {
 		return "", fmt.Errorf("resolve %s to an absolute path: %w", p, err)
 	}
 	return filepath.Join(wd, p), nil
-}
-
-const foregroundUsage = "stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return)"
-
-// foregroundFlag is the --foreground switch shared by every command that
-// dispatches daemon work and can instead block on it.
-func foregroundFlag() cli.Flag {
-	return &cli.BoolFlag{Name: "foreground", Aliases: []string{"wait", "f"}, Usage: foregroundUsage}
 }
 
 // pagerFlagName opts a command with long output into the pager.
