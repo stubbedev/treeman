@@ -31,6 +31,7 @@ import (
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
+	"github.com/stubbedev/treeman/internal/tmux"
 	"github.com/stubbedev/treeman/internal/worktree"
 	"github.com/stubbedev/treeman/internal/worktree_registry"
 	"github.com/stubbedev/treeman/internal/yaml_patch"
@@ -1060,6 +1061,7 @@ func worktreeDeleteTool(
 		RepoRoot: target.RepoRoot,
 		WtPath:   target.Path,
 		Force:    in.Force,
+		Panes:    tmux.Server{},
 	}, worktree.NoopSink{})
 	return nil, worktreeDeleteResult{
 		WtPath:  res.WtPath,

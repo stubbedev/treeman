@@ -6,7 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/stubbedev/treeman/internal/proc_use"
+	"github.com/stubbedev/treeman/internal/tmux"
 )
 
 func TestDeleteRefusesWorktreeInUse(t *testing.T) {
@@ -32,6 +36,7 @@ func TestDeleteRefusesWorktreeInUse(t *testing.T) {
 		WtPath:   wtPath,
 		Force:    true,
 		Detached: true,
+		Panes:    noTmux{},
 	}, NoopSink{})
 
 	var inUse *InUseError
@@ -55,7 +60,98 @@ func TestEnsureNotInUseIgnoresTheCallingProcess(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	if err := EnsureNotInUse(context.Background(), wtPath); err != nil {
+	if err := EnsureNotInUse(context.Background(), wtPath, noTmux{}); err != nil {
 		t.Fatalf("the deleting process itself must not count as a holder: %v", err)
+	}
+}
+
+type noTmux struct{}
+
+func (noTmux) ListPanes(context.Context) ([]tmux.Pane, error) {
+	return nil, errors.New("tmux: no server running")
+}
+
+type fakePanes []tmux.Pane
+
+func (f fakePanes) ListPanes(context.Context) ([]tmux.Pane, error) {
+	return f, nil
+}
+
+type fakeTree map[int]int
+
+func (t fakeTree) Descends(pid, ancestor int) bool {
+	for range len(t) + 1 {
+		if pid == ancestor {
+			return true
+		}
+		parent, ok := t[pid]
+		if !ok {
+			return false
+		}
+		pid = parent
+	}
+	return false
+}
+
+const (
+	tmuxServerPID = 100
+	paneShellPID  = 165801
+	paneChildPID  = 165900
+	outsidePID    = 4242
+)
+
+var (
+	paneTree  = fakeTree{paneShellPID: tmuxServerPID, paneChildPID: paneShellPID, outsidePID: 1}
+	kontainer = tmux.Pane{PID: paneShellPID, Name: "kontainer:1.1"}
+)
+
+func inUseMessage(lister PaneLister, holders ...proc_use.Holder) string {
+	located := locateHolders(context.Background(), holders, paneTree, lister)
+	return (&InUseError{Path: "/wt", Holders: located}).Error()
+}
+
+func TestInUseNamesTheTmuxPaneOfItsShell(t *testing.T) {
+	got := inUseMessage(fakePanes{kontainer}, proc_use.Holder{PID: paneShellPID, Command: "-zsh", Use: proc_use.UseCwd})
+	want := `worktree /wt is in use by tmux pane kontainer:1.1 (pid 165801 "-zsh", working directory); ` +
+		"cd out of it in those panes, or close them, then retry"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestInUseNamesTheTmuxPaneOfAPaneChild(t *testing.T) {
+	got := inUseMessage(fakePanes{kontainer}, proc_use.Holder{PID: paneChildPID, Command: "nvim", Use: proc_use.UseOpenFile})
+	want := `worktree /wt is in use by tmux pane kontainer:1.1 (pid 165900 "nvim", open file); ` +
+		"stop those processes or move them out of it, then retry"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestInUseHolderOutsideTmuxNamesOnlyThePID(t *testing.T) {
+	got := inUseMessage(fakePanes{kontainer},
+		proc_use.Holder{PID: paneShellPID, Command: "-zsh", Use: proc_use.UseCwd},
+		proc_use.Holder{PID: outsidePID, Command: "php", Use: proc_use.UseCwd})
+	want := `worktree /wt is in use by tmux pane kontainer:1.1 (pid 165801 "-zsh", working directory), ` +
+		`pid 4242 "php" (working directory); stop those processes or move them out of it, then retry`
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestInUseWithoutTmuxNamesOnlyPIDs(t *testing.T) {
+	got := inUseMessage(noTmux{}, proc_use.Holder{PID: paneShellPID, Command: "-zsh", Use: proc_use.UseCwd})
+	want := `worktree /wt is in use by pid 165801 "-zsh" (working directory); ` +
+		"stop those processes or move them out of it, then retry"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestInUsePrefersTheNearestTmuxPane(t *testing.T) {
+	outer := tmux.Pane{PID: tmuxServerPID, Name: "outer:0.0"}
+	got := inUseMessage(fakePanes{outer, kontainer}, proc_use.Holder{PID: paneChildPID, Command: "nvim", Use: proc_use.UseOpenFile})
+	if !strings.Contains(got, "tmux pane kontainer:1.1 ") {
+		t.Errorf("holder must be named by its nearest pane: %s", got)
 	}
 }

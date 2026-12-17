@@ -18,6 +18,7 @@ import (
 	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/tmux"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/worktree"
 	"github.com/stubbedev/treeman/pkg/cli_out"
@@ -385,6 +386,7 @@ func gcExecute(ctx context.Context, cands []gcCandidate, w waitSpec) (cli_out.Re
 				RepoRoot: cand.repoPath,
 				WtPath:   cand.row.Path,
 				Env:      shell_env.Inherited(),
+				Panes:    tmux.Server{},
 			}, w); err != nil {
 				errs = append(errs, fmt.Errorf("delete %s: %w", cand.row.Path, err))
 				continue
@@ -393,7 +395,7 @@ func gcExecute(ctx context.Context, cands []gcCandidate, w waitSpec) (cli_out.Re
 			done.Candidates = append(done.Candidates, cand.JSON())
 			done.Bytes += cand.bytes
 		case "caches":
-			if err := worktree.EnsureNotInUse(ctx, cand.row.Path); err != nil {
+			if err := worktree.EnsureNotInUse(ctx, cand.row.Path, tmux.Server{}); err != nil {
 				errs = append(errs, fmt.Errorf("caches %s: %w", cand.row.Path, err))
 				continue
 			}

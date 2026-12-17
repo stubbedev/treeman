@@ -27,6 +27,7 @@ import (
 	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/tmux"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/worktree"
@@ -703,6 +704,7 @@ func deleteWorktreeTarget(
 		WtPath:   wtPath,
 		Force:    opts.force,
 		Env:      shell_env.Inherited(),
+		Panes:    tmux.Server{},
 		Detached: opts.detached,
 	}
 	return nil, teardown(ctx, req, opts.wait)

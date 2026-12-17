@@ -30,6 +30,7 @@ type DeleteRequest struct {
 	WtPath   string
 	Force    bool
 	Env      map[string]string
+	Panes    PaneLister
 
 	// Detached is the internal mode used by the CLI's
 	// `wt delete --detached` subcommand: skip daemon dispatch and
@@ -110,7 +111,7 @@ func Delete(ctx context.Context, req DeleteRequest, sink Sink) (DeleteResult, er
 		}
 	}
 
-	if err := EnsureNotInUse(ctx, wtPath); err != nil {
+	if err := EnsureNotInUse(ctx, wtPath, req.Panes); err != nil {
 		return DeleteResult{WtPath: wtPath}, err
 	}
 
