@@ -2,10 +2,28 @@ package cmd
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stubbedev/treeman/internal/sun_path"
 )
+
+func setMissingDaemonSocket(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if len(filepath.Join(dir, "missing.sock")) > sun_path.Max {
+		//nolint:usetesting // t.TempDir embeds the test name and can exceed the sun_path limit on macOS
+		short, err := os.MkdirTemp("/tmp", "tm-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(short) })
+		dir = short
+	}
+	t.Setenv("TREEMAN_SOCKET", filepath.Join(dir, "missing.sock"))
+}
 
 func TestAbsPathFailsWhenTheWorkingDirectoryIsUnknown(t *testing.T) {
 	gone := errors.New("getwd: no such file or directory")

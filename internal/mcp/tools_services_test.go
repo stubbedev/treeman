@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/treeman/internal/fs_path"
 	"github.com/stubbedev/treeman/internal/rpc_test"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/pkg/rpc"
@@ -17,7 +18,7 @@ func newServiceMCPFixture(t *testing.T) (repo, wtPath string, wtID int64) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "treeman.db")
 	t.Setenv("TREEMAN_DB_PATH", dbPath)
-	repo = t.TempDir()
+	repo = fs_path.Canonical(t.TempDir())
 	wtPath = filepath.Join(repo, ".worktrees", "feat")
 	if err := os.MkdirAll(wtPath, 0o755); err != nil {
 		t.Fatal(err)

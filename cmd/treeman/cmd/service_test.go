@@ -13,6 +13,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/fs_path"
 	"github.com/stubbedev/treeman/internal/rpc_test"
 	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
@@ -118,7 +119,7 @@ func newServiceCLIFixture(t *testing.T) (wtPath string, wtID int64) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "treeman.db")
 	t.Setenv("TREEMAN_DB_PATH", dbPath)
-	repo := t.TempDir()
+	repo := fs_path.Canonical(t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("TREEMAN_CONFIG", "")
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(`ports:
@@ -181,7 +182,7 @@ func TestServiceListCommandUsesDaemonAndResolvesWorktree(t *testing.T) {
 
 func TestServiceListUnreachableDaemonIsAnError(t *testing.T) {
 	newServiceCLIFixture(t)
-	t.Setenv("TREEMAN_SOCKET", filepath.Join(t.TempDir(), "missing.sock"))
+	setMissingDaemonSocket(t)
 	c := newCapturedOutput(t, ui.ModePlain)
 	err := ServiceCmd().Run(c.ctx, []string{"service", "ls"})
 	if err == nil || !strings.Contains(err.Error(), "the daemon is not running; start it with `treeman daemon start`") {
@@ -211,7 +212,7 @@ func TestServiceUpTargetsNamesAndWorktree(t *testing.T) {
 func TestServiceLogsReadsTheFileWithoutADaemon(t *testing.T) {
 	_, wtID := newServiceCLIFixture(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("TREEMAN_SOCKET", filepath.Join(t.TempDir(), "missing.sock"))
+	setMissingDaemonSocket(t)
 	logPath := services.LogPath(wtID, "web")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		t.Fatal(err)

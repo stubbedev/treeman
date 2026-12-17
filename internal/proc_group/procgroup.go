@@ -95,7 +95,7 @@ func (g *Group) Stop(ctx context.Context, grace time.Duration) error {
 
 func (g *Group) signal(sig syscall.Signal) error {
 	err := Signal(g.PID(), sig)
-	if errors.Is(err, syscall.ESRCH) {
+	if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
 		return nil
 	}
 	return err

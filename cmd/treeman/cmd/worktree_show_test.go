@@ -15,6 +15,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/fs_path"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/ports"
 	"github.com/stubbedev/treeman/internal/rpc_test"
@@ -91,8 +92,8 @@ func newShowFixture(t *testing.T) (repo, wtPath string, wtID int64) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "treeman.db")
 	t.Setenv("TREEMAN_DB_PATH", dbPath)
-	t.Setenv("TREEMAN_SOCKET", filepath.Join(t.TempDir(), "none.sock"))
-	repo = t.TempDir()
+	setMissingDaemonSocket(t)
+	repo = fs_path.Canonical(t.TempDir())
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(showTestConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}

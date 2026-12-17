@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stubbedev/treeman/internal/fs_path"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -51,7 +52,7 @@ func newUnregisteredWorktreeWithConfig(t *testing.T, cfg string) (st *State, rep
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("TREEMAN_CONFIG", "")
 	st = newTestState(t)
-	repo = filepath.Join(t.TempDir(), "repo")
+	repo = fs_path.Canonical(filepath.Join(t.TempDir(), "repo"))
 	gitRun(t, "", "init", "-q", "-b", "main", repo)
 	gitRun(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
 	writeRepoConfig(t, repo, cfg)

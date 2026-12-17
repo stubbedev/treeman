@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stubbedev/treeman/internal/fs_path"
 	"github.com/stubbedev/treeman/internal/git_workflow"
 )
 
@@ -17,7 +18,7 @@ func newGitRepo(t *testing.T) (string, func(args ...string) string) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	repo := t.TempDir()
+	repo := fs_path.Canonical(t.TempDir())
 	run := func(args ...string) string {
 		t.Helper()
 		full := append([]string{"-C", repo, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)
