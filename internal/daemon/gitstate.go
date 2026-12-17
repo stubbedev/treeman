@@ -104,7 +104,7 @@ func awaitIndexUnlocked(ctx context.Context, wtRoot string, timeout, poll time.D
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("git has held %s for over %s; if no git command is running there, "+
-				"remove the stale lock and run `treeman worktree finalize`", lock, timeout)
+				"remove the stale lock and run `treeman worktree setup`", lock, timeout)
 		}
 		select {
 		case <-ctx.Done():

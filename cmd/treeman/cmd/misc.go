@@ -29,7 +29,6 @@ import (
 	"github.com/stubbedev/treeman/internal/initgen"
 	mcpsrv "github.com/stubbedev/treeman/internal/mcp"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
-	"github.com/stubbedev/treeman/internal/migrations/testfw"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/runid"
 	"github.com/stubbedev/treeman/internal/schema"
@@ -44,11 +43,11 @@ import (
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
-// PrepareCmd — `treeman prepare` runs the full pipeline.
+// PrepareCmd — `treeman db prepare` runs the full pipeline.
 func PrepareCmd() *cli.Command {
 	return withResult[cliout.Preparation](&cli.Command{
 		Name:          "prepare",
-		Usage:         "ensure → dump → migrate → snapshot → replicate",
+		Usage:         "build or refresh the worktree's stores",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
 		Description: `Default is dispatch-and-return; --wait blocks until the
@@ -413,8 +412,9 @@ func previewPrepare(ctx context.Context, wtPath, repoRoot string) error {
 func DbCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "db",
-		Usage: "per-worktree database operations",
+		Usage: "the worktree's stores",
 		Commands: []*cli.Command{
+			PrepareCmd(),
 			dbResetCmd(),
 			dbSaveCmd(),
 			dbStatusCmd(),
@@ -776,23 +776,6 @@ func ConfigCmd() *cli.Command {
 		Name:  "config",
 		Usage: "config helpers",
 		Commands: []*cli.Command{
-			withResult[cliout.ConfigValidation](&cli.Command{
-				Name:  "validate",
-				Usage: "validate the config loads without error",
-				Action: func(ctx context.Context, c *cli.Command) error {
-					repoRoot, err := resolveRepo()
-					if err != nil {
-						return err
-					}
-					cfg, err := resolve.LoadResolved(repoRoot)
-					if err != nil {
-						return err
-					}
-					out := ui.OutputFrom(ctx)
-					out.Success("config loaded (%d stores configured)", len(cfg.Stores))
-					return out.Result(cliout.ConfigValidation{Repo: repoRoot, Stores: len(cfg.Stores)}, noText)
-				},
-			}),
 			withResult[cliout.ConfigDocument](&cli.Command{
 				Name:  "show",
 				Usage: "dump the resolved config",
@@ -822,10 +805,28 @@ func ConfigCmd() *cli.Command {
 					})
 				},
 			}),
+			withResult[cliout.ConfigValidation](&cli.Command{
+				Name:  "validate",
+				Usage: "validate the config loads without error",
+				Action: func(ctx context.Context, c *cli.Command) error {
+					repoRoot, err := resolveRepo()
+					if err != nil {
+						return err
+					}
+					cfg, err := resolve.LoadResolved(repoRoot)
+					if err != nil {
+						return err
+					}
+					out := ui.OutputFrom(ctx)
+					out.Success("config loaded (%d stores configured)", len(cfg.Stores))
+					return out.Result(cliout.ConfigValidation{Repo: repoRoot, Stores: len(cfg.Stores)}, noText)
+				},
+			}),
 			configSet(),
 			configUnset(),
 			configHistory(),
 			configRestore(),
+			configSchema(),
 		},
 	}
 }
@@ -1070,68 +1071,79 @@ func configText(doc cliout.ConfigDocument) (string, error) {
 	return b.String(), nil
 }
 
-// SchemaCmd — `treeman schema {dump,install}`. Generates the
-// JSON Schema for `.treeman.yaml` directly from the config.Config
-// type via reflection.
-//
-//	dump             → write schema to stdout
-//	dump --out P     → write schema to file P
-//	install          → write schema to `<repo>/schemas/treeman.schema.json`
-//	install --global → write schema to the user-global path (XDG)
-//	install --url    → don't write a file; point the modeline at the
-//	                   upstream URL on GitHub
-//
-// `install` always updates (or inserts) the
-// `# yaml-language-server: $schema=...` modeline at the top of
-// `.treeman.yaml` to match the chosen target so editor hinting
-// picks the right source without manual edits.
-func SchemaCmd() *cli.Command {
-	return &cli.Command{
+// configSchema returns `treeman config schema [--install]`. With no
+// flags it writes the JSON Schema for the config to stdout (or --out);
+// --install writes it to the repo or global schema path and updates the
+// config's modeline.
+func configSchema() *cli.Command {
+	return withResult[map[string]any](&cli.Command{
 		Name:  "schema",
-		Usage: "JSON schema helpers",
-		Commands: []*cli.Command{
-			{
-				Name: "dump",
-				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "out"},
-					&cli.StringFlag{
-						Name:  "scope",
-						Value: "full",
-						Usage: "full (default, every key) | global (~/.config/treeman/config.yaml keys) | repo (.treeman.yaml keys)",
-					},
-				},
-				Action: func(ctx context.Context, c *cli.Command) error {
-					var sc schema.Scope
-					switch c.String("scope") {
-					case "", "full":
-						sc = schema.ScopeFull
-					case "global":
-						sc = schema.ScopeGlobal
-					case "repo":
-						sc = schema.ScopeRepo
-					default:
-						return fmt.Errorf("invalid --scope %q (want full|global|repo)", c.String("scope"))
-					}
-					b, err := schema.RenderScoped(sc)
-					if err != nil {
-						return err
-					}
-					if out := c.String("out"); out != "" {
-						return os.WriteFile(out, b, 0o644)
-					}
-					_, err = ui.OutputFrom(ctx).Stdout().Write(append(b, '\n'))
-					return err
-				},
+		Usage: "print or install the JSON Schema for the config",
+		Description: `Without --install the schema is printed on stdout (or written to
+--out). With --install it is written to schemas/treeman.schema.json in the
+repo (or the user-global path with --global, or the upstream URL with
+--url) and the # yaml-language-server modeline is updated to match.
+
+Examples:
+  treeman config schema
+  treeman config schema --scope repo --out schemas/treeman.schema.json
+  treeman config schema --install
+  treeman config schema --install --global
+  treeman config schema --install --url`,
+		Flags: []cli.Flag{
+			&cli.BoolFlag{
+				Name:  "install",
+				Usage: "write the schema to the config's schema path and update the modeline instead of printing it",
 			},
-			withResult[cliout.SchemaInstall](&cli.Command{
-				Name: "install",
-				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "global", Usage: "write to the user-global path instead of <repo>/schemas/"},
-					&cli.BoolFlag{Name: "url", Usage: "skip the file write; point the modeline at the upstream URL"},
-				},
-				Action: schemaInstall,
-			}),
+			&cli.StringFlag{Name: "out", Usage: "write the printed schema to this file instead of stdout"},
+			&cli.StringFlag{
+				Name:  "scope",
+				Value: "full",
+				Usage: "schema keys to include: full (default, every key) | global | repo",
+			},
+			&cli.BoolFlag{Name: "global", Usage: "with --install: write to the user-global path instead of <repo>/schemas/"},
+			&cli.BoolFlag{Name: "url", Usage: "with --install: skip the file write and point the modeline at the upstream URL"},
 		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			if c.Bool("install") {
+				if c.IsSet("out") || c.IsSet("scope") {
+					return clierr.Usagef("--install cannot be combined with --out or --scope")
+				}
+				return schemaInstall(ctx, c)
+			}
+			if c.Bool("global") || c.Bool("url") {
+				return clierr.Usagef("--global and --url require --install")
+			}
+			sc, err := parseSchemaScope(c.String("scope"))
+			if err != nil {
+				return err
+			}
+			b, err := schema.RenderScoped(sc)
+			if err != nil {
+				return err
+			}
+			if out := c.String("out"); out != "" {
+				if err := os.WriteFile(out, b, 0o644); err != nil {
+					return fmt.Errorf("write schema to %s: %w", out, err)
+				}
+				return nil
+			}
+			_, err = ui.OutputFrom(ctx).Stdout().Write(append(b, '\n'))
+			return err
+		},
+	}, variant[cliout.SchemaInstall]("install"))
+}
+
+func parseSchemaScope(raw string) (schema.Scope, error) {
+	switch raw {
+	case "", "full":
+		return schema.ScopeFull, nil
+	case "global":
+		return schema.ScopeGlobal, nil
+	case "repo":
+		return schema.ScopeRepo, nil
+	default:
+		return "", clierr.Usagef("invalid --scope %q (want full|global|repo)", raw)
 	}
 }
 
@@ -1210,20 +1222,19 @@ func DaemonCmd() *cli.Command {
 			withResult[cliout.DaemonStatus](&cli.Command{
 				Name:        "status",
 				Usage:       "show whether treemand is running (pid, version, watchers)",
-				Description: "Exits 0 whether or not the daemon is up (a stopped daemon is a\nstatus, not an error) — pass --fail-if-down for scripting gates, which\nescalates a missing/mismatched daemon to exit code 3.",
+				Description: "Exits 0 whether or not the daemon is up (a stopped daemon is a\nstatus, not an error) — pass --fail-if-down for scripting gates, which\nescalates a missing/mismatched daemon to exit code 3. With --verbose,\nprint the live runtime snapshot instead (watchers, in-flight setups and\nteardowns, auto-fetch backoffs); --json returns that full snapshot.",
 				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:  "verbose",
+						Usage: "print the live runtime snapshot instead of the status line (watchers, in-flight work, auto-fetch backoffs)",
+					},
 					&cli.BoolFlag{
 						Name:  "fail-if-down",
 						Usage: "exit 3 when the daemon is unreachable (or speaks the wrong protocol) instead of 0",
 					},
 				},
 				Action: daemonStatus,
-			}),
-			withResult[cliout.DaemonState](&cli.Command{
-				Name:   "state",
-				Usage:  "live runtime snapshot — watchers, in-flight finalizes/teardowns, auto-fetch backoffs (CLI twin of the MCP daemon_state tool)",
-				Action: daemonState,
-			}),
+			}, variant[cliout.DaemonState]("verbose")),
 			{
 				Name:   "install",
 				Usage:  "install + enable the treemand auto-start unit (systemd user service on Linux, launchd on macOS)",
@@ -1275,11 +1286,11 @@ func daemonCallError(err error) error {
 	return err
 }
 
-// daemonState — `treeman daemon state` prints the daemon's live
-// runtime snapshot. Answers "is a finalize already running for this
+// daemonState prints the daemon's live runtime snapshot for `daemon
+// status --verbose`. Answers "is a setup already running for this
 // worktree / why isn't this repo auto-fetching?" without reaching for
 // the MCP server.
-func daemonState(ctx context.Context, _ *cli.Command) error {
+func daemonState(ctx context.Context) error {
 	resp, err := rpc.Call(ctx, rpc.Request{Method: rpc.MethodDaemonState})
 	if err != nil {
 		return daemonCallError(err)
@@ -1370,6 +1381,9 @@ func printDaemonStatus(w io.Writer, st cliout.DaemonStatus) {
 }
 
 func daemonStatus(ctx context.Context, c *cli.Command) error {
+	if c.Bool("verbose") {
+		return daemonState(ctx)
+	}
 	status, err := daemonctl.Status(ctx)
 	if err != nil {
 		return err
@@ -1455,90 +1469,6 @@ func daemonAutoStartInstalled() bool {
 		}
 	}
 	return false
-}
-
-// FwCmd — `treeman fw detect` lists detected migration + test
-// frameworks.
-func FwCmd() *cli.Command {
-	return &cli.Command{
-		Name:  "frameworks",
-		Usage: "framework detection",
-		Commands: []*cli.Command{withResult[cliout.Frameworks](&cli.Command{
-			Name:   "detect",
-			Action: frameworksDetect,
-		})},
-	}
-}
-
-func frameworksDetect(ctx context.Context, _ *cli.Command) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("resolve the current directory to find the repo to detect frameworks in: %w", err)
-	}
-	repoRoot, err := DiscoverRepoRoot(cwd)
-	if err != nil {
-		return err
-	}
-	cfg, err := resolve.LoadResolved(repoRoot)
-	if err != nil {
-		return fmt.Errorf("load the config of %s for its custom frameworks: %w", repoRoot, err)
-	}
-	doc := cliout.Frameworks{Repo: repoRoot, AutoCloneTarget: testfw.DetectedCloneCount(repoRoot)}
-	migs := ui.NewTable("MIGRATION_FW", "ON_MODIFY", "DIRS", "MIGRATE")
-	for _, sp := range framework.RegistryFor(&cfg).DetectAll(repoRoot) {
-		doc.Migration = append(doc.Migration, cliout.MigrationFramework{
-			Name: sp.Name, OnModify: string(sp.OnModify), MigrationDirs: cliout.Strings(sp.MigrationDirs), Migrate: sp.MigrateRun,
-		})
-		migs.Row(ui.Cyan(sp.Name), string(sp.OnModify), ui.Dim(strings.Join(sp.MigrationDirs, ",")), ui.Dim(sp.MigrateRun))
-	}
-	tests := ui.NewTable("TEST_FW", "LANGUAGE", "STRATEGY", "WORKER_IDX", "WORKER_ENV")
-	for _, t := range testfw.DetectAll(repoRoot) {
-		doc.Test = append(doc.Test, cliout.TestFramework{
-			Name: t.Name, Language: t.Language, Strategy: string(t.Strategy), WorkerIndex: string(t.WorkerIndex), WorkerEnv: t.WorkerEnv,
-		})
-		tests.Row(ui.Cyan(t.Name), t.Language, string(t.Strategy), string(t.WorkerIndex), ui.Dim(t.WorkerEnv))
-	}
-	out := ui.OutputFrom(ctx)
-	if doc.Migration == nil {
-		doc.Migration = []cliout.MigrationFramework{}
-		out.Info("no migration framework detected in %s", repoRoot)
-	}
-	if doc.Test == nil {
-		doc.Test = []cliout.TestFramework{}
-		out.Info("no test framework detected")
-	}
-	out.Info("auto-clones (replication target): %s", ui.Bold(strconv.FormatUint(uint64(doc.AutoCloneTarget), 10)))
-	return out.Result(doc, func(io.Writer) {
-		out.Table(migs)
-		out.Table(tests)
-	})
-}
-
-// SlugCmd — `treeman slug [path]` prints the slug of a worktree.
-func SlugCmd() *cli.Command {
-	return withResult[cliout.Slug](&cli.Command{
-		Name:      "slug",
-		Usage:     "print the slug treeman derives for a worktree",
-		ArgsUsage: "[path]",
-		Action: func(ctx context.Context, c *cli.Command) error {
-			path := "."
-			if c.NArg() >= 1 {
-				path = c.Args().First()
-			}
-			path, err := absPath(path)
-			if err != nil {
-				return err
-			}
-			branch := detectBranchOfWorktree(path)
-			sl, window, err := slugForPath(ctx, path, branch)
-			if err != nil {
-				return err
-			}
-			q, ca := sl.RedisIndices(window)
-			doc := cliout.Slug{Slug: sl.Value, Path: path, Branch: cliout.String(branch), RedisQueueIndex: q, RedisCacheIndex: ca}
-			return ui.OutputFrom(ctx).Result(doc, func(w io.Writer) { printLines(w, []string{sl.Value}) })
-		},
-	})
 }
 
 // slugForPath returns the slug treeman uses for path. The main checkout
@@ -1694,7 +1624,7 @@ func initRepoAction(out *ui.Output, c *cli.Command) error {
 		out.Hint("install the daemon (one-time): treeman daemon install")
 	}
 	out.Hint("create a worktree:               treeman worktree create <branch>")
-	out.Hint("install JSON Schema (editors):   treeman schema install")
+	out.Hint("install JSON Schema (editors):   treeman config schema --install")
 	out.Hint("shell completions (one-time):    source <(treeman completion zsh)  # or bash/fish/pwsh")
 	return printScaffold(out, cliout.Scaffold{
 		Path: target, Scope: "repo", Created: created, Bytes: len(body),

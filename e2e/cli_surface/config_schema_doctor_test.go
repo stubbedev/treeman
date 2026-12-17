@@ -436,15 +436,15 @@ func TestConfigGlobalScope(t *testing.T) {
 	})
 }
 
-// ── treeman schema ───────────────────────────────────────────────
+// ── treeman config schema ───────────────────────────────────────────────
 
 func TestSchemaDump(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
 
-	res := e.run(t, repo, "schema", "dump")
+	res := e.run(t, repo, "config", "schema")
 	if res.err != nil {
-		t.Fatalf("schema dump: %v\nstderr:\n%s", res.err, res.stderr)
+		t.Fatalf("config schema: %v\nstderr:\n%s", res.err, res.stderr)
 	}
 	// JSON schema → must be valid JSON and reference the $schema meta.
 	var got map[string]any
@@ -455,23 +455,47 @@ func TestSchemaDump(t *testing.T) {
 		// Older JSON-schema dialects omit the key — fall back to
 		// asserting on a sentinel property like "properties".
 		if _, ok := got["properties"]; !ok {
-			t.Errorf("schema dump missing both $schema and properties keys: %v", keys(got))
+			t.Errorf("config schema missing both $schema and properties keys: %v", keys(got))
 		}
+	}
+}
+
+func TestSchemaDumpOutFile(t *testing.T) {
+	repo := newGitRepo(t)
+	e := newEnv(t)
+	out := filepath.Join(repo, "schema.json")
+	res := e.run(t, repo, "config", "schema", "--out", out)
+	if res.err != nil {
+		t.Fatalf("config schema --out: %v\nstderr:\n%s", res.err, res.stderr)
+	}
+	if res.stdout != "" {
+		t.Errorf("--out should write the file, not stdout: %q", res.stdout)
+	}
+	body, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read %s: %v", out, err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("--out wrote invalid JSON: %v", err)
+	}
+	if len(got) == 0 {
+		t.Error("--out wrote an empty schema")
 	}
 }
 
 func TestSchemaInstall(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
-	res := e.run(t, repo, "schema", "install")
+	res := e.run(t, repo, "config", "schema", "--install")
 	if res.err != nil {
-		t.Fatalf("schema install: %v\nstderr:\n%s\nstdout:\n%s", res.err, res.stderr, res.stdout)
+		t.Fatalf("config schema --install: %v\nstderr:\n%s\nstdout:\n%s", res.err, res.stderr, res.stdout)
 	}
 	// The CLI writes a yaml-language-server modeline to .treeman.yaml,
 	// or prints a hint when no config exists yet. Either way exit
 	// should be 0 and produce output.
 	if strings.TrimSpace(res.stdout+res.stderr) == "" {
-		t.Errorf("schema install produced no output (expected at least a path/hint)")
+		t.Errorf("config schema --install produced no output (expected at least a path/hint)")
 	}
 }
 
@@ -483,9 +507,9 @@ func TestSchemaDumpScoped(t *testing.T) {
 	repo := newGitRepo(t)
 
 	props := func(scope string) map[string]any {
-		res := e.run(t, repo, "schema", "dump", "--scope", scope)
+		res := e.run(t, repo, "config", "schema", "--scope", scope)
 		if res.err != nil {
-			t.Fatalf("schema dump --scope %s: %v\nstderr:\n%s", scope, res.err, res.stderr)
+			t.Fatalf("config schema --scope %s: %v\nstderr:\n%s", scope, res.err, res.stderr)
 		}
 		var got struct {
 			Properties map[string]any `json:"properties"`
@@ -520,7 +544,7 @@ func TestSchemaDumpScoped(t *testing.T) {
 		}
 	}
 
-	if res := e.run(t, repo, "schema", "dump", "--scope", "bogus"); res.err == nil {
+	if res := e.run(t, repo, "config", "schema", "--scope", "bogus"); res.err == nil {
 		t.Errorf("expected error for invalid --scope, got stdout:\n%s", res.stdout)
 	}
 }
@@ -557,7 +581,7 @@ func TestInitGlobal(t *testing.T) {
 	if !strings.Contains(bs, "# yaml-language-server: $schema=") {
 		t.Errorf("global config missing schema modeline:\n%s", bs)
 	}
-	// Global-scoped schema installed alongside.
+	// Global-scoped config schema --installed alongside.
 	if _, err := os.Stat(filepath.Join(e.configDir, "treeman", "treeman.schema.json")); err != nil {
 		t.Errorf("global schema not installed: %v", err)
 	}

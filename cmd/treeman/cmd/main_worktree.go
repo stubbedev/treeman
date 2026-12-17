@@ -45,11 +45,6 @@ func MainCmd() *cli.Command {
 				},
 				Action: mainDisableAction,
 			}),
-			withResult[cliout.MainWorktree](&cli.Command{
-				Name:   "status",
-				Usage:  "show main-worktree enrollment state",
-				Action: mainStatusAction,
-			}),
 		},
 	}
 }
@@ -77,7 +72,7 @@ func mainEnableAction(ctx context.Context, c *cli.Command) error {
 	// fires create-* hooks with $TREEMAN_IS_MAIN=1.
 	if err := dispatchTask(ctx, finalizeTask(repoRoot, repoRoot), wait, "main worktree setup"); err != nil {
 		return fmt.Errorf(
-			"main worktree enabled (%s), but its setup hooks + prepare failed: %w\nretry with `treeman worktree finalize main --wait`",
+			"main worktree enabled (%s), but its setup hooks + prepare failed: %w\nretry with `treeman worktree setup main --wait`",
 			repoRoot,
 			err,
 		)
@@ -108,14 +103,6 @@ func mainDisableAction(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	ui.OutputFrom(ctx).Success("main worktree disabled (%s)", repoRoot)
-	return printMainStatus(ctx, repoRoot)
-}
-
-func mainStatusAction(ctx context.Context, _ *cli.Command) error {
-	repoRoot, err := resolveRepo()
-	if err != nil {
-		return err
-	}
 	return printMainStatus(ctx, repoRoot)
 }
 

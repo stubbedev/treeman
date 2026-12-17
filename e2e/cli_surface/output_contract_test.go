@@ -37,15 +37,16 @@ type contractCase struct {
 }
 
 // sideEffectCommands declare a result but change state, need a running
-// daemon or a terminal, so the side-effect-free table leaves them out;
-// `worktree create` is covered on its own below.
+// daemon or a terminal, or are covered by a dedicated test, so the
+// side-effect-free table leaves them out; `worktree create` is covered on
+// its own below.
 var sideEffectCommands = []string{
-	"treeman worktree create", "treeman worktree delete", "treeman worktree register",
-	"treeman worktree unregister", "treeman worktree finalize", "treeman worktree prune",
+	"treeman worktree create", "treeman worktree delete", "treeman registry register",
+	"treeman registry unregister", "treeman worktree setup",
 	"treeman worktree wait", "treeman main enable", "treeman main disable",
-	"treeman db save", "treeman sync", "treeman hook run", "treeman logs purge",
+	"treeman db prepare", "treeman db save", "treeman worktree sync", "treeman hook run", "treeman logs purge",
 	"treeman config set", "treeman config unset", "treeman config restore",
-	"treeman schema install", "treeman daemon start", "treeman daemon state",
+	"treeman config schema", "treeman daemon start", "treeman daemon status",
 	"treeman init", "treeman registry repair", "treeman registry remove",
 	"treeman snapshots prune", "treeman snapshots purge", "treeman notify test",
 }
@@ -62,6 +63,9 @@ func contractFixture(t *testing.T, e *env) (repo string, hookRunID int64) {
 	repoID, err := st.EnsureRepo(ctx, repo, "repo")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := st.EnsureMainWorktree(ctx, repoID, repo, "main_repo", "main"); err != nil {
+		t.Fatalf("seed main worktree: %v", err)
 	}
 	var ids []int64
 	for _, w := range []struct{ dir, slug, branch string }{
@@ -107,23 +111,22 @@ func contractCases(hookRunID int64) []contractCase {
 		{args: []string{"worktree", "list"}},
 		{args: []string{"worktree", "list", "--columns", "branch,state,ports,age,path,slug,id,repo,status,size,head,visited"}},
 		{args: []string{"worktree", "show", "feat_a"}},
+		{args: []string{"worktree", "show", "main"}},
 		{args: []string{"worktree", "get", "path", "feat_a"}},
 		{args: []string{"worktree", "env", "feat_a"}},
-		{args: []string{"worktree", "logs", "feat_a"}},
-		{args: []string{"worktree", "logs", "feat_a", "--hooks"}},
 		{args: []string{"worktree", "delete", "feat_a", "feat_b", "--dry-run"}},
 		{args: []string{"go", "feat_a"}},
 		{args: []string{"worktree", "gc", "--dry-run"}},
-		{args: []string{"repos"}},
+		{args: []string{"worktree", "branches"}},
 		{args: []string{"registry", "list"}},
 		{args: []string{"status"}},
-		{args: []string{"main", "status"}},
-		{args: []string{"branches"}},
-		{args: []string{"prepare", "feat_a", "--dry-run"}},
+		{args: []string{"db", "prepare", "feat_a", "--dry-run"}},
 		{args: []string{"db", "status", "feat_a"}},
 		{args: []string{"db", "reset", "feat_a", "--dry-run"}},
+		{args: []string{"logs", "-w", "feat_a"}},
 		{args: []string{"logs", "tail", "--all"}},
 		{args: []string{"logs", "grep", "seeded", "--all"}},
+		{args: []string{"logs", "hooks", "feat_a"}},
 		{args: []string{"logs", "hooks", "--all"}},
 		{args: []string{"logs", "hooks", "--show", strconv.FormatInt(hookRunID, 10)}, verbatim: true},
 		{args: []string{"config", "validate"}},
@@ -131,8 +134,6 @@ func contractCases(hookRunID int64) []contractCase {
 		{args: []string{"config", "show", "--resolved"}},
 		{args: []string{"config", "history"}},
 		{args: []string{"daemon", "status"}},
-		{args: []string{"frameworks", "detect"}},
-		{args: []string{"slug"}},
 		{args: []string{"doctor"}, verdict: true},
 		{args: []string{"snapshots", "list"}},
 	}

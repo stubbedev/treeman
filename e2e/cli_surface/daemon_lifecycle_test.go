@@ -13,6 +13,7 @@ package cli_surface_e2e
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,6 +195,18 @@ func TestDaemonStartStatusReloadStop(t *testing.T) {
 	}
 	if !statusUp {
 		t.Fatalf("daemon never reported running after start")
+	}
+
+	verbose := run("daemon", "status", "--verbose", "--json")
+	if verbose.err != nil {
+		t.Fatalf("daemon status --verbose --json failed: %v\nstderr:%s", verbose.err, verbose.stderr)
+	}
+	var state map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(verbose.stdout)), &state); err != nil {
+		t.Fatalf("decode daemon status --verbose JSON: %v\nstdout:%s", err, verbose.stdout)
+	}
+	if _, ok := state["watchers"]; !ok {
+		t.Errorf("daemon status --verbose JSON lacks watchers: %v", state)
 	}
 
 	// reload (all repos) — exercises the MethodConfigReload RPC path.

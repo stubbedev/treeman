@@ -20,7 +20,7 @@ type SetupIncompleteError struct {
 
 func (e *SetupIncompleteError) Error() string {
 	return fmt.Sprintf("worktree %d: setup has not succeeded since it failed (%s); "+
-		"run `treeman worktree finalize` to re-run setup before preparing its databases",
+		"run `treeman worktree setup` to re-run setup before preparing its databases",
 		e.WorktreeID, e.Failure)
 }
 

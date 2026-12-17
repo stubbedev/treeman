@@ -233,7 +233,7 @@ func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, en
 
 // teardownTarget resolves what the teardown of wtPath acts on. A
 // worktree whose directory is already gone (removed by hand, then
-// `worktree prune`) has no identity left on disk, and ResolveIdentity
+// `registry repair`) has no identity left on disk, and ResolveIdentity
 // refuses a path that is not a linked worktree. Like the daemon's
 // teardownOrphan, take it from the registry row then; false when no
 // live row has it and there is nothing to tear down.

@@ -314,7 +314,7 @@ Execute these tool calls in order:
 
 4. config_get (resolved=true) — show the user what treeman will actually execute against (after env-var substitution and defaults).
 
-Report: the detected framework(s), the path written, the resolved stores: block, and one short paragraph telling the user what to verify before running 'treeman prepare'.`,
+Report: the detected framework(s), the path written, the resolved stores: block, and one short paragraph telling the user what to verify before running 'treeman db prepare'.`,
 		repoArg,
 		repoArg,
 	)

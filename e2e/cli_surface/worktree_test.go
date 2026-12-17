@@ -260,9 +260,9 @@ func TestWtRegisterUnregister(t *testing.T) {
 	}
 
 	t.Run("register adds a row to the registry", func(t *testing.T) {
-		res := e.run(t, wtPath, "worktree", "register", "--branch", "manual-branch")
+		res := e.run(t, wtPath, "registry", "register", "--branch", "manual-branch")
 		if res.err != nil {
-			t.Fatalf("wt register: %v\nstderr:\n%s", res.err, res.stderr)
+			t.Fatalf("registry register: %v\nstderr:\n%s", res.err, res.stderr)
 		}
 		// Confirm via wt list.
 		res = e.run(t, repo, "worktree", "list", "--json")
@@ -275,9 +275,9 @@ func TestWtRegisterUnregister(t *testing.T) {
 	})
 
 	t.Run("unregister marks deleted without touching filesystem", func(t *testing.T) {
-		res := e.run(t, wtPath, "worktree", "unregister", "--json")
+		res := e.run(t, wtPath, "registry", "unregister", "--json")
 		if res.err != nil {
-			t.Fatalf("wt unregister: %v\nstderr:\n%s", res.err, res.stderr)
+			t.Fatalf("registry unregister: %v\nstderr:\n%s", res.err, res.stderr)
 		}
 		// The --json surface echoes the resolved row: id + path.
 		var out struct {
@@ -309,7 +309,7 @@ func TestWtRegisterUnregister(t *testing.T) {
 func TestWtLogsShorthand(t *testing.T) {
 	e := newEnv(t)
 	repo, _, _ := makeWorktreeFixture(t, e)
-	res := e.run(t, repo, "worktree", "logs", "feat_a")
+	res := e.run(t, repo, "logs", "-w", "feat_a")
 	if res.err != nil {
 		t.Fatalf("wt logs: %v\nstderr:\n%s", res.err, res.stderr)
 	}
@@ -408,9 +408,9 @@ func TestWtDeleteConfirmNonTTY(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dirty, "uncommitted.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res := e.run(t, dirty, "worktree", "register", "--branch", "dirty-branch")
+	res := e.run(t, dirty, "registry", "register", "--branch", "dirty-branch")
 	if res.err != nil {
-		t.Fatalf("worktree register: %v\nstderr:\n%s", res.err, res.stderr)
+		t.Fatalf("registry register: %v\nstderr:\n%s", res.err, res.stderr)
 	}
 
 	res = e.run(t, repo, "worktree", "delete", "dirty")
@@ -448,7 +448,7 @@ func TestWtDeleteBatchConfirm(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(p, "uncommitted.txt"), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		res := e.run(t, p, "worktree", "register", "--branch", name+"-branch")
+		res := e.run(t, p, "registry", "register", "--branch", name+"-branch")
 		if res.err != nil {
 			t.Fatalf("register %s: %v\nstderr:\n%s", name, res.err, res.stderr)
 		}
@@ -518,7 +518,7 @@ func TestWtDeleteBatchRelativeTargets(t *testing.T) {
 	addSibling := func(name string) string {
 		p := filepath.Join(filepath.Dir(repo), name)
 		mustGit(t, repo, "worktree", "add", "-b", name+"-branch", p, "HEAD")
-		res := e.run(t, p, "worktree", "register", "--branch", name+"-branch")
+		res := e.run(t, p, "registry", "register", "--branch", name+"-branch")
 		if res.err != nil {
 			t.Fatalf("register %s: %v\nstderr:\n%s", name, res.err, res.stderr)
 		}
@@ -578,7 +578,7 @@ func TestWtDeleteBatchRemovesStaleTarget(t *testing.T) {
 	addSibling := func(name string) string {
 		p := filepath.Join(filepath.Dir(repo), name)
 		mustGit(t, repo, "worktree", "add", "-b", name+"-branch", p, "HEAD")
-		res := e.run(t, p, "worktree", "register", "--branch", name+"-branch")
+		res := e.run(t, p, "registry", "register", "--branch", name+"-branch")
 		if res.err != nil {
 			t.Fatalf("register %s: %v\nstderr:\n%s", name, res.err, res.stderr)
 		}

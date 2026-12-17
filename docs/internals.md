@@ -37,7 +37,7 @@ answer.
 | `~/.config/systemd/user/treemand.service` | systemd-user unit (Linux) |
 | `~/Library/LaunchAgents/dev.stubbe.treemand.plist` | launchd LaunchAgent (macOS) |
 | `<worktree>/.treeman-hooks/<phase>-<n>.log` | Per-hook driver stdout/stderr |
-| `<repo>/schemas/treeman.schema.json` | JSON Schema (only present after `treeman schema install`) |
+| `<repo>/schemas/treeman.schema.json` | JSON Schema (only present after `treeman config schema --install`) |
 
 The store schema lives in `internal/store/migrations/` (`0001_init.sql`
 … and onward) and ships embedded into the binary, so a fresh
@@ -95,7 +95,7 @@ Every finalize holds its worktree's finalize lock from its
 `worktree:create:start` until its terminal event, and the lock dies
 with the process holding it. A started finalize whose lock nobody
 holds therefore has no process left to finish it: a
-`worktree finalize --local` that was killed, say. Each watchdog tick
+`worktree setup --local` that was killed, say. Each watchdog tick
 fails such a finalize the same way, so the worktree leaves `preparing`
 within about 2 minutes instead of at the next daemon start. The
 start-up sweep also checks the lock, so a `--local` finalize still

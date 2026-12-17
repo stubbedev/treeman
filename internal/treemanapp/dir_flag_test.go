@@ -111,7 +111,7 @@ func TestRepoAndWorktreeFlagsAreFiltersOnly(t *testing.T) {
 		"treeman status", "treeman worktree list", "treeman worktree gc",
 		"treeman logs purge", "treeman daemon reload",
 	}
-	worktreeFilters := []string{"treeman logs tail", "treeman logs grep", "treeman logs purge"}
+	worktreeFilters := []string{"treeman logs", "treeman logs tail", "treeman logs grep", "treeman logs purge"}
 	var walk func(c *cli.Command, path string)
 	walk = func(c *cli.Command, path string) {
 		for _, f := range c.Flags {

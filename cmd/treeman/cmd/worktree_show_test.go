@@ -241,6 +241,7 @@ func TestRenderWorktreeCardGolden(t *testing.T) {
 		StateLabel:  "ready",
 		CreatedAtMs: now.Add(-48 * time.Hour).UnixMilli(),
 		SetupAtMs:   now.Add(-90 * time.Minute).UnixMilli(),
+		MainEnabled: true,
 	}
 	cases := []struct {
 		name string
@@ -294,6 +295,7 @@ func TestRenderWorktreeCardGolden(t *testing.T) {
 				"  path      /src/app\n" +
 				"  id        #1  (slug main_develop_43d264f7, main)\n" +
 				"  setup     set up 1h ago\n" +
+				"  main      enabled\n" +
 				"\n" +
 				"  next: treeman logs -w .    treeman db status    treeman worktree get --help\n",
 		},
@@ -308,6 +310,29 @@ func TestRenderWorktreeCardGolden(t *testing.T) {
 				t.Errorf("card mismatch:\n--- got ---\n%s--- want ---\n%s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestWorktreeCardMainEnrollment(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	view := wt.View{
+		Worktree: cliout.Worktree{
+			ID:     1,
+			Slug:   "main_main",
+			Branch: cliout.String("main"),
+			Path:   "/src/app",
+			Repo:   "/src/app",
+			IsMain: true,
+			State:  "ready",
+		},
+		StateLabel: "ready",
+	}
+	if got := renderWorktreeCard(view, "main", ui.ModePlain, now); !strings.Contains(got, "  main      disabled\n") {
+		t.Errorf("main card without enrollment should say disabled:\n%s", got)
+	}
+	view.MainEnabled = true
+	if got := renderWorktreeCard(view, "main", ui.ModePlain, now); !strings.Contains(got, "  main      enabled\n") {
+		t.Errorf("enrolled main card should say enabled:\n%s", got)
 	}
 }
 

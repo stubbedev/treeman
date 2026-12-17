@@ -22,7 +22,7 @@ var codeMeanings = map[cliout.ErrorCode]string{
 		"(`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal",
 	cliout.CodeNotFound:          "a name matches nothing: no such worktree (the message lists up to five close names), repo, generation or log",
 	cliout.CodeAmbiguous:         "a name matches several worktrees equally well; the message lists them",
-	cliout.CodeDaemonUnavailable: "the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon state`, `daemon reload`, `sync`)",
+	cliout.CodeDaemonUnavailable: "the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon status --verbose`, `daemon reload`, `worktree sync`)",
 	cliout.CodeTimeout:           "a wait (`--wait --timeout`, `worktree wait --timeout`) gave up; the work may still be running",
 	cliout.CodeConflict: "a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, a worktree in use by another process " +
 		"or the one you are in, a file `init` would overwrite, a repo with active worktrees",
@@ -85,7 +85,7 @@ stderr. A command whose result exists only as JSON (` + "`config set`" + `,
 - ` + "`--json`" + `: one JSON document on stdout. A command that streams
   (` + "`logs tail --follow`" + `) prints JSON Lines instead, one object per
   line; its help says so. Commands that dispatch work to the daemon
-  (` + "`prepare`" + `, ` + "`db reset`" + `, ` + "`db save`" + `, ` + "`hook run`" + `, ` + "`snapshots prune|purge`" + `)
+  (` + "`db prepare`" + `, ` + "`db reset`" + `, ` + "`db save`" + `, ` + "`hook run`" + `, ` + "`snapshots prune|purge`" + `)
   run it to completion with ` + "`--json`" + ` so they can print its result.
 
 ` + "`--quiet`" + ` (` + "`-q`" + `) drops progress, status lines and hints from stderr;

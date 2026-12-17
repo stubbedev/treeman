@@ -3,10 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/internal/doctor"
+	"github.com/stubbedev/treeman/internal/migrations/framework"
+	"github.com/stubbedev/treeman/internal/migrations/testfw"
+	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/pkg/cliout"
 )
@@ -25,12 +29,12 @@ import (
 //
 // Non-zero exit when any blocking probe fails so CI can gate.
 func DoctorCmd() *cli.Command {
-	return withResult[[]cliout.DoctorCheck](&cli.Command{
+	return withResult[cliout.Doctor](&cli.Command{
 		Name:  "doctor",
 		Usage: "health-check the local treeman setup",
-		Description: `Prints one line per check on stderr and a verdict; the checks are
-the result (with --json, one array). Exits non-zero when a check
-failed.`,
+		Description: `Prints one line per check on stderr and a verdict; the checks,
+the framework diagnostic and the current worktree's slug are the result
+with --json. Exits non-zero when a check failed.`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "fix",
@@ -57,11 +61,21 @@ failed.`,
 			}
 			out := ui.OutputFrom(ctx)
 			failed := reportDoctor(out, results, c.Bool("fix"))
-			checks := make([]cliout.DoctorCheck, len(results))
+			doc := cliout.Doctor{Checks: make([]cliout.DoctorCheck, len(results))}
 			for i, r := range results {
-				checks[i] = cliout.DoctorCheck{Name: r.Name, Status: string(r.Status), Detail: r.Detail, Hint: cliout.String(r.Hint)}
+				doc.Checks[i] = cliout.DoctorCheck{Name: r.Name, Status: string(r.Status), Detail: r.Detail, Hint: cliout.String(r.Hint)}
 			}
-			if err := out.Result(checks, noText); err != nil {
+			if repoErr == nil {
+				if fw, ferr := frameworkDiagnostic(repoRoot); ferr == nil {
+					doc.Framework = &fw
+				}
+			}
+			slug, err := slugDiagnostic(ctx)
+			if err != nil {
+				return err
+			}
+			doc.Slug = &slug
+			if err := out.Result(doc, noText); err != nil {
 				return err
 			}
 			if failed > 0 {
@@ -122,7 +136,45 @@ var doctorCommands = doctor.Commands{
 	DaemonStart:      "treeman daemon start (or `treeman daemon install` to auto-launch)",
 	DaemonRestart:    "treeman daemon restart",
 	Init:             "treeman init",
-	SchemaInstall:    "treeman schema install [--global|--url]",
-	FrameworksDetect: "`treeman frameworks detect`",
+	SchemaInstall:    "treeman config schema --install [--global|--url]",
+	FrameworksDetect: "`treeman doctor --json`",
 	Confirm:          "--" + ui.YesFlagName,
+}
+
+func frameworkDiagnostic(repoRoot string) (cliout.Frameworks, error) {
+	cfg, err := resolve.LoadResolved(repoRoot)
+	if err != nil {
+		return cliout.Frameworks{}, fmt.Errorf("load the config of %s for framework detection: %w", repoRoot, err)
+	}
+	doc := cliout.Frameworks{
+		Repo:            repoRoot,
+		Migration:       []cliout.MigrationFramework{},
+		Test:            []cliout.TestFramework{},
+		AutoCloneTarget: testfw.DetectedCloneCount(repoRoot),
+	}
+	for _, sp := range framework.RegistryFor(&cfg).DetectAll(repoRoot) {
+		doc.Migration = append(doc.Migration, cliout.MigrationFramework{
+			Name: sp.Name, OnModify: string(sp.OnModify), MigrationDirs: cliout.Strings(sp.MigrationDirs), Migrate: sp.MigrateRun,
+		})
+	}
+	for _, t := range testfw.DetectAll(repoRoot) {
+		doc.Test = append(doc.Test, cliout.TestFramework{
+			Name: t.Name, Language: t.Language, Strategy: string(t.Strategy), WorkerIndex: string(t.WorkerIndex), WorkerEnv: t.WorkerEnv,
+		})
+	}
+	return doc, nil
+}
+
+func slugDiagnostic(ctx context.Context) (cliout.Slug, error) {
+	path, err := os.Getwd()
+	if err != nil {
+		return cliout.Slug{}, fmt.Errorf("resolve the current directory to derive its slug: %w", err)
+	}
+	branch := detectBranchOfWorktree(path)
+	sl, window, err := slugForPath(ctx, path, branch)
+	if err != nil {
+		return cliout.Slug{}, err
+	}
+	q, ca := sl.RedisIndices(window)
+	return cliout.Slug{Slug: sl.Value, Path: path, Branch: cliout.String(branch), RedisQueueIndex: q, RedisCacheIndex: ca}, nil
 }

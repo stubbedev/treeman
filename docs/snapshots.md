@@ -97,7 +97,7 @@ never drops a build that is still running.
 
 ## Frameworks
 
-`treeman frameworks detect` lists every framework treeman recognises in the
+`treeman doctor --json` lists every framework treeman recognises in the
 current repo, and you can declare your own under the `frameworks:`
 config block. The full built-in preset table — markers, migration
 directories, and engine hint per framework — is generated from the

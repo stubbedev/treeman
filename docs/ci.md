@@ -2,11 +2,11 @@
 
 On a CI runner there is no user session, no daemon and usually no
 linked worktree: the job has one checkout and wants its databases
-prepared before the test suite starts. `treeman prepare --no-daemon`
+prepared before the test suite starts. `treeman db prepare --no-daemon`
 does exactly that.
 
 ```sh
-treeman prepare --no-daemon --json
+treeman db prepare --no-daemon --json
 ```
 
 It runs the normal prepare pipeline (ensure → dump → migrate →
@@ -16,7 +16,7 @@ subscribes to events or starts a daemon, even if one is reachable or a
 stale socket exists. A failed pipeline or a fatal hook exits non-zero;
 `--json` prints the usual structured outcomes.
 
-`--no-daemon` beats `--wait`. Without it, bare `prepare` may use
+`--no-daemon` beats `--wait`. Without it, bare `db prepare` may use
 daemon RPC, and `--wait` streams live daemon progress and may
 start a daemon. Don't substitute daemon-backed `worktree` lifecycle
 commands in CI.
@@ -80,7 +80,7 @@ YAML
 export TREEMAN_CONFIG="$TREEMAN_BUILD_STATE/config.yaml"
 export TREEMAN_SLUG_SUFFIX="${GITHUB_RUN_ID:-$(date +%s)}"
 
-vendor/bin/treeman prepare --no-daemon
+vendor/bin/treeman db prepare --no-daemon
 vendor/bin/phpunit
 ```
 
@@ -92,7 +92,7 @@ mode.
 Where a daemon *is* expected (a self-hosted runner with a long-lived
 user session), `treeman daemon status --fail-if-down` exits `3` when it
 is unreachable, distinct from `1` for a broken command. `treeman
-worktree finalize <name> --wait` re-runs a worktree's finalize and
+worktree setup <name> --wait` re-runs a worktree's finalize and
 blocks until it completes; `treeman worktree wait <name>` blocks until
 the newest finalize already queued or running completes. Both exit
 non-zero if it failed, and `--timeout <duration>` makes either give up

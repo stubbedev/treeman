@@ -1064,7 +1064,7 @@ func inheritedEnvOrSkip(ctx context.Context, st *State, repoID int64, wtPath, ru
 		return env, true
 	}
 	msg := fmt.Sprintf(
-		"%s skipped for %s: load the environment captured at its last create/finalize: %v; run `treeman worktree finalize` in it",
+		"%s skipped for %s: load the environment captured at its last create/finalize: %v; run `treeman worktree setup` in it",
 		run,
 		wtPath,
 		err,

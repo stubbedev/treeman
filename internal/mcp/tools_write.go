@@ -159,7 +159,7 @@ func registerWriteTools(srv *mcpsdk.Server) {
 
 // registerRegistryWriteTools binds in-process registry mutations. No
 // shell-out, no daemon dependency — agents can reconcile drift the same
-// way `treeman worktree register|unregister` would.
+// way `treeman registry register|unregister` would.
 func registerRegistryWriteTools(srv *mcpsdk.Server) {
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "registry_register",

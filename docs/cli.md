@@ -18,7 +18,7 @@ stderr. A command whose result exists only as JSON (`config set`,
 - `--json`: one JSON document on stdout. A command that streams
   (`logs tail --follow`) prints JSON Lines instead, one object per
   line; its help says so. Commands that dispatch work to the daemon
-  (`prepare`, `db reset`, `db save`, `hook run`, `snapshots prune|purge`)
+  (`db prepare`, `db reset`, `db save`, `hook run`, `snapshots prune|purge`)
   run it to completion with `--json` so they can print its result.
 
 `--quiet` (`-q`) drops progress, status lines and hints from stderr;
@@ -81,8 +81,8 @@ function, in the repo of the current directory (see `-C`):
 
 A selector that matches nothing exits 4 with the closest names; a name
 that matches several worktrees at the same rank exits 1 listing them
-with their paths. A name is never read as a path. `prepare`, `db`,
-`hook run`, `worktree finalize` and `worktree delete` also accept a
+with their paths. A name is never read as a path. `db prepare`, `db`,
+`hook run`, `worktree setup` and `worktree delete` also accept a
 directory (or `main`) whose checkout is not registered yet.
 
 `treeman go <worktree|branch>` takes the same selector and creates the
@@ -144,8 +144,8 @@ Usage: `treeman worktree create <branch>`
 Creates a linked worktree, patches the env files, registers it
 in SQLite, then hands the rest to the daemon: links, copies and ports.
 The worktree stays dormant (no setup hooks, no databases) until it is
-first used: `treeman go` into it, `treeman prepare`,
-`treeman db reset` or `treeman worktree finalize` sets it up.
+first used: `treeman go` into it, `treeman db prepare`,
+`treeman db reset` or `treeman worktree setup` sets it up.
 --setup sets it up right away instead. Default is dispatch-and-return;
 --wait subscribes to the run's events and blocks until finalize
 completes (its live progress lines are plain text on stderr,
@@ -225,27 +225,6 @@ Examples:
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman worktree register`
-
-register a worktree path (metadata only)
-
-Usage: `treeman worktree register [path]`
-
-`--json`: see [treeman worktree register](cli-json.md#treeman-worktree-register).
-
-| Flag | Usage |
-|---|---|
-| `-b`, `--branch` |  |
-| `--slug` | adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move |
-
-### `treeman worktree unregister`
-
-mark a worktree deleted in SQLite without touching git
-
-Usage: `treeman worktree unregister [path]`
-
-`--json`: see [treeman worktree unregister](cli-json.md#treeman-worktree-unregister).
-
 ### `treeman worktree list`
 
 list active worktrees
@@ -309,29 +288,6 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 |---|---|
 | `--export` | prefix each line with `export ` for `eval "$(treeman worktree env --export)"` |
 
-### `treeman worktree logs`
-
-tail events scoped to a worktree (shorthand for `logs tail --worktree`)
-
-Usage: `treeman worktree logs [worktree]`
-
-The worktree is named as in [Naming a worktree](#naming-a-worktree).
-
-`--json`: see [treeman worktree logs](cli-json.md#treeman-worktree-logs).
-
-| Flag | Usage |
-|---|---|
-| `-n` | max events to return |
-| `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
-| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
-| `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
-| `-t`, `--event-type` | filter by exact event_type; repeatable |
-| `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
-| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
-| `--payload` | substring match against payload_json |
-| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
-| `--hooks` | show recent hook_runs rows instead of events |
-
 ### `treeman worktree wait`
 
 block until the daemon's finalize for a worktree completes
@@ -346,7 +302,7 @@ worktree (with --json, its object). The finalize that follows a plain
 create leaves the worktree dormant (no setup hooks, no databases), so
 the wait ends there. To block until its databases exist, run
 `treeman worktree create <branch> --setup --wait` or
-`treeman worktree finalize <worktree> --wait` instead.
+`treeman worktree setup <worktree> --wait` instead.
 ```
 
 `--json`: see [treeman worktree wait](cli-json.md#treeman-worktree-wait).
@@ -355,15 +311,15 @@ the wait ends there. To block until its databases exist, run
 |---|---|
 | `--timeout` | give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman worktree finalize`
+### `treeman worktree setup`
 
-set a worktree up now: setup hooks + prepare, also for a dormant one (default via daemon; --local runs inline)
+set a worktree up now: setup steps and prepare, also for a dormant one
 
-Usage: `treeman worktree finalize [worktree]`
+Usage: `treeman worktree setup [worktree]`
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
-`--json`: see [treeman worktree finalize](cli-json.md#treeman-worktree-finalize).
+`--json`: see [treeman worktree setup](cli-json.md#treeman-worktree-setup).
 
 | Flag | Usage |
 |---|---|
@@ -372,16 +328,18 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman worktree prune`
+### `treeman worktree sync`
 
-prune worktrees whose directory is gone (git worktree prune + registry reconcile)
+fetch + advance worktrees to upstream (manual override of auto-fetch)
 
-`--json`: see [treeman worktree prune](cli-json.md#treeman-worktree-prune).
+Usage: `treeman worktree sync [path]`
+
+`--json`: see [treeman worktree sync](cli-json.md#treeman-worktree-sync).
 
 | Flag | Usage |
 |---|---|
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `--all` | sync every registered repo |
+| `--status` | print sync status only; do not fetch |
 
 ### `treeman worktree gc`
 
@@ -415,6 +373,627 @@ prints the plan and reclaimable bytes without touching anything.
 | `-n`, `--dry-run` | print the plan + reclaimable bytes; change nothing |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+
+### `treeman worktree branches`
+
+list local + remote-only branches with worktree occupancy
+
+`--json`: see [treeman worktree branches](cli-json.md#treeman-worktree-branches).
+
+| Flag | Usage |
+|---|---|
+| `--local-only` | only branches with a local ref |
+| `--remote-only` | only branches that exist on origin but not locally |
+| `--available` | only branches not currently occupying a live worktree |
+
+### `treeman hook`
+
+run a hook phase
+
+### `treeman hook run`
+
+run a hook phase in a worktree using its repo's config
+
+Usage: `treeman hook run <setup|ready|checkout|delete|deleted|reset> [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+`--json`: see [treeman hook run](cli-json.md#treeman-hook-run).
+
+| Flag | Usage |
+|---|---|
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+
+### `treeman db`
+
+the worktree's stores
+
+### `treeman db prepare`
+
+build or refresh the worktree's stores
+
+Usage: `treeman db prepare [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+```
+Default is dispatch-and-return; --wait blocks until the
+prepare finished. With --json it always runs to completion and prints
+the per-database outcomes.
+```
+
+`--json`: see [treeman db prepare](cli-json.md#treeman-db-prepare).
+
+| Flag | Usage |
+|---|---|
+| `--no-daemon` | run synchronously in this process without connecting to or starting a daemon (for CI) |
+| `-n`, `--dry-run` | render the per-database pipeline plan (source dbs, dumps, migrate/seed commands, fanout) without executing anything |
+| `--fresh` | restore every templated database and its test clones from the cached template even when they are already at the current fingerprint (discards state left by earlier test runs) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+
+### `treeman db reset`
+
+re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)
+
+Usage: `treeman db reset [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+`--json`: see [treeman db reset](cli-json.md#treeman-db-reset).
+
+| Flag | Usage |
+|---|---|
+| `--engine` | restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
+| `-n`, `--dry-run` | list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+
+### `treeman db save`
+
+capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)
+
+Usage: `treeman db save [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+`--json`: see [treeman db save](cli-json.md#treeman-db-save).
+
+| Flag | Usage |
+|---|---|
+| `--engine` | restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+
+### `treeman db status`
+
+show each store's name, scope, server and last build (defaults to the cwd's worktree)
+
+Usage: `treeman db status [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+`--json`: see [treeman db status](cli-json.md#treeman-db-status).
+
+### `treeman snapshots`
+
+snapshot cache visibility + purge
+
+### `treeman snapshots list`
+
+list cached snapshots (template DBs) for this repo
+
+`--json`: see [treeman snapshots list](cli-json.md#treeman-snapshots-list).
+
+### `treeman snapshots prune`
+
+delete snapshot rows whose engine-side template no longer exists (orphans); live templates untouched
+
+`--json`: see [treeman snapshots prune](cli-json.md#treeman-snapshots-prune).
+
+| Flag | Usage |
+|---|---|
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+
+### `treeman snapshots purge`
+
+drop every cached snapshot for this repo and force the next prepare to rebuild
+
+`--json`: see [treeman snapshots purge](cli-json.md#treeman-snapshots-purge).
+
+| Flag | Usage |
+|---|---|
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+
+### `treeman logs`
+
+query the SQLite event log (defaults to tail)
+
+`--json`: see [treeman logs](cli-json.md#treeman-logs).
+
+| Flag | Usage |
+|---|---|
+| `-n` | max events to return |
+| `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
+| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
+| `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
+| `-t`, `--event-type` | filter by exact event_type; repeatable |
+| `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
+| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
+| `--payload` | substring match against payload_json |
+| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
+| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
+
+### `treeman logs tail`
+
+print recent events, optionally streaming new ones with --follow
+
+```
+Examples:
+  treeman logs
+  treeman logs --follow
+  treeman logs -w PROJ-1234 --level warn --level error
+  treeman logs tail
+  treeman logs tail --follow
+  treeman logs tail -w PROJ-1234 --level warn --level error
+  treeman logs tail --since 5m --json | jq .
+  treeman logs tail --event-type worktree:create:end --event-type worktree:create:start
+
+--json prints the events as one array; with --follow it prints one
+event per line (JSON Lines) as they arrive. --pager pages the output
+through $PAGER (default: less -FRX) when stdout is a terminal.
+```
+
+`--json`: see [treeman logs tail](cli-json.md#treeman-logs-tail).
+
+| Flag | Usage |
+|---|---|
+| `-n` | max events to return |
+| `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
+| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
+| `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
+| `-t`, `--event-type` | filter by exact event_type; repeatable |
+| `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
+| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
+| `--payload` | substring match against payload_json |
+| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
+| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
+
+### `treeman logs grep`
+
+search events whose message (or --payload) matches a pattern
+
+Usage: `treeman logs grep <pattern>`
+
+```
+Examples:
+  treeman logs grep "snapshot cache"
+  treeman logs grep "^prepare" --regex
+  treeman logs grep checksum --search-payload --level info
+```
+
+`--json`: see [treeman logs grep](cli-json.md#treeman-logs-grep).
+
+| Flag | Usage |
+|---|---|
+| `-n` | max events to return |
+| `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
+| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
+| `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
+| `-t`, `--event-type` | filter by exact event_type; repeatable |
+| `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
+| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
+| `--payload` | substring match against payload_json |
+| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
+| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
+| `-e`, `--regex` | treat the pattern as a Go regexp instead of a substring |
+| `--search-payload` | search the payload_json column instead of the message |
+
+### `treeman logs hooks`
+
+show recent hook_runs (precreate/postcreate/predelete/postdelete) for a worktree
+
+Usage: `treeman logs hooks [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+```
+Examples:
+  treeman logs hooks                # cwd-resolved worktree
+  treeman logs hooks PROJ-1234
+  treeman logs hooks --all          # every worktree
+  treeman logs hooks --show 42      # render captured stdout+stderr for run id 42
+  treeman logs hooks --json | jq .
+
+The worktree argument is optional — when omitted, the worktree
+containing the current working directory is used. Pass --all to
+span every worktree (e.g. when running from outside any repo).
+
+--show takes a hook_run id (from the ID column) and writes the
+captured merged stdout+stderr to stdout verbatim — ANSI escapes
+included, so the original terminal colors round-trip.
+```
+
+`--json`: see [treeman logs hooks](cli-json.md#treeman-logs-hooks).
+
+| Flag | Usage |
+|---|---|
+| `-n` | max rows |
+| `-A`, `--all` | show hook runs from every worktree (skips cwd auto-resolve) |
+| `--show` | render captured stdout+stderr for the given hook_run id |
+| `--view` | with --show: interactive scroll/search viewer (/ jump, n/N repeat, q quit) instead of a verbatim dump |
+| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
+
+### `treeman logs purge`
+
+delete event-log rows by filter (at least one filter required)
+
+```
+At least one filter must be supplied so an unfiltered call can
+never wipe the whole table.
+
+  treeman logs purge --older-than 30d
+  treeman logs purge --worktree PROJ-1234
+  treeman logs purge --level debug --older-than 7d
+```
+
+`--json`: see [treeman logs purge](cli-json.md#treeman-logs-purge).
+
+| Flag | Usage |
+|---|---|
+| `--repo` | only the events of the repo at this path (default: every registered repo) |
+| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
+| `--older-than` | duration (24h, 7d) or RFC3339 cutoff |
+| `-l`, `--level` |  |
+| `-t`, `--event-type` |  |
+
+### `treeman status`
+
+summarize worktree health across all repos (bar/waybar widget)
+
+```
+Aggregates every active worktree across all registered repos into
+four buckets — stable (ready), up (queued or preparing), down (queued
+or tearing down), failed (last finalize errored) — and renders them.
+
+Formats (--format):
+  table   aligned per-worktree table, colored states + relative age
+          (default when stdout is a TTY)
+  icon    one-line counter, plain text (default when piped)
+  hover   per-repo grouped detail, plain text (the "cal-style" block)
+  waybar  {"text","tooltip","class"} JSON for a waybar custom module
+  <name>  a custom single-line {key} format from status.formats
+
+The global --json prints the raw aggregated shape (counts + per-repo
+worktrees) whatever the format.
+
+Icons, labels, separators, the hover header/row templates, and custom
+formats are all configured under the global config's status: block.
+```
+
+`--json`: see [treeman status](cli-json.md#treeman-status).
+
+| Flag | Usage |
+|---|---|
+| `--format` | table \| icon \| hover \| waybar \| <name from status.formats> (default: table on a TTY, else icon) |
+| `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
+| `--watch` | re-render in place on an interval until Ctrl-C (terminal formats only; see --watch-interval) |
+| `--watch-interval` | refresh interval for --watch (e.g. 2s, 500ms) |
+
+### `treeman doctor`
+
+health-check the local treeman setup
+
+```
+Prints one line per check on stderr and a verdict; the checks,
+the framework diagnostic and the current worktree's slug are the result
+with --json. Exits non-zero when a check failed.
+```
+
+`--json`: see [treeman doctor](cli-json.md#treeman-doctor).
+
+| Flag | Usage |
+|---|---|
+| `--fix` | auto-apply remediations: `daemon` (start via daemonctl), `config` (scaffold after confirm), `schema` (install), `registry` (repair), `snapshots` (drop orphans); re-runs the probe so the printed result reflects the post-fix state |
+| `--legacy-sweep` | with --fix: also list every template, durable, mysql restore-stage and test-clone namespace on each engine once to drop the leftovers created before treeman recorded pending creates and record the test clones of existing worktrees (reads the whole server; never runs otherwise) |
+
+### `treeman init`
+
+`--json`: see [treeman init](cli-json.md#treeman-init).
+
+| Flag | Usage |
+|---|---|
+| `--force` | overwrite an existing config file |
+| `--global` | scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml |
+| `--engine` | comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework |
+| `--interactive` | pick engines from a terminal picker instead of --engine (needs a terminal) |
+
+### `treeman config`
+
+config helpers
+
+### `treeman config show`
+
+dump the resolved config
+
+`--json`: see [treeman config show](cli-json.md#treeman-config-show).
+
+| Flag | Usage |
+|---|---|
+| `--resolved` | also print the connection each engine resolves to |
+| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
+
+### `treeman config validate`
+
+validate the config loads without error
+
+`--json`: see [treeman config validate](cli-json.md#treeman-config-validate).
+
+### `treeman config set`
+
+patch a single field of .treeman.yaml by dotted path (preserves comments + key order)
+
+Usage: `treeman config set <path> <value>`
+
+```
+<value> is parsed as JSON when possible (so 30, true, "x", ["a","b"] all
+work) and falls back to a literal string otherwise.
+
+Examples:
+  treeman config set stores.app.engine mariadb
+  treeman config set files.vendor link
+  treeman config set --global snapshots.gc_interval_minutes 30
+```
+
+`--json`: see [treeman config set](cli-json.md#treeman-config-set).
+
+| Flag | Usage |
+|---|---|
+| `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
+
+### `treeman config unset`
+
+remove a key or sequence element from the config by dotted path (comments preserved, prior content lands in history)
+
+Usage: `treeman config unset <path>`
+
+```
+Examples:
+  treeman config unset files.vendor
+  treeman config unset files.node_modules
+  treeman config unset --global daemon.log_level
+```
+
+`--json`: see [treeman config unset](cli-json.md#treeman-config-unset).
+
+| Flag | Usage |
+|---|---|
+| `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
+
+### `treeman config history`
+
+list stored .treeman.yaml generations for this repo
+
+`--json`: see [treeman config history](cli-json.md#treeman-config-history).
+
+| Flag | Usage |
+|---|---|
+| `--global` | list generations of the user-global config instead of .treeman.yaml |
+
+### `treeman config restore`
+
+write a stored generation back to .treeman.yaml
+
+Usage: `treeman config restore <generation>`
+
+`--json`: see [treeman config restore](cli-json.md#treeman-config-restore).
+
+| Flag | Usage |
+|---|---|
+| `--global` | restore a generation of the user-global config instead of .treeman.yaml |
+
+### `treeman config schema`
+
+print or install the JSON Schema for the config
+
+```
+Without --install the schema is printed on stdout (or written to
+--out). With --install it is written to schemas/treeman.schema.json in the
+repo (or the user-global path with --global, or the upstream URL with
+--url) and the # yaml-language-server modeline is updated to match.
+
+Examples:
+  treeman config schema
+  treeman config schema --scope repo --out schemas/treeman.schema.json
+  treeman config schema --install
+  treeman config schema --install --global
+  treeman config schema --install --url
+```
+
+`--json`: see [treeman config schema](cli-json.md#treeman-config-schema).
+
+| Flag | Usage |
+|---|---|
+| `--install` | write the schema to the config's schema path and update the modeline instead of printing it |
+| `--out` | write the printed schema to this file instead of stdout |
+| `--scope` | schema keys to include: full (default, every key) \| global \| repo |
+| `--global` | with --install: write to the user-global path instead of <repo>/schemas/ |
+| `--url` | with --install: skip the file write and point the modeline at the upstream URL |
+
+### `treeman daemon`
+
+daemon lifecycle
+
+### `treeman daemon start`
+
+start treemand in the background (no-op when already running)
+
+`--json`: see [treeman daemon start](cli-json.md#treeman-daemon-start).
+
+### `treeman daemon stop`
+
+request a graceful treemand shutdown
+
+### `treeman daemon reload`
+
+ask the daemon to re-read config + restart watchers (no process restart)
+
+| Flag | Usage |
+|---|---|
+| `--repo` | only the configs of the repo at this path (default: every registered repo) |
+
+### `treeman daemon status`
+
+show whether treemand is running (pid, version, watchers)
+
+```
+Exits 0 whether or not the daemon is up (a stopped daemon is a
+status, not an error) — pass --fail-if-down for scripting gates, which
+escalates a missing/mismatched daemon to exit code 3. With --verbose,
+print the live runtime snapshot instead (watchers, in-flight setups and
+teardowns, auto-fetch backoffs); --json returns that full snapshot.
+```
+
+`--json`: see [treeman daemon status](cli-json.md#treeman-daemon-status).
+
+| Flag | Usage |
+|---|---|
+| `--verbose` | print the live runtime snapshot instead of the status line (watchers, in-flight work, auto-fetch backoffs) |
+| `--fail-if-down` | exit 3 when the daemon is unreachable (or speaks the wrong protocol) instead of 0 |
+
+### `treeman daemon install`
+
+install + enable the treemand auto-start unit (systemd user service on Linux, launchd on macOS)
+
+### `treeman daemon uninstall`
+
+remove the treemand auto-start unit
+
+### `treeman registry`
+
+SQLite worktree-registry maintenance
+
+### `treeman registry list`
+
+Aliases: `ls`
+
+list repos enrolled in the registry
+
+```
+Reads the SQLite registry directly (no daemon round-trip), so it
+works while the daemon is down. A repo is enrolled the first time
+treeman touches it (worktree create, db prepare, or daemon watch); drop one
+with `treeman registry remove`.
+```
+
+`--json`: see [treeman registry list](cli-json.md#treeman-registry-list).
+
+### `treeman registry repair`
+
+reconcile the SQLite registry with `git worktree list` (register drift / mark missing)
+
+`--json`: see [treeman registry repair](cli-json.md#treeman-registry-repair).
+
+### `treeman registry remove`
+
+drop a repo from the SQLite registry (stops watchers, removes tracking rows; leaves external state alone)
+
+```
+Refuses by default when any worktree row under the repo is still
+active (deleted_at IS NULL) — that almost always means running
+services, on-disk checkouts, or per-worktree databases. Pass --force
+to remove anyway; this only deletes registry rows and never destroys
+external resources.
+
+Examples:
+  treeman -C /abs/path registry remove
+  treeman -C /abs/path registry remove --force
+  treeman -C /abs/path registry remove --yes
+```
+
+`--json`: see [treeman registry remove](cli-json.md#treeman-registry-remove).
+
+| Flag | Usage |
+|---|---|
+| `--force` | remove even when active worktrees exist |
+
+### `treeman registry register`
+
+register a worktree path (metadata only)
+
+Usage: `treeman registry register [path]`
+
+`--json`: see [treeman registry register](cli-json.md#treeman-registry-register).
+
+| Flag | Usage |
+|---|---|
+| `-b`, `--branch` |  |
+| `--slug` | adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move |
+
+### `treeman registry unregister`
+
+mark a worktree deleted in SQLite without touching git
+
+Usage: `treeman registry unregister [path]`
+
+`--json`: see [treeman registry unregister](cli-json.md#treeman-registry-unregister).
+
+### `treeman main`
+
+manage main-worktree enrollment (per-branch DBs at repo root)
+
+### `treeman main enable`
+
+opt the repo root into the watcher lifecycle
+
+`--json`: see [treeman main enable](cli-json.md#treeman-main-enable).
+
+| Flag | Usage |
+|---|---|
+| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
+| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+
+### `treeman main disable`
+
+remove the repo root from the watcher lifecycle
+
+`--json`: see [treeman main disable](cli-json.md#treeman-main-disable).
+
+| Flag | Usage |
+|---|---|
+| `--purge` | after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection. |
+
+### `treeman shell-init`
+
+print the `tm` shell shim for zsh, bash or fish
+
+Usage: `treeman shell-init <shell>`
+
+```
+Prints a shell function that wraps treeman go, so the shell can cd to
+the directory it prints. Load it from the binary so it can never be older
+than the binary:
+
+  zsh:  eval "$(treeman shell-init zsh)"
+  bash: eval "$(treeman shell-init bash)"
+  fish: treeman shell-init fish | source
+
+The same shims are checked in under contrib/ and regenerated by
+`just sync-docs`.
+
+tm <worktree|branch>   cd to the worktree (creating it if needed)
+tm -                   cd to the previously visited worktree
+tm main                cd to the main worktree
+tm rm                  delete the current worktree, then cd to the main worktree
+tm ls                  list worktrees
+```
+
+### `treeman tui`
+
+full-screen dashboard: worktrees + live daemon events (needs a TTY)
 
 ### `treeman git`
 
@@ -536,602 +1115,6 @@ commit staged changes as a fixup! of a picked commit, then autosquash
 |---|---|
 | `--no-rebase` | create the fixup! commit but skip the autosquash rebase |
 
-### `treeman repos`
-
-list repos enrolled in treeman
-
-```
-Reads the SQLite registry directly (no daemon round-trip), so it
-works while the daemon is down. A repo is enrolled the first time
-treeman touches it (worktree create, prepare, or daemon watch); drop one
-with `treeman registry remove`.
-```
-
-`--json`: see [treeman repos](cli-json.md#treeman-repos).
-
-### `treeman status`
-
-summarize worktree health across all repos (bar/waybar widget)
-
-```
-Aggregates every active worktree across all registered repos into
-four buckets — stable (ready), up (queued or preparing), down (queued
-or tearing down), failed (last finalize errored) — and renders them.
-
-Formats (--format):
-  table   aligned per-worktree table, colored states + relative age
-          (default when stdout is a TTY)
-  icon    one-line counter, plain text (default when piped)
-  hover   per-repo grouped detail, plain text (the "cal-style" block)
-  waybar  {"text","tooltip","class"} JSON for a waybar custom module
-  <name>  a custom single-line {key} format from status.formats
-
-The global --json prints the raw aggregated shape (counts + per-repo
-worktrees) whatever the format.
-
-Icons, labels, separators, the hover header/row templates, and custom
-formats are all configured under the global config's status: block.
-```
-
-`--json`: see [treeman status](cli-json.md#treeman-status).
-
-| Flag | Usage |
-|---|---|
-| `--format` | table \| icon \| hover \| waybar \| <name from status.formats> (default: table on a TTY, else icon) |
-| `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
-| `--watch` | re-render in place on an interval until Ctrl-C (terminal formats only; see --watch-interval) |
-| `--watch-interval` | refresh interval for --watch (e.g. 2s, 500ms) |
-
-### `treeman main`
-
-manage main-worktree enrollment (per-branch DBs at repo root)
-
-### `treeman main enable`
-
-opt the repo root into the watcher lifecycle
-
-`--json`: see [treeman main enable](cli-json.md#treeman-main-enable).
-
-| Flag | Usage |
-|---|---|
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
-### `treeman main disable`
-
-remove the repo root from the watcher lifecycle
-
-`--json`: see [treeman main disable](cli-json.md#treeman-main-disable).
-
-| Flag | Usage |
-|---|---|
-| `--purge` | after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection. |
-
-### `treeman main status`
-
-show main-worktree enrollment state
-
-`--json`: see [treeman main status](cli-json.md#treeman-main-status).
-
-### `treeman branches`
-
-list local + remote-only branches with worktree occupancy
-
-`--json`: see [treeman branches](cli-json.md#treeman-branches).
-
-| Flag | Usage |
-|---|---|
-| `--local-only` | only branches with a local ref |
-| `--remote-only` | only branches that exist on origin but not locally |
-| `--available` | only branches not currently occupying a live worktree |
-
-### `treeman prepare`
-
-ensure → dump → migrate → snapshot → replicate
-
-Usage: `treeman prepare [worktree]`
-
-The worktree is named as in [Naming a worktree](#naming-a-worktree).
-
-```
-Default is dispatch-and-return; --wait blocks until the
-prepare finished. With --json it always runs to completion and prints
-the per-database outcomes.
-```
-
-`--json`: see [treeman prepare](cli-json.md#treeman-prepare).
-
-| Flag | Usage |
-|---|---|
-| `--no-daemon` | run synchronously in this process without connecting to or starting a daemon (for CI) |
-| `-n`, `--dry-run` | render the per-database pipeline plan (source dbs, dumps, migrate/seed commands, fanout) without executing anything |
-| `--fresh` | restore every templated database and its test clones from the cached template even when they are already at the current fingerprint (discards state left by earlier test runs) |
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
-### `treeman db`
-
-per-worktree database operations
-
-### `treeman db reset`
-
-re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)
-
-Usage: `treeman db reset [worktree]`
-
-The worktree is named as in [Naming a worktree](#naming-a-worktree).
-
-`--json`: see [treeman db reset](cli-json.md#treeman-db-reset).
-
-| Flag | Usage |
-|---|---|
-| `--engine` | restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
-| `-n`, `--dry-run` | list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere |
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
-### `treeman db save`
-
-capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)
-
-Usage: `treeman db save [worktree]`
-
-The worktree is named as in [Naming a worktree](#naming-a-worktree).
-
-`--json`: see [treeman db save](cli-json.md#treeman-db-save).
-
-| Flag | Usage |
-|---|---|
-| `--engine` | restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
-### `treeman db status`
-
-show each store's name, scope, server and last build (defaults to the cwd's worktree)
-
-Usage: `treeman db status [worktree]`
-
-The worktree is named as in [Naming a worktree](#naming-a-worktree).
-
-`--json`: see [treeman db status](cli-json.md#treeman-db-status).
-
-### `treeman sync`
-
-fetch + advance worktrees to upstream (manual override of auto-fetch)
-
-Usage: `treeman sync [path]`
-
-`--json`: see [treeman sync](cli-json.md#treeman-sync).
-
-| Flag | Usage |
-|---|---|
-| `--all` | sync every registered repo |
-| `--status` | print sync status only; do not fetch |
-
-### `treeman hook`
-
-run a hook phase
-
-### `treeman hook run`
-
-run a hook phase in a worktree using its repo's config
-
-Usage: `treeman hook run <setup|ready|checkout|delete|deleted|reset> [worktree]`
-
-The worktree is named as in [Naming a worktree](#naming-a-worktree).
-
-`--json`: see [treeman hook run](cli-json.md#treeman-hook-run).
-
-| Flag | Usage |
-|---|---|
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
-### `treeman logs`
-
-query the SQLite event log
-
-### `treeman logs tail`
-
-print recent events, optionally streaming new ones with --follow
-
-```
-Examples:
-  treeman logs tail
-  treeman logs tail --follow
-  treeman logs tail -w PROJ-1234 --level warn --level error
-  treeman logs tail --since 5m --json | jq .
-  treeman logs tail --event-type worktree:create:end --event-type worktree:create:start
-
---json prints the events as one array; with --follow it prints one
-event per line (JSON Lines) as they arrive. --pager pages the output
-through $PAGER (default: less -FRX) when stdout is a terminal.
-```
-
-`--json`: see [treeman logs tail](cli-json.md#treeman-logs-tail).
-
-| Flag | Usage |
-|---|---|
-| `-n` | max events to return |
-| `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
-| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
-| `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
-| `-t`, `--event-type` | filter by exact event_type; repeatable |
-| `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
-| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
-| `--payload` | substring match against payload_json |
-| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
-| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
-
-### `treeman logs grep`
-
-search events whose message (or --payload) matches a pattern
-
-Usage: `treeman logs grep <pattern>`
-
-```
-Examples:
-  treeman logs grep "snapshot cache"
-  treeman logs grep "^prepare" --regex
-  treeman logs grep checksum --search-payload --level info
-```
-
-`--json`: see [treeman logs grep](cli-json.md#treeman-logs-grep).
-
-| Flag | Usage |
-|---|---|
-| `-n` | max events to return |
-| `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
-| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
-| `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
-| `-t`, `--event-type` | filter by exact event_type; repeatable |
-| `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
-| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
-| `--payload` | substring match against payload_json |
-| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
-| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
-| `-e`, `--regex` | treat the pattern as a Go regexp instead of a substring |
-| `--search-payload` | search the payload_json column instead of the message |
-
-### `treeman logs hooks`
-
-show recent hook_runs (precreate/postcreate/predelete/postdelete) for a worktree
-
-Usage: `treeman logs hooks [worktree]`
-
-The worktree is named as in [Naming a worktree](#naming-a-worktree).
-
-```
-Examples:
-  treeman logs hooks                # cwd-resolved worktree
-  treeman logs hooks PROJ-1234
-  treeman logs hooks --all          # every worktree
-  treeman logs hooks --show 42      # render captured stdout+stderr for run id 42
-  treeman logs hooks --json | jq .
-
-The worktree argument is optional — when omitted, the worktree
-containing the current working directory is used. Pass --all to
-span every worktree (e.g. when running from outside any repo).
-
---show takes a hook_run id (from the ID column) and writes the
-captured merged stdout+stderr to stdout verbatim — ANSI escapes
-included, so the original terminal colors round-trip.
-```
-
-`--json`: see [treeman logs hooks](cli-json.md#treeman-logs-hooks).
-
-| Flag | Usage |
-|---|---|
-| `-n` | max rows |
-| `-A`, `--all` | show hook runs from every worktree (skips cwd auto-resolve) |
-| `--show` | render captured stdout+stderr for the given hook_run id |
-| `--view` | with --show: interactive scroll/search viewer (/ jump, n/N repeat, q quit) instead of a verbatim dump |
-| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
-
-### `treeman logs purge`
-
-delete event-log rows by filter (at least one filter required)
-
-```
-At least one filter must be supplied so an unfiltered call can
-never wipe the whole table.
-
-  treeman logs purge --older-than 30d
-  treeman logs purge --worktree PROJ-1234
-  treeman logs purge --level debug --older-than 7d
-```
-
-`--json`: see [treeman logs purge](cli-json.md#treeman-logs-purge).
-
-| Flag | Usage |
-|---|---|
-| `--repo` | only the events of the repo at this path (default: every registered repo) |
-| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
-| `--older-than` | duration (24h, 7d) or RFC3339 cutoff |
-| `-l`, `--level` |  |
-| `-t`, `--event-type` |  |
-
-### `treeman config`
-
-config helpers
-
-### `treeman config validate`
-
-validate the config loads without error
-
-`--json`: see [treeman config validate](cli-json.md#treeman-config-validate).
-
-### `treeman config show`
-
-dump the resolved config
-
-`--json`: see [treeman config show](cli-json.md#treeman-config-show).
-
-| Flag | Usage |
-|---|---|
-| `--resolved` | also print the connection each engine resolves to |
-| `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
-
-### `treeman config set`
-
-patch a single field of .treeman.yaml by dotted path (preserves comments + key order)
-
-Usage: `treeman config set <path> <value>`
-
-```
-<value> is parsed as JSON when possible (so 30, true, "x", ["a","b"] all
-work) and falls back to a literal string otherwise.
-
-Examples:
-  treeman config set stores.app.engine mariadb
-  treeman config set files.vendor link
-  treeman config set --global snapshots.gc_interval_minutes 30
-```
-
-`--json`: see [treeman config set](cli-json.md#treeman-config-set).
-
-| Flag | Usage |
-|---|---|
-| `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
-
-### `treeman config unset`
-
-remove a key or sequence element from the config by dotted path (comments preserved, prior content lands in history)
-
-Usage: `treeman config unset <path>`
-
-```
-Examples:
-  treeman config unset files.vendor
-  treeman config unset files.node_modules
-  treeman config unset --global daemon.log_level
-```
-
-`--json`: see [treeman config unset](cli-json.md#treeman-config-unset).
-
-| Flag | Usage |
-|---|---|
-| `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
-
-### `treeman config history`
-
-list stored .treeman.yaml generations for this repo
-
-`--json`: see [treeman config history](cli-json.md#treeman-config-history).
-
-| Flag | Usage |
-|---|---|
-| `--global` | list generations of the user-global config instead of .treeman.yaml |
-
-### `treeman config restore`
-
-write a stored generation back to .treeman.yaml
-
-Usage: `treeman config restore <generation>`
-
-`--json`: see [treeman config restore](cli-json.md#treeman-config-restore).
-
-| Flag | Usage |
-|---|---|
-| `--global` | restore a generation of the user-global config instead of .treeman.yaml |
-
-### `treeman schema`
-
-JSON schema helpers
-
-### `treeman schema dump`
-
-| Flag | Usage |
-|---|---|
-| `--out` |  |
-| `--scope` | full (default, every key) \| global (~/.config/treeman/config.yaml keys) \| repo (.treeman.yaml keys) |
-
-### `treeman schema install`
-
-`--json`: see [treeman schema install](cli-json.md#treeman-schema-install).
-
-| Flag | Usage |
-|---|---|
-| `--global` | write to the user-global path instead of <repo>/schemas/ |
-| `--url` | skip the file write; point the modeline at the upstream URL |
-
-### `treeman daemon`
-
-daemon lifecycle
-
-### `treeman daemon start`
-
-start treemand in the background (no-op when already running)
-
-`--json`: see [treeman daemon start](cli-json.md#treeman-daemon-start).
-
-### `treeman daemon stop`
-
-request a graceful treemand shutdown
-
-### `treeman daemon reload`
-
-ask the daemon to re-read config + restart watchers (no process restart)
-
-| Flag | Usage |
-|---|---|
-| `--repo` | only the configs of the repo at this path (default: every registered repo) |
-
-### `treeman daemon status`
-
-show whether treemand is running (pid, version, watchers)
-
-```
-Exits 0 whether or not the daemon is up (a stopped daemon is a
-status, not an error) — pass --fail-if-down for scripting gates, which
-escalates a missing/mismatched daemon to exit code 3.
-```
-
-`--json`: see [treeman daemon status](cli-json.md#treeman-daemon-status).
-
-| Flag | Usage |
-|---|---|
-| `--fail-if-down` | exit 3 when the daemon is unreachable (or speaks the wrong protocol) instead of 0 |
-
-### `treeman daemon state`
-
-live runtime snapshot — watchers, in-flight finalizes/teardowns, auto-fetch backoffs (CLI twin of the MCP daemon_state tool)
-
-`--json`: see [treeman daemon state](cli-json.md#treeman-daemon-state).
-
-### `treeman daemon install`
-
-install + enable the treemand auto-start unit (systemd user service on Linux, launchd on macOS)
-
-### `treeman daemon uninstall`
-
-remove the treemand auto-start unit
-
-### `treeman frameworks`
-
-framework detection
-
-### `treeman frameworks detect`
-
-`--json`: see [treeman frameworks detect](cli-json.md#treeman-frameworks-detect).
-
-### `treeman slug`
-
-print the slug treeman derives for a worktree
-
-Usage: `treeman slug [path]`
-
-`--json`: see [treeman slug](cli-json.md#treeman-slug).
-
-### `treeman init`
-
-`--json`: see [treeman init](cli-json.md#treeman-init).
-
-| Flag | Usage |
-|---|---|
-| `--force` | overwrite an existing config file |
-| `--global` | scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml |
-| `--engine` | comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework |
-| `--interactive` | pick engines from a terminal picker instead of --engine (needs a terminal) |
-
-### `treeman doctor`
-
-health-check the local treeman setup
-
-```
-Prints one line per check on stderr and a verdict; the checks are
-the result (with --json, one array). Exits non-zero when a check
-failed.
-```
-
-`--json`: see [treeman doctor](cli-json.md#treeman-doctor).
-
-| Flag | Usage |
-|---|---|
-| `--fix` | auto-apply remediations: `daemon` (start via daemonctl), `config` (scaffold after confirm), `schema` (install), `registry` (repair), `snapshots` (drop orphans); re-runs the probe so the printed result reflects the post-fix state |
-| `--legacy-sweep` | with --fix: also list every template, durable, mysql restore-stage and test-clone namespace on each engine once to drop the leftovers created before treeman recorded pending creates and record the test clones of existing worktrees (reads the whole server; never runs otherwise) |
-
-### `treeman registry`
-
-SQLite worktree-registry maintenance
-
-### `treeman registry list`
-
-Aliases: `ls`
-
-list repos enrolled in the registry
-
-```
-Reads the SQLite registry directly (no daemon round-trip), so it
-works while the daemon is down. A repo is enrolled the first time
-treeman touches it (worktree create, prepare, or daemon watch); drop one
-with `treeman registry remove`.
-```
-
-`--json`: see [treeman registry list](cli-json.md#treeman-registry-list).
-
-### `treeman registry repair`
-
-reconcile the SQLite registry with `git worktree list` (register drift / mark missing)
-
-`--json`: see [treeman registry repair](cli-json.md#treeman-registry-repair).
-
-### `treeman registry remove`
-
-drop a repo from the SQLite registry (stops watchers, removes tracking rows; leaves external state alone)
-
-```
-Refuses by default when any worktree row under the repo is still
-active (deleted_at IS NULL) — that almost always means running
-services, on-disk checkouts, or per-worktree databases. Pass --force
-to remove anyway; this only deletes registry rows and never destroys
-external resources.
-
-Examples:
-  treeman -C /abs/path registry remove
-  treeman -C /abs/path registry remove --force
-  treeman -C /abs/path registry remove --yes
-```
-
-`--json`: see [treeman registry remove](cli-json.md#treeman-registry-remove).
-
-| Flag | Usage |
-|---|---|
-| `--force` | remove even when active worktrees exist |
-
-### `treeman snapshots`
-
-snapshot cache visibility + purge
-
-### `treeman snapshots list`
-
-list cached snapshots (template DBs) for this repo
-
-`--json`: see [treeman snapshots list](cli-json.md#treeman-snapshots-list).
-
-### `treeman snapshots prune`
-
-delete snapshot rows whose engine-side template no longer exists (orphans); live templates untouched
-
-`--json`: see [treeman snapshots prune](cli-json.md#treeman-snapshots-prune).
-
-| Flag | Usage |
-|---|---|
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
-### `treeman snapshots purge`
-
-drop every cached snapshot for this repo and force the next prepare to rebuild
-
-`--json`: see [treeman snapshots purge](cli-json.md#treeman-snapshots-purge).
-
-| Flag | Usage |
-|---|---|
-| `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
-
 ### `treeman mcp`
 
 run the Model Context Protocol server (stdio, or --http for a shared HTTP daemon)
@@ -1159,35 +1142,6 @@ the opt-in. Use --backend to probe a specific sender.
 | Flag | Usage |
 |---|---|
 | `-b`, `--backend` | auto \| notify-send \| osascript \| none (default: notifications.backend, else auto) |
-
-### `treeman tui`
-
-full-screen dashboard: worktrees + live daemon events (needs a TTY)
-
-### `treeman shell-init`
-
-print the `tm` shell shim for zsh, bash or fish
-
-Usage: `treeman shell-init <shell>`
-
-```
-Prints a shell function that wraps treeman go, so the shell can cd to
-the directory it prints. Load it from the binary so it can never be older
-than the binary:
-
-  zsh:  eval "$(treeman shell-init zsh)"
-  bash: eval "$(treeman shell-init bash)"
-  fish: treeman shell-init fish | source
-
-The same shims are checked in under contrib/ and regenerated by
-`just sync-docs`.
-
-tm <worktree|branch>   cd to the worktree (creating it if needed)
-tm -                   cd to the previously visited worktree
-tm main                cd to the main worktree
-tm rm                  delete the current worktree, then cd to the main worktree
-tm ls                  list worktrees
-```
 
 
 ## Shell integration
@@ -1234,7 +1188,7 @@ A script can branch on the exit status alone:
 | 1 | `ambiguous` | a name matches several worktrees equally well; the message lists them |
 | 1 | `failed` | the operation ran and failed: a hook exited non-zero, an engine refused |
 | 2 | `usage` | the command cannot run as given: an unknown flag (a removed spelling such as `--foreground` names its replacement), an extra or missing argument, `--timeout` without `--wait`, or a picker or confirmation without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |
-| 3 | `daemon_unavailable` | the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon state`, `daemon reload`, `sync`) |
+| 3 | `daemon_unavailable` | the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon status --verbose`, `daemon reload`, `worktree sync`) |
 | 4 | `not_found` | a name matches nothing: no such worktree (the message lists up to five close names), repo, generation or log |
 | 5 | `timeout` | a wait (`--wait --timeout`, `worktree wait --timeout`) gave up; the work may still be running |
 | 6 | `conflict` | a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, a worktree in use by another process or the one you are in, a file `init` would overwrite, a repo with active worktrees |

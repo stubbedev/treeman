@@ -65,7 +65,7 @@ func (d Drift) Summary() string {
 }
 
 const DriftHint = "reconcile via `treeman registry repair`: a moved worktree keeps its slug and databases; " +
-	"`treeman worktree register --slug <old slug> <path>` re-adopts the slug of one already registered anew"
+	"`treeman registry register --slug <old slug> <path>` re-adopts the slug of one already registered anew"
 
 func DetectDrift(ctx context.Context, st *store.Store, repoRoot string, detectBranch func(path string) string) (Drift, int, error) {
 	git, err := GitWorktrees(repoRoot)

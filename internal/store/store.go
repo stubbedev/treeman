@@ -539,7 +539,7 @@ func (s *Store) flushEventsFallback(ctx context.Context, batch []pendingEvent) {
 // CheckpointWAL forces a TRUNCATE checkpoint on the SQLite WAL. The
 // daemon calls this on a cron to keep `~/.local/share/treeman/
 // treeman.db-wal` from growing without bound under sustained write
-// churn (every `treeman worktree finalize`/`teardown` writes several
+// churn (every `treeman worktree setup`/`teardown` writes several
 // events plus a `MarkWorktreeDeleted`/`MarkVisited`). With WAL on
 // + synchronous=NORMAL, automatic passive checkpoints only fire
 // when the WAL hits ~1000 pages; TRUNCATE on a fixed schedule

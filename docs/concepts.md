@@ -6,7 +6,7 @@ treeman manages **linked worktrees**: the extra checkouts `git worktree
 add` creates, by default under `.worktrees/` in the repository. Every
 worktree treeman creates or adopts gets a row in its SQLite registry,
 which also holds the event log, the snapshot table and port
-allocations. `treeman worktree register` adopts a worktree created
+allocations. `treeman registry register` adopts a worktree created
 without treeman.
 
 The main checkout is left alone unless you opt it in; see
@@ -26,17 +26,17 @@ names are rendered from. It is derived, never stored by hand:
 The tag is a hash of the worktree's path (or, for the main checkout, of
 the branch name), so two worktrees never share a slug.
 `TREEMAN_SLUG_SUFFIX` folds an extra value into every tag, which keeps
-concurrent CI jobs apart. `treeman slug [path]` prints the slug for a
-path.
+concurrent CI jobs apart. `treeman doctor --json` reports the slug for the
+current path (and `treeman worktree get slug` for a registered worktree).
 
 A linked worktree's slug is derived once, when it is registered, and
 then stays with its registration. A worktree moved with
 `git worktree move` keeps its slug, and with it its databases and
 patched `.env`: `treeman doctor` reports it as moved, and
-`treeman registry repair` (or `treeman worktree register <new path>`)
+`treeman registry repair` (or `treeman registry register <new path>`)
 moves the registration. A worktree whose registration was dropped and
 created anew can take its old slug back with
-`treeman worktree register --slug <old slug> <path>`.
+`treeman registry register --slug <old slug> <path>`.
 
 Config fields such as a store's `name` reference the slug through
 [template tokens](configuration.md#templated-names):
@@ -61,7 +61,7 @@ official MongoDB, Redis and Elasticsearch SDKs); it never shells out to
 
 ## The prepare pipeline
 
-`prepare` brings a worktree's stores up to date. For each store:
+`db prepare` brings a worktree's stores up to date. For each store:
 
 1. **ensure**: create the namespace if it is missing.
 2. **dump**: load the configured seed dump.
@@ -94,10 +94,10 @@ on first use:
 
 | Trigger | Why it counts as use |
 |---|---|
-| `treeman worktree finalize` | explicit request |
+| `treeman worktree setup` | explicit request |
 | `treeman worktree create --setup` | explicit request at create |
 | `treeman go` (any selector: branch, `-`, `main`, a path) | a person is about to work there; setup starts in the background and the `cd` happens at once |
-| `treeman prepare`, `treeman db reset` (CLI and MCP) | they need databases; dependencies are installed first |
+| `treeman db prepare`, `treeman db reset` (CLI and MCP) | they need databases; dependencies are installed first |
 
 `worktrees.setup: on-create` sets every new worktree up right away
 instead. A worktree created by `git worktree add`, by `treeman worktree
@@ -127,12 +127,12 @@ each worktree as one of:
 
 | State | Meaning |
 |---|---|
-| `dormant` | checked out, setup not run yet; it runs on first use (`treeman go`, `prepare`, `finalize`) |
+| `dormant` | checked out, setup not run yet; it runs on first use (`treeman go`, `db prepare`, `worktree setup`) |
 | `queued` | a create or delete is waiting for one of the daemon's `daemon.lifecycle_slots` (default 3) |
 | `preparing` | create is running |
 | `ready` | the last create or prepare succeeded |
 | `deferred` | paused while a merge, rebase, cherry-pick or revert is in progress; resumes when it finishes |
-| `error` | the last create, prepare or teardown failed; retry with `treeman worktree finalize` |
+| `error` | the last create, prepare or teardown failed; retry with `treeman worktree setup` |
 | `teardown` | delete is running |
 
 Every step writes events to the log. `treeman logs tail --follow` shows

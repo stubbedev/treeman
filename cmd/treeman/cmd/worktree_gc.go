@@ -261,7 +261,7 @@ func gcPlan(ctx context.Context, st *store.Store, rows []store.WorktreeRow, opts
 			continue
 		}
 		if _, err := os.Stat(row.Path); err != nil {
-			skipped++ // already gone — `worktree prune` territory
+			skipped++ // already gone — `registry repair` territory
 			continue
 		}
 		if strings.EqualFold(filepath.Clean(row.Path), filepath.Clean(cwd)) {

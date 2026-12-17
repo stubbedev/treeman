@@ -114,9 +114,6 @@ func TestPickerSourcesSurfaceStoreErrors(t *testing.T) {
 	if _, _, err := registryWorktreeForBranch(context.Background(), "/tmp/repo", "feat"); err == nil {
 		t.Error("registryWorktreeForBranch must fail on an unreadable registry")
 	}
-	if _, err := liveWorktreePaths(context.Background(), "/tmp/repo"); err == nil {
-		t.Error("liveWorktreePaths must fail on an unreadable registry")
-	}
 	if _, err := registrySlug(context.Background(), "/tmp/repo", "/tmp/repo/wt"); err == nil {
 		t.Error("registrySlug must fail on an unreadable registry")
 	}

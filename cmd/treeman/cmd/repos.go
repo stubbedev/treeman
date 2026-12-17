@@ -11,33 +11,16 @@ import (
 	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
-// ReposCmd — `treeman repos` lists every repo enrolled in the SQLite
-// registry: active worktree count, main-mode enrollment, cached
-// snapshots, and last recorded activity. The same surface is wired
-// under `treeman registry list` so it's discoverable from both ends.
-func ReposCmd() *cli.Command {
-	c := reposListCommand()
-	c.Name = "repos"
-	c.Usage = "list repos enrolled in treeman"
-	return c
-}
-
-// RegistryListCmd is the `treeman registry list` spelling of the same
-// command. Kept separate from ReposCmd so each parent gets its own
-// *cli.Command instance (urfave/cli mutates commands during setup).
+// RegistryListCmd — `treeman registry list` lists every repo enrolled in
+// the SQLite registry.
 func RegistryListCmd() *cli.Command {
-	c := reposListCommand()
-	c.Name = "list"
-	c.Aliases = []string{"ls"}
-	c.Usage = "list repos enrolled in the registry"
-	return c
-}
-
-func reposListCommand() *cli.Command {
 	return withResult[[]cliout.Repo](&cli.Command{
+		Name:    "list",
+		Aliases: []string{"ls"},
+		Usage:   "list repos enrolled in the registry",
 		Description: `Reads the SQLite registry directly (no daemon round-trip), so it
 works while the daemon is down. A repo is enrolled the first time
-treeman touches it (worktree create, prepare, or daemon watch); drop one
+treeman touches it (worktree create, db prepare, or daemon watch); drop one
 with ` + "`treeman registry remove`" + `.`,
 		Action: func(ctx context.Context, c *cli.Command) error {
 			rows, err := collectRepoRows(ctx)
@@ -47,7 +30,7 @@ with ` + "`treeman registry remove`" + `.`,
 			out := ui.OutputFrom(ctx)
 			if len(rows) == 0 {
 				out.Info("no repos enrolled")
-				out.Hint("%s", "enroll one by running `treeman init` then `treeman prepare` inside a repo")
+				out.Hint("%s", "enroll one by running `treeman init` then `treeman db prepare` inside a repo")
 			}
 			docs := make([]cliout.Repo, len(rows))
 			for i, r := range rows {
@@ -106,7 +89,7 @@ func collectRepoRows(ctx context.Context) ([]repoRow, error) {
 	return out, rows.Err()
 }
 
-// renderRepoTable prints the `treeman repos` table. Column style
+// renderRepoTable prints the `treeman registry list` table. Column style
 // mirrors renderWtTable: cyan identity column, dim timestamps and
 // paths, the main marker for main-mode enrollment.
 func renderRepoTable(out *ui.Output, all []repoRow) {

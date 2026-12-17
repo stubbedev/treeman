@@ -6,6 +6,7 @@ package treemanapp
 
 import (
 	"context"
+	"maps"
 	"os"
 	"strings"
 
@@ -53,6 +54,54 @@ func enterDir(c *cli.Command) error {
 		return clierr.Usagef("-%s %s: %v", DirFlagName, dir, err)
 	}
 	return nil
+}
+
+// Command categories group the root commands in --help, in the order
+// declared here.
+const (
+	CategoryWorktrees    = "Worktrees"
+	CategoryData         = "Data"
+	CategoryInspect      = "Inspect"
+	CategorySetup        = "Setup"
+	CategoryInteractive  = "Interactive (need a terminal)"
+	CategoryIntegrations = "Integrations"
+)
+
+// removedCommands maps an old command path to the spelling that replaced
+// it (#316). The CommandNotFound handler looks a typed path up here
+// before it suggests a near match.
+var removedCommands = map[string]string{
+	"prepare":             "db prepare",
+	"worktree finalize":   "worktree setup",
+	"sync":                "worktree sync",
+	"schema":              "config schema",
+	"main status":         "worktree show main",
+	"branches":            "worktree branches",
+	"worktree register":   "registry register",
+	"worktree unregister": "registry unregister",
+	"repos":               "registry list",
+	"worktree logs":       "logs -w <worktree>",
+	"worktree prune":      "registry repair",
+	"daemon state":        "daemon status --verbose",
+	"frameworks":          "doctor --json",
+	"slug":                "doctor --json",
+	"worktree go":         "go",
+	"worktree switch":     "go",
+	"worktree back":       "go",
+	"worktree prev":       "go",
+	"git switch":          "go",
+}
+
+// RemovedCommandReplacement returns the spelling that replaced the old
+// command path, if it was renamed or removed in #316.
+func RemovedCommandReplacement(path string) (string, bool) {
+	replacement, ok := removedCommands[path]
+	return replacement, ok
+}
+
+// RemovedCommands returns the old-path-to-replacement table.
+func RemovedCommands() map[string]string {
+	return maps.Clone(removedCommands)
 }
 
 // removedFlags names the replacement of each flag spelling #309, #312
@@ -126,7 +175,7 @@ func usageLine(c *cli.Command) string {
 
 // rejectStrayArgs makes every leaf command that declares no positional
 // arguments fail on one instead of running with it silently ignored:
-// `treeman prepare status` ran a full prepare. A command that takes
+// `treeman db prepare status` ran a full prepare. A command that takes
 // arguments declares them in ArgsUsage (or Arguments); a
 // SkipFlagParsing command (mcp) reads its own argv and is left alone.
 // The check runs in Before, after urfave has already answered shell
@@ -171,17 +220,68 @@ func newOutput(c *cli.Command) (*ui.Output, error) {
 	}), nil
 }
 
+const rootHelpTemplate = `NAME:
+   {{template "helpNameTemplate" .}}
+
+USAGE:
+   {{if .UsageText}}{{wrap .UsageText 3}}{{else}}{{.FullName}} {{if .VisibleFlags}}[global options]{{end}}{{if .VisibleCommands}} [command [command options]]{{end}}{{if .ArgsUsage}} {{.ArgsUsage}}{{end}}{{end}}{{if .Version}}{{if not .HideVersion}}
+
+VERSION:
+   {{.Version}}{{end}}{{end}}{{if .Description}}
+
+DESCRIPTION:
+   {{template "descriptionTemplate" .}}{{end}}
+{{- if len .Authors}}
+
+AUTHOR{{template "authorsTemplate" .}}{{end}}{{if .VisibleCommands}}
+
+COMMANDS:{{$cat := ""}}{{range .VisibleCommands}}{{if ne .Category $cat}}
+
+   {{if .Category}}{{.Category}}:{{end}}{{$cat = .Category}}{{end}}
+     {{join .Names ", "}}{{"\t"}}{{.Usage}}{{end}}{{end}}{{if .VisibleFlagCategories}}
+
+GLOBAL OPTIONS:{{template "visibleFlagCategoryTemplate" .}}{{else if .VisibleFlags}}
+
+GLOBAL OPTIONS:{{template "visibleFlagTemplate" .}}{{end}}{{if .Copyright}}
+
+COPYRIGHT:
+   {{template "copyrightTemplate" .}}{{end}}
+`
+
+func inCategory(category string, c *cli.Command) *cli.Command {
+	c.Category = category
+	return c
+}
+
+func placeBefore(cmds []*cli.Command, c *cli.Command, before string) []*cli.Command {
+	out := make([]*cli.Command, 0, len(cmds))
+	for _, x := range cmds {
+		if x == c {
+			continue
+		}
+		if x.Name == before {
+			out = append(out, c)
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
 func newTree() *cli.Command {
 	var restoreConfig func()
-	return &cli.Command{
+	var root *cli.Command
+	root = &cli.Command{
 		Name:                  "treeman",
 		Usage:                 "per-worktree DB orchestrator",
 		Version:               version.Version,
 		EnableShellCompletion: true,
 		ConfigureShellCompletionCommand: func(c *cli.Command) {
 			c.Hidden = false
+			c.Category = CategorySetup
+			root.Commands = placeBefore(root.Commands, c, "tui")
 		},
-		Suggest: true,
+		CustomRootCommandHelpTemplate: rootHelpTemplate,
+		Suggest:                       true,
 		Flags: []cli.Flag{
 			dirFlag(),
 			&cli.StringFlag{Name: "config", Usage: "user-global config file (overrides TREEMAN_CONFIG)"},
@@ -234,32 +334,26 @@ func newTree() *cli.Command {
 			return nil
 		},
 		Commands: []*cli.Command{
-			cmd.GoCmd(),
-			cmd.WorktreeCmd(),
-			cmd.GitCmd(),
-			cmd.ReposCmd(),
-			cmd.StatusCmd(),
-			cmd.MainCmd(),
-			cmd.BranchesCmd(),
-			cmd.PrepareCmd(),
-			cmd.DbCmd(),
-			cmd.SyncCmd(),
-			cmd.HookCmd(),
-			cmd.LogsCmd(),
-			cmd.ConfigCmd(),
-			cmd.SchemaCmd(),
-			cmd.DaemonCmd(),
-			cmd.FwCmd(),
-			cmd.SlugCmd(),
-			cmd.InitCmd(),
-			cmd.DoctorCmd(),
-			cmd.RegistryCmd(),
-			cmd.SnapshotsCmd(),
-			cmd.MCPCmd(),
-			cmd.NotifyCmd(),
+			inCategory(CategoryWorktrees, cmd.GoCmd()),
+			inCategory(CategoryWorktrees, cmd.WorktreeCmd()),
+			inCategory(CategoryWorktrees, cmd.HookCmd()),
+			inCategory(CategoryData, cmd.DbCmd()),
+			inCategory(CategoryData, cmd.SnapshotsCmd()),
+			inCategory(CategoryInspect, cmd.LogsCmd()),
+			inCategory(CategoryInspect, cmd.StatusCmd()),
+			inCategory(CategoryInspect, cmd.DoctorCmd()),
+			inCategory(CategorySetup, cmd.InitCmd()),
+			inCategory(CategorySetup, cmd.ConfigCmd()),
+			inCategory(CategorySetup, cmd.DaemonCmd()),
+			inCategory(CategorySetup, cmd.RegistryCmd()),
+			inCategory(CategorySetup, cmd.MainCmd()),
+			inCategory(CategorySetup, cmd.ShellInitCmd()),
+			inCategory(CategoryInteractive, cmd.TuiCmd()),
+			inCategory(CategoryInteractive, cmd.GitCmd()),
+			inCategory(CategoryIntegrations, cmd.MCPCmd()),
+			inCategory(CategoryIntegrations, cmd.NotifyCmd()),
 			cmd.PatchFilterCmd(),
-			cmd.TuiCmd(),
-			cmd.ShellInitCmd(),
 		},
 	}
+	return root
 }

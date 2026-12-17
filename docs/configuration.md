@@ -18,7 +18,7 @@ in. **This is a hard rule — a key in the wrong file is an error at load
 time, with no flag to relax it** (the layered merge made a misplaced key
 silently inert, so it's surfaced loudly instead). Editors enforce it too:
 `.treeman.yaml` validates against the repo-scoped schema and the global
-config against the global-scoped one (`treeman schema install` /
+config against the global-scoped one (`treeman config schema --install` /
 `treeman init --global` wire the right modeline).
 
 | Scope | Keys | Lives in |
@@ -246,7 +246,7 @@ stores:
 
 treeman runs against what `.treeman.yaml` says, not what it
 guesses from filesystem markers. Init helpers (`treeman init`,
-`treeman frameworks detect`) inspect the repo and write the corresponding
+`treeman doctor`) inspect the repo and write the corresponding
 YAML; once written, those fields are authoritative. If a migration
 glob lives somewhere unusual, change `inputs:` and the next prepare
 sees it — no recompile, no rebuild of treeman, no per-framework
@@ -254,7 +254,7 @@ code path. The same applies to env files: only what
 `env_sources:` lists is read.
 
 The built-in framework presets exist solely as init-time templates
-and are listed by `treeman frameworks detect`. Copy fields in by hand for
+and are listed by `treeman doctor`. Copy fields in by hand for
 custom layouts.
 
 ### When setup runs
@@ -263,7 +263,7 @@ A new worktree is **dormant** until its setup is asked for: it has its
 checkout, `files:` links and copies, ports and patches, but no setup step
 has run and no engine holds anything for it. Setup is the `setup:` steps,
 prepare and the `hooks.ready` actions. It runs for a dormant worktree when you ask for it
-(`treeman worktree finalize`). Once a worktree has
+(`treeman worktree setup`). Once a worktree has
 been set up, a branch switch re-runs setup as before; in a dormant
 worktree a branch switch only re-applies `files:`, ports and patches,
 and an edited input has no database to rebuild. Deleting a dormant
@@ -405,7 +405,7 @@ reports non-fatal failures with commands and hook log IDs. `treeman worktree sho
 displays **ready (warnings)** with that summary; `treeman logs hooks --all --show ID`
 retrieves the failed hook runs and their full output. The immediate
 create response only reports that setup was queued, since hooks finish later.
-A successful retry with `treeman worktree finalize` clears the current warning
+A successful retry with `treeman worktree setup` clears the current warning
 state without erasing historical failures. Standalone hook runs continue to
 report actual exit codes, including opted-in failures.
 
@@ -516,7 +516,7 @@ and what the limit was. The nix daemon keeps building after the timeout, so
 treemand re-runs a create that failed this way on its own, up to three times
 (after 30 seconds, 2 minutes and 8 minutes). Until a create's
 setup step has succeeded, prepare refuses to run against the worktree
-(`treeman prepare`, `db reset`, the MCP prepare tools, watch re-prepares):
+(`treeman db prepare`, `treeman db reset`, the MCP prepare tools, watch re-prepares):
 its migrate steps would run without what setup installs.
 
 Hooks additionally get four scoping variables treeman sets unconditionally:
@@ -595,8 +595,8 @@ repo root so setup and ready hooks run immediately. Reverse with
 remain). Add `--purge` to drop every per-branch DB the
 `main_<branch>` slug owns across all local branches.
 
-`treeman main status` reports the current enrollment state +
-branch-aware slug.
+`treeman worktree show main` reports the main worktree's identity,
+enrollment state and branch-aware slug.
 
 ## Services
 
@@ -816,7 +816,7 @@ The first connection to a **dormant** worktree, or to one whose
 fingerprint no template exists for yet, waits for the setup and the
 template build (`ephemeral:template:start` in `treeman logs`) before
 the server greets it, and a client with a short read timeout may give
-up first. `treeman worktree finalize` ahead of the first test run does
+up first. `treeman worktree setup` ahead of the first test run does
 that work up front.
 
 `files:` patches must reach the database through tokens, so treeman can

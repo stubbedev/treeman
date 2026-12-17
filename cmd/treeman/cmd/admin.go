@@ -20,8 +20,10 @@ import (
 	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/daemon"
+	"github.com/stubbedev/treeman/internal/gitcmd"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
@@ -31,10 +33,8 @@ import (
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
-// RegistryCmd — `treeman registry {repair, remove}` exposes the
-// SQLite-side reconciliation primitives that doctor's `registry`
-// check reports. (Per-worktree register/unregister already live
-// under `treeman wt`.)
+// RegistryCmd — `treeman registry {list,repair,remove,register,unregister}`
+// exposes the SQLite worktree registry.
 func RegistryCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "registry",
@@ -48,6 +48,9 @@ func RegistryCmd() *cli.Command {
 					repoRoot, err := resolveRepo()
 					if err != nil {
 						return err
+					}
+					if err := gitcmd.Run(ctx, repoRoot, "worktree", "prune"); err != nil {
+						return fmt.Errorf("prune stale git worktree entries of %s: %w", repoRoot, err)
 					}
 					var res wtreg.RepairResult
 					if err := taskResult(ctx, rpc.Task{Type: rpc.TaskRegistryRepair, RepoPath: repoRoot}, &res); err != nil {
@@ -73,8 +76,90 @@ func RegistryCmd() *cli.Command {
 				},
 			}),
 			registryRemove(),
+			registryRegister(),
+			registryUnregister(),
 		},
 	}
+}
+
+// registryRegister returns `treeman registry register [path]`.
+func registryRegister() *cli.Command {
+	return withResult[cliout.Worktree](&cli.Command{
+		Name:      "register",
+		Usage:     "register a worktree path (metadata only)",
+		ArgsUsage: "[path]",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "branch", Aliases: []string{"b"}},
+			&cli.StringFlag{
+				Name:  "slug",
+				Usage: "adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move",
+			},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			path := "."
+			if c.NArg() >= 1 {
+				path = c.Args().First()
+			}
+			path, err := absPath(path)
+			if err != nil {
+				return err
+			}
+			repoRoot, err := resolveRepo()
+			if err != nil {
+				repoRoot, err = DiscoverRepoRoot(path)
+				if err != nil {
+					return err
+				}
+			}
+			params := map[string]string{rpc.ParamBranch: c.String("branch")}
+			if v := c.String("slug"); v != "" {
+				sl, err := slug.Parse(v)
+				if err != nil {
+					return err
+				}
+				params[rpc.ParamSlug] = sl.Value
+			}
+			task := rpc.Task{
+				Type: rpc.TaskWorktreeRegister, RepoPath: repoRoot, WorktreePath: path,
+				Params: params,
+			}
+			var r wtreg.RegisterResult
+			if err := taskResult(ctx, task, &r); err != nil {
+				return err
+			}
+			if r.MovedFrom != "" {
+				ui.OutputFrom(ctx).Success("moved the registration of %s to %s (slug and databases kept)", r.MovedFrom, path)
+			}
+			return printWorktree(ctx, path)
+		},
+	})
+}
+
+// registryUnregister returns `treeman registry unregister [path]`.
+func registryUnregister() *cli.Command {
+	return withResult[cliout.Unregistration](&cli.Command{
+		Name:      "unregister",
+		Usage:     "mark a worktree deleted in SQLite without touching git",
+		ArgsUsage: "[path]",
+		Action: func(ctx context.Context, c *cli.Command) error {
+			path := "."
+			if c.NArg() >= 1 {
+				path = c.Args().First()
+			}
+			path, err := absPath(path)
+			if err != nil {
+				return err
+			}
+			task := rpc.Task{Type: rpc.TaskWorktreeUnregister, WorktreePath: path}
+			var r cliout.Unregistration
+			if err := taskResult(ctx, task, &r); err != nil {
+				return err
+			}
+			out := ui.OutputFrom(ctx)
+			out.Success("unregistered %s (git worktree untouched)", r.Path)
+			return out.Result(r, func(w io.Writer) { printLines(w, []string{r.Path}) })
+		},
+	})
 }
 
 // registryRemove implements `treeman registry remove --repo R` —

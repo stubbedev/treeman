@@ -166,7 +166,7 @@ func init() { SetSlugSuffix(os.Getenv("TREEMAN_SLUG_SUFFIX")) }
 // SetSlugSuffix pins the namespace suffix mixed into every slug
 // derivation. CI recipe on a shared runner or shared DB server:
 //
-//	TREEMAN_SLUG_SUFFIX=$GITHUB_RUN_ID treeman prepare --no-daemon
+//	TREEMAN_SLUG_SUFFIX=$GITHUB_RUN_ID treeman db prepare --no-daemon
 //
 // so two jobs for the same branch render distinct database names
 // instead of clobbering each other's `main_<branch>_<tag>` schemas.

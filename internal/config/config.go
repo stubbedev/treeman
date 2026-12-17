@@ -84,7 +84,7 @@ type Config struct {
 	// re-applies the per-worktree value on the way back to the
 	// working tree).
 	//
-	// Re-applied on every `treeman worktree finalize` so a branch switch
+	// Re-applied on every `treeman worktree setup` so a branch switch
 	// inside an existing worktree re-evaluates each patch against
 	// the new HEAD's slug.
 	Files map[string]FileRule `yaml:"files,omitempty" scope:"repo"`
@@ -2967,20 +2967,20 @@ type WatcherPath struct {
 // CustomFramework — `frameworks:` entry, lets users declare
 // migration frameworks treeman doesn't know about natively. Added to
 // the detector registry (via RegistryFor) consulted by `treeman
-// frameworks detect`, `treeman doctor`, the MCP `fw_detect` tool and
+// `treeman doctor`, the MCP `fw_detect` tool and
 // the `treeman init` scaffold; init reads the entries from the global
 // config, since the repo config does not exist yet when it scaffolds.
 // At runtime treeman watches `stores.<id>.inputs[]` directly.
 type CustomFramework struct {
 	// Files (relative to repo root) whose presence indicates this
-	// framework is in use. All markers must be present for `treeman
-	// frameworks detect` / `treeman doctor` to recognise the framework.
+	// framework is in use. All markers must be present for
+	// `treeman doctor` to recognise the framework.
 	// Example: `["alembic.ini", "migrations/env.py"]`.
 	Markers []string `yaml:"markers"`
 
 	// Glob patterns for the directories holding migration files.
-	// Carried on the detection Spec reported by `treeman frameworks
-	// detect` / `treeman doctor`; `treeman init` combines each with
+	// Carried on the detection Spec reported by `treeman doctor`;
+	// `treeman init` combines each with
 	// `file_pattern` into a scaffolded `stores.<id>.inputs[]` entry.
 	MigrationDirs []string `yaml:"migration_dirs"`
 

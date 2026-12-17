@@ -93,15 +93,10 @@ type StoreStatus struct {
 	DurationMs  *int64  `json:"duration_ms" jsonschema:"how long the last build took"`
 }
 
-// Unregistration is the result of `worktree unregister`.
+// Unregistration is the result of `registry unregister`.
 type Unregistration struct {
 	WorktreeID int64  `json:"worktree_id" jsonschema:"registry id the row had"`
 	Path       string `json:"path"        jsonschema:"path that is no longer tracked"`
-}
-
-// Prune is the result of `worktree prune`.
-type Prune struct {
-	Pruned []string `json:"pruned" jsonschema:"worktrees whose directory was gone and whose registration and databases were dropped"`
 }
 
 // Reclaim is the plan, or the result, of `worktree gc`.
@@ -208,6 +203,14 @@ type Sync struct {
 	Errors []string   `json:"errors" jsonschema:"repos that could not be synced, with why"`
 }
 
+// Doctor is the result of `doctor`: the probes plus the diagnostics that
+// used to be the separate `frameworks detect` and `slug` commands.
+type Doctor struct {
+	Checks    []DoctorCheck `json:"checks"    jsonschema:"every probe and its outcome"`
+	Framework *Frameworks   `json:"framework" jsonschema:"detected migration and test frameworks; null outside a repo or when the config does not load"`
+	Slug      *Slug         `json:"slug"      jsonschema:"slug of the current worktree"`
+}
+
 // DoctorCheck is one probe of `doctor`.
 type DoctorCheck struct {
 	Name   string  `json:"name"   jsonschema:"what was checked"`
@@ -267,7 +270,7 @@ type ConfigRestore struct {
 	Bytes      int    `json:"bytes"      jsonschema:"size written"`
 }
 
-// SchemaInstall is the result of `schema install`.
+// SchemaInstall is the result of `config schema --install`.
 type SchemaInstall struct {
 	Schema       string  `json:"schema"        jsonschema:"path or URL of the installed schema"`
 	ModelineFile *string `json:"modeline_file" jsonschema:"config file whose schema modeline was updated; null when it already pointed there"`
@@ -303,7 +306,7 @@ type SyncBackoff struct {
 	NextRetryAt    *Time  `json:"next_retry_at"   jsonschema:"when the fetch is retried; null when eligible now"`
 }
 
-// Frameworks is the result of `frameworks detect`.
+// Frameworks is the framework diagnostic reported by `doctor`.
 type Frameworks struct {
 	Repo            string               `json:"repo"              jsonschema:"path of the repo"`
 	Migration       []MigrationFramework `json:"migration"         jsonschema:"detected migration frameworks"`
@@ -328,7 +331,7 @@ type TestFramework struct {
 	WorkerEnv   string `json:"worker_env"   jsonschema:"environment variable carrying the index"`
 }
 
-// Slug is the result of `slug`.
+// Slug is the slug diagnostic reported by `doctor`.
 type Slug struct {
 	Slug            string  `json:"slug"              jsonschema:"slug of the path"`
 	Path            string  `json:"path"              jsonschema:"path the slug was derived for"`

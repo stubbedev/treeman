@@ -73,78 +73,77 @@ func TestInit(t *testing.T) {
 	})
 }
 
-// ── treeman slug ─────────────────────────────────────────────────
+// ── doctor diagnostics (slug + framework) ────────────────────────
 
-func TestSlug(t *testing.T) {
-	t.Run("derives deterministic slug from cwd", func(t *testing.T) {
-		repo := newGitRepo(t)
-		e := newEnv(t)
-
-		res := e.run(t, repo, "slug")
-		if res.err != nil {
-			t.Fatalf("slug: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		out := strings.TrimSpace(res.stdout)
-		if out == "" {
-			t.Errorf("slug should print non-empty value, got %q", res.stdout)
-		}
-	})
-
-	t.Run("--json includes value + source dimensions", func(t *testing.T) {
-		repo := newGitRepo(t)
-		e := newEnv(t)
-
-		res := e.run(t, repo, "slug", "--json")
-		if res.err != nil {
-			t.Fatalf("slug --json: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		var got map[string]any
-		if err := json.Unmarshal([]byte(strings.TrimSpace(res.stdout)), &got); err != nil {
-			t.Fatalf("decode slug JSON %q: %v", res.stdout, err)
-		}
-		// We don't pin the exact key set — just confirm there's a
-		// "value"-shaped key and the JSON is well-formed.
-		if len(got) == 0 {
-			t.Errorf("expected non-empty slug JSON: %v", got)
-		}
-	})
+func doctorJSON(t *testing.T, e *env, repo string) map[string]any {
+	t.Helper()
+	res := e.run(t, repo, "doctor", "--json")
+	if strings.TrimSpace(res.stdout) == "" {
+		t.Fatalf("doctor --json printed nothing: %v\nstderr:\n%s", res.err, res.stderr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(res.stdout)), &got); err != nil {
+		t.Fatalf("decode doctor JSON %q: %v", res.stdout, err)
+	}
+	return got
 }
 
-// ── treeman fw detect ────────────────────────────────────────────
-
-func TestFwDetect(t *testing.T) {
-	t.Run("plain-text on empty repo reports no frameworks", func(t *testing.T) {
-		repo := newGitRepo(t)
-		e := newEnv(t)
-		res := e.run(t, repo, "frameworks", "detect")
-		if res.err != nil {
-			t.Fatalf("fw detect: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		// Empty repo → both detectors say "no <thing> detected" on
-		// stderr; the result tables on stdout are empty.
-		for _, want := range []string{"no migration framework", "no test framework"} {
-			if !strings.Contains(res.stderr, want) {
-				t.Errorf("fw detect missing %q in:\n%s", want, res.stderr)
+func frameworkNames(t *testing.T, got map[string]any, key string) []string {
+	t.Helper()
+	fw, ok := got["framework"].(map[string]any)
+	if !ok {
+		t.Fatalf("doctor JSON missing framework object: %v", got)
+	}
+	items, ok := fw[key].([]any)
+	if !ok {
+		t.Fatalf("doctor JSON framework.%s is not an array: %v", key, fw)
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		if m, ok := item.(map[string]any); ok {
+			if name, ok := m["name"].(string); ok {
+				names = append(names, name)
 			}
 		}
-		if res.stdout != "" {
-			t.Errorf("an empty detection prints no rows, got:\n%s", res.stdout)
-		}
-	})
+	}
+	return names
+}
 
-	t.Run("--json shape", func(t *testing.T) {
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDoctorSlugDiagnostic(t *testing.T) {
+	repo := newGitRepo(t)
+	e := newEnv(t)
+	got := doctorJSON(t, e, repo)
+	slug, ok := got["slug"].(map[string]any)
+	if !ok {
+		t.Fatalf("doctor JSON missing slug object: %v", got)
+	}
+	if value, _ := slug["slug"].(string); value == "" {
+		t.Errorf("doctor slug diagnostic is empty: %v", slug)
+	}
+	if path, _ := slug["path"].(string); path != repo {
+		t.Errorf("doctor slug path = %q, want %q", path, repo)
+	}
+}
+
+func TestDoctorFrameworkDiagnostic(t *testing.T) {
+	t.Run("empty repo reports no frameworks", func(t *testing.T) {
 		repo := newGitRepo(t)
 		e := newEnv(t)
-		res := e.run(t, repo, "frameworks", "detect", "--json")
-		if res.err != nil {
-			t.Fatalf("fw detect --json: %v\nstderr:\n%s", res.err, res.stderr)
+		got := doctorJSON(t, e, repo)
+		if names := frameworkNames(t, got, "migration"); len(names) != 0 {
+			t.Errorf("empty repo migration frameworks = %v, want none", names)
 		}
-		var got map[string]any
-		if err := json.Unmarshal([]byte(strings.TrimSpace(res.stdout)), &got); err != nil {
-			t.Fatalf("decode fw JSON %q: %v", res.stdout, err)
-		}
-		if len(got) == 0 {
-			t.Errorf("expected non-empty fw JSON: %v", got)
+		if names := frameworkNames(t, got, "test"); len(names) != 0 {
+			t.Errorf("empty repo test frameworks = %v, want none", names)
 		}
 	})
 
@@ -157,18 +156,12 @@ func TestFwDetect(t *testing.T) {
 			t.Fatal(err)
 		}
 		e := newEnv(t)
-		res := e.run(t, repo, "frameworks", "detect")
-		if res.err != nil {
-			t.Fatalf("fw detect: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		if !strings.Contains(res.stdout, "django") {
-			t.Errorf("expected 'django' in fw detect output:\n%s", res.stdout)
+		got := doctorJSON(t, e, repo)
+		if !containsString(frameworkNames(t, got, "migration"), "django") {
+			t.Errorf("doctor JSON migration frameworks lack django: %v", frameworkNames(t, got, "migration"))
 		}
 	})
 
-	// The user-defined `frameworks:` block: a custom detector keyed by
-	// its marker files. Previously dead config (fw detect only consulted
-	// the built-in registry); now RegistryFor merges it in.
 	t.Run("detects user-defined frameworks: block", func(t *testing.T) {
 		repo := newGitRepo(t)
 		if err := os.WriteFile(filepath.Join(repo, "myframework.config"), []byte("x\n"), 0o644); err != nil {
@@ -185,12 +178,9 @@ func TestFwDetect(t *testing.T) {
 			t.Fatal(err)
 		}
 		e := newEnv(t)
-		res := e.run(t, repo, "frameworks", "detect")
-		if res.err != nil {
-			t.Fatalf("fw detect: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		if !strings.Contains(res.stdout, "acme-migrate") {
-			t.Errorf("custom frameworks: entry 'acme-migrate' not detected (frameworks: block ignored?):\n%s", res.stdout)
+		got := doctorJSON(t, e, repo)
+		if !containsString(frameworkNames(t, got, "migration"), "acme-migrate") {
+			t.Errorf("doctor JSON migration frameworks lack acme-migrate: %v", frameworkNames(t, got, "migration"))
 		}
 	})
 }

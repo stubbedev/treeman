@@ -25,17 +25,15 @@ import (
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/shellenv"
-	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/internal/wtreg"
 	"github.com/stubbedev/treeman/pkg/cliout"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
-// WorktreeCmd — `treeman worktree {create,delete,register,unregister,list,finalize}`.
+// WorktreeCmd — `treeman worktree {create,delete,list,show,get,env,wait,setup,sync,gc,branches}`.
 func WorktreeCmd() *cli.Command {
 	return &cli.Command{
 		Name:    "worktree",
@@ -45,17 +43,15 @@ func WorktreeCmd() *cli.Command {
 		Commands: []*cli.Command{
 			wtCreate(),
 			wtDelete(),
-			wtRegister(),
-			wtUnregister(),
 			wtList(),
 			wtShow(),
 			wtGet(),
 			wtEnv(),
-			wtLogs(),
 			wtWait(),
-			wtFinalize(),
-			wtPrune(),
+			wtSetup(),
+			SyncCmd(),
 			WtGcCmd(),
+			BranchesCmd(),
 		},
 	}
 }
@@ -66,6 +62,13 @@ func WorktreeCmd() *cli.Command {
 // delete, ctrl+s = show, ctrl+n = create wizard); without a TTY it
 // degrades to the subcommand help exactly as before.
 func worktreeRootAction(ctx context.Context, c *cli.Command) error {
+	if c.NArg() > 0 {
+		if c.CommandNotFound != nil {
+			c.CommandNotFound(ctx, c, c.Args().First())
+			return nil
+		}
+		return clierr.Usagef("unknown command %q for `%s`", c.Args().First(), c.FullName())
+	}
 	if !tui.Interactive() {
 		return cli.ShowSubcommandHelp(c)
 	}
@@ -154,90 +157,6 @@ func worktreeActionPicker(ctx context.Context, repoRoot string) error {
 	}
 }
 
-// wtPrune — `treeman worktree prune`. Runs `git worktree prune` to drop
-// stale git admin entries, then reconciles the registry: any live row
-// whose worktree directory no longer exists on disk gets a full
-// teardown (DB drop + registry row removal). Cleans up after a manual
-// `rm -rf` of a worktree.
-func wtPrune() *cli.Command {
-	return withResult[cliout.Prune](&cli.Command{
-		Name:  "prune",
-		Usage: "prune worktrees whose directory is gone (git worktree prune + registry reconcile)",
-		Flags: waitFlags(),
-		Action: func(ctx context.Context, c *cli.Command) error {
-			wait, err := waitFrom(c)
-			if err != nil {
-				return err
-			}
-			out := ui.OutputFrom(ctx)
-			repoRoot, err := resolveRepo()
-			if err != nil {
-				return err
-			}
-			if err := gitcmd.Run(ctx, repoRoot, "worktree", "prune"); err != nil {
-				return err
-			}
-			result := cliout.Prune{Pruned: []string{}}
-			failed := 0
-			live, err := liveWorktreePaths(ctx, repoRoot)
-			if err != nil {
-				return err
-			}
-			for _, p := range live {
-				if p == repoRoot {
-					continue
-				}
-				if _, statErr := os.Stat(p); statErr == nil {
-					continue // directory still present
-				}
-				if delErr := teardown(ctx, wt.DeleteRequest{
-					RepoRoot: repoRoot, WtPath: p, Force: true, Env: shellenv.Inherited(),
-				}, wait); delErr != nil {
-					out.Warn("prune %s: %v", p, delErr)
-					failed++
-					continue
-				}
-				out.Success("pruned %s (directory gone)", p)
-				result.Pruned = append(result.Pruned, p)
-			}
-			if failed > 0 {
-				return fmt.Errorf("%d worktree(s) whose directory is gone could not be pruned", failed)
-			}
-			if len(result.Pruned) == 0 {
-				out.Info("nothing to prune — all registered worktrees present on disk")
-			}
-			return out.Result(result, func(w io.Writer) { printLines(w, result.Pruned) })
-		},
-	})
-}
-
-func liveWorktreePaths(ctx context.Context, repoRoot string) ([]string, error) {
-	st, err := openDefaultStore(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = st.Close() }()
-	rows, err := st.DB.QueryContext(ctx, `
-		SELECT w.path FROM worktrees w JOIN repos r ON r.id = w.repo_id
-		WHERE r.path = ? COLLATE NOCASE AND w.deleted_at IS NULL`, repoRoot)
-	if err != nil {
-		return nil, fmt.Errorf("list the registered worktrees of %s: %w", repoRoot, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var paths []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			return nil, fmt.Errorf("scan a registered worktree of %s: %w", repoRoot, err)
-		}
-		paths = append(paths, p)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the registered worktrees of %s: %w", repoRoot, err)
-	}
-	return paths, nil
-}
-
 // createWorktree runs a create task to completion and decodes its
 // result — the one source of the created worktree's path, so no caller
 // has to re-derive it from the branch name.
@@ -255,8 +174,8 @@ func wtCreate() *cli.Command {
 		Description: `Creates a linked worktree, patches the env files, registers it
 in SQLite, then hands the rest to the daemon: links, copies and ports.
 The worktree stays dormant (no setup hooks, no databases) until it is
-first used: ` + "`treeman go`" + ` into it, ` + "`treeman prepare`" + `,
-` + "`treeman db reset`" + ` or ` + "`treeman worktree finalize`" + ` sets it up.
+first used: ` + "`treeman go`" + ` into it, ` + "`treeman db prepare`" + `,
+` + "`treeman db reset`" + ` or ` + "`treeman worktree setup`" + ` sets it up.
 --setup sets it up right away instead. Default is dispatch-and-return;
 --wait subscribes to the run's events and blocks until finalize
 completes (its live progress lines are plain text on stderr,
@@ -395,7 +314,7 @@ func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreate
 		return "", err
 	}
 	if !setUp {
-		out.Success("%s: %s (treeman worktree finalize)", path, wt.DormantMessage)
+		out.Success("%s: %s (treeman worktree setup)", path, wt.DormantMessage)
 		return path, nil
 	}
 	out.Success("ready: %s", path)
@@ -417,7 +336,7 @@ func printCreateResult(out *ui.Output, res wt.CreateResult) {
 		out.Success("setup + prepare complete")
 	case wt.CreatedDormant:
 		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
-		out.Success("%s (treeman worktree finalize)", wt.DormantMessage)
+		out.Success("%s (treeman worktree setup)", wt.DormantMessage)
 	default:
 		out.Success("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
 		out.Success("queued: finalize on daemon — `treeman worktree wait %s` blocks until it is done and fails if it fails", res.Slug)
@@ -778,10 +697,10 @@ func deleteWorktreeTarget(ctx context.Context, opts deleteOptions, target wt.Che
 	// a clean worktree fires no confirmation, so without this line a
 	// wrong-slug delete is only discoverable afterwards via wt list.
 	if branch, berr := gitcmd.String(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil && branch != "" {
-		out.Info("deleting %s (branch %s) — DBs + git worktree will be dropped; follow: treeman worktree logs %s --follow",
+		out.Info("deleting %s (branch %s) — DBs + git worktree will be dropped; follow: treeman logs -w %s --follow",
 			wtPath, branch, wtPath)
 	} else {
-		out.Info("deleting %s — DBs + git worktree will be dropped; follow: treeman worktree logs %s --follow",
+		out.Info("deleting %s — DBs + git worktree will be dropped; follow: treeman logs -w %s --follow",
 			wtPath, wtPath)
 	}
 
@@ -973,84 +892,6 @@ func previewBranchReset(ctx context.Context, engine, repoRoot, wtPath string) er
 	}
 	plan := storePlan(wtPath, branch, dbs)
 	return out.Result(plan, func(w io.Writer) { printStorePlan(w, plan, "nothing was reset") })
-}
-
-func wtRegister() *cli.Command {
-	return withResult[cliout.Worktree](&cli.Command{
-		Name:      "register",
-		Usage:     "register a worktree path (metadata only)",
-		ArgsUsage: "[path]",
-		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "branch", Aliases: []string{"b"}},
-			&cli.StringFlag{
-				Name:  "slug",
-				Usage: "adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move",
-			},
-		},
-		Action: func(ctx context.Context, c *cli.Command) error {
-			path := "."
-			if c.NArg() >= 1 {
-				path = c.Args().First()
-			}
-			path, err := absPath(path)
-			if err != nil {
-				return err
-			}
-			repoRoot, err := resolveRepo()
-			if err != nil {
-				repoRoot, err = DiscoverRepoRoot(path)
-				if err != nil {
-					return err
-				}
-			}
-			params := map[string]string{rpc.ParamBranch: c.String("branch")}
-			if v := c.String("slug"); v != "" {
-				sl, err := slug.Parse(v)
-				if err != nil {
-					return err
-				}
-				params[rpc.ParamSlug] = sl.Value
-			}
-			task := rpc.Task{
-				Type: rpc.TaskWorktreeRegister, RepoPath: repoRoot, WorktreePath: path,
-				Params: params,
-			}
-			var r wtreg.RegisterResult
-			if err := taskResult(ctx, task, &r); err != nil {
-				return err
-			}
-			if r.MovedFrom != "" {
-				ui.OutputFrom(ctx).Success("moved the registration of %s to %s (slug and databases kept)", r.MovedFrom, path)
-			}
-			return printWorktree(ctx, path)
-		},
-	})
-}
-
-func wtUnregister() *cli.Command {
-	return withResult[cliout.Unregistration](&cli.Command{
-		Name:      "unregister",
-		Usage:     "mark a worktree deleted in SQLite without touching git",
-		ArgsUsage: "[path]",
-		Action: func(ctx context.Context, c *cli.Command) error {
-			path := "."
-			if c.NArg() >= 1 {
-				path = c.Args().First()
-			}
-			path, err := absPath(path)
-			if err != nil {
-				return err
-			}
-			task := rpc.Task{Type: rpc.TaskWorktreeUnregister, WorktreePath: path}
-			var r cliout.Unregistration
-			if err := taskResult(ctx, task, &r); err != nil {
-				return err
-			}
-			out := ui.OutputFrom(ctx)
-			out.Success("unregistered %s (git worktree untouched)", r.Path)
-			return out.Result(r, func(w io.Writer) { printLines(w, []string{r.Path}) })
-		},
-	})
 }
 
 const (
@@ -1679,10 +1520,10 @@ func lastLabel(headTs, visitedTs int64) string {
 	}
 }
 
-func wtFinalize() *cli.Command {
+func wtSetup() *cli.Command {
 	return withResult[cliout.Worktree](&cli.Command{
-		Name:          "finalize",
-		Usage:         "set a worktree up now: setup hooks + prepare, also for a dormant one (default via daemon; --local runs inline)",
+		Name:          "setup",
+		Usage:         "set a worktree up now: setup steps and prepare, also for a dormant one",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
 		Flags: append([]cli.Flag{
@@ -1706,7 +1547,7 @@ func wtFinalize() *cli.Command {
 			if c.Bool("local") {
 				err = runLocalFinalizeFlow(ctx, target.RepoRoot, target.Path, forceSetup)
 			} else {
-				err = dispatchTask(ctx, finalizeTaskFor(target.RepoRoot, target.Path, forceSetup), wait, "finalize")
+				err = dispatchTask(ctx, finalizeTaskFor(target.RepoRoot, target.Path, forceSetup), wait, "worktree setup")
 			}
 			if err != nil {
 				return err
@@ -1725,7 +1566,7 @@ func wtFinalize() *cli.Command {
 }
 
 // runLocalFinalizeFlow runs setup + prepare inline (used by `wt
-// finalize --local`). Loads its own resolved
+// setup --local`). Loads its own resolved
 // config + store handle since the parent has already exited by the time
 // this runs. Routes through wt.ResolveIdentity so `wt finalize . --local`
 // at the repo root picks up the main-wt overlay/slug instead of producing

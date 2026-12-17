@@ -189,7 +189,7 @@ func failStaleFinalize(ctx context.Context, st *State, sweep staleSweep, row sto
 	// leaves the active DB (branch_scoped) or the source DB
 	// (test-clone) half-migrated; a manual rerun without recovery
 	// trips on duplicate-column / table-exists errors. Drop the
-	// primary namespace now so the next `treeman worktree finalize`
+	// primary namespace now so the next `treeman worktree setup`
 	// re-runs cold-build / branch_scoped seed end-to-end. Durable
 	// per-branch copies are preserved (see prepare.RecoverStale-
 	// Worktree). Best-effort — config load / engine connect
@@ -309,7 +309,7 @@ func sweepExpiredFinalizes(ctx context.Context, st *State) {
 		}
 		_ = st.Store.WriteEvent(ctx, store.LevelError, store.EvtWorktreeCreateError,
 			"prepare timed out: "+(&finalizeStalledError{idle: idle}).Error()+
-				", and it did not stop when cancelled; rerun `treeman worktree finalize` once unstuck",
+				", and it did not stop when cancelled; rerun `treeman worktree setup` once unstuck",
 			row.RepoID, row.ID, "", 0, map[string]any{
 				"reason":     "prepare_timeout",
 				"started_ms": exp.startedAt.UnixMilli(),

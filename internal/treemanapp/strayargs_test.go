@@ -100,11 +100,10 @@ func TestRejectStrayArgs(t *testing.T) {
 // the guard would start rejecting their real input.
 func TestEveryLeafGuardedOrDeclared(t *testing.T) {
 	takesArgs := map[string]bool{
-		"treeman worktree register":   true,
-		"treeman worktree unregister": true,
+		"treeman registry register":   true,
+		"treeman registry unregister": true,
 		"treeman hook run":            true,
 		"treeman git log":             true,
-		"treeman slug":                true,
 	}
 	var walk func(c *cli.Command, path string)
 	walk = func(c *cli.Command, path string) {

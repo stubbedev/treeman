@@ -20,14 +20,6 @@ conventions are in [the output contract](cli.md#output-contract).
 
 With `--dry-run`: array of [StorePlan](#storeplan).
 
-### treeman worktree register
-
-[Worktree](#worktree).
-
-### treeman worktree unregister
-
-[Unregistration](#unregistration).
-
 ### treeman worktree list
 
 Array of [Worktree](#worktree).
@@ -44,55 +36,33 @@ Array of [WorktreeField](#worktreefield).
 
 Object of string.
 
-### treeman worktree logs
-
-Array of [Event](#event).
-
-With `--follow`: JSON Lines, one [Event](#event) per line.
-
-With `--hooks`: array of [HookRun](#hookrun).
-
 ### treeman worktree wait
 
 [Worktree](#worktree).
 
-### treeman worktree finalize
+### treeman worktree setup
 
 [Worktree](#worktree).
 
-### treeman worktree prune
+### treeman worktree sync
 
-[Prune](#prune).
+[Sync](#sync).
+
+With `--status`: array of [SyncRepo](#syncrepo).
 
 ### treeman worktree gc
 
 [Reclaim](#reclaim).
 
-### treeman repos
-
-Array of [Repo](#repo).
-
-### treeman status
-
-[Status](#status).
-
-### treeman main enable
-
-[MainWorktree](#mainworktree).
-
-### treeman main disable
-
-[MainWorktree](#mainworktree).
-
-### treeman main status
-
-[MainWorktree](#mainworktree).
-
-### treeman branches
+### treeman worktree branches
 
 Array of [Branch](#branch).
 
-### treeman prepare
+### treeman hook run
+
+[HookTriggerRun](#hooktriggerrun).
+
+### treeman db prepare
 
 [Preparation](#preparation).
 
@@ -112,15 +82,23 @@ With `--dry-run`: [StorePlan](#storeplan).
 
 Array of [StoreStatus](#storestatus).
 
-### treeman sync
+### treeman snapshots list
 
-[Sync](#sync).
+[Snapshots](#snapshots).
 
-With `--status`: array of [SyncRepo](#syncrepo).
+### treeman snapshots prune
 
-### treeman hook run
+[SnapshotsPrune](#snapshotsprune).
 
-[HookTriggerRun](#hooktriggerrun).
+### treeman snapshots purge
+
+[SnapshotsPurge](#snapshotspurge).
+
+### treeman logs
+
+Array of [Event](#event).
+
+With `--follow`: JSON Lines, one [Event](#event) per line.
 
 ### treeman logs tail
 
@@ -142,13 +120,25 @@ With `--show`: array of [HookLogChunk](#hooklogchunk).
 
 [LogsPurge](#logspurge).
 
-### treeman config validate
+### treeman status
 
-[ConfigValidation](#configvalidation).
+[Status](#status).
+
+### treeman doctor
+
+[Doctor](#doctor).
+
+### treeman init
+
+[Scaffold](#scaffold).
 
 ### treeman config show
 
 [ConfigDocument](#configdocument).
+
+### treeman config validate
+
+[ConfigValidation](#configvalidation).
 
 ### treeman config set
 
@@ -166,9 +156,11 @@ With `--show`: array of [HookLogChunk](#hooklogchunk).
 
 [ConfigRestore](#configrestore).
 
-### treeman schema install
+### treeman config schema
 
-[SchemaInstall](#schemainstall).
+Object of any JSON value.
+
+With `--install`: [SchemaInstall](#schemainstall).
 
 ### treeman daemon start
 
@@ -178,25 +170,7 @@ With `--show`: array of [HookLogChunk](#hooklogchunk).
 
 [DaemonStatus](#daemonstatus).
 
-### treeman daemon state
-
-[DaemonState](#daemonstate).
-
-### treeman frameworks detect
-
-[Frameworks](#frameworks).
-
-### treeman slug
-
-[Slug](#slug).
-
-### treeman init
-
-[Scaffold](#scaffold).
-
-### treeman doctor
-
-Array of [DoctorCheck](#doctorcheck).
+With `--verbose`: [DaemonState](#daemonstate).
 
 ### treeman registry list
 
@@ -210,17 +184,21 @@ Array of [Repo](#repo).
 
 [RegistryRemoval](#registryremoval).
 
-### treeman snapshots list
+### treeman registry register
 
-[Snapshots](#snapshots).
+[Worktree](#worktree).
 
-### treeman snapshots prune
+### treeman registry unregister
 
-[SnapshotsPrune](#snapshotsprune).
+[Unregistration](#unregistration).
 
-### treeman snapshots purge
+### treeman main enable
 
-[SnapshotsPurge](#snapshotspurge).
+[MainWorktree](#mainworktree).
+
+### treeman main disable
+
+[MainWorktree](#mainworktree).
 
 ### treeman notify test
 
@@ -345,6 +323,14 @@ RFC 3339 string in UTC with millisecond precision.
 | Field | Type | Meaning |
 |---|---|---|
 | `path` | string | directory to cd into |
+
+### Doctor
+
+| Field | Type | Meaning |
+|---|---|---|
+| `checks` | array of [DoctorCheck](#doctorcheck) | every probe and its outcome |
+| `framework` | [Frameworks](#frameworks) *or null* | detected migration and test frameworks; null outside a repo or when the config does not load |
+| `slug` | [Slug](#slug) *or null* | slug of the current worktree |
 
 ### DoctorCheck
 
@@ -526,12 +512,6 @@ RFC 3339 string in UTC with millisecond precision.
 | `repo` | string | path of the repo |
 | `slug` | string | slug the store names derive from |
 | `stores` | array of any JSON value | per-store plan: name, dumps, migrate and seed commands, test clones and fingerprint inputs, as the MCP prepare_dry_run tool returns it |
-
-### Prune
-
-| Field | Type | Meaning |
-|---|---|---|
-| `pruned` | array of string | worktrees whose directory was gone and whose registration and databases were dropped |
 
 ### Reclaim
 

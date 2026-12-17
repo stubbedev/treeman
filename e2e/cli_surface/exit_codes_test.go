@@ -44,7 +44,7 @@ func TestExitCodes(t *testing.T) {
 		e := newEnv(t)
 		repo := newGitRepo(t)
 		writeConfig(t, repo, failingHookConfig)
-		wantExit(t, e.run(t, repo, "prepare", "--no-daemon"), clierr.ExitFailure)
+		wantExit(t, e.run(t, repo, "db", "prepare", "--no-daemon"), clierr.ExitFailure)
 	})
 
 	t.Run("2 usage: a removed spelling names its replacement", func(t *testing.T) {
@@ -52,7 +52,7 @@ func TestExitCodes(t *testing.T) {
 		repo := newGitRepo(t)
 		writeConfig(t, repo, minimalConfig)
 		for _, args := range [][]string{
-			{"prepare", "--foreground"},
+			{"db", "prepare", "--foreground"},
 			{"worktree", "delete", "x", "-f"},
 		} {
 			res := e.run(t, repo, args...)
@@ -67,7 +67,7 @@ func TestExitCodes(t *testing.T) {
 		e := newEnv(t)
 		repo := newGitRepo(t)
 		writeConfig(t, repo, minimalConfig)
-		res := e.run(t, repo, "prepare", "--timeout", "1s")
+		res := e.run(t, repo, "db", "prepare", "--timeout", "1s")
 		wantExit(t, res, clierr.KindUsage.ExitCode())
 		if !strings.Contains(res.stderr, "--timeout bounds --wait") {
 			t.Errorf("stderr does not explain the pairing:\n%s", res.stderr)
@@ -76,14 +76,14 @@ func TestExitCodes(t *testing.T) {
 
 	t.Run("2 usage: a stray argument", func(t *testing.T) {
 		e := newEnv(t)
-		wantExit(t, e.run(t, e.home, "daemon", "state", "extra"), clierr.KindUsage.ExitCode())
+		wantExit(t, e.run(t, e.home, "daemon", "status", "--verbose", "extra"), clierr.KindUsage.ExitCode())
 	})
 
 	t.Run("3 daemon unavailable: --require-daemon with treemand down", func(t *testing.T) {
 		e := newEnv(t)
 		repo := newGitRepo(t)
 		writeConfig(t, repo, minimalConfig)
-		res := e.run(t, repo, "--require-daemon", "prepare")
+		res := e.run(t, repo, "--require-daemon", "db", "prepare")
 		wantExit(t, res, clierr.KindDaemonUnavailable.ExitCode())
 		if !strings.Contains(res.stderr, "treeman daemon start") {
 			t.Errorf("stderr does not say how to start treemand:\n%s", res.stderr)

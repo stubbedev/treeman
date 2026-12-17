@@ -118,7 +118,7 @@ func (sm *serviceManager) settledSetUp(ctx context.Context, w serviceWorktree) (
 		return false, fmt.Errorf("read the setup failure of %s: %w", w.wtPath, err)
 	}
 	if failed {
-		return false, fmt.Errorf("worktree %s: the last setup failed (%s); run `treeman worktree finalize` before starting its service",
+		return false, fmt.Errorf("worktree %s: the last setup failed (%s); run `treeman worktree setup` before starting its service",
 			w.wtPath, failure.Message)
 	}
 	setUp, err := sm.st.Store.WorktreeSetUp(ctx, w.wtID)

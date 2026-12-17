@@ -95,11 +95,11 @@ func retryWithinAttempts(r store.CreateRetry, attempt int) (store.CreateRetry, b
 func retryHint(r store.CreateRetry) string {
 	if r.Cause == store.RetryEngineUnreachable {
 		return fmt.Sprintf("hint: treemand re-runs this finalize once the engine answers, "+
-			"probing from %s on for %s (re-run %d of %d); `treeman worktree finalize` retries it now",
+			"probing from %s on for %s (re-run %d of %d); `treeman worktree setup` retries it now",
 			createRetryDelay(r.Attempt), createRetryProbeWindow, r.Attempt+1, createRetryAttempts)
 	}
 	return fmt.Sprintf("hint: treemand re-runs this finalize automatically in %s (re-run %d of %d); "+
-		"`treeman worktree finalize` retries it now",
+		"`treeman worktree setup` retries it now",
 		createRetryDelay(r.Attempt), r.Attempt+1, createRetryAttempts)
 }
 

@@ -161,7 +161,7 @@ func TestHookRun(t *testing.T) {
 	mustGit(t, repo, "branch", "manual")
 	mustGit(t, repo, "worktree", "add", "-q", ".worktrees/manual", "manual")
 	wtPath := repo + "/.worktrees/manual"
-	res := e.run(t, wtPath, "worktree", "register", "--branch", "manual")
+	res := e.run(t, wtPath, "registry", "register", "--branch", "manual")
 	if res.err != nil {
 		t.Fatalf("register: %v\nstderr:\n%s", res.err, res.stderr)
 	}
@@ -246,7 +246,7 @@ func TestHookRun(t *testing.T) {
 	})
 }
 
-// ── treeman branches ─────────────────────────────────────────────
+// ── treeman worktree branches ─────────────────────────────────────────────
 
 func TestBranches(t *testing.T) {
 	e := newEnv(t)
@@ -255,7 +255,7 @@ func TestBranches(t *testing.T) {
 	mustGit(t, repo, "branch", "feature/y")
 
 	t.Run("plain table lists local branches", func(t *testing.T) {
-		res := e.run(t, repo, "branches")
+		res := e.run(t, repo, "worktree", "branches")
 		if res.err != nil {
 			t.Fatalf("branches: %v\nstderr:\n%s", res.err, res.stderr)
 		}
@@ -267,7 +267,7 @@ func TestBranches(t *testing.T) {
 	})
 
 	t.Run("--json", func(t *testing.T) {
-		res := e.run(t, repo, "branches", "--json")
+		res := e.run(t, repo, "worktree", "branches", "--json")
 		if res.err != nil {
 			t.Fatalf("branches --json: %v\nstderr:\n%s", res.err, res.stderr)
 		}
@@ -281,7 +281,7 @@ func TestBranches(t *testing.T) {
 	})
 
 	t.Run("--local-only excludes remote-only branches", func(t *testing.T) {
-		res := e.run(t, repo, "branches", "--local-only")
+		res := e.run(t, repo, "worktree", "branches", "--local-only")
 		if res.err != nil {
 			t.Fatalf("branches --local-only: %v\nstderr:\n%s", res.err, res.stderr)
 		}
@@ -291,7 +291,7 @@ func TestBranches(t *testing.T) {
 	})
 
 	t.Run("--available filters out occupied", func(t *testing.T) {
-		res := e.run(t, repo, "branches", "--available")
+		res := e.run(t, repo, "worktree", "branches", "--available")
 		if res.err != nil {
 			t.Fatalf("branches --available: %v\nstderr:\n%s", res.err, res.stderr)
 		}

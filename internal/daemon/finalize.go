@@ -35,14 +35,14 @@ const watchRePrepareStartMessage = "watch re-prepare beginning"
 
 // withRetryHint surfaces the recovery path on a terminal create:error so a
 // `failed` worktree isn't a dead end (#18): RecoverStaleWorktree already
-// reset the namespaces, so `treeman worktree finalize` cold-rebuilds
+// reset the namespaces, so `treeman worktree setup` cold-rebuilds
 // clean. Skips the append when the wrapped error already spells it out
 // (the setup path names both the contract and the retry).
 func withRetryHint(msg string) string {
-	if strings.Contains(msg, "treeman worktree finalize") {
+	if strings.Contains(msg, "treeman worktree setup") {
 		return msg
 	}
-	return msg + "\nhint: retry this worktree with `treeman worktree finalize`"
+	return msg + "\nhint: retry this worktree with `treeman worktree setup`"
 }
 
 // finalizeFailure carries the terminal-failure context out of
@@ -70,7 +70,7 @@ type finalizeProgress struct {
 // (see #11).
 //
 // Recovery resets the per-worktree primary namespace so the documented
-// `treeman worktree finalize` retry cold-rebuilds end-to-end instead of
+// `treeman worktree setup` retry cold-rebuilds end-to-end instead of
 // tripping on the half-applied migrations a mid-prepare failure leaves
 // behind (duplicate-column / table-exists). It is gated on
 // f.enginesTouched: a failure BEFORE prepare — a setup
@@ -159,7 +159,7 @@ func FinalizeWorktree(
 }
 
 // SetUpWorktree is FinalizeWorktree for an explicit request to set the
-// worktree up now (`worktree finalize`, `worktree create --setup`, the
+// worktree up now (`worktree setup`, `worktree create --setup`, the
 // first `treeman go`, a prepare or db reset of a dormant worktree): it
 // runs the setup pipeline whether or not setup is due. When another
 // finalize of the worktree is running it waits for that run to end
@@ -318,7 +318,7 @@ func finalizeWorktree(
 	// can race to call this for the same worktree when the watcher
 	// is enabled. The watcher already gates on the active-row check,
 	// but this is the belt to that braces: even if a second caller
-	// slips through (e.g. an explicit `treeman worktree finalize` while
+	// slips through (e.g. an explicit `treeman worktree setup` while
 	// one is still running), it returns immediately instead of
 	// re-running setup hooks in parallel.
 	release, scope, err := startFinalize(ctx, st, repoRoot, wtRoot, intent, claim(cancel))
@@ -1047,7 +1047,7 @@ func watchPrepareOptions(
 	if setupFailed {
 		_ = st.Store.WriteEvent(ctx, store.LevelWarn, store.EvtWatchSkip,
 			"watch re-prepare skipped: the last finalize failed before it prepared the databases, "+
-				"so they stay as it left them until `treeman worktree finalize` succeeds",
+				"so they stay as it left them until `treeman worktree setup` succeeds",
 			repoID, wtID, "", 0, map[string]string{"store": storeID, "failure": setupFailure.Message})
 		return prepare.RunOptions{}, false, nil
 	}
@@ -1071,7 +1071,7 @@ func watchPrepareOptions(
 //
 // Setup hooks are NOT re-run by this path — they're for
 // initial worktree setup, not edit-driven re-prep. Use the regular
-// `FinalizeWorktree` (e.g. `treeman worktree finalize`) when hooks need
+// `FinalizeWorktree` (e.g. `treeman worktree setup`) when hooks need
 // to fire. A dormant worktree has no databases to rebuild, so nothing
 // runs for it.
 func FinalizeWorktreeForWatch(

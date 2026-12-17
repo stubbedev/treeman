@@ -98,15 +98,15 @@ treeman worktree show PROJ-123     # identity, ports and stores
 treeman worktree get port.web PROJ-123   # one fact, scriptable
 
 treeman worktree env PROJ-123            # the TREEMAN_* environment hooks receive
-treeman worktree logs              # event log for the current worktree
+treeman logs -w                    # event log for the current worktree
 
 treeman worktree delete PROJ-123   # delete hooks → drop databases → git worktree remove
 cd "$(treeman go main)"                    # back to the main checkout
 ```
 
 `worktree create` returns as soon as the work is dispatched, and leaves
-the worktree dormant until it is first used: going into it, `treeman
-prepare` or `treeman db reset` in it, or `treeman worktree finalize`.
+the worktree dormant until it is first used: going into it, `treeman db
+prepare` or `treeman db reset` in it, or `treeman worktree setup`.
 Creating twenty worktrees to read code costs twenty checkouts, not
 twenty dependency installs. `treeman worktree create PROJ-123 --setup`
 sets it up right away; add `--wait` to stream progress and block

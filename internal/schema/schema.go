@@ -3,7 +3,7 @@
 // into editor autocompletion.
 //
 // Lives outside cmd/mcp so both surfaces share one implementation:
-// `treeman schema install` (CLI) and the MCP `schema_install` tool
+// `treeman config schema --install` (CLI) and the MCP `schema_install` tool
 // both call into here so neither needs to shell out and they can
 // never drift.
 package schema
@@ -35,7 +35,7 @@ const URL = "https://raw.githubusercontent.com/stubbedev/treeman/master/schemas/
 // GlobalURL is the canonical upstream URL for the GLOBAL-scoped schema
 // that validates `~/.config/treeman/config.yaml`. CI publishes it
 // alongside the repo schema so editors can validate the global config
-// without a local `schema install --global`.
+// without a local `config schema --install --global`.
 const GlobalURL = "https://raw.githubusercontent.com/stubbedev/treeman/master/schemas/treeman.global.schema.json"
 
 // Reflect returns the live *jsonschema.Schema for config.Config,
@@ -347,7 +347,7 @@ func Install(repoRoot string, t Target) (resolved string, modelineChanged bool, 
 	}
 	// The modeline goes in the file that the installed schema validates:
 	// the global config for TargetGlobal, the repo `.treeman.yaml`
-	// otherwise. Without this split, `schema install --global` would
+	// otherwise. Without this split, `config schema --install --global` would
 	// point the repo file at the (narrower) global schema and break
 	// repo-only key validation.
 	modelineFile := filepath.Join(repoRoot, ".treeman.yaml")

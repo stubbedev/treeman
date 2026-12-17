@@ -102,6 +102,13 @@ func renderWorktreeCard(view wt.View, selector string, mode ui.Mode, now time.Ti
 	idLine += ")"
 	writeField(&b, dim, "id", idLine)
 	writeField(&b, dim, "setup", worktreeSetupLine(view, now))
+	if view.Worktree.IsMain {
+		enrollment := "disabled"
+		if view.MainEnabled {
+			enrollment = "enabled"
+		}
+		writeField(&b, dim, "main", enrollment)
+	}
 	if view.Worktree.State == store.StateError {
 		writeField(&b, dim, "logs", "treeman logs -w "+selector+" --level error")
 	}
@@ -547,60 +554,6 @@ func shellQuoteEnvValue(value string) string {
 	return value
 }
 
-// wtLogs — `treeman worktree logs <name>` is a convenience wrapper around
-// `treeman logs tail --worktree <name>` so users don't need to know
-// the filter exists.
-func wtLogs() *cli.Command {
-	return withResult[[]cliout.Event](&cli.Command{
-		Name:          "logs",
-		Usage:         "tail events scoped to a worktree (shorthand for `logs tail --worktree`)",
-		ArgsUsage:     worktreeArgUsage,
-		ShellComplete: completeWorktrees,
-		Flags: append(eventFilterFlags(),
-			&cli.BoolFlag{Name: "hooks", Usage: "show recent hook_runs rows instead of events"},
-		),
-		Action: func(ctx context.Context, c *cli.Command) error {
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
-			name := cmp.Or(selector, wt.SelectorCwd)
-			// Delegate to the logs command's argv shape so the
-			// filter surface stays single-source.
-			if c.Bool("hooks") {
-				argv := []string{"logs", "hooks", name}
-				if c.Bool(pagerFlagName) {
-					argv = append(argv, "--"+pagerFlagName)
-				}
-				return LogsCmd().Run(ctx, argv)
-			}
-			argv := []string{"logs", "tail", "--worktree", name}
-			if c.Bool(followFlagName) {
-				argv = append(argv, "--"+followFlagName)
-			}
-			if c.Bool(pagerFlagName) {
-				argv = append(argv, "--"+pagerFlagName)
-			}
-			if n := c.Int("n"); n > 0 {
-				argv = append(argv, "--n", strconv.Itoa(n))
-			}
-			for _, l := range c.StringSlice("level") {
-				argv = append(argv, "--level", l)
-			}
-			for _, p := range c.StringSlice("phase") {
-				argv = append(argv, "--phase", p)
-			}
-			for _, et := range c.StringSlice("event-type") {
-				argv = append(argv, "--event-type", et)
-			}
-			if s := c.String("since"); s != "" {
-				argv = append(argv, "--since", s)
-			}
-			return LogsCmd().Run(ctx, argv)
-		},
-	}, streamOf[cliout.Event](followFlagName), variant[[]cliout.HookRun]("hooks"))
-}
-
 // wtWait — `treeman worktree wait [worktree]` blocks until the newest
 // finalize for that worktree — queued or running — has either succeeded
 // (`worktree:create:end`) or failed (level=error, event_type=worktree:create:error):
@@ -616,7 +569,7 @@ worktree (with --json, its object). The finalize that follows a plain
 create leaves the worktree dormant (no setup hooks, no databases), so
 the wait ends there. To block until its databases exist, run
 ` + "`treeman worktree create <branch> --setup --wait`" + ` or
-` + "`treeman worktree finalize <worktree> --wait`" + ` instead.`,
+` + "`treeman worktree setup <worktree> --wait`" + ` instead.`,
 		ShellComplete: completeWorktrees,
 		Flags:         []cli.Flag{timeoutFlag("")},
 		Action: func(ctx context.Context, c *cli.Command) error {

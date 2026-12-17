@@ -57,6 +57,11 @@ func fail(app *cli.Command, err error) {
 // Levenshtein distance, and where to list the commands.
 func wireCommandNotFound(c *cli.Command) {
 	c.CommandNotFound = func(ctx context.Context, parent *cli.Command, typed string) {
+		oldPath := typedCommandPath(parent, typed)
+		if replacement, ok := treemanapp.RemovedCommandReplacement(oldPath); ok {
+			fail(parent.Root(), clierr.Usagef("treeman: %q was renamed to %q", oldPath, replacement))
+			return
+		}
 		names := make([]string, 0, len(parent.Commands)*2)
 		for _, sub := range parent.Commands {
 			names = append(names, sub.Name)
@@ -73,4 +78,12 @@ func wireCommandNotFound(c *cli.Command) {
 	for _, sub := range c.Commands {
 		wireCommandNotFound(sub)
 	}
+}
+
+func typedCommandPath(parent *cli.Command, typed string) string {
+	parts := strings.Fields(parent.FullName())
+	if len(parts) > 0 && parts[0] == parent.Root().Name {
+		parts = parts[1:]
+	}
+	return strings.Join(append(parts, typed), " ")
 }

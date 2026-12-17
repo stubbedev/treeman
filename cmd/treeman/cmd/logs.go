@@ -23,21 +23,33 @@ import (
 	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
-// LogsCmd — `treeman logs {tail,grep,hooks}` queries the SQLite event
-// log. Every read subcommand shares the same filter surface so
-// `--worktree foo --level warn` works uniformly across `tail` and
-// `grep`.
+// LogsCmd — `treeman logs [tail|grep|hooks|purge]` queries the SQLite
+// event log. Every read subcommand shares the same filter surface so
+// `--worktree foo --level warn` works uniformly across them; `logs`
+// without a subcommand is `logs tail`.
 func LogsCmd() *cli.Command {
-	return &cli.Command{
+	tail := logsTail()
+	return withResult[[]cliout.Event](&cli.Command{
 		Name:  "logs",
-		Usage: "query the SQLite event log",
+		Usage: "query the SQLite event log (defaults to tail)",
+		Flags: tail.Flags,
+		Action: func(ctx context.Context, c *cli.Command) error {
+			if c.NArg() > 0 {
+				if c.CommandNotFound != nil {
+					c.CommandNotFound(ctx, c, c.Args().First())
+					return nil
+				}
+				return clierr.Usagef("unknown command %q for `%s`", c.Args().First(), c.FullName())
+			}
+			return tail.Action(ctx, c)
+		},
 		Commands: []*cli.Command{
 			logsTail(),
 			logsGrep(),
 			logsHooks(),
 			logsPurge(),
 		},
-	}
+	}, streamOf[cliout.Event](followFlagName))
 }
 
 // logsFilterFlags is the flag set of tail + grep: the event filters
@@ -46,8 +58,7 @@ func logsFilterFlags() []cli.Flag {
 	return append(eventFilterFlags(), worktreeFilterFlag())
 }
 
-// eventFilterFlags returns the event filters shared by tail, grep and
-// `worktree logs`, which names its worktree as an argument instead.
+// eventFilterFlags returns the event filters shared by tail and grep.
 func eventFilterFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.IntFlag{Name: "n", Value: 50, Usage: "max events to return"},
@@ -74,6 +85,9 @@ func logsTail() *cli.Command {
 		Name:  "tail",
 		Usage: "print recent events, optionally streaming new ones with --follow",
 		Description: `Examples:
+  treeman logs
+  treeman logs --follow
+  treeman logs -w PROJ-1234 --level warn --level error
   treeman logs tail
   treeman logs tail --follow
   treeman logs tail -w PROJ-1234 --level warn --level error

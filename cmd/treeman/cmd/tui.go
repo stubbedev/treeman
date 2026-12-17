@@ -34,7 +34,7 @@ func tuiCmd() *cli.Command {
 		Usage: "full-screen dashboard: worktrees + live daemon events (needs a TTY)",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if err := tui.RequireTerminal(); err != nil {
-				ui.OutputFrom(ctx).Hint("%s", "when piping use `worktree list`, `logs tail --follow` and `daemon state` instead")
+				ui.OutputFrom(ctx).Hint("%s", "when piping use `worktree list`, `logs tail --follow` and `daemon status --verbose` instead")
 				return err
 			}
 			return runDashboard(ctx)

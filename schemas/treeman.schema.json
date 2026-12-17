@@ -305,14 +305,14 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Files (relative to repo root) whose presence indicates this\nframework is in use. All markers must be present for `treeman\nframeworks detect` / `treeman doctor` to recognise the framework.\nExample: `[\"alembic.ini\", \"migrations/env.py\"]`."
+          "description": "Files (relative to repo root) whose presence indicates this\nframework is in use. All markers must be present for\n`treeman doctor` to recognise the framework.\nExample: `[\"alembic.ini\", \"migrations/env.py\"]`."
         },
         "migration_dirs": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "Glob patterns for the directories holding migration files.\nCarried on the detection Spec reported by `treeman frameworks\ndetect` / `treeman doctor`; `treeman init` combines each with\n`file_pattern` into a scaffolded `stores.\u003cid\u003e.inputs[]` entry."
+          "description": "Glob patterns for the directories holding migration files.\nCarried on the detection Spec reported by `treeman doctor`;\n`treeman init` combines each with\n`file_pattern` into a scaffolded `stores.\u003cid\u003e.inputs[]` entry."
         },
         "file_pattern": {
           "type": "string",
@@ -359,7 +359,7 @@
         "migration_dirs",
         "file_pattern"
       ],
-      "description": "CustomFramework — `frameworks:` entry, lets users declare\nmigration frameworks treeman doesn't know about natively. Added to\nthe detector registry (via RegistryFor) consulted by `treeman\nframeworks detect`, `treeman doctor`, the MCP `fw_detect` tool and\nthe `treeman init` scaffold; init reads the entries from the global\nconfig, since the repo config does not exist yet when it scaffolds.\nAt runtime treeman watches `stores.\u003cid\u003e.inputs[]` directly."
+      "description": "CustomFramework — `frameworks:` entry, lets users declare\nmigration frameworks treeman doesn't know about natively. Added to\nthe detector registry (via RegistryFor) consulted by `treeman\n`treeman doctor`, the MCP `fw_detect` tool and\nthe `treeman init` scaffold; init reads the entries from the global\nconfig, since the repo config does not exist yet when it scaffolds.\nAt runtime treeman watches `stores.\u003cid\u003e.inputs[]` directly."
     },
     "DaemonConfig": {
       "properties": {
@@ -1529,7 +1529,7 @@
         ]
       },
       "type": "object",
-      "description": "Files declares what treeman does to paths in each worktree,\nkeyed by path relative to the worktree root: `link` (symlink\nfrom the main worktree), `copy` (copy from the main worktree),\nor a mapping with `copy: true` and `set` (copy, then patch the\ncopy), `format:` (driver; default from the extension) and `set`\n(key path → template). A bare link or copy key may be a glob\nexpanded against the main worktree; a key with `set` must be a\nliteral path. Values are applied in lexical key order: links,\nthen copies, then patches. Nothing here applies to the main\nworktree.\n\nSupports dotenv key=value files, phpunit.xml `\u003cenv\u003e` blocks,\ngeneric YAML, JSON, TOML, and INI. Each patched file is wired\nthrough git's clean/smudge filter so the rewrite is hidden from\n`git status` while still letting `git pull` / `git checkout`\noverwrite the file on incoming changes (the smudge filter\nre-applies the per-worktree value on the way back to the\nworking tree).\n\nRe-applied on every `treeman worktree finalize` so a branch switch\ninside an existing worktree re-evaluates each patch against\nthe new HEAD's slug."
+      "description": "Files declares what treeman does to paths in each worktree,\nkeyed by path relative to the worktree root: `link` (symlink\nfrom the main worktree), `copy` (copy from the main worktree),\nor a mapping with `copy: true` and `set` (copy, then patch the\ncopy), `format:` (driver; default from the extension) and `set`\n(key path → template). A bare link or copy key may be a glob\nexpanded against the main worktree; a key with `set` must be a\nliteral path. Values are applied in lexical key order: links,\nthen copies, then patches. Nothing here applies to the main\nworktree.\n\nSupports dotenv key=value files, phpunit.xml `\u003cenv\u003e` blocks,\ngeneric YAML, JSON, TOML, and INI. Each patched file is wired\nthrough git's clean/smudge filter so the rewrite is hidden from\n`git status` while still letting `git pull` / `git checkout`\noverwrite the file on incoming changes (the smudge filter\nre-applies the per-worktree value on the way back to the\nworking tree).\n\nRe-applied on every `treeman worktree setup` so a branch switch\ninside an existing worktree re-evaluates each patch against\nthe new HEAD's slug."
     },
     "stores": {
       "additionalProperties": {

@@ -15,7 +15,7 @@ import (
 	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
-// BranchesCmd — `treeman branches`. Unified local + remote-only
+// BranchesCmd — `treeman worktree branches`. Unified local + remote-only
 // branch list with a per-branch occupancy column (which live
 // worktree, if any, has it checked out). Lets an fzf picker work
 // from one JSON call instead of forking `git for-each-ref` plus a

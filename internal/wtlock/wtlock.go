@@ -2,7 +2,7 @@
 //
 // The daemon's per-worktree guards (MarkFinalizeInFlight,
 // withWorktreePrepare) are in-process mutexes, but prepare.Run is also
-// reached from other processes: `treeman worktree finalize --local`
+// reached from other processes: `treeman worktree setup --local`
 // and the MCP server both run it inline. Issue #123: a `finalize
 // --local` issued while the daemon's detached create tail was still
 // building the same worktree dropped and dump-loaded the testing DB

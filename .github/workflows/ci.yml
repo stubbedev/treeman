@@ -208,8 +208,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p schemas
-          go run ./cmd/treeman schema dump --scope repo   --out schemas/treeman.schema.json
-          go run ./cmd/treeman schema dump --scope global --out schemas/treeman.global.schema.json
+          go run ./cmd/treeman config schema --scope repo   --out schemas/treeman.schema.json
+          go run ./cmd/treeman config schema --scope global --out schemas/treeman.global.schema.json
 
       - name: assert schemas in sync (PR)
         if: github.event_name == 'pull_request'

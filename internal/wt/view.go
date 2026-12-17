@@ -32,6 +32,7 @@ type View struct {
 	StateLabel   string
 	CreatedAtMs  int64
 	SetupAtMs    int64
+	MainEnabled  bool
 	StoreDetails map[string]StoreDetail
 	HookWorktree hooks.Worktree
 }
@@ -102,6 +103,7 @@ func buildView(
 	if err != nil {
 		return View{}, fmt.Errorf("read the config of %s: %w", rec.Path, err)
 	}
+	mainEnabled := rec.IsMain && cfg.MainWorktree.Enabled
 	if rec.IsMain {
 		cfg = cfg.ForMain()
 	}
@@ -165,6 +167,7 @@ func buildView(
 		StateLabel:   StateLabel(last),
 		CreatedAtMs:  rec.CreatedAtMs,
 		SetupAtMs:    rec.SetupAtMs,
+		MainEnabled:  mainEnabled,
 		StoreDetails: details,
 		HookWorktree: hooks.Worktree{
 			RepoRoot: rec.RepoPath,

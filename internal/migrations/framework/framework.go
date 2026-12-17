@@ -31,7 +31,7 @@ const (
 )
 
 // Spec describes one migration framework. Consumed by `treeman init`
-// (scaffolding) and `treeman fw detect` (diagnostic); at runtime only
+// (scaffolding) and `treeman doctor --json` (diagnostic); at runtime only
 // Batches is read (see BatchTables), so the other fields are pure
 // templating data.
 type Spec struct {
@@ -163,7 +163,7 @@ func DefaultRegistry() *Registry {
 
 // LookupBuiltin returns the built-in Spec for `name` (e.g. "laravel",
 // "rails") and reports whether one exists. Used by scaffolding paths
-// (`treeman init`, `treeman fw detect`) to fetch a preset by name.
+// (`treeman init`, `treeman doctor --json`) to fetch a preset by name.
 // No runtime caller — runtime behavior is driven entirely by the YAML.
 func LookupBuiltin(name string) (Spec, bool) {
 	if name == "" {
@@ -180,7 +180,7 @@ func LookupBuiltin(name string) (Spec, bool) {
 // RegistryFor returns the built-in detectors PLUS any user-defined
 // frameworks from `cfg.Frameworks` (the `frameworks:` YAML block). A
 // custom entry detects when all its markers are present (Spec.Detect).
-// This is what makes the `frameworks:` block live — `treeman fw detect`
+// This is what makes the `frameworks:` block live — `treeman doctor --json`
 // and the doctor consult it so a project on a framework treeman doesn't
 // ship a preset for is still recognised.
 func RegistryFor(cfg *config.Config) *Registry {

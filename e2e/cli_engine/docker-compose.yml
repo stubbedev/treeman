@@ -1,4 +1,4 @@
-# MySQL for the engine-backed CLI command e2e (`treeman prepare`,
+# MySQL for the engine-backed CLI command e2e (`treeman db prepare`,
 # `treeman db reset|status` — all run inline, no daemon needed).
 services:
   mysql:

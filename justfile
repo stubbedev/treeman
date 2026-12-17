@@ -208,13 +208,13 @@ generated-docs:
 # (the file `treeman init`'s modeline points at via the URL), so it
 # excludes global-only keys (daemon, snapshots, logs, status,
 # notifications). The global config gets its own scoped schema from
-# `treeman schema install --global` / `treeman init --global`.
+# `treeman config schema --install --global` / `treeman init --global`.
 sync-schema:
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p schemas
-    go run ./cmd/treeman schema dump --scope repo   --out schemas/treeman.schema.json
-    go run ./cmd/treeman schema dump --scope global --out schemas/treeman.global.schema.json
+    go run ./cmd/treeman config schema --scope repo   --out schemas/treeman.schema.json
+    go run ./cmd/treeman config schema --scope global --out schemas/treeman.global.schema.json
     if [ -n "$(git status --porcelain schemas/treeman.schema.json schemas/treeman.global.schema.json)" ]; then
         echo "sync-schema: regenerated schemas/"
     else

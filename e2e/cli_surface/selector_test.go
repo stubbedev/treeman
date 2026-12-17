@@ -63,11 +63,11 @@ func TestEveryWorktreeCommandTakesTheSameSelector(t *testing.T) {
 	}{
 		{"go", func(s string) []string { return []string{"go", s} }, wtA, ""},
 		{"worktree show", func(s string) []string { return []string{"worktree", "show", s, "--json"} }, `"slug":"feat_a"`, ""},
-		{"worktree logs", func(s string) []string { return []string{"worktree", "logs", s, "--json"} }, "seeded for feat_a", ""},
+		{"logs -w", func(s string) []string { return []string{"logs", "-w", s, "--json"} }, "seeded for feat_a", ""},
 		{"logs tail -w", func(s string) []string { return []string{"logs", "tail", "-w", s, "--json"} }, "seeded for feat_a", ""},
 		{"logs hooks", func(s string) []string { return []string{"logs", "hooks", s, "--json"} }, "", ""},
 		{"db status", func(s string) []string { return []string{"db", "status", s, "--json"} }, "", ""},
-		{"prepare --dry-run", func(s string) []string { return []string{"prepare", s, "--dry-run", "--json"} }, "", ""},
+		{"db prepare --dry-run", func(s string) []string { return []string{"db", "prepare", s, "--dry-run", "--json"} }, "", ""},
 		{
 			"worktree delete --dry-run",
 			func(s string) []string { return []string{"worktree", "delete", s, "--dry-run"} },
@@ -140,8 +140,8 @@ func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
 		want string
 	}{
 		{[]string{"worktree", "show", "--repo", repo}, "-C <dir>"},
-		{[]string{"prepare", "-r", repo}, "-C <dir>"},
-		{[]string{"prepare", "-w", "feature/a"}, "[worktree] argument"},
+		{[]string{"db", "prepare", "-r", repo}, "-C <dir>"},
+		{[]string{"db", "prepare", "-w", "feature/a"}, "[worktree] argument"},
 		{[]string{"hook", "run", "pre-delete", "--worktree", "feature/a"}, "[worktree] argument"},
 	} {
 		res := e.run(t, repo, tc.args...)

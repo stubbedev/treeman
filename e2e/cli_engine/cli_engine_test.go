@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package cliengine_e2e exercises the engine-backed CLI commands that run
-// inline (no daemon): `treeman prepare`, `treeman db status`, and
+// inline (no daemon): `treeman db prepare`, `treeman db status`, and
 // `treeman db reset`, against a real MySQL via the compiled binary.
 package cliengine_e2e
 
@@ -120,13 +120,13 @@ stores:
 `)
 	commit(t, repo)
 
-	sout, serr, err := runTreeman(t, repo, "prepare")
+	sout, serr, err := runTreeman(t, repo, "db", "prepare")
 	if err != nil {
-		t.Fatalf("treeman prepare: %v\nstdout:\n%s\nstderr:\n%s", err, sout, serr)
+		t.Fatalf("treeman db prepare: %v\nstdout:\n%s\nstderr:\n%s", err, sout, serr)
 	}
 	// The source DB must now exist.
 	if !anyDBWithPrefix(t, "cli_prep_") {
-		t.Errorf("treeman prepare created no cli_prep_* database\nstdout:\n%s", sout)
+		t.Errorf("treeman db prepare created no cli_prep_* database\nstdout:\n%s", sout)
 	}
 }
 
@@ -155,7 +155,7 @@ stores:
 	commit(t, repo)
 
 	// Prime the branch_scoped active DB.
-	if _, serr, err := runTreeman(t, repo, "prepare"); err != nil {
+	if _, serr, err := runTreeman(t, repo, "db", "prepare"); err != nil {
 		t.Fatalf("prepare branch_scoped: %v\n%s", err, serr)
 	}
 
@@ -174,7 +174,7 @@ stores:
 	if _, serr, err := runTreeman(t, repo, "db", "reset"); err != nil {
 		t.Fatalf("db reset: %v\nstderr:\n%s", err, serr)
 	}
-	if _, serr, err := runTreeman(t, repo, "prepare"); err != nil {
+	if _, serr, err := runTreeman(t, repo, "db", "prepare"); err != nil {
 		t.Fatalf("prepare after reset: %v\n%s", err, serr)
 	}
 	if !anyDBWithPrefix(t, "cli_bs_") {

@@ -186,7 +186,7 @@ func landExistingWith(ctx context.Context, repoRoot, path string, w waitSpec) er
 			return fmt.Errorf("last setup of %s failed: %s", path, land.message)
 		}
 		out.Warn("last setup of %s failed: %s", path, land.message)
-		out.Hint("fix the cause, then run `treeman worktree finalize` in it")
+		out.Hint("fix the cause, then run `treeman worktree setup` in it")
 	}
 	if land.needsSetup {
 		if w.block {
@@ -245,7 +245,7 @@ func setUpInBackground(ctx context.Context, repoRoot, path string) {
 	out := ui.OutputFrom(ctx)
 	if err != nil {
 		out.Warn("could not start the setup of %s: %v", path, err)
-		out.Hint("run `treeman worktree finalize` in it")
+		out.Hint("run `treeman worktree setup` in it")
 		return
 	}
 	out.Info("setting up %s in the background (treeman worktree wait)", path)
