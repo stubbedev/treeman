@@ -42,7 +42,9 @@ func RenderError(err error) {
 
 // causes flattens err's Unwrap chain and Join trees (root-first,
 // without the top-level message itself), so `fmt.Errorf("finalize:
-// %w", cause)` renders cause and wrapper on separate lines.
+// %w", cause)` renders cause and wrapper on separate lines. A wrapper
+// that only classifies its cause (clierr.NotFound) has the cause's
+// message, which is not repeated.
 func causes(err error) []error {
 	var out []error
 	var walk func(e error)
@@ -50,7 +52,9 @@ func causes(err error) []error {
 		switch x := e.(type) { //nolint:errorlint // walking the unwrap chain is the point here, not matching a target type
 		case interface{ Unwrap() error }:
 			if inner := x.Unwrap(); inner != nil {
-				out = append(out, inner)
+				if inner.Error() != e.Error() {
+					out = append(out, inner)
+				}
 				walk(inner)
 			}
 		case interface{ Unwrap() []error }:

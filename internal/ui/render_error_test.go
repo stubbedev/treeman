@@ -54,6 +54,15 @@ func TestRenderErrorOutput(t *testing.T) {
 		}
 	})
 
+	t.Run("a wrapper with its cause's message is not repeated", func(t *testing.T) {
+		_, serr := capture(t, func() {
+			RenderError(classified{errors.New("no worktree matches \"x\"")})
+		})
+		if n := strings.Count(serr, `no worktree matches "x"`); n != 1 {
+			t.Errorf("message rendered %d times, want once:\n%s", n, serr)
+		}
+	})
+
 	t.Run("joined errors each get a cause line", func(t *testing.T) {
 		joined := errors.Join(errors.New("left failed"), errors.New("right failed"))
 		_, serr := capture(t, func() {
@@ -82,3 +91,8 @@ func TestRenderErrorOutput(t *testing.T) {
 		}
 	})
 }
+
+type classified struct{ cause error }
+
+func (c classified) Error() string { return c.cause.Error() }
+func (c classified) Unwrap() error { return c.cause }
