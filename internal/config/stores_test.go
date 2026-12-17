@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStoresDecode(t *testing.T) {
@@ -28,6 +29,7 @@ stores:
     workers: auto
     server: private
     port: mysql_test
+    idle: 90s
   fixed:
     engine: postgres
     name: fx_{slug}
@@ -45,7 +47,7 @@ stores:
 		"search": {Engine: "elasticsearch", Name: "idx_{slug}", Main: "dev", Per: PerBranch},
 		"app":    {Engine: "mysql", Connection: "primary", Name: "app_{slug}", Main: "app", Per: PerWorktree},
 		"test": {
-			Engine: "mysql", Name: "app_testing_{slug}", Server: ServerPrivate, Port: "mysql_test",
+			Engine: "mysql", Name: "app_testing_{slug}", Server: ServerPrivate, Port: "mysql_test", Idle: Duration(90 * time.Second),
 			Workers: &WorkersSpec{Count: ClonesSetting{Auto: true}, Name: DefaultWorkersName},
 		},
 		"fixed": {
@@ -124,5 +126,23 @@ func TestHasPerBranchStore(t *testing.T) {
 	cfg.Stores["dev"] = StoreConfig{Engine: "mysql", Per: PerBranch}
 	if !cfg.HasPerBranchStore() {
 		t.Fatal("a per: branch store was missed")
+	}
+}
+
+func TestStoreIdleRejectsANonPositiveOrMalformedDuration(t *testing.T) {
+	for _, idle := range []string{"0s", "-1m", "ten minutes", "10"} {
+		_, err := Parse([]byte("stores:\n  test:\n    engine: mysql\n    name: t_{slug}\n    idle: "+idle+"\n"), "c.yaml")
+		if err == nil || !strings.Contains(err.Error(), "duration (line 5)") {
+			t.Errorf("idle: %s: err = %v; want a duration error on line 5", idle, err)
+		}
+	}
+}
+
+func TestPrivateServerIdleDefaultsToTenMinutes(t *testing.T) {
+	if got := (StoreConfig{}).PrivateServerIdle(); got != 10*time.Minute {
+		t.Fatalf("PrivateServerIdle() = %s; want 10m", got)
+	}
+	if got := (StoreConfig{Idle: Duration(time.Minute)}).PrivateServerIdle(); got != time.Minute {
+		t.Fatalf("PrivateServerIdle() = %s; want 1m", got)
 	}
 }

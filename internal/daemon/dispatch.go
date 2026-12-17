@@ -632,10 +632,11 @@ func StartWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath strin
 	return startInputsWatcher(ctx, st, repoPath, wtPath)
 }
 
-// StartWorktreeWatchers starts the watchers of every worktree in wts
-// whose checkout exists, eight at a time since each inputs watcher
-// walks its directories: the HEAD watcher of each, then the inputs
-// watcher of the set-up ones. Which ones are set up is read in one
+// StartWorktreeWatchers starts the watchers and private servers of
+// every worktree in wts whose checkout exists, eight at a time since
+// each inputs watcher walks its directories: the HEAD watcher and the
+// private servers of each, then the inputs watcher of the set-up ones.
+// Which ones are set up is read in one
 // query once every HEAD watcher is registered, so a setup that lands
 // meanwhile either is in that read or finds the HEAD watcher to attach
 // its own inputs watcher to. A worktree whose watcher fails to start
@@ -653,6 +654,9 @@ func StartWorktreeWatchers(ctx context.Context, st *State, wts []store.ActiveWor
 	forEachWorktree(ctx, live, func(ctx context.Context, w store.ActiveWorktree) {
 		if err := startHeadWatcher(ctx, st, w.RepoPath, w.WorktreePath); err != nil {
 			slog.Warn("start HEAD watcher", "wt", w.WorktreePath, "err", err)
+		}
+		if err := st.reconcilePrivateServers(ctx, w); err != nil {
+			slog.Warn("start private servers", "wt", w.WorktreePath, "err", err)
 		}
 	})
 	ids := make([]int64, len(live))
@@ -672,6 +676,26 @@ func StartWorktreeWatchers(ctx context.Context, st *State, wts []store.ActiveWor
 			slog.Warn("start inputs watcher", "wt", w.WorktreePath, "err", err)
 		}
 	})
+	return nil
+}
+
+// reconcilePrivateServers makes the private servers of w match its
+// config.
+func (st *State) reconcilePrivateServers(ctx context.Context, w store.ActiveWorktree) error {
+	cfg, err := resolve.LoadResolvedForWorktree(w.RepoPath, w.WorktreePath)
+	if err != nil {
+		return err
+	}
+	row, err := st.Store.ActiveWorktreeByID(ctx, w.ID)
+	if err != nil {
+		return err
+	}
+	if row.ID == 0 {
+		return nil
+	}
+	st.privateServers.reconcile(ctx, privateWorktree{
+		repoPath: w.RepoPath, wtPath: w.WorktreePath, repoID: row.RepoID, wtID: row.ID, isMain: row.IsMain,
+	}, &cfg)
 	return nil
 }
 

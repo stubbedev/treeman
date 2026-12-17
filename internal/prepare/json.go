@@ -18,7 +18,7 @@ func (o Outcome) JSON() cliout.PrepareOutcome {
 		Clones:          cliout.Strings(o.Clones),
 		Decision:        cliout.String(o.Decision),
 		Skipped:         cliout.String(skipped),
-		EphemeralServer: cliout.String(o.EphemeralServer),
+		PrivateTemplate: cliout.String(o.PrivateTemplate),
 	}
 }
 

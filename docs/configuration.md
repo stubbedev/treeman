@@ -640,8 +640,9 @@ test:
 
 Restoring a MySQL schema with hundreds of tables into N test clones is
 DDL-bound, and the shared server serialises that DDL: a worktree waits
-minutes for databases that hold almost no data. `server: private` on a
-MySQL store with `workers` skips that wait.
+minutes for databases that hold almost no data, and deleting it drops
+them all again. `server: private` on a MySQL store with `workers`
+serves each linked worktree's copy from a private mysqld instead.
 
 - Once per migration fingerprint, treeman builds a **template datadir**
   in a private mysqld that runs the shared container's image with its
@@ -649,21 +650,39 @@ MySQL store with `workers` skips that wait.
   loads the dumps and migrates, or, when the datadir of an ancestor
   fingerprint exists, copies that and applies only the new migrations,
   then clones the source into the test clones and shuts down cleanly.
-- A worktree whose shared databases are not current gets a **reflink
-  copy** of that datadir and a private mysqld booted on it: its
-  databases are usable in seconds, independent of how many tables or
-  other schemas exist.
-- The daemon then builds the shared copies in the background, points
-  the patches back at the shared server, and stops the private server
-  and deletes its datadir once no client is connected (or after ten
-  minutes). The private server only runs between a create or
-  migration change and that catch-up.
+  A worktree's setup, and every re-prepare after a migration change or
+  a branch switch, builds this template and nothing else: no database
+  is created on the shared server for the worktree.
+- treemand listens on the worktree's `port` slot, at
+  `127.0.0.1:<port>`, from the moment the worktree exists. The **first
+  connection** gets a reflink copy of the template datadir and a
+  private mysqld booted on it, in about a second; treemand relays the
+  connection to it. The worktree's files point at that fixed address
+  and are never re-patched.
+- When the last connection has been closed for `idle` (default `10m`),
+  the server and its datadir are removed. The next connection starts
+  again from the template, so test data never carries over between
+  runs. A server still serving an older fingerprint after a migration
+  change stops as soon as its last client disconnects (an
+  `ephemeral:stale` event says when clients keep it serving).
+- The main worktree keeps using the shared server: its files are not
+  patched. Deleting a linked worktree removes its private server and
+  opens no connection to the shared server for that store. No private
+  server survives a daemon restart.
+
+The first connection to a **dormant** worktree, or to one whose
+fingerprint no template exists for yet, waits for the setup and the
+template build (`ephemeral:template:start` in `treeman logs`) before
+the server greets it, and a client with a short read timeout may give
+up first. `treeman worktree finalize` ahead of the first test run does
+that work up front.
 
 `files:` patches must reach the database through tokens, so treeman can
 point them at whichever server serves it, and the steps must target the
 server they run against. `port` names the `ports:` slot of the private
-server, and the connection must be a container (or compose service)
-whose image the private server runs:
+server, `idle` how long it outlives its last client, and the connection
+must be a container (or compose service) whose image the private server
+runs:
 
 ```yaml
 connections:
@@ -676,6 +695,7 @@ stores:
     name: "app_testing_{slug}"
     server: private
     port: mysql_test
+    idle: 10m
     workers: auto
     migrate:
       run: php artisan migrate --force
@@ -687,8 +707,9 @@ files:
 ```
 
 Inside a private server the databases carry a fixed pseudo slug, so one
-template datadir serves every worktree; `{store.<id>.name}` renders that
-name while the server serves the worktree. Template datadirs live next
+template datadir serves every worktree; in a linked worktree
+`{store.<id>.name}` renders that name, and `{store.<id>.host}` /
+`{store.<id>.port}` the address treemand listens on. Template datadirs live next
 to the treeman store and are removed with their snapshot.
 
 ## Credential resolution from .env

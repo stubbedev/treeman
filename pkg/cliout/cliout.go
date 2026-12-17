@@ -175,5 +175,5 @@ type PrepareOutcome struct {
 	Clones          []string `json:"clones"           jsonschema:"test clones built from the template"`
 	Decision        *string  `json:"decision"         jsonschema:"how a store with per: branch was filled, e.g. swap:resume"`
 	Skipped         *string  `json:"skipped"          jsonschema:"why the store was skipped; null when it was prepared"`
-	EphemeralServer *string  `json:"ephemeral_server" jsonschema:"private server serving the store while the shared one catches up"`
+	PrivateTemplate *string  `json:"private_template" jsonschema:"template datadir the store's private server boots from; nothing was built on the shared server"`
 }

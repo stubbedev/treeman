@@ -302,7 +302,7 @@ func setUpResult(err error) (json.RawMessage, error) {
 // building the same source databases (issue #28).
 func lockedPrepare(ctx context.Context, st *State, id taskIdentity, task rpc.Task) ([]prepare.Outcome, error) {
 	opts := prepare.RunOptions{Fresh: rpc.PrepareArgsOf(task).Fresh, CloneSlots: st.cloneSlots}
-	return st.prepareLinked(ctx, &id.cfg, task.WorktreePath, id.sl, id.isMain,
+	return st.prepareLinked(ctx, &id.cfg, task.WorktreePath, id.sl,
 		id.repoID, id.wtID, task.InheritedEnv, opts)
 }
 

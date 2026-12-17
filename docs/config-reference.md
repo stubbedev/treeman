@@ -212,6 +212,7 @@ stores:
         physical_clone_min_bytes: 0
         server: shared
         port: '...'
+        idle: '...'
         capture: always
 # Lifecycle hooks fired around worktree create/delete/checkout,
 hooks:
@@ -697,6 +698,10 @@ a child branch within N days, on the daemon's GC sweep
 active namespace currently mirrors is never dropped. Negative
 keeps durables forever. Default 30.
 
+### Duration
+
+A positive Go duration, such as `90s` or `10m`.
+
 ### EsConn
 
 elasticsearch connection — bare URL string OR structured object.
@@ -979,7 +984,7 @@ redis connection — bare URL string OR structured object.
 
 ### ServerMode
 
-`shared` (default): the configured connection's server. `private`: a private mysqld serves the store until the shared server has built it. MySQL with `workers`, `port` and a container connection only.
+`shared` (default): the configured connection's server. `private`: a linked worktree's store is served by a private mysqld that runs only while a client is connected. MySQL with `workers`, `port` and a container connection only.
 
 ### SnapshotsConfig
 
@@ -1432,21 +1437,29 @@ _min: 0_
 
 Server selects where the store's source and workers are served.
 `shared` (default) uses the configured connection. `private`
-serves them from a private mysqld while the shared server is
-still building them, so a new worktree or a migration change is
-usable in seconds. The private server boots on a reflink copy of
-a template datadir built once per migration fingerprint; the
-daemon builds the shared copies in the background, points the
-patches back at the shared server and stops the private one once
-no client uses it. Patches reach the store through
-`{store.<id>.name}`, `{store.<id>.host}` and `{store.<id>.port}`;
-`migrate.env` / `seed.env` must point at `{host}` / `{port}`. MySQL with
+serves a linked worktree's source and workers from a private
+mysqld that runs only while a client is connected: treemand
+listens on the worktree's `port` slot, the first connection
+boots the server on a reflink copy of a template datadir built
+once per migration fingerprint, and the server and its data are
+removed `idle` after the last connection closes. Each activation
+starts from the template; nothing is built on the shared server
+for the worktree. The main worktree keeps using the shared
+server. Patches reach the store through `{store.<id>.name}`,
+`{store.<id>.host}` and `{store.<id>.port}`; `migrate.env` /
+`seed.env` must point at `{host}` / `{port}`. MySQL with
 `workers`, `port` and a container connection only.
 
 #### `port` *(string)*
 
 Port names the `ports:` slot of the private server. Required
 with `server: private`, rejected otherwise.
+
+#### `idle` *([Duration](#duration))*
+
+Idle is how long a private server keeps running after its last
+client disconnected, as a Go duration (`90s`, `10m`). Default
+10m. Only with `server: private`.
 
 #### `capture` *([CaptureMode](#capturemode))*
 

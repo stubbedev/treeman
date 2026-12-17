@@ -66,12 +66,6 @@ func TestEphemeralServersRoundTrip(t *testing.T) {
 	if got, err := st.AllEphemeralServers(ctx); err != nil || !reflect.DeepEqual(got, []EphemeralServer{a, b}) {
 		t.Fatalf("a replaced server's delete removed its successor: got %+v err %v", got, err)
 	}
-	if got, err := st.EphemeralServerWorktrees(ctx); err != nil || !reflect.DeepEqual(got, []EphemeralWorktree{
-		{ID: wtA, RepoPath: "/tmp/repo", WorktreePath: "/tmp/repo/a"},
-		{ID: wtB, RepoPath: "/tmp/repo", WorktreePath: "/tmp/repo/b"},
-	}) {
-		t.Fatalf("worktrees: got %+v err %v", got, err)
-	}
 	if err := st.DeleteEphemeralServer(ctx, a); err != nil {
 		t.Fatal(err)
 	}

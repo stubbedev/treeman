@@ -1327,6 +1327,20 @@ func (s *Store) WorktreePathByID(ctx context.Context, worktreeID int64) (string,
 	return p, nil
 }
 
+// WorktreeIsMain reports whether worktree worktreeID is a repo's main
+// checkout, deleted or not.
+func (s *Store) WorktreeIsMain(ctx context.Context, worktreeID int64) (bool, error) {
+	var isMain bool
+	err := s.DB.QueryRowContext(ctx, "SELECT is_main FROM worktrees WHERE id = ?", worktreeID).Scan(&isMain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("worktree is_main: no worktree with id %d", worktreeID)
+	}
+	if err != nil {
+		return false, fmt.Errorf("worktree is_main: read worktree %d: %w", worktreeID, err)
+	}
+	return isMain, nil
+}
+
 func (s *Store) WorktreeBranch(ctx context.Context, worktreeID int64) (string, error) {
 	if worktreeID <= 0 {
 		return "", fmt.Errorf("worktree branch: invalid worktree id %d", worktreeID)

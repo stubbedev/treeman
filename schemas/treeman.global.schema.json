@@ -453,6 +453,11 @@
       "type": "object",
       "description": "DurablesConfig — `durables:` block. A `per: branch` durable is\ndropped as soon as its local branch is gone; this bounds the ones\nwhose branch lingers. Dropping one discards the branch's saved\ndatabase state: checking the branch out again re-seeds it from the\nparent branch, the base branch's durable or the dump, then migrates."
     },
+    "Duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+      "description": "A positive Go duration, such as `90s` or `10m`."
+    },
     "EsConn": {
       "oneOf": [
         {
@@ -1035,7 +1040,7 @@
         "shared",
         "private"
       ],
-      "description": "`shared` (default): the configured connection's server. `private`: a private mysqld serves the store until the shared server has built it. MySQL with `workers`, `port` and a container connection only.",
+      "description": "`shared` (default): the configured connection's server. `private`: a linked worktree's store is served by a private mysqld that runs only while a client is connected. MySQL with `workers`, `port` and a container connection only.",
       "default": "shared"
     },
     "SnapshotsConfig": {
@@ -1250,11 +1255,15 @@
         },
         "server": {
           "$ref": "#/$defs/ServerMode",
-          "description": "Server selects where the store's source and workers are served.\n`shared` (default) uses the configured connection. `private`\nserves them from a private mysqld while the shared server is\nstill building them, so a new worktree or a migration change is\nusable in seconds. The private server boots on a reflink copy of\na template datadir built once per migration fingerprint; the\ndaemon builds the shared copies in the background, points the\npatches back at the shared server and stops the private one once\nno client uses it. Patches reach the store through\n`{store.\u003cid\u003e.name}`, `{store.\u003cid\u003e.host}` and `{store.\u003cid\u003e.port}`;\n`migrate.env` / `seed.env` must point at `{host}` / `{port}`. MySQL with\n`workers`, `port` and a container connection only."
+          "description": "Server selects where the store's source and workers are served.\n`shared` (default) uses the configured connection. `private`\nserves a linked worktree's source and workers from a private\nmysqld that runs only while a client is connected: treemand\nlistens on the worktree's `port` slot, the first connection\nboots the server on a reflink copy of a template datadir built\nonce per migration fingerprint, and the server and its data are\nremoved `idle` after the last connection closes. Each activation\nstarts from the template; nothing is built on the shared server\nfor the worktree. The main worktree keeps using the shared\nserver. Patches reach the store through `{store.\u003cid\u003e.name}`,\n`{store.\u003cid\u003e.host}` and `{store.\u003cid\u003e.port}`; `migrate.env` /\n`seed.env` must point at `{host}` / `{port}`. MySQL with\n`workers`, `port` and a container connection only."
         },
         "port": {
           "type": "string",
           "description": "Port names the `ports:` slot of the private server. Required\nwith `server: private`, rejected otherwise."
+        },
+        "idle": {
+          "$ref": "#/$defs/Duration",
+          "description": "Idle is how long a private server keeps running after its last\nclient disconnected, as a Go duration (`90s`, `10m`). Default\n10m. Only with `server: private`."
         },
         "capture": {
           "$ref": "#/$defs/CaptureMode",

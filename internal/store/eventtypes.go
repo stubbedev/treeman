@@ -71,6 +71,7 @@ const (
 	EvtEphemeralTemplateEnd   = "ephemeral:template:end"
 	EvtEphemeralServe         = "ephemeral:serve"
 	EvtEphemeralRetire        = "ephemeral:retire"
+	EvtEphemeralStale         = "ephemeral:stale"
 	EvtEphemeralError         = "ephemeral:error"
 
 	// snapshots

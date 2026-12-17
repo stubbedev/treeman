@@ -269,9 +269,10 @@ type Outcome struct {
 	// stale errors on every finalize.
 	Skipped    bool
 	SkipReason string
-	// EphemeralServer names the private mysqld container serving this
-	// database while the shared server catches up. Empty otherwise.
-	EphemeralServer string
+	// PrivateTemplate is the template datadir a private server boots
+	// from when the store is served privately, in which case nothing
+	// was built on the shared server. Empty otherwise.
+	PrivateTemplate string
 	// IncrementalBase is the fingerprint of the ancestor template this
 	// run was built from when the incremental path was taken. Empty
 	// otherwise. Lets callers (and tests) distinguish a full cold
@@ -726,12 +727,6 @@ type RunOptions struct {
 	// clone slots, so the caller can tell a run that waits for or makes
 	// clone progress from a wedged one.
 	Progress ProgressFunc
-	// CatchUp, when set, lets a store with `server: private` be
-	// served by a private mysqld instead of waiting for the shared one;
-	// CatchUp receives each such server and must bring the shared server
-	// up to date in the background. nil prepares every database on its
-	// shared server.
-	CatchUp func(storeID string, srv store.EphemeralServer)
 	// OnBackgroundWork, when set, takes over the drain of the background
 	// work a database's prepare leaves running after it returns (the
 	// mysql restore-stage drops), so the run does not wait for it; the
@@ -890,7 +885,7 @@ func runLocked(
 		d := cfg.Stores[id]
 		g.Go(func() error {
 			o, err := prepareOneEngine(ctx, cfg, d, id, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
-			if err == nil && !o.CacheHit && o.Fingerprint != "" && o.SourceDB != "" {
+			if err == nil && !o.CacheHit && o.Fingerprint != "" && o.SourceDB != "" && o.PrivateTemplate == "" {
 				err = recordTemplateBuilt(ctx, st, worktreeID, o.SourceDB, d.Engine, d.Connection,
 					store.TemplateBuilt{Fingerprint: o.Fingerprint, Watermarks: o.watermarks})
 			}
@@ -941,14 +936,14 @@ func checkRunPreconditions(ctx context.Context, st *store.Store, worktreeID int6
 }
 
 // WithStores renders every store of this context, keyed by id, and
-// the server holding each one served at a host and port, for
+// the server holding each one at a host and port, for
 // `{store.<id>.name}`, `{store.<id>.host}` and `{store.<id>.port}` in
 // step env and files: set values. cfg is already Config.ForMain when the context
 // is the main worktree's, so a sibling resolves to the name it
 // actually has there. File engines resolve to the path `{name}` would
-// give that store's own steps. A store a private server currently
-// serves for worktreeID resolves to its name and address on that
-// server.
+// give that store's own steps. A linked worktree's `server: private`
+// store resolves to the name its template was built under and the
+// loopback address of the worktree's port slot treemand listens on.
 func WithStores(
 	ctx context.Context,
 	cfg *config.Config,
@@ -957,21 +952,20 @@ func WithStores(
 	st *store.Store,
 	worktreeID int64,
 ) (template.Context, error) {
-	var private map[string]store.EphemeralServer
-	if st != nil && worktreeID != 0 {
-		var err error
-		if private, err = st.EphemeralServersForWorktree(ctx, worktreeID); err != nil {
-			return tplCtx, err
-		}
+	linked, err := privateStoresLinked(ctx, cfg, st, worktreeID)
+	if err != nil {
+		return tplCtx, err
 	}
 	refs := make(map[string]template.StoreRef, len(cfg.Stores))
 	for id, d := range cfg.Stores {
-		ref, err := renderStore(ctx, cfg, d, tplCtx, worktreePath)
+		var ref template.StoreRef
+		if servedPrivately(linked, d) {
+			ref, err = privateStoreRef(d, tplCtx)
+		} else {
+			ref, err = renderStore(ctx, cfg, d, tplCtx, worktreePath)
+		}
 		if err != nil {
 			return tplCtx, fmt.Errorf("stores.%s: %w", id, err)
-		}
-		if srv, ok := private[ref.Name]; ok && ref.Server != nil {
-			ref = template.StoreRef{Name: srv.ServedDB, Server: &template.Server{Host: srv.Host, Port: srv.Port}}
 		}
 		refs[id] = ref
 	}
@@ -1000,9 +994,27 @@ func stepContext(
 	return WithStores(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(ports), worktreePath, nil, 0)
 }
 
+// PrivateServerHost is the address treemand listens on for a
+// worktree's private servers.
+const PrivateServerHost = "127.0.0.1"
+
+// privateStoreRef is d's store on its private server, at the fixed
+// address of the worktree's port slot.
+func privateStoreRef(d config.StoreConfig, tplCtx template.Context) (template.StoreRef, error) {
+	name, err := privateSourceName(d, tplCtx)
+	if err != nil {
+		return template.StoreRef{}, err
+	}
+	port, ok := tplCtx.Ports[d.Port]
+	if !ok {
+		return template.StoreRef{}, fmt.Errorf("the private server's port slot %q is not allocated for this worktree", d.Port)
+	}
+	return template.StoreRef{Name: name, Server: &template.Server{Host: PrivateServerHost, Port: port}}, nil
+}
+
 // PatchContext is the context the patches of worktreeID render in: its
-// slug, its allocated ports and every store, with the private servers
-// that currently serve it.
+// slug, its allocated ports and every store, with each private store at
+// the loopback address of the worktree's port slot.
 func PatchContext(
 	ctx context.Context,
 	cfg *config.Config,
@@ -1274,12 +1286,16 @@ func prepareMySQL(
 	unpinTemplate := snapshot.Pin(key.Fingerprint())
 	defer unpinTemplate()
 
-	if out, handled, err := serveEphemeral(ctx, ephemeralArgs{
-		d: d, storeID: storeID, tplCtx: tplCtx, worktreePath: worktreePath, st: st,
-		repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv, shared: drv, conn: *mysqlConn,
-		sourceDB: sourceDB, version: version, key: key, inputs: inputs, catchUp: opts.CatchUp,
-	}); err != nil || handled {
-		return out, err
+	private, err := privatelyServed(ctx, st, worktreeID, d)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if private {
+		return buildPrivateTemplate(ctx, ephemeralArgs{
+			d: d, storeID: storeID, tplCtx: tplCtx, worktreePath: worktreePath, st: st,
+			repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv, shared: drv, conn: *mysqlConn,
+			sourceDB: sourceDB, version: version, key: key, inputs: inputs,
+		})
 	}
 
 	// Cache lookup: if SQLite knows a snapshot row for this
@@ -4605,7 +4621,9 @@ func TeardownDatabases(
 
 // DropDatabases drops every per-worktree namespace declared by
 // cfg.Stores and returns every engine's failure, joined in StoreIDs
-// order. One engine failing doesn't stop the others: a missing redis
+// order. A store a private server serves has nothing on the shared
+// server, so it is not connected to at all; its private server is
+// retired. One engine failing doesn't stop the others: a missing redis
 // must not block dropping mysql. It leaves the worktree row's
 // teardown outcome to the caller.
 //
@@ -4631,12 +4649,19 @@ func DropDatabases(
 	if err != nil {
 		return fmt.Errorf("teardown slug %s: %w", sl, err)
 	}
+	linked, err := privateStoresLinked(ctx, cfg, st, worktreeID)
+	if err != nil {
+		return fmt.Errorf("teardown slug %s: %w", sl, err)
+	}
 
 	ids := cfg.StoreIDs()
 	errs := make([]error, len(ids))
 	var wg sync.WaitGroup
 	for i, id := range ids {
 		d := cfg.Stores[id]
+		if servedPrivately(linked, d) {
+			continue
+		}
 		wg.Go(func() {
 			err := teardownOne(ctx, cfg, d, tplCtx, sl, repoID, worktreeID, wtPath, st, slots)
 			if err == nil {

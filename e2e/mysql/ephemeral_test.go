@@ -4,6 +4,7 @@ package mysql_e2e
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"net"
@@ -12,123 +13,402 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/daemon"
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/template"
 )
 
-const sharedAddr = "127.0.0.1:13306"
+const (
+	sharedAddr         = "127.0.0.1:13306"
+	privateStorePrefix = "tm_priv_"
+	privateServedDB    = "tm_priv_treeman_ephemeral"
+	privateIdle        = 3 * time.Second
+)
 
-func buildEphemeralConfig() *config.Config {
-	return &config.Config{
-		Connections: config.ConnectionsConfig{
-			Mysql: &config.MysqlConn{
-				Host: "127.0.0.1", Port: 3306, User: "root", Password: "rootpw", Container: "treeman-e2e-mysql",
-			},
-		},
-		Ports: map[string]config.PortSpec{"mysql_test": {Range: config.PortRange{Min: 24000, Max: 24099}}},
-		Stores: map[string]config.StoreConfig{"mysql": {
-			Engine: "mysql",
-			Name:   "treeman_eph_{slug}",
-			Dump:   config.DumpList{{Path: "fixtures/seed.sql"}},
-			Migrate: &config.Step{
-				Run: "./fixtures/migrate_tcp.sh",
-				Env: map[string]string{
-					"DB_DATABASE": "{name}", "DB_HOST": "{host}", "DB_PORT": "{port}",
-				},
-			},
-			Inputs: []config.Input{{Glob: "fixtures/migrations/*.sql", Label: "migrations"}},
-			Workers: &config.WorkersSpec{
-				Count: config.ClonesSetting{Fixed: 2},
-				Name:  config.DefaultWorkersName,
-			},
-			Server: config.ServerPrivate,
-			Port:   "mysql_test",
-		}},
-	}
+const privateRepoConfig = `auto_fetch:
+  enabled: false
+connections:
+  mysql:
+    host: 127.0.0.1
+    port: 3306
+    user: root
+    password: rootpw
+    container: treeman-e2e-mysql
+ports:
+  mysql_test: [24100, 24199]
+stores:
+  mysql:
+    engine: mysql
+    name: tm_priv_{slug}
+    dump: fixtures/seed.sql
+    migrate:
+      run: ./fixtures/migrate_tcp.sh
+      env:
+        DB_DATABASE: "{name}"
+        DB_HOST: "{host}"
+        DB_PORT: "{port}"
+    inputs:
+      - glob: fixtures/migrations/*.sql
+        label: migrations
+    workers: 2
+    server: private
+    port: mysql_test
+    idle: 3s
+patches:
+  - file: .env.testing
+    format: dotenv
+    set:
+      DB_DATABASE: "{store.mysql.name}"
+      DB_HOST: "{store.mysql.host}"
+      DB_PORT: "{store.mysql.port}"
+`
+
+type privateRepo struct {
+	ctx   context.Context
+	st    *store.Store
+	state *daemon.State
+	root  string
+	env   map[string]string
 }
 
-type servedCollector struct {
-	mu     sync.Mutex
-	served map[string]store.EphemeralServer
-}
-
-func (c *servedCollector) add(storeID string, srv store.EphemeralServer) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.served[storeID] = srv
-}
-
-func prepareEphemeral(t *testing.T, env *harness.Env, cfg *config.Config) (store.EphemeralServer, prepare.Outcome, time.Duration) {
+func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	c := &servedCollector{served: map[string]store.EphemeralServer{}}
-	started := time.Now()
-	outs, err := prepare.RunFiltered(env.Ctx, cfg, env.WTPath, env.Slug, env.Store, env.RepoID, env.WTID, nil,
-		prepare.RunOptions{CatchUp: c.add})
-	took := time.Since(started)
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
+	cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
-	srv, ok := c.served["mysql"]
-	if !ok {
-		t.Fatalf("prepare served stores.mysql from the shared server; want an ephemeral server")
-	}
-	o := harness.AssertOutcome(t, outs, "mysql", false)
-	if o.EphemeralServer != srv.Container {
-		t.Fatalf("outcome names server %q, catch-up got %q", o.EphemeralServer, srv.Container)
-	}
-	return srv, o, took
 }
 
-func addrOf(srv store.EphemeralServer) string {
-	return net.JoinHostPort(srv.Host, strconv.Itoa(int(srv.Port)))
+// newPrivateRepo is a git repo whose one store is served by private
+// servers, with a daemon State over an isolated treeman store.
+func newPrivateRepo(t *testing.T) *privateRepo {
+	t.Helper()
+	waitMySQL(t)
+	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
+	t.Cleanup(func() { removeAllEphemerals(t) })
+	root := t.TempDir()
+	gitIn(t, "", "init", "-q", "-b", "main", root)
+	copyTree(t, "fixtures", filepath.Join(root, "fixtures"))
+	mustWrite(t, filepath.Join(root, ".treeman.yaml"), privateRepoConfig, 0o644)
+	mustWrite(t, filepath.Join(root, ".env.testing"), "DB_DATABASE=app\nDB_HOST=localhost\nDB_PORT=3306\n", 0o644)
+	gitIn(t, root, "add", "-A")
+	gitIn(t, root, "commit", "-q", "-m", "init")
+	ctx := context.Background()
+	dbPath, err := store.DefaultDBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	state := daemon.NewState(ctx, st, config.DefaultLifecycleSlots)
+	t.Cleanup(func() {
+		if err := state.ClosePrivateServers(context.Background()); err != nil {
+			t.Errorf("close private servers: %v", err)
+		}
+	})
+	return &privateRepo{ctx: ctx, st: st, state: state, root: root, env: map[string]string{"PATH": os.Getenv("PATH")}}
+}
+
+type privateWorktree struct {
+	path string
+	id   int64
+	addr string
+}
+
+// addWorktree creates a linked worktree and runs the daemon's create
+// tail on it, which leaves it dormant with its private server
+// listening.
+func (r *privateRepo) addWorktree(t *testing.T, branch string) privateWorktree {
+	t.Helper()
+	path := filepath.Join(r.root, ".worktrees", branch)
+	gitIn(t, r.root, "worktree", "add", "-q", "-b", branch, path)
+	if err := daemon.FinalizeWorktree(r.ctx, r.state, r.root, path, r.env, false); err != nil {
+		t.Fatalf("create tail of %s: %v", branch, err)
+	}
+	row, err := r.st.LookupActiveWorktreeByPath(r.ctx, path)
+	if err != nil || row.ID == 0 {
+		t.Fatalf("worktree %s not registered: %v", path, err)
+	}
+	port, err := r.st.LookupWorktreePort(r.ctx, row.ID, "mysql_test")
+	if err != nil || port == 0 {
+		t.Fatalf("port slot of %s: %d, %v", path, port, err)
+	}
+	return privateWorktree{path: path, id: row.ID, addr: net.JoinHostPort(prepare.PrivateServerHost, strconv.Itoa(int(port)))}
+}
+
+func (r *privateRepo) served(t *testing.T, w privateWorktree) (store.EphemeralServer, bool) {
+	t.Helper()
+	rows, err := r.st.EphemeralServersForWorktree(r.ctx, w.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) > 1 {
+		t.Fatalf("worktree %d has %d private servers recorded; want at most one", w.id, len(rows))
+	}
+	for _, srv := range rows {
+		return srv, true
+	}
+	return store.EphemeralServer{}, false
+}
+
+func (r *privateRepo) awaitRetired(t *testing.T, srv store.EphemeralServer) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for containerExists(srv.Container) || datadirExists(srv.Datadir) {
+		if time.Now().After(deadline) {
+			t.Fatalf("private server %s (datadir %s) still exists", srv.Container, srv.Datadir)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func containerExists(name string) bool {
 	return exec.Command("docker", "inspect", name).Run() == nil
 }
 
-func dbExists(t *testing.T, addr, name string) bool {
+func datadirExists(dir string) bool {
+	_, err := os.Stat(dir)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// query runs fn on one fresh connection to addr and closes it, so the
+// connection count the private server sees drops back to zero.
+func query(t *testing.T, addr, dbName string, fn func(*sql.Conn)) {
 	t.Helper()
-	db := openMySQL(t, addr, "")
+	db := openMySQL(t, addr, dbName)
 	defer func() { _ = db.Close() }()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("connect to %s: %v", addr, err)
+	}
+	defer func() { _ = conn.Close() }()
+	fn(conn)
+}
+
+func countRowsOn(t *testing.T, conn *sql.Conn, table string) int {
+	t.Helper()
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?`, name).Scan(&n); err != nil {
+	if err := conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+func tableExistsOn(t *testing.T, conn *sql.Conn, table string) bool {
+	t.Helper()
+	var n int
+	if err := conn.QueryRowContext(context.Background(),
+		`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, table).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n == 1
 }
 
-func assertServed(t *testing.T, srv store.EphemeralServer, wantTables []string) {
+func assertPrivateDatabases(t *testing.T, addr string, wantTables []string) {
 	t.Helper()
-	addr := addrOf(srv)
-	assertTablesPresent(t, addr, srv.ServedDB, wantTables)
-	assertRowCount(t, addr, srv.ServedDB, "products", 3)
+	assertTablesPresent(t, addr, privateServedDB, wantTables)
 	for n := 1; n <= 2; n++ {
-		assertTablesPresent(t, addr, srv.ServedDB+"_test_"+strconv.Itoa(n), wantTables)
+		assertTablesPresent(t, addr, privateServedDB+"_test_"+strconv.Itoa(n), wantTables)
 	}
 }
 
-func assertPatchesRender(t *testing.T, env *harness.Env, cfg *config.Config, wantName string, wantPort uint16) {
+// assertNothingShared fails when the shared server holds any database
+// of the private store.
+func assertNothingShared(t *testing.T) {
 	t.Helper()
-	ctx, err := prepare.PatchContext(env.Ctx, cfg, env.Slug, env.WTPath, env.Store, env.WTID)
+	db := openMySQL(t, sharedAddr, "")
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query(`SHOW DATABASES`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := template.Render("{store.mysql.name}@{store.mysql.host}:{store.mysql.port}", ctx)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(name, privateStorePrefix) {
+			t.Errorf("the shared server holds %s; a private store creates nothing there", name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertPatched(t *testing.T, w privateWorktree) {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(w.path, ".env.testing"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := wantName + "@127.0.0.1:" + strconv.Itoa(int(wantPort)); got != want {
-		t.Fatalf("patches render %q, want %q", got, want)
+	host, port, _ := net.SplitHostPort(w.addr)
+	for _, want := range []string{"DB_DATABASE=" + privateServedDB, "DB_HOST=" + host, "DB_PORT=" + port} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf(".env.testing of %s lacks %q:\n%s", w.path, want, body)
+		}
 	}
+}
+
+func eventCount(t *testing.T, r *privateRepo, wtID int64, kind string) int {
+	t.Helper()
+	r.st.FlushEvents(r.ctx)
+	events, err := r.st.QueryEvents(r.ctx, store.EventFilter{EventTypes: []string{kind}, WorktreeID: wtID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(events)
+}
+
+// TestPrivateServerServesALinkedWorktreesTestDatabasesOnDemand: a
+// linked worktree's test databases live only in a private mysqld that
+// treemand starts on the first connection to the worktree's port,
+// removes after the idle period and replaces after a migration change
+// once its clients are gone; nothing is ever built on the shared
+// server, and a teardown removes the server without touching it.
+func TestPrivateServerServesALinkedWorktreesTestDatabasesOnDemand(t *testing.T) {
+	r := newPrivateRepo(t)
+	a := r.addWorktree(t, "a")
+	b := r.addWorktree(t, "b")
+	assertPatched(t, a)
+	assertPatched(t, b)
+
+	if err := daemon.SetUpWorktree(r.ctx, r.state, r.root, a.path, r.env, false); err != nil {
+		t.Fatalf("set up a: %v", err)
+	}
+	if _, running := r.served(t, a); running {
+		t.Fatal("setting the worktree up started its private server; only a connection may")
+	}
+	started := time.Now()
+	query(t, a.addr, privateServedDB, func(c *sql.Conn) {
+		if n := countRowsOn(t, c, "products"); n != 3 {
+			t.Fatalf("products = %d, want the 3 seeded rows", n)
+		}
+		if _, err := c.ExecContext(r.ctx, "INSERT INTO products (name, price) VALUES ('written in the first session', 1)"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Logf("first connection to a set-up worktree served after %s", time.Since(started))
+	assertPrivateDatabases(t, a.addr, []string{"products", "orders"})
+	srvA, ok := r.served(t, a)
+	if !ok {
+		t.Fatal("no private server recorded for a after its first connection")
+	}
+	assertNothingShared(t)
+
+	started = time.Now()
+	query(t, b.addr, privateServedDB, func(c *sql.Conn) {
+		if n := countRowsOn(t, c, "products"); n != 3 {
+			t.Fatalf("products in b = %d, want 3: a's row must not reach another worktree", n)
+		}
+	})
+	t.Logf("first connection to a dormant worktree served after %s (setup included)", time.Since(started))
+	if setUp, err := r.st.WorktreeSetUp(r.ctx, b.id); err != nil || !setUp {
+		t.Fatalf("the first connection did not set the dormant worktree up: %v, %v", setUp, err)
+	}
+	srvB, ok := r.served(t, b)
+	if !ok || srvB.Container == srvA.Container || srvB.Datadir == srvA.Datadir {
+		t.Fatalf("b is served by %+v; want its own server next to a's %+v", srvB, srvA)
+	}
+
+	r.awaitRetired(t, srvA)
+	query(t, a.addr, privateServedDB, func(c *sql.Conn) {
+		if n := countRowsOn(t, c, "products"); n != 3 {
+			t.Fatalf("products after the idle restart = %d, want 3: every activation starts from the template", n)
+		}
+	})
+
+	db := openMySQL(t, a.addr, privateServedDB)
+	held, err := db.Conn(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleSrv, _ := r.served(t, a)
+	editMigration(t, a.path)
+	if err := daemon.FinalizeWorktreeForWatch(r.ctx, r.state, r.root, a.path, "mysql", r.env); err != nil {
+		t.Fatalf("re-prepare after the migration change: %v", err)
+	}
+	if n := eventCount(t, r, a.id, store.EvtEphemeralStale); n != 1 {
+		t.Fatalf("%d ephemeral:stale events; want one while a client holds the old server", n)
+	}
+	if tableExistsOn(t, held, "shipments") {
+		t.Fatal("the connected client's server changed schema under it")
+	}
+	_ = held.Close()
+	_ = db.Close()
+	r.awaitRetired(t, staleSrv)
+	query(t, a.addr, privateServedDB, func(c *sql.Conn) {
+		if !tableExistsOn(t, c, "shipments") {
+			t.Fatal("the server started after the migration change lacks the new table")
+		}
+	})
+	assertNothingShared(t)
+
+	srvB, _ = r.served(t, b)
+	if err := daemon.TeardownWorktree(r.ctx, r.state, r.root, b.path, true, r.env); err != nil {
+		t.Fatalf("teardown b: %v", err)
+	}
+	if stuck := r.state.WaitEngineCleanupsDrained(r.ctx); len(stuck) > 0 {
+		t.Fatalf("engine cleanups still running: %v", stuck)
+	}
+	if srvB.Container != "" && (containerExists(srvB.Container) || datadirExists(srvB.Datadir)) {
+		t.Fatalf("b's private server %s survived its teardown", srvB.Container)
+	}
+	if n := eventCount(t, r, b.id, store.EvtDBDrop); n != 0 {
+		t.Fatalf("b's teardown dropped %d namespaces; a private store has nothing on the shared server", n)
+	}
+	assertNothingShared(t)
+}
+
+// TestNoPrivateServerSurvivesADaemonRestart: what a previous daemon
+// left running is removed at start, and the next connection to the
+// worktree's port starts a fresh server.
+func TestNoPrivateServerSurvivesADaemonRestart(t *testing.T) {
+	r := newPrivateRepo(t)
+	a := r.addWorktree(t, "a")
+	query(t, a.addr, privateServedDB, func(*sql.Conn) {})
+	left, ok := r.served(t, a)
+	if !ok {
+		t.Fatal("no private server recorded after the first connection")
+	}
+	restarted := daemon.NewState(r.ctx, r.st, config.DefaultLifecycleSlots)
+	daemon.SweepPrivateServers(r.ctx, restarted)
+	if containerExists(left.Container) || datadirExists(left.Datadir) {
+		t.Fatalf("the previous daemon's server %s survived the sweep", left.Container)
+	}
+	if names, err := ephemeral.Containers(r.ctx, "docker"); err != nil || len(names) != 0 {
+		t.Fatalf("containers labelled %s after the sweep: %v (err %v)", ephemeral.Label, names, err)
+	}
+	if _, ok := r.served(t, a); ok {
+		t.Fatal("the sweep left the previous daemon's server recorded")
+	}
+
+	if err := r.state.ClosePrivateServers(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	wts, err := r.st.ListActiveWorktrees(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := daemon.StartWorktreeWatchers(r.ctx, restarted, wts); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restarted.ClosePrivateServers(context.Background()) })
+	query(t, a.addr, privateServedDB, func(c *sql.Conn) {
+		if n := countRowsOn(t, c, "products"); n != 3 {
+			t.Fatalf("products = %d after the restart, want 3", n)
+		}
+	})
 }
 
 func removeAllEphemerals(t *testing.T) {
@@ -139,98 +419,5 @@ func removeAllEphemerals(t *testing.T) {
 	}
 	if root, err := ephemeral.Root(); err == nil {
 		_ = os.RemoveAll(root)
-	}
-}
-
-// TestEphemeralServerServesUntilTheSharedServerCatchesUp: a worktree
-// whose shared test databases are not built yet is served by a private
-// mysqld booted on a template datadir, its patches point there, and the
-// catch-up builds the shared copies, points the patches back and
-// removes the private server and its datadir.
-func TestEphemeralServerServesUntilTheSharedServerCatchesUp(t *testing.T) {
-	waitMySQL(t)
-	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
-	t.Cleanup(func() { removeAllEphemerals(t) })
-	cfg := buildEphemeralConfig()
-	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
-	}
-
-	wt1 := t.TempDir()
-	copyTree(t, "fixtures", filepath.Join(wt1, "fixtures"))
-	env1 := harness.NewEnv(t, wt1)
-	srv1, o1, cold := prepareEphemeral(t, env1, cfg)
-	t.Logf("first worktree served by %s at %s after %s (template built cold)", srv1.Container, addrOf(srv1), cold)
-	assertServed(t, srv1, []string{"products", "orders"})
-	if dbExists(t, sharedAddr, o1.SourceDB) {
-		t.Fatalf("the shared server already holds %s; the ephemeral path must not wait for it", o1.SourceDB)
-	}
-	assertPatchesRender(t, env1, cfg, srv1.ServedDB, srv1.Port)
-
-	wt2 := t.TempDir()
-	copyTree(t, "fixtures", filepath.Join(wt2, "fixtures"))
-	env2 := harness.NewEnvShared(t, env1.Store, wt2, "second")
-	srv2, _, warm := prepareEphemeral(t, env2, cfg)
-	t.Logf("second worktree served by %s after %s (template reused)", srv2.Container, warm)
-	assertServed(t, srv2, []string{"products", "orders"})
-	if warm > 30*time.Second {
-		t.Errorf("serving from an existing template took %s; it must not rebuild", warm)
-	}
-
-	repatched := 0
-	if err := prepare.CatchUpEphemeral(env1.Ctx, cfg, env1.WTPath, env1.Slug, env1.Store, env1.RepoID, env1.WTID, "mysql",
-		srv1, nil, prepare.RunOptions{}, func(context.Context) { repatched++ }); err != nil {
-		t.Fatalf("catch up: %v", err)
-	}
-	if repatched != 1 {
-		t.Errorf("patches re-rendered %d times during the catch-up, want 1", repatched)
-	}
-	assertTablesPresent(t, sharedAddr, o1.SourceDB, []string{"products", "orders"})
-	for n := 1; n <= 2; n++ {
-		assertTablesPresent(t, sharedAddr, o1.SourceDB+"_test_"+strconv.Itoa(n), []string{"products", "orders"})
-	}
-	assertPatchesRender(t, env1, cfg, o1.SourceDB, 13306)
-	if containerExists(srv1.Container) {
-		t.Errorf("container %s still exists after the catch-up", srv1.Container)
-	}
-	if _, err := os.Stat(srv1.Datadir); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("datadir %s still exists after the catch-up: %v", srv1.Datadir, err)
-	}
-
-	if err := prepare.TeardownDatabases(env2.Ctx, cfg, env2.Slug.Value, env2.RepoID, env2.WTID, env2.Store, nil); err != nil {
-		t.Fatalf("teardown: %v", err)
-	}
-	if containerExists(srv2.Container) {
-		t.Errorf("container %s survived the teardown of its worktree", srv2.Container)
-	}
-	if left, err := env2.Store.EphemeralServersForWorktree(env2.Ctx, env2.WTID); err != nil || len(left) != 0 {
-		t.Errorf("teardown left ephemeral server rows %v (err %v)", left, err)
-	}
-
-	editMigration(t, wt1)
-	srv3, _, incremental := prepareEphemeral(t, env1, cfg)
-	t.Logf("migration change served by %s after %s (template built from the ancestor datadir)", srv3.Container, incremental)
-	assertServed(t, srv3, []string{"products", "orders", "shipments"})
-	assertTemplateBuiltFrom(t, env1, srv1.Fingerprint)
-	if err := prepare.TeardownDatabases(env1.Ctx, cfg, env1.Slug.Value, env1.RepoID, env1.WTID, env1.Store, nil); err != nil {
-		t.Fatalf("teardown: %v", err)
-	}
-}
-
-func assertTemplateBuiltFrom(t *testing.T, env *harness.Env, ancestor string) {
-	t.Helper()
-	db := env.Store.DB
-	var payload string
-	if err := db.QueryRow(`SELECT payload_json FROM events WHERE event_type = ? ORDER BY id DESC LIMIT 1`,
-		store.EvtEphemeralTemplateStart).Scan(&payload); err != nil {
-		t.Fatalf("read the last template build event: %v", err)
-	}
-	root, err := ephemeral.Root()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(root, "templates", ancestor)
-	if !strings.Contains(payload, want) {
-		t.Fatalf("template build payload %s does not name the ancestor datadir %s", payload, want)
 	}
 }

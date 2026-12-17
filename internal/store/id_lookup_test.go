@@ -79,3 +79,36 @@ func TestWorktreeBranchFailsForAnUnknownOrInvalidID(t *testing.T) {
 		}
 	}
 }
+
+func TestWorktreeIsMainReadsDeletedRowsAndFailsForAnUnknownID(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	repoID, err := s.EnsureRepo(ctx, "/r", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainID, err := s.EnsureMainWorktree(ctx, repoID, "/r", "main_main", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkedID, err := s.EnsureWorktree(ctx, repoID, "/r/.worktrees/x", "x", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkWorktreeDeleted(ctx, linkedID); err != nil {
+		t.Fatal(err)
+	}
+	if isMain, err := s.WorktreeIsMain(ctx, mainID); err != nil || !isMain {
+		t.Fatalf("WorktreeIsMain(main) = %v, %v; want true", isMain, err)
+	}
+	if isMain, err := s.WorktreeIsMain(ctx, linkedID); err != nil || isMain {
+		t.Fatalf("WorktreeIsMain(deleted linked) = %v, %v; want false", isMain, err)
+	}
+	if _, err := s.WorktreeIsMain(ctx, linkedID+100); err == nil || !strings.Contains(err.Error(), "no worktree with id") {
+		t.Fatalf("WorktreeIsMain(unknown) err = %v; want a no-worktree error", err)
+	}
+}

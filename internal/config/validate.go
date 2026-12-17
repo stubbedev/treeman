@@ -122,15 +122,19 @@ var IDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // validatePrivateServer checks what `server: private` needs beyond the
 // store itself: a container-backed MySQL connection and a declared
-// port slot. A port slot without a private server is rejected.
+// port slot. A port slot or an idle period without a private server
+// is rejected.
 func (c *Config) validatePrivateServer(path string, d StoreConfig, ports []string) []error {
+	var errs []error
 	if d.Server != ServerPrivate {
 		if d.Port != "" {
-			return []error{fmt.Errorf("%s: port %q needs server: %s", path, d.Port, ServerPrivate)}
+			errs = append(errs, fmt.Errorf("%s: port %q needs server: %s", path, d.Port, ServerPrivate))
 		}
-		return nil
+		if d.Idle != 0 {
+			errs = append(errs, fmt.Errorf("%s: idle needs server: %s", path, ServerPrivate))
+		}
+		return errs
 	}
-	var errs []error
 	switch {
 	case d.Port == "":
 		errs = append(errs, fmt.Errorf("%s: server: %s needs port: <slot> naming the private server's ports: slot", path, ServerPrivate))

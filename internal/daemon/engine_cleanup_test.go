@@ -207,7 +207,7 @@ func TestRecreatedWorktreeWaitsForTheRunningEngineCleanup(t *testing.T) {
 	}
 	prepared := make(chan error, 1)
 	go func() {
-		_, err := f.st.prepareLinked(t.Context(), &config.Config{}, f.wt, slug.Slug{Value: "feat"}, false,
+		_, err := f.st.prepareLinked(t.Context(), &config.Config{}, f.wt, slug.Slug{Value: "feat"},
 			f.repoID, f.wtID, nil, prepare.RunOptions{})
 		prepared <- err
 	}()

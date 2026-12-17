@@ -95,6 +95,7 @@ that emits it.
 | `ephemeral:template:end` | `store.EvtEphemeralTemplateEnd` |
 | `ephemeral:serve` | `store.EvtEphemeralServe` |
 | `ephemeral:retire` | `store.EvtEphemeralRetire` |
+| `ephemeral:stale` | `store.EvtEphemeralStale` |
 | `ephemeral:error` | `store.EvtEphemeralError` |
 
 ## snapshots

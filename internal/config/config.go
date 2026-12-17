@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/invopop/jsonschema"
 	orderedmap "github.com/pb33f/ordered-map/v2"
@@ -1919,21 +1920,28 @@ type StoreConfig struct {
 
 	// Server selects where the store's source and workers are served.
 	// `shared` (default) uses the configured connection. `private`
-	// serves them from a private mysqld while the shared server is
-	// still building them, so a new worktree or a migration change is
-	// usable in seconds. The private server boots on a reflink copy of
-	// a template datadir built once per migration fingerprint; the
-	// daemon builds the shared copies in the background, points the
-	// patches back at the shared server and stops the private one once
-	// no client uses it. Patches reach the store through
-	// `{store.<id>.name}`, `{store.<id>.host}` and `{store.<id>.port}`;
-	// `migrate.env` / `seed.env` must point at `{host}` / `{port}`. MySQL with
+	// serves a linked worktree's source and workers from a private
+	// mysqld that runs only while a client is connected: treemand
+	// listens on the worktree's `port` slot, the first connection
+	// boots the server on a reflink copy of a template datadir built
+	// once per migration fingerprint, and the server and its data are
+	// removed `idle` after the last connection closes. Each activation
+	// starts from the template; nothing is built on the shared server
+	// for the worktree. The main worktree keeps using the shared
+	// server. Patches reach the store through `{store.<id>.name}`,
+	// `{store.<id>.host}` and `{store.<id>.port}`; `migrate.env` /
+	// `seed.env` must point at `{host}` / `{port}`. MySQL with
 	// `workers`, `port` and a container connection only.
 	Server ServerMode `yaml:"server,omitempty"`
 
 	// Port names the `ports:` slot of the private server. Required
 	// with `server: private`, rejected otherwise.
 	Port string `yaml:"port,omitempty"`
+
+	// Idle is how long a private server keeps running after its last
+	// client disconnected, as a Go duration (`90s`, `10m`). Default
+	// 10m. Only with `server: private`.
+	Idle Duration `yaml:"idle,omitempty"`
 
 	// Capture decides when a `per: branch` store's switch or teardown
 	// may skip copying the active namespace into the branch's durable
@@ -2042,7 +2050,51 @@ func (m *ServerMode) UnmarshalYAML(node *yaml.Node) error {
 func (ServerMode) JSONSchema() *jsonschema.Schema {
 	return pairEnumSchema(serverSharedName, ServerPrivate,
 		"`shared` (default): the configured connection's server. "+
-			"`private`: a private mysqld serves the store until the shared server has built it. MySQL with `workers`, `port` and a container connection only.")
+			"`private`: a linked worktree's store is served by a private mysqld that runs only while a client is connected. MySQL with `workers`, `port` and a container connection only.")
+}
+
+// DefaultPrivateServerIdle is how long a private server outlives its
+// last client when `idle` is not set.
+const DefaultPrivateServerIdle = 10 * time.Minute
+
+// PrivateServerIdle is how long the store's private server outlives
+// its last client.
+func (d StoreConfig) PrivateServerIdle() time.Duration {
+	if d.Idle == 0 {
+		return DefaultPrivateServerIdle
+	}
+	return time.Duration(d.Idle)
+}
+
+// Duration is a positive Go duration string in YAML (`90s`, `10m`).
+type Duration time.Duration
+
+func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
+	value, err := scalarValue("duration", node)
+	if err != nil {
+		return err
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return fmt.Errorf("duration (line %d): %w", node.Line, err)
+	}
+	if parsed <= 0 {
+		return fmt.Errorf("duration (line %d): want a positive duration, got %q", node.Line, value)
+	}
+	*d = Duration(parsed)
+	return nil
+}
+
+func (d Duration) MarshalYAML() (any, error) {
+	return time.Duration(d).String(), nil
+}
+
+func (Duration) JSONSchema() *jsonschema.Schema {
+	return &jsonschema.Schema{
+		Type:        "string",
+		Pattern:     `^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`,
+		Description: "A positive Go duration, such as `90s` or `10m`.",
+	}
 }
 
 // Input declares one source of file state that contributes to the

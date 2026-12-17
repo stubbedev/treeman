@@ -99,10 +99,7 @@ type State struct {
 
 	engineCleanups *engineCleanups
 
-	// catchUps cancels the ephemeral-server catch-ups running for a
-	// worktree path, keyed by container, so a teardown can stop them.
-	catchUpMu sync.Mutex
-	catchUps  map[string]map[string]context.CancelFunc
+	privateServers *privateServers
 
 	// lifecycleSlots caps the finalizes and teardowns running at once
 	// across every repo (#223).
@@ -229,7 +226,7 @@ func NewState(bg context.Context, s *store.Store, lifecycleSlots uint) *State {
 	if bg == nil {
 		bg = context.Background()
 	}
-	return &State{
+	st := &State{
 		Store:             s,
 		StartedAtUnix:     time.Now().Unix(),
 		PID:               uint32(syscallPid()), //nolint:gosec // a PID is non-negative and fits uint32
@@ -254,6 +251,14 @@ func NewState(bg context.Context, s *store.Store, lifecycleSlots uint) *State {
 		backgroundDrops:   newAdoptedDrops(),
 		engineCleanups:    newEngineCleanups(),
 	}
+	st.privateServers = newPrivateServers(bg, s, st.newPrivateServer, st.IsTeardownInFlight)
+	return st
+}
+
+// ClosePrivateServers closes every private server and removes the
+// containers and datadirs they run, at daemon shutdown.
+func (st *State) ClosePrivateServers(ctx context.Context) error {
+	return st.privateServers.closeEvery(ctx)
 }
 
 // SyncBackoffUntil returns the wall time before which the repo should
@@ -596,7 +601,7 @@ const (
 	lblWatcherFS         = "watcher:fs"
 	lblWatchActions      = "watch:actions"
 	lblWatchFinalize     = "watch:finalize"
-	lblEphemeralCatchUp  = "ephemeral:catch-up"
+	lblPrivateServer     = "private-server"
 	lblCreateRetry       = "worktree:create:retry"
 	lblNotify            = "notify:dispatch"
 	lblPlanLane          = "plan:lane"

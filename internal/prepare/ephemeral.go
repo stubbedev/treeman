@@ -48,69 +48,76 @@ type ephemeralArgs struct {
 	version      string
 	key          snapshot.Key
 	inputs       map[string]store.InputVector
-	catchUp      func(storeID string, srv store.EphemeralServer)
 }
 
 func (a ephemeralArgs) event(ctx context.Context, level, kind, msg string, payload map[string]string) {
 	_ = a.st.WriteEvent(ctx, level, kind, msg, a.repoID, a.worktreeID, "", 0, payload)
 }
 
-// serveEphemeral serves the database from a private mysqld when the
-// shared server does not hold its source and clones at the current
-// fingerprint. handled is false when the shared server is already
-// current, so the caller's cache-hit path finishes in place.
-func serveEphemeral(ctx context.Context, a ephemeralArgs) (Outcome, bool, error) {
-	if a.d.Server != config.ServerPrivate || a.catchUp == nil {
-		return Outcome{}, false, nil
+// linkedWorktree reports whether worktreeID is a linked worktree rather
+// than a repo's main checkout. Without a store or a worktree there is
+// none, so every store is served by its configured connection.
+func linkedWorktree(ctx context.Context, st *store.Store, worktreeID int64) (bool, error) {
+	if st == nil || worktreeID <= 0 {
+		return false, nil
 	}
-	fingerprint := a.key.Fingerprint()
-	clones, err := resolveCloneNames(a.d.Workers, a.sourceDB, a.tplCtx, a.worktreePath)
+	isMain, err := st.WorktreeIsMain(ctx, worktreeID)
 	if err != nil {
-		return Outcome{}, false, err
+		return false, err
 	}
-	current, err := templateBuiltTargets(ctx, a.st, a.shared.DatabaseExists, a.worktreeID,
-		a.sourceDB, a.d.Engine, a.d.Connection, clones, fingerprint)
-	if err != nil {
-		return Outcome{}, false, err
-	}
-	served, err := a.st.EphemeralServersForWorktree(ctx, a.worktreeID)
-	if err != nil {
-		return Outcome{}, false, err
-	}
-	prior, hasPrior := served[a.sourceDB]
-	if current {
-		if hasPrior {
-			a.catchUp(a.storeID, prior)
-		}
-		return Outcome{}, false, nil
-	}
-	spec, err := ephemeralSpec(ctx, a.shared, a.conn)
-	if err != nil {
-		return Outcome{}, false, err
-	}
-	if hasPrior {
-		if prior.Fingerprint == fingerprint && containerRunning(ctx, spec.EngineBin, prior.Container) {
-			a.catchUp(a.storeID, prior)
-			return ephemeralOutcome(a, clones, prior), true, nil
-		}
-		if err := retireEphemeral(ctx, a.st, prior); err != nil {
-			return Outcome{}, false, err
-		}
-	}
-	tplDir, err := ensureTemplateDatadir(ctx, a, spec)
-	if err != nil {
-		return Outcome{}, false, err
-	}
-	srv, err := startEphemeral(ctx, a, spec, tplDir, fingerprint)
-	if err != nil {
-		return Outcome{}, false, err
-	}
-	a.catchUp(a.storeID, srv)
-	return ephemeralOutcome(a, clones, srv), true, nil
+	return !isMain, nil
 }
 
-func ephemeralOutcome(a ephemeralArgs, clones []string, srv store.EphemeralServer) Outcome {
-	return Outcome{Engine: a.d.Engine, SourceDB: a.sourceDB, Clones: clones, EphemeralServer: srv.Container}
+// privateStoresLinked reports whether worktreeID is a linked worktree,
+// reading it only when cfg declares a `server: private` store: for the
+// others it makes no difference.
+func privateStoresLinked(ctx context.Context, cfg *config.Config, st *store.Store, worktreeID int64) (bool, error) {
+	for _, d := range cfg.Stores {
+		if d.Server == config.ServerPrivate {
+			return linkedWorktree(ctx, st, worktreeID)
+		}
+	}
+	return false, nil
+}
+
+// servedPrivately reports whether a private server serves store d of
+// a worktree: a `server: private` store of a linked worktree. The main
+// checkout's files are never patched, so it keeps the shared server.
+func servedPrivately(linked bool, d config.StoreConfig) bool {
+	return linked && d.Server == config.ServerPrivate
+}
+
+// privatelyServed is servedPrivately for worktreeID, which it reads
+// only for a `server: private` store.
+func privatelyServed(ctx context.Context, st *store.Store, worktreeID int64, d config.StoreConfig) (bool, error) {
+	if d.Server != config.ServerPrivate {
+		return false, nil
+	}
+	return linkedWorktree(ctx, st, worktreeID)
+}
+
+// privateTemplate returns how to run the store's private servers and
+// the template datadir of the current fingerprint they boot from,
+// building it when it is missing.
+func privateTemplate(ctx context.Context, a ephemeralArgs) (ephemeral.Spec, string, error) {
+	spec, err := ephemeralSpec(ctx, a.shared, a.conn)
+	if err != nil {
+		return ephemeral.Spec{}, "", err
+	}
+	dir, err := ensureTemplateDatadir(ctx, a, spec)
+	return spec, dir, err
+}
+
+// buildPrivateTemplate prepares a store a private server serves: it
+// builds the template datadir that server boots from and creates
+// nothing on the shared server, so the first test run after setup is
+// a copy and a container start.
+func buildPrivateTemplate(ctx context.Context, a ephemeralArgs) (Outcome, error) {
+	_, dir, err := privateTemplate(ctx, a)
+	if err != nil {
+		return Outcome{}, err
+	}
+	return Outcome{Engine: a.d.Engine, SourceDB: a.sourceDB, Fingerprint: a.key.Fingerprint(), PrivateTemplate: dir}, nil
 }
 
 func ephemeralSpec(ctx context.Context, shared *dbmysql.Driver, conn config.MysqlConn) (ephemeral.Spec, error) {
@@ -126,10 +133,6 @@ func ephemeralSpec(ctx context.Context, shared *dbmysql.Driver, conn config.Mysq
 	return ephemeral.Spec{EngineBin: opts.EngineBin(), Image: image, Settings: settings}, nil
 }
 
-func containerRunning(ctx context.Context, engineBin, container string) bool {
-	return ephemeral.Server{EngineBin: engineBin, Container: container}.Running(ctx)
-}
-
 // ephemeralContext is tplCtx with the pseudo slug every template
 // datadir is built under, so one datadir serves every worktree.
 func ephemeralContext(tplCtx template.Context) template.Context {
@@ -138,13 +141,23 @@ func ephemeralContext(tplCtx template.Context) template.Context {
 	return c
 }
 
-func ephemeralNames(a ephemeralArgs) (string, []string, error) {
-	ec := ephemeralContext(a.tplCtx)
-	source, err := template.Render(a.d.Name, ec)
+// privateSourceName is the name the store's source database has on
+// its private server: rendered under the pseudo slug every template
+// datadir is built with.
+func privateSourceName(d config.StoreConfig, tplCtx template.Context) (string, error) {
+	source, err := template.Render(d.Name, ephemeralContext(tplCtx))
 	if err != nil {
-		return "", nil, fmt.Errorf("render stores.%s.name for the private server: %w", a.storeID, err)
+		return "", fmt.Errorf("render name for the private server: %w", err)
 	}
-	clones, err := resolveCloneNames(a.d.Workers, source, ec, a.worktreePath)
+	return source, nil
+}
+
+func ephemeralNames(a ephemeralArgs) (string, []string, error) {
+	source, err := privateSourceName(a.d, a.tplCtx)
+	if err != nil {
+		return "", nil, fmt.Errorf("stores.%s: %w", a.storeID, err)
+	}
+	clones, err := resolveCloneNames(a.d.Workers, source, ephemeralContext(a.tplCtx), a.worktreePath)
 	if err != nil {
 		return "", nil, err
 	}
@@ -402,25 +415,11 @@ func ephemeralContainerName(worktreeID int64, sourceDB string) string {
 	return ephemeral.ServerPrefix + strconv.FormatInt(worktreeID, 10) + "-" + hex.EncodeToString(sum[:4])
 }
 
-// retireEphemeral stops srv, deletes its datadir and forgets it.
-func retireEphemeral(ctx context.Context, st *store.Store, srv store.EphemeralServer) error {
-	if err := ephemeral.Remove(ctx, srv.EngineBin, srv.Container, srv.Datadir); err != nil {
-		return err
-	}
-	return st.DeleteEphemeralServer(ctx, srv)
-}
-
-// ephemeralGrace bounds how long a retired server waits for its last
-// client: a process that never reconnects must not keep it alive.
-const ephemeralGrace = 10 * time.Minute
-
-const ephemeralIdlePoll = 2 * time.Second
-
-// CatchUpEphemeral prepares store storeID on its shared server,
-// then forgets srv and calls repatch so the worktree's patches point at
-// the shared server again, and finally retires srv once no client uses
-// it any more, or after ephemeralGrace.
-func CatchUpEphemeral(
+// StartPrivateServer boots the private server of store storeID of a
+// linked worktree on a copy of the current fingerprint's template
+// datadir, building the template first when it is missing, records it
+// and returns it once it accepts queries.
+func StartPrivateServer(
 	ctx context.Context,
 	cfg *config.Config,
 	worktreePath string,
@@ -428,64 +427,67 @@ func CatchUpEphemeral(
 	st *store.Store,
 	repoID, worktreeID int64,
 	storeID string,
-	srv store.EphemeralServer,
 	inheritedEnv map[string]string,
-	opts RunOptions,
-	repatch func(context.Context),
-) error {
-	conn, err := cfg.Connections.ResolveMysql(cfg.Stores[storeID].Connection)
-	if err != nil || conn == nil {
-		return fmt.Errorf("resolve the mysql connection of stores.%s: %w", storeID, err)
+) (store.EphemeralServer, error) {
+	d, ok := cfg.Stores[storeID]
+	if !ok || d.Server != config.ServerPrivate {
+		return store.EphemeralServer{}, fmt.Errorf("stores.%s is not a server: %s store", storeID, config.ServerPrivate)
 	}
-	opts.OnlyStore, opts.CatchUp = storeID, nil
-	if _, err := RunFiltered(ctx, cfg, worktreePath, sl, st, repoID, worktreeID, inheritedEnv, opts); err != nil {
-		_ = st.WriteEvent(ctx, store.LevelError, store.EvtEphemeralError,
-			fmt.Sprintf("shared server catch-up for %s failed; %s keeps serving it: %v", srv.DBKey, srv.Container, err),
-			repoID, worktreeID, "", 0, map[string]string{"container": srv.Container, "error": err.Error()})
-		return err
+	conn, err := cfg.Connections.ResolveMysql(d.Connection)
+	if err != nil {
+		return store.EphemeralServer{}, fmt.Errorf("stores.%s: %w", storeID, err)
 	}
-	if err := st.DeleteEphemeralServer(ctx, srv); err != nil {
-		return err
+	if conn == nil {
+		return store.EphemeralServer{}, fmt.Errorf("stores.%s: connections.mysql is not configured", storeID)
 	}
-	repatch(ctx)
-	started := time.Now()
-	waitEphemeralIdle(ctx, *conn, srv)
+	tplCtx, err := WithStores(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()), worktreePath, nil, 0)
+	if err != nil {
+		return store.EphemeralServer{}, err
+	}
+	sourceDB, err := template.Render(d.Name, tplCtx)
+	if err != nil {
+		return store.EphemeralServer{}, fmt.Errorf("stores.%s: render name: %w", storeID, err)
+	}
+	shared, err := dbmysql.Connect(ctx, *conn)
+	if err != nil {
+		return store.EphemeralServer{}, err
+	}
+	defer func() { _ = shared.Close() }()
+	host, port := shared.Endpoint()
+	tplCtx = tplCtx.WithServer(template.Server{Host: host, Port: port})
+	version, err := shared.EngineVersion(ctx)
+	if err != nil {
+		return store.EphemeralServer{}, fmt.Errorf("stores.%s: read the shared server's version: %w", storeID, err)
+	}
+	key, inputs, err := computeKeyAndVectors(ctx, st, d, worktreePath, version)
+	if err != nil {
+		return store.EphemeralServer{}, err
+	}
+	defer snapshot.Pin(key.Fingerprint())()
+	a := ephemeralArgs{
+		d: d, storeID: storeID, tplCtx: tplCtx, worktreePath: worktreePath, st: st,
+		repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv, shared: shared, conn: *conn,
+		sourceDB: sourceDB, version: version, key: key, inputs: inputs,
+	}
+	spec, dir, err := privateTemplate(ctx, a)
+	if err != nil {
+		return store.EphemeralServer{}, err
+	}
+	return startEphemeral(ctx, a, spec, dir, key.Fingerprint())
+}
+
+// RetirePrivateServer stops srv, deletes its datadir and forgets it.
+func RetirePrivateServer(ctx context.Context, st *store.Store, srv store.EphemeralServer) error {
 	if err := ephemeral.Remove(ctx, srv.EngineBin, srv.Container, srv.Datadir); err != nil {
 		return err
 	}
-	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtEphemeralRetire,
-		fmt.Sprintf("source=%s container=%s waited=%dms for its clients", srv.DBKey, srv.Container,
-			time.Since(started).Milliseconds()),
-		repoID, worktreeID, "", 0, map[string]string{"container": srv.Container})
-	return nil
+	return st.DeleteEphemeralServer(ctx, srv)
 }
 
-func waitEphemeralIdle(ctx context.Context, conn config.MysqlConn, srv store.EphemeralServer) {
-	conn.Host, conn.Port, conn.ContainerRef, conn.PoolMax = srv.Host, srv.Port, config.ContainerRef{}, 1
-	ctx, cancel := context.WithTimeout(ctx, ephemeralGrace)
-	defer cancel()
-	drv, err := dbmysql.Connect(ctx, conn)
-	if err != nil {
-		return
-	}
-	defer func() { _ = drv.Close() }()
-	tick := time.NewTicker(ephemeralIdlePoll)
-	defer tick.Stop()
-	for {
-		if idle, err := ephemeral.Idle(ctx, drv.DB); err != nil || idle {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
-}
-
-// retireWorktreeEphemerals stops every ephemeral server of worktreeID
+// retireWorktreeEphemerals stops every private server of worktreeID
 // and deletes its datadir, without waiting for clients: the worktree is
-// going away.
+// going away. The daemon closes them first; this catches one a crash
+// or another process left recorded.
 func retireWorktreeEphemerals(ctx context.Context, st *store.Store, worktreeID int64) error {
 	served, err := st.EphemeralServersForWorktree(ctx, worktreeID)
 	if err != nil || len(served) == 0 {
@@ -493,7 +495,7 @@ func retireWorktreeEphemerals(ctx context.Context, st *store.Store, worktreeID i
 	}
 	var errs []error
 	for _, key := range slices.Sorted(maps.Keys(served)) {
-		errs = append(errs, retireEphemeral(ctx, st, served[key]))
+		errs = append(errs, RetirePrivateServer(ctx, st, served[key]))
 	}
 	return errors.Join(errs...)
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Shared pointers for StoreConfig.PhysicalCloneMinBytes cases —
@@ -825,6 +826,11 @@ func TestValidatePrivateServer(t *testing.T) {
 			name: "port without a private server rejected",
 			edit: func(_ *Config, d *StoreConfig) { d.Server = ServerShared },
 			want: `stores.test: port "mysql_test" needs server: private`,
+		},
+		{
+			name: "idle without a private server rejected",
+			edit: func(_ *Config, d *StoreConfig) { d.Server, d.Port, d.Idle = ServerShared, "", Duration(time.Minute) },
+			want: "stores.test: idle needs server: private",
 		},
 		{
 			name: "container connection required",

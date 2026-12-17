@@ -29,18 +29,17 @@ import (
 // plumbing, in the same colon-hierarchy convention as event types and
 // the internal daemon labels. Passed to safego.Go for panic recovery.
 const (
-	lblWatchdog        = "loop:watchdog"
-	lblTeardownResume  = "boot:teardown-resume"
-	lblEphemeralResume = "boot:ephemeral-resume"
-	lblStageReap       = "boot:restore-stage-reap"
-	lblSnapshotGC      = "loop:snapshot-gc"
-	lblWALCheckpoint   = "loop:wal-checkpoint"
-	lblLogPrune        = "loop:log-prune"
-	lblAutoFetch       = "loop:auto-fetch"
-	lblHUPReload       = "loop:hup-reload"
-	lblAccept          = "rpc:accept"
-	lblConn            = "rpc:conn"
-	lblBoot            = "boot"
+	lblWatchdog       = "loop:watchdog"
+	lblTeardownResume = "boot:teardown-resume"
+	lblStageReap      = "boot:restore-stage-reap"
+	lblSnapshotGC     = "loop:snapshot-gc"
+	lblWALCheckpoint  = "loop:wal-checkpoint"
+	lblLogPrune       = "loop:log-prune"
+	lblAutoFetch      = "loop:auto-fetch"
+	lblHUPReload      = "loop:hup-reload"
+	lblAccept         = "rpc:accept"
+	lblConn           = "rpc:conn"
+	lblBoot           = "boot"
 )
 
 // slogLevel parses a daemon.log_level YAML value into a slog.Level.
@@ -216,6 +215,11 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	// flips a row's is_main + slug to match the current branch.
 	enrollMainWorktrees(ctx, st, repoPaths)
 
+	// No private server survives a daemon restart: remove what the
+	// previous daemon left running before the resume below listens on
+	// the worktrees' private server ports again.
+	daemon.SweepPrivateServers(ctx, st)
+
 	// Auto-resume per-worktree fsnotify watchers. Migrations and
 	// dumps live in the worktree (each linked worktree has its own
 	// branch checkout), so the file watcher is rooted there.
@@ -232,11 +236,6 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	// stopped in the middle of. Off the boot path: a resumed engine
 	// drop can take minutes.
 	safego.Go(lblTeardownResume, "", func() { resumeTeardowns(st) })
-
-	// Re-enter prepare for worktrees a private mysqld was serving, so a
-	// catch-up the previous daemon was killed in the middle of resumes
-	// and a dead server is replaced instead of left on the patches.
-	safego.Go(lblEphemeralResume, "", func() { daemon.ResumeEphemeralServers(st.BgCtx, st) })
 
 	safego.Go(lblStageReap, "", func() { daemon.ReapRestoreStages(st.BgCtx, st) })
 
@@ -307,6 +306,9 @@ func drainInFlight(st *daemon.State) {
 	}
 	if stuck := st.WaitFinalizesDrained(drainCtx); len(stuck) > 0 {
 		slog.Error("finalizes still running at shutdown; the next daemon start fails them for an automatic re-run", "worktrees", stuck)
+	}
+	if err := st.ClosePrivateServers(drainCtx); err != nil {
+		slog.Error("private servers not removed at shutdown; the next daemon start removes them", "err", err)
 	}
 	if !st.WaitBackgroundDropsDrained(drainCtx) {
 		slog.Error("background restore-stage drops cancelled at the shutdown deadline; the next daemon start reaps their stages")

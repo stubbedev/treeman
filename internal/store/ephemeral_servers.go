@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// EphemeralServer is the private mysqld serving one database of a
-// worktree while the shared server catches up.
+// EphemeralServer is the private mysqld serving one store of a linked
+// worktree while a client is connected to the worktree's port.
 type EphemeralServer struct {
 	WorktreeID  int64
 	DBKey       string
@@ -103,42 +103,6 @@ func (s *Store) queryEphemeralServers(ctx context.Context, query string, args ..
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list ephemeral servers: %w", err)
-	}
-	return out, nil
-}
-
-// EphemeralWorktree is a worktree that has at least one ephemeral
-// server recorded.
-type EphemeralWorktree struct {
-	ID           int64
-	RepoPath     string
-	WorktreePath string
-	Deleted      bool
-}
-
-// EphemeralServerWorktrees lists the worktrees with ephemeral servers,
-// ordered by id.
-func (s *Store) EphemeralServerWorktrees(ctx context.Context) ([]EphemeralWorktree, error) {
-	rows, err := s.DB.QueryContext(ctx, `
-		SELECT DISTINCT w.id, r.path, w.path, w.deleted_at IS NOT NULL
-		FROM ephemeral_servers e
-		JOIN worktrees w ON w.id = e.worktree_id
-		JOIN repos r ON r.id = w.repo_id
-		ORDER BY w.id`)
-	if err != nil {
-		return nil, fmt.Errorf("list the worktrees with ephemeral servers: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []EphemeralWorktree
-	for rows.Next() {
-		var wt EphemeralWorktree
-		if err := rows.Scan(&wt.ID, &wt.RepoPath, &wt.WorktreePath, &wt.Deleted); err != nil {
-			return nil, fmt.Errorf("read a worktree with ephemeral servers: %w", err)
-		}
-		out = append(out, wt)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the worktrees with ephemeral servers: %w", err)
 	}
 	return out, nil
 }

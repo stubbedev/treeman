@@ -534,7 +534,7 @@ RFC 3339 string in UTC with millisecond precision.
 | `clones` | array of string | test clones built from the template |
 | `decision` | string *or null* | how a store with per: branch was filled, e.g. swap:resume |
 | `skipped` | string *or null* | why the store was skipped; null when it was prepared |
-| `ephemeral_server` | string *or null* | private server serving the store while the shared one catches up |
+| `private_template` | string *or null* | template datadir the store's private server boots from; nothing was built on the shared server |
 
 ### PreparePlan
 

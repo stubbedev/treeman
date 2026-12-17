@@ -426,6 +426,9 @@ func finalizeWorktree(
 	if len(cfg.Ports) > 0 && !isMain {
 		allocatePortsWithEvents(ctx, st, &cfg, wtRoot, repoID, wtID)
 	}
+	st.privateServers.reconcile(ctx, privateWorktree{
+		repoPath: repoRoot, wtPath: wtRoot, repoID: repoID, wtID: wtID, isMain: isMain,
+	}, &cfg)
 
 	if len(cfg.PatchRules()) > 0 && !isMain {
 		applyFinalizePatches(ctx, st, &cfg, wtRoot, sl, repoID, wtID)
@@ -723,7 +726,7 @@ func runFinalizeSetupPipeline(
 		// Serialise against a queued `prepare` / `db reset` task or a
 		// watcher re-prepare for this same worktree — they build the same
 		// source databases (issue #28).
-		_, prepErr = st.prepareLinked(reachability.WithStartupWait(ctx), cfg, wtRoot, sl, isMain,
+		_, prepErr = st.prepareLinked(reachability.WithStartupWait(ctx), cfg, wtRoot, sl,
 			repoID, wtID, inheritedEnv, st.finalizeRunOptions(wtRoot))
 		ctx, prepErr = afterPrepare(lease, prepErr)
 		if prepErr != nil && !preempted(ctx) {
@@ -1190,7 +1193,7 @@ func rePrepareForWatch(
 	// builds; otherwise cache-hits. No separate force-rebuild knob.
 	var prepErr error
 	failure.enginesTouched = true
-	_, prepErr = st.prepareLinked(reachability.WithStartupWait(ctx), &cfg, wtRoot, sl, id.IsMain,
+	_, prepErr = st.prepareLinked(reachability.WithStartupWait(ctx), &cfg, wtRoot, sl,
 		repoID, wtID, inheritedEnv, opts)
 	ctx, prepErr = afterPrepare(lease, prepErr)
 	if prepErr != nil && !preempted(ctx) {
@@ -1256,7 +1259,9 @@ func TeardownWorktree(
 	defer st.UnmarkTeardownInFlight(wtRoot)
 
 	preemptFinalize(ctx, st, wtRoot)
-	st.cancelCatchUps(wtRoot)
+	if err := st.privateServers.closeWorktree(ctx, wtRoot); err != nil {
+		slog.Warn("teardown: private servers not removed; the next daemon start removes them", "wt", wtRoot, "err", err)
+	}
 
 	repoID, err := st.Store.LookupRepoID(ctx, repoRoot)
 	if err != nil {

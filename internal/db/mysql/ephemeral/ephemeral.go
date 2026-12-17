@@ -1,7 +1,7 @@
 // Package ephemeral runs private, throwaway mysqld containers on
 // datadirs treeman owns: one builds a template datadir per migration
 // fingerprint, and one serves a worktree's test databases from a
-// reflink copy of that template while the shared server catches up.
+// reflink copy of that template while a client is connected.
 // Nothing in them is durable: a crash means rebuilding, so they run
 // without fsync, doublewrite or a binlog.
 package ephemeral
@@ -395,17 +395,6 @@ func Containers(ctx context.Context, engineBin string) ([]string, error) {
 		return nil, nil
 	}
 	return strings.Split(out, "\n"), nil
-}
-
-// Idle reports whether no client but the caller is connected.
-func Idle(ctx context.Context, db *sql.DB) (bool, error) {
-	var n int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.PROCESSLIST
-		WHERE ID <> CONNECTION_ID() AND COMMAND NOT IN ('Daemon', 'Binlog Dump')
-		AND USER NOT IN ('event_scheduler', 'system user')`).Scan(&n); err != nil {
-		return false, fmt.Errorf("count the clients of the ephemeral server: %w", err)
-	}
-	return n == 0, nil
 }
 
 // unprivilegedID owns the datadirs and runs mysqld when treeman runs
