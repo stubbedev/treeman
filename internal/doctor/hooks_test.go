@@ -3,6 +3,7 @@ package doctor
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -35,7 +36,7 @@ func TestCheckHooksBootScriptGuard(t *testing.T) {
 				}
 			}
 			write("composer.json", c.composer)
-			write(".treeman.yaml", "setup:\n  deps:\n    run: \""+c.hook+"\"\n")
+			write(".treeman.yaml", "setup:\n  deps:\n    run: \""+c.hook+"\"\n    inputs: [composer.json, composer.lock]\n")
 			if got := checkHooks(repo); got.Status != c.want {
 				t.Errorf("status = %q, want %q (detail: %s)", got.Status, c.want, got.Detail)
 			}
@@ -51,5 +52,52 @@ func TestCheckHooksNoBeforeEnginesSkips(t *testing.T) {
 	}
 	if got := checkHooks(repo); got.Status != "skip" {
 		t.Errorf("status = %q, want skip (detail: %s)", got.Status, got.Detail)
+	}
+}
+
+func TestCheckHooksWarnsOnInstallStepWithoutInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hook     string
+		lockfile string
+	}{
+		{"composer", "composer install --no-interaction", "composer.lock"},
+		{"npm", "npm ci", "package-lock.json"},
+		{"yarn", "yarn install", "yarn.lock"},
+		{"pnpm", "pnpm install", "pnpm-lock.yaml"},
+		{"bun", "bun install", "bun.lock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"),
+				[]byte("setup:\n  deps:\n    run: \""+tc.hook+"\"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := checkHooks(repo)
+			if got.Status != StatusWarn {
+				t.Fatalf("status = %q, want warn (detail: %s)", got.Status, got.Detail)
+			}
+			if !strings.Contains(got.Detail, "setup.deps") || !strings.Contains(got.Detail, tc.lockfile) {
+				t.Errorf("detail = %q, want the step and the lockfile %s", got.Detail, tc.lockfile)
+			}
+			if !strings.Contains(got.Hint, "inputs:") || !strings.Contains(got.Hint, tc.lockfile) {
+				t.Errorf("hint = %q, want an inputs suggestion naming %s", got.Hint, tc.lockfile)
+			}
+		})
+	}
+}
+
+func TestCheckHooksAcceptsInstallStepWithInputsAndNonInstalls(t *testing.T) {
+	for _, cfg := range []string{
+		"setup:\n  deps:\n    run: \"composer install --no-interaction\"\n    inputs: [composer.json, composer.lock]\n",
+		"setup:\n  deps:\n    run: \"git pull --ff-only\"\n",
+	} {
+		repo := t.TempDir()
+		if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := checkHooks(repo); got.Status != StatusOK {
+			t.Errorf("status = %q, want ok (detail: %s, hint: %s)", got.Status, got.Detail, got.Hint)
+		}
 	}
 }

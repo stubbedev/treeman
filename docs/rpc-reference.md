@@ -96,6 +96,7 @@ String-keyed side-channel on a Task (booleans encoded as `"1"`).
 | `no_fetch` | `rpc.ParamNoFetch` |  |
 | `skip_hooks` | `rpc.ParamSkipHooks` |  |
 | `skip_prepare` | `rpc.ParamSkipPrepare` |  |
+| `force_setup` | `rpc.ParamForceSetup` |  |
 | `wait` | `rpc.ParamWait` |  |
 | `setup` | `rpc.ParamSetup` |  |
 | `fresh` | `rpc.ParamFresh` |  |

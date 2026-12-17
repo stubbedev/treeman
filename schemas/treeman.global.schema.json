@@ -1150,6 +1150,20 @@
         "container_network": {
           "type": "string",
           "description": "Docker network to prefer when the container is attached to several. Part of the container lookup key shared with connection blocks."
+        },
+        "inputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Globs relative to the worktree root whose contents determine whether the step may be skipped. A step without inputs always runs."
+        },
+        "outputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Paths relative to the worktree root that the step produces. A step with inputs runs when any output is missing."
         }
       },
       "additionalProperties": false,
@@ -1157,7 +1171,7 @@
       "required": [
         "run"
       ],
-      "description": "One named setup step: a `run` (string or list of strings) plus optional cwd + container wrapping. Steps run in parallel; commands inside a step run in sequence."
+      "description": "One named setup step: a `run` (string or list of strings) plus optional cwd, container wrapping, inputs and outputs. Steps run in parallel; commands inside a step run in sequence."
     },
     "SnapshotsConfig": {
       "properties": {

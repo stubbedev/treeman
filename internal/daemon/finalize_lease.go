@@ -105,11 +105,12 @@ func (l leaseState) verdict(now time.Time) watchdogAction {
 // of the finalize's preemptible context that the watchdog cancels with
 // a finalizeStalledError when the work stops making progress.
 type finalizeLease struct {
-	st     *State
-	wtPath string
-	parent context.Context
-	ctx    context.Context
-	stop   context.CancelCauseFunc
+	st         *State
+	wtPath     string
+	parent     context.Context
+	ctx        context.Context
+	stop       context.CancelCauseFunc
+	forceSetup bool
 }
 
 // leaseFinalize arms the stall watchdog for the finalize of wtPath and

@@ -509,3 +509,71 @@ ports:
 		t.Errorf("main: 0 error = %v, want non-zero rejection", err)
 	}
 }
+
+func TestSetupStepInputsAndOutputsRoundTrip(t *testing.T) {
+	d := writeTmp(t, `
+setup:
+  node:
+    run: "pnpm install"
+    inputs: [package.json, pnpm-lock.yaml]
+    outputs: [node_modules, frontend/node_modules]
+`)
+	cfg, err := LoadLayered(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := cfg.Setup["node"]
+	if !slices.Equal(step.Inputs, []string{"package.json", "pnpm-lock.yaml"}) {
+		t.Fatalf("inputs = %v", step.Inputs)
+	}
+	if !slices.Equal(step.Outputs, []string{"node_modules", "frontend/node_modules"}) {
+		t.Fatalf("outputs = %v", step.Outputs)
+	}
+	out, err := yaml.Marshal(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back SetupStep
+	if err := yaml.Unmarshal(out, &back); err != nil {
+		t.Fatalf("re-decode %s: %v", out, err)
+	}
+	if !slices.Equal(back.Inputs, step.Inputs) || !slices.Equal(back.Outputs, step.Outputs) ||
+		!slices.Equal(back.Run, step.Run) {
+		t.Fatalf("round trip = %+v, want %+v", back, step)
+	}
+}
+
+func TestSetupStepAllowsOutputsWithoutInputs(t *testing.T) {
+	d := writeTmp(t, `
+setup:
+  assets:
+    run: "pnpm build:icons"
+    outputs: [public/build]
+`)
+	cfg, err := LoadLayered(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Setup["assets"].Outputs; !slices.Equal(got, []string{"public/build"}) {
+		t.Fatalf("outputs = %v", got)
+	}
+}
+
+func TestSetupStepRejectsPathsOutsideTheWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"absolute input", "setup:\n  deps:\n    run: x\n    inputs: [/etc/passwd]\n", "must be a relative path"},
+		{"escaping input", "setup:\n  deps:\n    run: x\n    inputs: [../outside]\n    outputs: [vendor]\n", "must not escape the worktree"},
+		{"absolute output", "setup:\n  deps:\n    run: x\n    inputs: [composer.lock]\n    outputs: [/tmp/vendor]\n", "must be a relative path"},
+		{"escaping output", "setup:\n  deps:\n    run: x\n    inputs: [composer.lock]\n    outputs: [../vendor]\n", "must not escape the worktree"},
+		{"glob output", "setup:\n  deps:\n    run: x\n    inputs: [composer.lock]\n    outputs: [vendor/*]\n", "literal path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadLayered(writeTmp(t, tc.body))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}

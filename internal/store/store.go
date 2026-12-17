@@ -747,47 +747,11 @@ func (s *Store) EnsureWorktreeWithAdmin(ctx context.Context, repoID int64, path,
 	// ResolveIdentity funnels every worktree-scoped operation through
 	// here, so the common case — every column already current — skips
 	// the UPDATE entirely rather than churning a WAL page per call.
-	refresh := func(id int64) (int64, error) {
-		var curSlug string
-		var curBranch, curAdmin sql.NullString
-		var curDeleted sql.NullInt64
-		if err := s.DB.QueryRowContext(ctx,
-			"SELECT slug, branch, admin_dir, deleted_at FROM worktrees WHERE id = ?", id,
-		).Scan(&curSlug, &curBranch, &curAdmin, &curDeleted); err != nil {
-			return 0, err
-		}
-		needsUpdate := curSlug != slug || curDeleted.Valid
-		if !needsUpdate {
-			if bs, ok := br.(string); ok && curBranch.String != bs {
-				needsUpdate = true
-			}
-		}
-		if !needsUpdate {
-			if ads, ok := ad.(string); ok && curAdmin.String != ads {
-				needsUpdate = true
-			}
-		}
-		if !needsUpdate {
-			return id, nil
-		}
-		if _, err := s.DB.ExecContext(ctx, `
-			UPDATE worktrees
-			SET slug = ?,
-			    branch = COALESCE(?, branch),
-			    admin_dir = COALESCE(?, admin_dir),
-			    setup_at = CASE WHEN deleted_at IS NOT NULL AND teardown_error IS NULL THEN NULL ELSE setup_at END,
-			    deleted_at = NULL,
-			    teardown_error = NULL
-			WHERE id = ?`, slug, br, ad, id); err != nil {
-			return 0, err
-		}
-		return id, nil
-	}
 
 	row := s.DB.QueryRowContext(ctx, "SELECT id FROM worktrees WHERE path = ? COLLATE NOCASE", path)
 	var id int64
 	if err := row.Scan(&id); err == nil {
-		return refresh(id)
+		return s.refreshExistingWorktree(ctx, id, path, slug, br, ad)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
@@ -803,7 +767,7 @@ func (s *Store) EnsureWorktreeWithAdmin(ctx context.Context, repoID int64, path,
 			row := s.DB.QueryRowContext(ctx, "SELECT id FROM worktrees WHERE path = ? COLLATE NOCASE", path)
 			serr := row.Scan(&id)
 			if serr == nil {
-				return refresh(id)
+				return s.refreshExistingWorktree(ctx, id, path, slug, br, ad)
 			}
 			return 0, fmt.Errorf(
 				"register worktree %s: lost the insert race and could not read the winner's row: %w",
@@ -814,6 +778,60 @@ func (s *Store) EnsureWorktreeWithAdmin(ctx context.Context, repoID int64, path,
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// refreshExistingWorktree resurrects/refreshes the worktree row id at
+// path: clears deleted_at, refreshes slug/branch/admin_dir and drops
+// any pending teardown retry and recorded setup steps.
+func (s *Store) refreshExistingWorktree(ctx context.Context, id int64, path, slug string, br, ad any) (int64, error) {
+	var curSlug string
+	var curBranch, curAdmin sql.NullString
+	var curDeleted sql.NullInt64
+	if err := s.DB.QueryRowContext(ctx,
+		"SELECT slug, branch, admin_dir, deleted_at FROM worktrees WHERE id = ?", id,
+	).Scan(&curSlug, &curBranch, &curAdmin, &curDeleted); err != nil {
+		return 0, err
+	}
+	needsUpdate := curSlug != slug || curDeleted.Valid
+	if !needsUpdate {
+		if bs, ok := br.(string); ok && curBranch.String != bs {
+			needsUpdate = true
+		}
+	}
+	if !needsUpdate {
+		if ads, ok := ad.(string); ok && curAdmin.String != ads {
+			needsUpdate = true
+		}
+	}
+	if !needsUpdate {
+		return id, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin resurrecting worktree %s: %w", path, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE worktrees
+		SET slug = ?,
+		    branch = COALESCE(?, branch),
+		    admin_dir = COALESCE(?, admin_dir),
+		    setup_at = CASE WHEN deleted_at IS NOT NULL AND teardown_error IS NULL THEN NULL ELSE setup_at END,
+		    deleted_at = NULL,
+		    teardown_error = NULL
+		WHERE id = ?`, slug, br, ad, id); err != nil {
+		return 0, fmt.Errorf("resurrect worktree %s: %w", path, err)
+	}
+	if curDeleted.Valid {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM setup_steps WHERE worktree_id = ?`, id); err != nil {
+			return 0, fmt.Errorf("clear the setup steps of resurrected worktree %s: %w", path, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit resurrecting worktree %s: %w", path, err)
+	}
+	return id, nil
 }
 
 // EnsureMainWorktree upserts the repo's main-worktree row (is_main=1)
@@ -827,24 +845,12 @@ func (s *Store) EnsureWorktreeWithAdmin(ctx context.Context, repoID int64, path,
 // somehow tries to insert a second, the INSERT fails loud — better
 // to crash than silently bind two main rows to the same repo.
 func (s *Store) EnsureMainWorktree(ctx context.Context, repoID int64, path, slug, branch string) (int64, error) {
-	row := s.DB.QueryRowContext(ctx, "SELECT id FROM worktrees WHERE path = ? COLLATE NOCASE", path)
+	row := s.DB.QueryRowContext(ctx,
+		"SELECT id, deleted_at IS NOT NULL FROM worktrees WHERE path = ? COLLATE NOCASE", path)
 	var id int64
-	if err := row.Scan(&id); err == nil {
-		var br any
-		if branch != "" {
-			br = branch
-		}
-		if _, err := s.DB.ExecContext(ctx, `
-			UPDATE worktrees
-			SET slug = ?,
-			    branch = COALESCE(?, branch),
-			    deleted_at = NULL,
-			    is_main = 1,
-			    setup_at = COALESCE(setup_at, ?)
-			WHERE id = ?`, slug, br, nowMillis(), id); err != nil {
-			return 0, err
-		}
-		return id, nil
+	var deleted bool
+	if err := row.Scan(&id, &deleted); err == nil {
+		return s.resurrectMainWorktree(ctx, id, path, slug, branch, deleted)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
@@ -860,6 +866,38 @@ func (s *Store) EnsureMainWorktree(ctx context.Context, repoID int64, path, slug
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+func (s *Store) resurrectMainWorktree(ctx context.Context, id int64, path, slug, branch string, deleted bool) (int64, error) {
+	var br any
+	if branch != "" {
+		br = branch
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin resurrecting main worktree %s: %w", path, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE worktrees
+		SET slug = ?,
+		    branch = COALESCE(?, branch),
+		    deleted_at = NULL,
+		    is_main = 1,
+		    setup_at = COALESCE(setup_at, ?)
+		WHERE id = ?`, slug, br, nowMillis(), id); err != nil {
+		return 0, fmt.Errorf("resurrect main worktree %s: %w", path, err)
+	}
+	if deleted {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM setup_steps WHERE worktree_id = ?`, id); err != nil {
+			return 0, fmt.Errorf("clear the setup steps of resurrected main worktree %s: %w", path, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit resurrecting main worktree %s: %w", path, err)
+	}
+	return id, nil
 }
 
 // LookupMainWorktree returns the active main-wt row for repoID, or a
@@ -1164,11 +1202,26 @@ type RepoRef struct {
 	Path string
 }
 
-// MarkWorktreeDeleted sets the worktree's `deleted_at` to now.
+// MarkWorktreeDeleted sets the worktree's `deleted_at` to now and drops
+// its recorded setup steps explicitly: soft-deleted rows do not cascade.
 func (s *Store) MarkWorktreeDeleted(ctx context.Context, id int64) error {
-	_, err := s.DB.ExecContext(ctx,
-		"UPDATE worktrees SET deleted_at = ? WHERE id = ?", nowMillis(), id)
-	return err
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin marking worktree %d deleted: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE worktrees SET deleted_at = ? WHERE id = ?", nowMillis(), id); err != nil {
+		return fmt.Errorf("mark worktree %d deleted: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM setup_steps WHERE worktree_id = ?`, id); err != nil {
+		return fmt.Errorf("clear the setup steps of deleted worktree %d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit marking worktree %d deleted: %w", id, err)
+	}
+	return nil
 }
 
 // SaveInheritedEnv caches the user's shell env per worktree so the

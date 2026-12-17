@@ -201,13 +201,20 @@ type worktreeScope struct {
 
 // runTrigger runs trigger's actions for the scope's worktree.
 func (sc *worktreeScope) runTrigger(ctx context.Context, trigger hooks.Trigger, env map[string]string) (hooks.RunOutcome, error) {
+	if trigger == hooks.Setup && len(sc.cfg.Setup) == 0 {
+		return hooks.RunOutcome{}, nil
+	}
 	entries := trigger.Entries(&sc.cfg)
-	if len(entries) == 0 {
+	if trigger != hooks.Setup && len(entries) == 0 {
 		return hooks.RunOutcome{}, nil
 	}
 	hw, err := wtpkg.HookWorktree(ctx, sc.st, &sc.cfg, sc.repoRoot, sc.wt, sc.id)
 	if err != nil {
 		return hooks.RunOutcome{}, fmt.Errorf("%s: %w", trigger, err)
+	}
+	if trigger == hooks.Setup {
+		out, _, err := hooks.RunSetupTriggerForced(ctx, sc.st, sc.repoID, sc.id.WtID, sc.cfg.Setup, hw, env)
+		return out, err
 	}
 	out, _, err := hooks.RunTriggerEntries(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, entries, hw, env)
 	return out, err

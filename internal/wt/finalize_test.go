@@ -353,3 +353,51 @@ func TestRunLocalFinalizeRecordsMainWorktreePorts(t *testing.T) {
 		t.Fatalf("main port rows = %v, want web=18000", rows)
 	}
 }
+
+func TestForceSetUpLocalFinalizeRunsEveryStepAgain(t *testing.T) {
+	f := newFinalizeFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(f.wt, "composer.lock"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Setup: map[string]config.SetupStep{
+			"composer": {
+				Action:  config.Action{Run: []string{"mkdir -p vendor && echo run >> runs.txt"}},
+				Inputs:  []string{"composer.lock"},
+				Outputs: []string{"vendor"},
+			},
+		},
+	}
+	run := func(force bool) error {
+		fn := RunLocalFinalize
+		if force {
+			fn = ForceSetUpLocalFinalize
+		}
+		return fn(ctx, cfg, f.wt, f.wt, slug.Slug{Value: "wtslug", Source: slug.SourceTicket},
+			true, f.st, f.repoID, f.wtID, nil, false, nil)
+	}
+	if err := run(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(false); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(f.wt, "runs.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(strings.Fields(string(body))); got != 1 {
+		t.Fatalf("unchanged local finalize runs = %d, want 1", got)
+	}
+	if err := run(true); err != nil {
+		t.Fatal(err)
+	}
+	body, err = os.ReadFile(filepath.Join(f.wt, "runs.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(strings.Fields(string(body))); got != 2 {
+		t.Fatalf("forced local finalize runs = %d, want 2", got)
+	}
+}

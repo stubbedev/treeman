@@ -45,6 +45,7 @@ func TestFreshDBHasExpectedSchema(t *testing.T) {
 		"mysql_templates",
 		"pending_creates",
 		"repos",
+		"setup_steps",
 		"snapshot_connection_backfill",
 		"snapshots",
 		"template_db_built",

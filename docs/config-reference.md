@@ -227,6 +227,10 @@ setup:
         compose_project: '...'
         container_engine: '...'
         container_network: '...'
+        inputs:
+            - '...'
+        outputs:
+            - '...'
 # Lifecycle hooks fired around worktree create/delete/checkout,
 hooks:
     ready:
@@ -1091,7 +1095,7 @@ templates using the slug family, `{port.<slot>}` and
 
 ### SetupStep
 
-One named setup step: a `run` (string or list of strings) plus optional cwd + container wrapping. Steps run in parallel; commands inside a step run in sequence.
+One named setup step: a `run` (string or list of strings) plus optional cwd, container wrapping, inputs and outputs. Steps run in parallel; commands inside a step run in sequence.
 
 #### `run` *(one of: string, array of string)* — **required**
 
@@ -1124,6 +1128,14 @@ Container engine binary used for the exec wrap: `docker` (default), `podman`, `n
 #### `container_network` *(string)*
 
 Docker network to prefer when the container is attached to several. Part of the container lookup key shared with connection blocks.
+
+#### `inputs` *(array of string)*
+
+Globs relative to the worktree root whose contents determine whether the step may be skipped. A step without inputs always runs.
+
+#### `outputs` *(array of string)*
+
+Paths relative to the worktree root that the step produces. A step with inputs runs when any output is missing.
 
 ### SnapshotsConfig
 

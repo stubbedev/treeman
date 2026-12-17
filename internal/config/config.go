@@ -1546,24 +1546,34 @@ type HooksConfig struct {
 }
 
 // SetupStep is one named step of the `setup:` map. Its shape is an
-// Action: `run`, `cwd`, `continue_on_error` and the container keys.
+// Action: `run`, `cwd`, `continue_on_error` and the container keys,
+// plus optional `inputs` and `outputs`.
 // Steps run in parallel; commands inside a step run in sequence.
 type SetupStep struct {
 	Action `yaml:",inline"`
+
+	// Inputs are globs relative to the worktree root whose contents
+	// determine whether the step may be skipped. A step without inputs
+	// always runs.
+	Inputs []string `yaml:"inputs,omitempty"`
+
+	// Outputs are paths relative to the worktree root that the step
+	// produces. A step with inputs runs when any output is missing.
+	Outputs []string `yaml:"outputs,omitempty"`
 }
 
 func (s *SetupStep) UnmarshalYAML(node *yaml.Node) error {
-	a, err := decodeAction("setup step", node)
+	decoded, err := decodeSetupStep("setup step", node)
 	if err != nil {
 		return err
 	}
-	s.Action = a
+	*s = decoded
 	return nil
 }
 
-// MarshalYAML writes the embedded Action as the step's mapping.
+// MarshalYAML writes the step as its action mapping plus inputs/outputs.
 func (s SetupStep) MarshalYAML() (any, error) {
-	return s.Action, nil
+	return plainSetupStep{plainAction: plainAction(s.Action), Inputs: s.Inputs, Outputs: s.Outputs}, nil
 }
 
 // Action — one entry in a `hooks.<event>` list or one `setup:` step.
@@ -1649,6 +1659,14 @@ func (Action) JSONSchema() *jsonschema.Schema {
 // keys decode through yaml.v3's own field rules.
 type plainAction Action
 
+// plainSetupStep is SetupStep without its UnmarshalYAML, so the keys
+// other than `run` decode through yaml.v3's own field rules.
+type plainSetupStep struct {
+	plainAction `         yaml:",inline"`
+	Inputs      []string `yaml:"inputs,omitempty"`
+	Outputs     []string `yaml:"outputs,omitempty"`
+}
+
 // UnmarshalYAML decodes one action map. Accepts both `run: string`
 // and `run: [string, ...]`.
 func (a *Action) UnmarshalYAML(node *yaml.Node) error {
@@ -1661,24 +1679,9 @@ func (a *Action) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func decodeAction(owner string, node *yaml.Node) (Action, error) {
-	if node.Kind != yaml.MappingNode {
-		return Action{}, fmt.Errorf(
-			"%s (line %d): want a mapping; bare strings + list shorthands have been removed — wrap each action in `{ run: ... }`",
-			owner, node.Line,
-		)
-	}
-	var run *yaml.Node
-	rest := *node
-	rest.Content = make([]*yaml.Node, 0, len(node.Content))
-	for key, value := range mappingPairs(node) {
-		if key.Value == "run" {
-			run = value
-			continue
-		}
-		rest.Content = append(rest.Content, key, value)
-	}
-	if run == nil {
-		return Action{}, fmt.Errorf("%s (line %d): `run:` is required", owner, node.Line)
+	run, rest, err := splitRun(owner, node)
+	if err != nil {
+		return Action{}, err
 	}
 	var decoded plainAction
 	if err := rest.Decode(&decoded); err != nil {
@@ -1695,17 +1698,70 @@ func decodeAction(owner string, node *yaml.Node) (Action, error) {
 	return Action(decoded), nil
 }
 
+func decodeSetupStep(owner string, node *yaml.Node) (SetupStep, error) {
+	run, rest, err := splitRun(owner, node)
+	if err != nil {
+		return SetupStep{}, err
+	}
+	var decoded plainSetupStep
+	if err := rest.Decode(&decoded); err != nil {
+		return SetupStep{}, fmt.Errorf("%s (line %d): %w", owner, node.Line, err)
+	}
+	cmds, err := decodeRun(owner, run)
+	if err != nil {
+		return SetupStep{}, err
+	}
+	decoded.Run = cmds
+	if err := decoded.validate(fmt.Sprintf("%s (line %d)", owner, node.Line)); err != nil {
+		return SetupStep{}, err
+	}
+	return SetupStep{Action: Action(decoded.plainAction), Inputs: decoded.Inputs, Outputs: decoded.Outputs}, nil
+}
+
+func splitRun(owner string, node *yaml.Node) (*yaml.Node, *yaml.Node, error) {
+	if node.Kind != yaml.MappingNode {
+		return nil, nil, fmt.Errorf(
+			"%s (line %d): want a mapping; bare strings + list shorthands have been removed — wrap each action in `{ run: ... }`",
+			owner, node.Line,
+		)
+	}
+	var run *yaml.Node
+	rest := *node
+	rest.Content = make([]*yaml.Node, 0, len(node.Content))
+	for key, value := range mappingPairs(node) {
+		if key.Value == "run" {
+			run = value
+			continue
+		}
+		rest.Content = append(rest.Content, key, value)
+	}
+	if run == nil {
+		return nil, nil, fmt.Errorf("%s (line %d): `run:` is required", owner, node.Line)
+	}
+	return run, &rest, nil
+}
+
 func (*Action) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
 	walkMapping[plainAction](w, node, at)
 }
 
 func (*SetupStep) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
-	walkMapping[plainAction](w, node, at)
+	walkMapping[plainSetupStep](w, node, at)
 }
 
 func (SetupStep) JSONSchema() *jsonschema.Schema {
 	s := Action{}.JSONSchema()
-	s.Description = "One named setup step: a `run` (string or list of strings) plus optional cwd + container wrapping. Steps run in parallel; commands inside a step run in sequence."
+	s.Properties.Set("inputs", &jsonschema.Schema{
+		Type:        "array",
+		Items:       &jsonschema.Schema{Type: "string"},
+		Description: "Globs relative to the worktree root whose contents determine whether the step may be skipped. A step without inputs always runs.",
+	})
+	s.Properties.Set("outputs", &jsonschema.Schema{
+		Type:        "array",
+		Items:       &jsonschema.Schema{Type: "string"},
+		Description: "Paths relative to the worktree root that the step produces. A step with inputs runs when any output is missing.",
+	})
+	s.Description = "One named setup step: a `run` (string or list of strings) plus optional cwd, container wrapping, inputs and outputs. Steps run in parallel; commands inside a step run in sequence."
 	return s
 }
 

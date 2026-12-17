@@ -31,7 +31,7 @@ var handDecodedKeys = map[reflect.Type]reflect.Type{
 	reflect.TypeFor[WorkersSpec]():       reflect.TypeFor[plainWorkersSpec](),
 	reflect.TypeFor[Step]():              reflect.TypeFor[plainStep](),
 	reflect.TypeFor[Action]():            reflect.TypeFor[plainAction](),
-	reflect.TypeFor[SetupStep]():         reflect.TypeFor[plainAction](),
+	reflect.TypeFor[SetupStep]():         reflect.TypeFor[plainSetupStep](),
 	reflect.TypeFor[FilteredAction]():    reflect.TypeFor[filteredActionKeys](),
 	reflect.TypeFor[ConnectionsConfig](): reflect.TypeFor[ConnectionsConfig](),
 	reflect.TypeFor[FileRule]():          reflect.TypeFor[plainFileRule](),

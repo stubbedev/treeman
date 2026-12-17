@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/resolve"
 )
@@ -33,52 +35,124 @@ func checkHooks(repoRoot string) Result {
 	if err != nil {
 		return Result{Name: hooksCheck, Status: StatusSkip, Detail: "config not loadable: " + err.Error()}
 	}
-	steps := hooks.Setup.Actions(&cfg)
-	if len(steps) == 0 {
+	if len(cfg.Setup) == 0 {
 		return Result{Name: hooksCheck, Status: StatusSkip, Detail: fmt.Sprintf("no %s steps", hooks.Setup)}
 	}
 	bootScripts := repoBootScripts(repoRoot)
-	if len(bootScripts) == 0 {
-		return Result{
-			Name:   hooksCheck,
-			Status: StatusOK,
-			Detail: fmt.Sprintf(
-				"%d %s step(s); no framework boot scripts in the repo's manifests",
-				len(steps),
-				hooks.Setup,
-			),
-		}
-	}
 
-	var risky []string
-	for _, a := range steps {
-		for _, step := range a.Run {
-			if mgr := bootingPackageManager(step); mgr != "" && bootScripts[mgr] != "" && !scriptsDisarmed(step, mgr) {
-				risky = append(risky, fmt.Sprintf("%q (%s runs %s)", step, mgr, bootScripts[mgr]))
+	var risky, missing, hints []string
+	for _, name := range sortedSetupSteps(cfg) {
+		step := cfg.Setup[name]
+		for _, cmd := range step.Run {
+			mgr, ok := installManagerIn(cmd)
+			if !ok {
+				continue
+			}
+			if len(step.Inputs) == 0 {
+				suggestion := fmt.Sprintf("add `inputs: [%s]` to setup.%s so treeman skips it when they are unchanged",
+					strings.Join(mgr.inputs, ", "), name)
+				missing = append(missing, fmt.Sprintf("setup.%s: %q declares no inputs (suggested lockfile: %s)", name, cmd, mgr.lockfile))
+				hints = append(hints, suggestion)
+			}
+			if manifest := bootingPackageManager(cmd); manifest != "" && bootScripts[manifest] != "" && !scriptsDisarmed(cmd, manifest) {
+				risky = append(risky, fmt.Sprintf("%q (%s runs %s)", cmd, manifest, bootScripts[manifest]))
 			}
 		}
 	}
-	if len(risky) == 0 {
-		return Result{
-			Name:   hooksCheck,
-			Status: StatusOK,
-			Detail: fmt.Sprintf("%d %s step(s); no unguarded dependency install", len(steps), hooks.Setup),
+	if len(risky) == 0 && len(missing) == 0 {
+		detail := fmt.Sprintf("%d %s step(s); no unguarded dependency install", len(cfg.Setup), hooks.Setup)
+		if len(bootScripts) == 0 {
+			detail = fmt.Sprintf("%d %s step(s); no framework boot scripts in the repo's manifests", len(cfg.Setup), hooks.Setup)
 		}
+		return Result{Name: hooksCheck, Status: StatusOK, Detail: detail}
+	}
+	var details, allHints []string
+	if len(risky) > 0 {
+		details = append(details, fmt.Sprintf(
+			"%s installs dependencies with framework boot scripts armed, but the engine databases do not exist in that phase: %s",
+			hooks.Setup, strings.Join(risky, "; ")))
+		allHints = append(allHints, fmt.Sprintf(
+			"disarm the scripts in this phase (`composer install --no-scripts` / `npm install --ignore-scripts`) and re-run them from "+
+				"%s, or move the whole install there — see the Laravel recipe in docs/configuration.md#hooks",
+			hooks.Ready))
+	}
+	if len(missing) > 0 {
+		details = append(details, "setup steps install dependencies without inputs: "+strings.Join(missing, "; "))
+		allHints = append(allHints, strings.Join(hints, "; "))
 	}
 	return Result{
 		Name:   hooksCheck,
 		Status: StatusWarn,
-		Detail: fmt.Sprintf(
-			"%s installs dependencies with framework boot scripts armed, but the engine databases do not exist in that phase: %s",
-			hooks.Setup,
-			strings.Join(risky, "; "),
-		),
-		Hint: fmt.Sprintf(
-			"disarm the scripts in this phase (`composer install --no-scripts` / `npm install --ignore-scripts`) and re-run them from "+
-				"%s, or move the whole install there — see the Laravel recipe in docs/configuration.md#hooks",
-			hooks.Ready,
-		),
+		Detail: strings.Join(details, "; "),
+		Hint:   strings.Join(allHints, "; "),
 	}
+}
+
+func sortedSetupSteps(cfg config.Config) []string {
+	names := make([]string, 0, len(cfg.Setup))
+	for name := range cfg.Setup {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+type installManager struct {
+	name     string
+	manifest string
+	inputs   []string
+	lockfile string
+	commands []string
+}
+
+var installManagers = []installManager{
+	{
+		name:     "pnpm",
+		manifest: "npm",
+		inputs:   []string{"package.json", "pnpm-lock.yaml"},
+		lockfile: "pnpm-lock.yaml",
+		commands: []string{"pnpm install"},
+	},
+	{name: "bun", manifest: "npm", inputs: []string{"package.json", "bun.lock"}, lockfile: "bun.lock", commands: []string{"bun install"}},
+	{
+		name:     "yarn",
+		manifest: "npm",
+		inputs:   []string{"package.json", "yarn.lock"},
+		lockfile: "yarn.lock",
+		commands: []string{"yarn install"},
+	},
+	{
+		name:     "npm",
+		manifest: "npm",
+		inputs:   []string{"package.json", "package-lock.json"},
+		lockfile: "package-lock.json",
+		commands: []string{"npm install", "npm ci"},
+	},
+	{
+		name:     "composer",
+		manifest: "composer",
+		inputs:   []string{"composer.json", "composer.lock"},
+		lockfile: "composer.lock",
+		commands: []string{"composer install", "composer update", "composer dump-autoload"},
+	},
+	{name: "uv", inputs: []string{"pyproject.toml", "uv.lock"}, lockfile: "uv.lock", commands: []string{"uv sync", "uv pip install"}},
+	{name: "poetry", inputs: []string{"pyproject.toml", "poetry.lock"}, lockfile: "poetry.lock", commands: []string{"poetry install"}},
+	{name: "pip", inputs: []string{"requirements.txt"}, lockfile: "requirements.txt", commands: []string{"pip install"}},
+	{name: "go", inputs: []string{"go.mod", "go.sum"}, lockfile: "go.sum", commands: []string{"go mod download"}},
+	{name: "cargo", inputs: []string{"Cargo.toml", "Cargo.lock"}, lockfile: "Cargo.lock", commands: []string{"cargo fetch"}},
+	{name: "bundle", inputs: []string{"Gemfile", "Gemfile.lock"}, lockfile: "Gemfile.lock", commands: []string{"bundle install"}},
+}
+
+func installManagerIn(step string) (installManager, bool) {
+	s := strings.ToLower(step)
+	for _, m := range installManagers {
+		for _, cmd := range m.commands {
+			if strings.Contains(s, cmd) {
+				return m, true
+			}
+		}
+	}
+	return installManager{}, false
 }
 
 // reEnvGuard matches an inline env assignment at the start of the step
@@ -90,17 +164,11 @@ var reEnvGuard = regexp.MustCompile(`(^|&&\s*|;\s*|\|\|\s*)[A-Za-z_][A-Za-z0-9_]
 // whose post-install scripts can boot the app. Returns the manifest key
 // ("composer" / "npm") the scripts would come from, or "".
 func bootingPackageManager(step string) string {
-	s := strings.ToLower(step)
-	switch {
-	case strings.Contains(s, "composer install"), strings.Contains(s, "composer update"),
-		strings.Contains(s, "composer dump-autoload"):
-		return "composer"
-	case strings.Contains(s, "npm install"), strings.Contains(s, "npm ci"),
-		strings.Contains(s, "yarn install"), strings.Contains(s, "pnpm install"),
-		strings.Contains(s, "bun install"):
-		return "npm"
+	mgr, ok := installManagerIn(step)
+	if !ok {
+		return ""
 	}
-	return ""
+	return mgr.manifest
 }
 
 // scriptsDisarmed reports whether the step already opts out of the

@@ -17,9 +17,15 @@ type Warning struct {
 
 type Summary struct {
 	warnings []Warning
+	// SetupRan records that the finalize's setup run executed at least
+	// one step.
+	SetupRan bool
 }
 
 func (s *Summary) Record(phase Trigger, out RunOutcome, runIDs []int64) {
+	if phase == Setup && len(out.Groups) > 0 {
+		s.SetupRan = true
+	}
 	for i, g := range out.Groups {
 		if g.ExitCode == 0 || !g.ContinueOnError {
 			continue

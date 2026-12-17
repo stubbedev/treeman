@@ -172,6 +172,27 @@ func SetUpWorktree(
 	repoPath, worktreePath string,
 	inheritedEnv map[string]string, skipPrepare bool,
 ) error {
+	return setUpWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, skipPrepare, setupNow)
+}
+
+// ForceSetUpWorktree is SetUpWorktree ignoring the recorded setup-step
+// hashes so every setup step runs again.
+func ForceSetUpWorktree(
+	ctx context.Context,
+	st *State,
+	repoPath, worktreePath string,
+	inheritedEnv map[string]string, skipPrepare bool,
+) error {
+	return setUpWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, skipPrepare, setupForce)
+}
+
+func setUpWorktree(
+	ctx context.Context,
+	st *State,
+	repoPath, worktreePath string,
+	inheritedEnv map[string]string, skipPrepare bool,
+	intent setupIntent,
+) error {
 	setUpBefore, err := st.Store.WorktreeAtPathSetUp(ctx, repoPath, worktreePath)
 	if err != nil {
 		return err
@@ -179,7 +200,7 @@ func SetUpWorktree(
 	for {
 		claimed := false
 		err := finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, skipPrepare,
-			setupNow, nil,
+			intent, nil,
 			func(cancel context.CancelCauseFunc) bool {
 				claimed = st.MarkFinalizeInFlight(worktreePath, cancel)
 				return claimed
@@ -190,7 +211,7 @@ func SetUpWorktree(
 		if err := st.awaitFinalizeCleared(ctx, worktreePath); err != nil {
 			return fmt.Errorf("wait for the running finalize of %s to end before setting it up: %w", worktreePath, err)
 		}
-		if setUpBefore {
+		if setUpBefore || intent == setupForce {
 			continue
 		}
 		done, err := setUpAndReady(ctx, st, repoPath, worktreePath)
@@ -306,6 +327,7 @@ func finalizeWorktree(
 	}
 	summary := &hooks.Summary{}
 	lease = st.leaseFinalize(context.WithValue(ctx, hookSummaryKey{}, summary), wtRoot)
+	lease.forceSetup = intent == setupForce
 	defer lease.end()
 	ctx = lease.ctx
 
@@ -708,7 +730,8 @@ func runFinalizeSetupPipeline(
 	inputsWatcher().ensure(ctx, st, repoRoot, wtRoot, repoID, wtID)
 	target := hookTarget{
 		cfg: cfg, repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID,
-		id: wt.Identity{Slug: sl, WtID: wtID, IsMain: isMain},
+		id:         wt.Identity{Slug: sl, WtID: wtID, IsMain: isMain},
+		forceSetup: lease.forceSetup,
 	}
 	if err := runTriggerActions(ctx, st, hooks.Setup, cfg, target, inheritedEnv); err != nil {
 		if ctx.Err() == nil {
@@ -1518,6 +1541,7 @@ type hookTarget struct {
 	repoRoot, wtRoot string
 	repoID           int64
 	id               wt.Identity
+	forceSetup       bool
 }
 
 // worktree is the target as its hooks see it, built when a trigger
@@ -1552,8 +1576,10 @@ func runTriggerActions(
 	target hookTarget,
 	inheritedEnv map[string]string,
 ) error {
-	entries := trigger.Entries(cfg)
-	if len(entries) == 0 {
+	if trigger == hooks.Setup && len(cfg.Setup) == 0 {
+		return nil
+	}
+	if trigger != hooks.Setup && len(trigger.Entries(cfg)) == 0 {
 		return nil
 	}
 	hw, err := target.worktree(ctx, st)
@@ -1561,7 +1587,28 @@ func runTriggerActions(
 		return fmt.Errorf("%s: %w", trigger, err)
 	}
 	progress.Report(ctx)
-	out, runIDs, err := hooks.RunTriggerEntries(ctx, st.Store, target.repoID, target.id.WtID, trigger, entries, hw, inheritedEnv)
+	var (
+		out    hooks.RunOutcome
+		runIDs []int64
+	)
+	if trigger == hooks.Setup {
+		if target.forceSetup {
+			out, runIDs, err = hooks.RunSetupTriggerForced(ctx, st.Store, target.repoID, target.id.WtID, cfg.Setup, hw, inheritedEnv)
+		} else {
+			out, runIDs, err = hooks.RunSetupTrigger(ctx, st.Store, target.repoID, target.id.WtID, cfg.Setup, hw, inheritedEnv)
+		}
+	} else {
+		out, runIDs, err = hooks.RunTriggerEntries(
+			ctx,
+			st.Store,
+			target.repoID,
+			target.id.WtID,
+			trigger,
+			trigger.Entries(cfg),
+			hw,
+			inheritedEnv,
+		)
+	}
 	progress.Report(ctx)
 	if summary, ok := ctx.Value(hookSummaryKey{}).(*hooks.Summary); ok {
 		summary.Record(trigger, out, runIDs)

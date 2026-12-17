@@ -50,6 +50,7 @@ func TestSchemaAndLoaderAgreeOnKeys(t *testing.T) {
 		{"workers mapping without count", "stores:\n  app:\n    engine: mysql\n    name: app_{slug}\n    workers: {name: 'w_{n}'}\n", false},
 		{"hook action", "hooks:\n  checkout:\n    - run: make\n      cwd: app\n", true},
 		{"setup step", "setup:\n  composer:\n    run: [composer install, composer dump-autoload]\n    cwd: .\n", true},
+		{"setup step inputs and outputs", "setup:\n  composer:\n    run: composer install\n    inputs: [composer.json, composer.lock]\n    outputs: [vendor]\n", true},
 		{"setup step typo", "setup:\n  composer:\n    run: make\n    cdir: .\n", false},
 		{"removed setup hook", "hooks:\n  create-before-engines:\n    - run: make\n", false},
 		{"removed hook trigger", "hooks:\n  on-create-before-engines:\n    - run: make\n", false},

@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
+	"github.com/stubbedev/treeman/internal/runid"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -99,5 +101,131 @@ stores:
 	}
 	if _, err := os.Stat(filepath.Join(wt, "migrated")); err == nil {
 		t.Fatal("prepare ran after a failed setup step")
+	}
+}
+
+func newBranchSwitchRepo(t *testing.T) (repo, wt string) {
+	t.Helper()
+	requireGitAutofetch(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TREEMAN_CONFIG", "")
+	repo = filepath.Join(t.TempDir(), "repo")
+	gitRun(t, "", "init", "-q", "-b", "main", repo)
+	gitRun(t, repo, "config", "user.email", "t@t")
+	gitRun(t, repo, "config", "user.name", "t")
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".treeman.yaml", `auto_fetch:
+  enabled: false
+setup:
+  composer:
+    run: "mkdir -p vendor && echo composer >> runs.txt"
+    inputs: [composer.lock]
+    outputs: [vendor]
+  node:
+    run: "mkdir -p node_modules && echo node >> runs.txt"
+    inputs: [package-lock.json]
+    outputs: [node_modules]
+`)
+	write("composer.lock", "c1\n")
+	write("package-lock.json", "n1\n")
+	gitRun(t, repo, "add", ".")
+	gitRun(t, repo, "commit", "-q", "-m", "initial")
+	gitRun(t, repo, "checkout", "-q", "-b", "node-change")
+	write("package-lock.json", "n2\n")
+	gitRun(t, repo, "commit", "-q", "-am", "change node lockfile")
+	gitRun(t, repo, "checkout", "-q", "main")
+	gitRun(t, repo, "branch", "identical", "main")
+	wt = filepath.Join(repo, ".worktrees", "same")
+	gitRun(t, repo, "worktree", "add", "-q", "-b", "same", wt, "main")
+	return repo, wt
+}
+
+func setupRuns(t *testing.T, wt string) []string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(wt, "runs.txt"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.Sorted(slices.Values(strings.Fields(string(body))))
+}
+
+func TestBranchSwitchRunsOnlySetupStepsWhoseLockfilesChanged(t *testing.T) {
+	requireGitAutofetch(t)
+	repo, wt := newBranchSwitchRepo(t)
+	st := newTestState(t)
+	ctx := t.Context()
+	env := map[string]string{"PATH": os.Getenv("PATH")}
+	if err := SetUpWorktree(ctx, st, repo, wt, env, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := setupRuns(t, wt); !slices.Equal(got, []string{"composer", "node"}) {
+		t.Fatalf("initial setup runs = %v, want composer and node", got)
+	}
+	gitRun(t, wt, "checkout", "-q", "identical")
+	if err := FinalizeWorktreeForHead(ctx, st, repo, wt, env); err != nil {
+		t.Fatal(err)
+	}
+	if got := setupRuns(t, wt); !slices.Equal(got, []string{"composer", "node"}) {
+		t.Fatalf("identical lockfiles ran setup: %v", got)
+	}
+	gitRun(t, wt, "checkout", "-q", "node-change")
+	if err := FinalizeWorktreeForHead(ctx, st, repo, wt, env); err != nil {
+		t.Fatal(err)
+	}
+	if got := setupRuns(t, wt); !slices.Equal(got, []string{"composer", "node", "node"}) {
+		t.Fatalf("only the changed lockfile's step should run, got %v", got)
+	}
+	if err := ForceSetUpWorktree(ctx, st, repo, wt, env, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := setupRuns(t, wt); !slices.Equal(got, []string{"composer", "composer", "node", "node", "node"}) {
+		t.Fatalf("force setup runs = %v, want every step again", got)
+	}
+	if err := SetUpWorktree(ctx, st, repo, wt, env, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := setupRuns(t, wt); len(got) != 5 {
+		t.Fatalf("unchanged finalize re-ran steps: %v", got)
+	}
+}
+
+func TestHookSummaryRecordsASetupRunThatExecutedAStep(t *testing.T) {
+	repo, wt := newHookRepoWithConfig(t, "setup:\n  deps:\n    run: \"true\"\n")
+	st := newTestState(t)
+	ctx := t.Context()
+	summary := &hooks.Summary{}
+	ctx = context.WithValue(ctx, hookSummaryKey{}, summary)
+	ctx = runid.With(ctx, "run12345")
+	row, err := st.Store.EnsureRepo(ctx, repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtID, err := st.Store.EnsureWorktree(ctx, row, wt, "feat", "feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Setup: map[string]config.SetupStep{
+		"deps": {Action: config.Action{Run: []string{"true"}}},
+	}}
+	var progress finalizeProgress
+	if _, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, wt), st, &cfg, repo, wt,
+		slug.Slug{Value: "feat"}, false, row, wtID, nil, false, nil, &progress); err != nil {
+		t.Fatal(err)
+	}
+	if !summary.SetupRan {
+		t.Fatal("summary did not record that the setup run executed a step")
 	}
 }

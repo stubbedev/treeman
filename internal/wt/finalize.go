@@ -31,6 +31,46 @@ func RunLocalFinalize(
 	skipPrepare bool,
 	sink Sink,
 ) error {
+	return runLocalFinalize(ctx, cfg, repoRoot, wtPath, sl, isMain, st, repoID, wtID, env, skipPrepare, sink, localSetupWhenDue)
+}
+
+// ForceSetUpLocalFinalize is RunLocalFinalize ignoring the recorded
+// setup-step hashes so every setup step runs again.
+func ForceSetUpLocalFinalize(
+	ctx context.Context,
+	cfg *config.Config,
+	repoRoot, wtPath string,
+	sl slug.Slug,
+	isMain bool,
+	st *store.Store,
+	repoID, wtID int64,
+	env map[string]string,
+	skipPrepare bool,
+	sink Sink,
+) error {
+	return runLocalFinalize(ctx, cfg, repoRoot, wtPath, sl, isMain, st, repoID, wtID, env, skipPrepare, sink, localSetupForce)
+}
+
+type localSetupMode uint8
+
+const (
+	localSetupWhenDue localSetupMode = iota
+	localSetupForce
+)
+
+func runLocalFinalize(
+	ctx context.Context,
+	cfg *config.Config,
+	repoRoot, wtPath string,
+	sl slug.Slug,
+	isMain bool,
+	st *store.Store,
+	repoID, wtID int64,
+	env map[string]string,
+	skipPrepare bool,
+	sink Sink,
+	mode localSetupMode,
+) error {
 	if sink == nil {
 		sink = NoopSink{}
 	}
@@ -55,6 +95,7 @@ func RunLocalFinalize(
 	run := &localFinalize{
 		cfg: cfg, repoRoot: repoRoot, wtPath: wtPath, sl: sl, isMain: isMain,
 		st: st, repoID: repoID, wtID: wtID, env: env, sink: sink,
+		forceSetup: mode == localSetupForce,
 	}
 	setupFinished, err := run.steps(ctx, skipPrepare)
 	if err != nil {
@@ -75,19 +116,35 @@ type localFinalize struct {
 	repoID, wtID     int64
 	env              map[string]string
 	sink             Sink
+	forceSetup       bool
 	summary          hooks.Summary
 }
 
 func (r *localFinalize) runTrigger(ctx context.Context, trigger hooks.Trigger) error {
+	if trigger == hooks.Setup && len(r.cfg.Setup) == 0 {
+		return nil
+	}
 	entries := trigger.Entries(r.cfg)
-	if len(entries) == 0 {
+	if trigger != hooks.Setup && len(entries) == 0 {
 		return nil
 	}
 	hw, err := HookWorktree(ctx, r.st, r.cfg, r.repoRoot, r.wtPath, Identity{Slug: r.sl, WtID: r.wtID, IsMain: r.isMain})
 	if err != nil {
 		return fmt.Errorf("%s: %w", trigger, err)
 	}
-	out, runIDs, err := hooks.RunTriggerEntries(ctx, r.st, r.repoID, r.wtID, trigger, entries, hw, r.env)
+	var (
+		out    hooks.RunOutcome
+		runIDs []int64
+	)
+	if trigger == hooks.Setup {
+		if r.forceSetup {
+			out, runIDs, err = hooks.RunSetupTriggerForced(ctx, r.st, r.repoID, r.wtID, r.cfg.Setup, hw, r.env)
+		} else {
+			out, runIDs, err = hooks.RunSetupTrigger(ctx, r.st, r.repoID, r.wtID, r.cfg.Setup, hw, r.env)
+		}
+	} else {
+		out, runIDs, err = hooks.RunTriggerEntries(ctx, r.st, r.repoID, r.wtID, trigger, entries, hw, r.env)
+	}
 	r.summary.Record(trigger, out, runIDs)
 	if err != nil {
 		return err

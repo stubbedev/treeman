@@ -216,6 +216,11 @@ func runOneTask(ctx context.Context, st *State, task rpc.Task) (json.RawMessage,
 }
 
 func runTaskWorktreeFinalize(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
+	args := rpc.WorktreeFinalizeArgsOf(task)
+	if args.ForceSetup {
+		return nil, ForceSetUpWorktree(ctx, st, task.RepoPath, task.WorktreePath, task.InheritedEnv,
+			rpc.FlagParam(task, rpc.ParamSkipPrepare))
+	}
 	return nil, SetUpWorktree(ctx, st, task.RepoPath, task.WorktreePath, task.InheritedEnv,
 		rpc.FlagParam(task, rpc.ParamSkipPrepare))
 }
@@ -361,7 +366,12 @@ func runTaskHookRun(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if err != nil {
 		return nil, fmt.Errorf("run_plan hook_run: %w", err)
 	}
-	out, _, err := hooks.RunTriggerEntries(ctx, st.Store, id.repoID, id.wtID, trigger, trigger.Entries(&id.cfg), hw, task.InheritedEnv)
+	var out hooks.RunOutcome
+	if trigger == hooks.Setup {
+		out, _, err = hooks.RunSetupTriggerForced(ctx, st.Store, id.repoID, id.wtID, id.cfg.Setup, hw, task.InheritedEnv)
+	} else {
+		out, _, err = hooks.RunTriggerEntries(ctx, st.Store, id.repoID, id.wtID, trigger, trigger.Entries(&id.cfg), hw, task.InheritedEnv)
+	}
 	if err != nil {
 		return nil, err
 	}

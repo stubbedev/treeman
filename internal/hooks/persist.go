@@ -147,13 +147,21 @@ func persistGroup(
 // the phase began even when every group succeeds and the only signal
 // would otherwise be a single hooks:end. Safe to call with st == nil.
 func EmitHookStart(ctx context.Context, st *store.Store, repoID, wtID int64, phase Trigger, entryCount int) int64 {
+	return emitHookStart(ctx, st, repoID, wtID, phase, entryCount, nil)
+}
+
+func emitHookStart(ctx context.Context, st *store.Store, repoID, wtID int64, phase Trigger, entryCount int, skipped []string) int64 {
 	now := time.Now().UnixMilli()
 	if st == nil || wtID == 0 {
 		return now
 	}
+	payload := map[string]any{"groups": entryCount}
+	msg := fmt.Sprintf("groups=%d", entryCount)
+	if len(skipped) > 0 {
+		payload["skipped"] = skipped
+		msg += fmt.Sprintf(" skipped=%d", len(skipped))
+	}
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtHooksStart,
-		fmt.Sprintf("groups=%d", entryCount),
-		repoID, wtID, phase.String(), 0,
-		map[string]any{"groups": entryCount})
+		msg, repoID, wtID, phase.String(), 0, payload)
 	return now
 }

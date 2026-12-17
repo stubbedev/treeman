@@ -83,6 +83,7 @@ func (c *Config) Validate() error {
 		if !IDPattern.MatchString(name) {
 			errs = append(errs, fmt.Errorf("setup.%s: step name %q must match %s", name, name, IDPattern))
 		}
+		errs = append(errs, validateSetupStep("setup."+name, c.Setup[name])...)
 	}
 
 	for _, path := range slices.Sorted(maps.Keys(c.Files)) {
@@ -338,6 +339,43 @@ func serverOrDefault(host string, port, defaultPort uint16) template.Server {
 		srv.Port = defaultPort
 	}
 	return srv
+}
+
+// validateSetupStep checks the worktree-relative paths of one setup
+// step: inputs are globs, outputs are literal paths, and neither may
+// escape the worktree.
+func validateSetupStep(path string, step SetupStep) []error {
+	var errs []error
+	for i, in := range step.Inputs {
+		if err := validateWorktreeRelativePath(fmt.Sprintf("%s.inputs[%d]", path, i), in); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for i, out := range step.Outputs {
+		at := fmt.Sprintf("%s.outputs[%d]", path, i)
+		if err := validateWorktreeRelativePath(at, out); err != nil {
+			errs = append(errs, err)
+		} else if HasGlobMeta(out) {
+			errs = append(errs, fmt.Errorf("%s: %q must be a literal path (outputs do not expand globs)", at, out))
+		}
+	}
+	return errs
+}
+
+func validateWorktreeRelativePath(path, value string) error {
+	if value == "" {
+		return fmt.Errorf("%s: path must not be empty", path)
+	}
+	if filepath.IsAbs(value) || strings.HasPrefix(value, "/") || strings.HasPrefix(value, "\\") {
+		return fmt.Errorf("%s: %q must be a relative path inside the worktree", path, value)
+	}
+	slash := strings.ReplaceAll(value, "\\", "/")
+	for seg := range strings.SplitSeq(slash, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%s: %q must not escape the worktree (no %q segments)", path, value, "..")
+		}
+	}
+	return nil
 }
 
 func validatePortSlot(name string, spec PortSpec) error {

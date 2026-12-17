@@ -368,6 +368,7 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | Flag | Usage |
 |---|---|
 | `--local` | run setup + prepare in this process instead of dispatching to the daemon |
+| `--force-setup` | ignore recorded setup-step hashes and run every setup step |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 

@@ -230,6 +230,7 @@ const (
 	ParamNoFetch      = "no_fetch"
 	ParamSkipHooks    = "skip_hooks"
 	ParamSkipPrepare  = "skip_prepare"
+	ParamForceSetup   = "force_setup"
 	ParamWait         = "wait"
 	ParamSetup        = "setup"
 	ParamFresh        = "fresh"
@@ -435,11 +436,35 @@ func WorktreeCreateArgsOf(t Task) WorktreeCreateArgs {
 	}
 }
 
+// WorktreeFinalizeArgs is the typed form of a TaskWorktreeFinalize's
+// Params.
+type WorktreeFinalizeArgs struct {
+	// ForceSetup ignores the recorded setup-step hashes and runs every
+	// setup step again.
+	ForceSetup bool
+}
+
+// Task builds the TaskWorktreeFinalize that sets the worktree at
+// worktreePath in repoPath up now, carrying the caller's inherited env.
+func (a WorktreeFinalizeArgs) Task(repoPath, worktreePath string, inheritedEnv map[string]string) Task {
+	params := map[string]string{}
+	setFlagParam(params, ParamForceSetup, a.ForceSetup)
+	if len(params) == 0 {
+		params = nil
+	}
+	return Task{Type: TaskWorktreeFinalize, RepoPath: repoPath, WorktreePath: worktreePath, Params: params, InheritedEnv: inheritedEnv}
+}
+
+// WorktreeFinalizeArgsOf decodes a TaskWorktreeFinalize's Params.
+func WorktreeFinalizeArgsOf(t Task) WorktreeFinalizeArgs {
+	return WorktreeFinalizeArgs{ForceSetup: FlagParam(t, ParamForceSetup)}
+}
+
 // WorktreeFinalizeTask builds the TaskWorktreeFinalize that sets the
 // worktree at worktreePath in repoPath up now, carrying the caller's
 // inherited env.
 func WorktreeFinalizeTask(repoPath, worktreePath string, inheritedEnv map[string]string) Task {
-	return Task{Type: TaskWorktreeFinalize, RepoPath: repoPath, WorktreePath: worktreePath, InheritedEnv: inheritedEnv}
+	return WorktreeFinalizeArgs{}.Task(repoPath, worktreePath, inheritedEnv)
 }
 
 // PrepareArgs is the typed form of a TaskPrepare's Params, shared by

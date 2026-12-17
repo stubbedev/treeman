@@ -1687,6 +1687,7 @@ func wtFinalize() *cli.Command {
 		ShellComplete: completeWorktrees,
 		Flags: append([]cli.Flag{
 			&cli.BoolFlag{Name: "local", Usage: "run setup + prepare in this process instead of dispatching to the daemon"},
+			&cli.BoolFlag{Name: "force-setup", Usage: "ignore recorded setup-step hashes and run every setup step"},
 		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			wait, err := waitFrom(c)
@@ -1701,10 +1702,11 @@ func wtFinalize() *cli.Command {
 			if err != nil {
 				return err
 			}
+			forceSetup := c.Bool("force-setup")
 			if c.Bool("local") {
-				err = runLocalFinalizeFlow(ctx, target.RepoRoot, target.Path)
+				err = runLocalFinalizeFlow(ctx, target.RepoRoot, target.Path, forceSetup)
 			} else {
-				err = dispatchTask(ctx, finalizeTask(target.RepoRoot, target.Path), wait, "finalize")
+				err = dispatchTask(ctx, finalizeTaskFor(target.RepoRoot, target.Path, forceSetup), wait, "finalize")
 			}
 			if err != nil {
 				return err
@@ -1728,7 +1730,7 @@ func wtFinalize() *cli.Command {
 // this runs. Routes through wt.ResolveIdentity so `wt finalize . --local`
 // at the repo root picks up the main-wt overlay/slug instead of producing
 // a path-hash slug that would corrupt the main row.
-func runLocalFinalizeFlow(ctx context.Context, repoRoot, wtPath string) error {
+func runLocalFinalizeFlow(ctx context.Context, repoRoot, wtPath string, forceSetup bool) error {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
 		return err
@@ -1747,7 +1749,11 @@ func runLocalFinalizeFlow(ctx context.Context, repoRoot, wtPath string) error {
 	if err != nil {
 		return err
 	}
-	return wt.RunLocalFinalize(
+	runFinalize := wt.RunLocalFinalize
+	if forceSetup {
+		runFinalize = wt.ForceSetUpLocalFinalize
+	}
+	return runFinalize(
 		ctx,
 		&cfg,
 		repoRoot,

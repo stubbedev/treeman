@@ -243,7 +243,11 @@ func decodeTaskResult(resp rpc.Response, label string, v any) error {
 // finalizeTask is the worktree-finalize tail (setup hooks + prepare) —
 // used by `wt finalize` and `main enable`.
 func finalizeTask(repoRoot, wtPath string) rpc.Task {
-	return rpc.WorktreeFinalizeTask(repoRoot, wtPath, shellenv.Inherited())
+	return finalizeTaskFor(repoRoot, wtPath, false)
+}
+
+func finalizeTaskFor(repoRoot, wtPath string, forceSetup bool) rpc.Task {
+	return rpc.WorktreeFinalizeArgs{ForceSetup: forceSetup}.Task(repoRoot, wtPath, shellenv.Inherited())
 }
 
 // writeConfig persists a CLI-rendered config body through the daemon —

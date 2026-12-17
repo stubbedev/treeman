@@ -282,6 +282,17 @@ list), `cwd`, `continue_on_error` and the container keys below. Setup runs
 after `files:` bring-in + patches and **before the engine databases exist**;
 logs are named `setup-<step>.log` in `.treeman-hooks/`.
 
+A step may declare `inputs:` (globs relative to the worktree root whose
+contents determine whether it may be skipped) and `outputs:` (literal
+paths relative to the worktree root that the step produces). A step is
+skipped when it declares inputs, the hash of its definition and matched
+input files equals the hash recorded when it last succeeded in this
+worktree, and every output exists. A step without inputs always runs.
+`treeman worktree finalize --force-setup` (and the MCP `hook_run` tool
+with `phase: setup`) ignores the recorded hashes and runs every step.
+`treeman doctor` warns when a setup step runs a known package manager
+without declaring inputs and suggests its lockfile.
+
 Each key under `hooks:` is an event name, and its value is a list of
 **actions**. Actions in the same list run in **parallel**; the `run:` field
 inside one action is the action's command list — commands chain sequentially

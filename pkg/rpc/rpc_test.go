@@ -296,3 +296,17 @@ func TestPrepareArgsRoundTrip(t *testing.T) {
 		t.Errorf("unset fields leaked onto the wire: %v", p)
 	}
 }
+
+func TestWorktreeFinalizeArgsForceSetupRoundTrip(t *testing.T) {
+	defaultTask := WorktreeFinalizeTask("/repo", "/repo/.worktrees/x", nil)
+	if defaultTask.Params != nil || WorktreeFinalizeArgsOf(defaultTask).ForceSetup {
+		t.Fatalf("default finalize task = %+v, want no params and ForceSetup false", defaultTask)
+	}
+	forced := WorktreeFinalizeArgs{ForceSetup: true}.Task("/repo", "/repo/.worktrees/x", map[string]string{"PATH": "/bin"})
+	if forced.Params[ParamForceSetup] != "1" {
+		t.Fatalf("forced task params = %v, want %s=1", forced.Params, ParamForceSetup)
+	}
+	if !WorktreeFinalizeArgsOf(forced).ForceSetup {
+		t.Fatal("WorktreeFinalizeArgsOf did not decode force_setup")
+	}
+}

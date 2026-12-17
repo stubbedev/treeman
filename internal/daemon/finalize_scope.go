@@ -14,6 +14,7 @@ type setupIntent int
 const (
 	setupWhenDue setupIntent = iota
 	setupNow
+	setupForce
 )
 
 type finalizeScope int
@@ -31,7 +32,7 @@ func (s finalizeScope) startMessage() string {
 }
 
 func setupScope(ctx context.Context, st *State, repoRoot, wtRoot string, intent setupIntent) (finalizeScope, error) {
-	if intent == setupNow {
+	if intent != setupWhenDue {
 		return scopeSetup, nil
 	}
 	setUp, err := st.Store.WorktreeAtPathSetUp(ctx, repoRoot, wtRoot)
