@@ -4551,25 +4551,35 @@ func resolveCloneNames(w *config.WorkersSpec, source string, tplCtx template.Con
 	return out, nil
 }
 
-// TeardownDatabases drops every per-worktree namespace declared by
+// TeardownDatabases drops the worktree's namespaces (DropDatabases)
+// and, with a worktree id, records the outcome on the worktree row
+// (RecordTeardownOutcome).
+func TeardownDatabases(
+	ctx context.Context,
+	cfg *config.Config,
+	sl string,
+	repoID, worktreeID int64,
+	st *store.Store,
+	slots *CloneSlots,
+) error {
+	err := DropDatabases(ctx, cfg, sl, repoID, worktreeID, st, slots)
+	if worktreeID <= 0 {
+		return err
+	}
+	return errors.Join(err, RecordTeardownOutcome(ctx, st, worktreeID, err))
+}
+
+// DropDatabases drops every per-worktree namespace declared by
 // cfg.Stores and returns every engine's failure, joined in StoreIDs
 // order. One engine failing doesn't stop the others: a missing redis
-// must not block dropping mysql.
+// must not block dropping mysql. It leaves the worktree row's
+// teardown outcome to the caller.
 //
 // Engines tear down in parallel: each one drives a different driver
 // (mysql + mongo + redis + ES) so there's no shared connection pool
 // to contend on, and a slow ES delete-by-prefix shouldn't gate the
 // fast mysql DROP DATABASE.
-//
-// With a worktree id, the outcome is recorded on the worktree row. A
-// failure is kept as its teardown_error, and the daemon retries it
-// after the row is marked deleted. The worktree's active-branch
-// markers stay, so the retry still captures each branch_scoped
-// namespace into its durable before dropping it. A success clears the
-// error and every marker, including markers for databases since
-// removed from config, so a worktree re-created at the same path
-// starts clean.
-func TeardownDatabases(
+func DropDatabases(
 	ctx context.Context,
 	cfg *config.Config,
 	sl string,
@@ -4604,16 +4614,17 @@ func TeardownDatabases(
 		})
 	}
 	wg.Wait()
-	err = errors.Join(errs...)
-	if worktreeID <= 0 {
-		return err
-	}
-	return errors.Join(err, recordTeardownOutcome(ctx, st, worktreeID, err))
+	return errors.Join(errs...)
 }
 
-// recordTeardownOutcome stores a worktree's teardown result: the error
-// to retry, or on success no pending error and no active-branch markers.
-func recordTeardownOutcome(ctx context.Context, st *store.Store, worktreeID int64, teardownErr error) error {
+// RecordTeardownOutcome stores a worktree's teardown result on its row.
+// A failure is kept as its teardown_error, and the daemon retries it
+// after the row is marked deleted. The worktree's active-branch markers
+// stay, so the retry still captures each branch_scoped namespace into
+// its durable before dropping it. A success clears the error and every
+// marker, including markers for stores since removed from config, so
+// a worktree re-created at the same path starts clean.
+func RecordTeardownOutcome(ctx context.Context, st *store.Store, worktreeID int64, teardownErr error) error {
 	if teardownErr != nil {
 		if err := st.SetTeardownError(ctx, worktreeID, teardownErr.Error()); err != nil {
 			return fmt.Errorf("record teardown error for worktree %d: %w", worktreeID, err)
