@@ -114,6 +114,7 @@ func TestDeleteDuringFinalize(t *testing.T) {
 	must(".treeman.yaml", `
 worktrees:
   root: .worktrees
+  setup: on-create
 hooks:
   create-before-engines:
     - run: sleep 2
@@ -262,6 +263,7 @@ func TestDeleteImmediatelyAfterCreate(t *testing.T) {
 	must(".treeman.yaml", `
 worktrees:
   root: .worktrees
+  setup: on-create
 connections:
   mysql:
     host: 127.0.0.1

@@ -390,9 +390,12 @@ func printCreateResult(res wt.CreateResult) {
 	case wt.CreatedReady:
 		PrintOK("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
 		PrintOK("setup + prepare complete")
+	case wt.CreatedDormant:
+		PrintOK("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
+		PrintOK("%s (treeman worktree finalize)", wt.DormantMessage)
 	default:
 		PrintOK("created worktree #%d slug=%s path=%s", res.WorktreeID, res.Slug, res.WtPath)
-		PrintOK("queued: setup + prepare on daemon — `treeman worktree wait %s` blocks until done and fails if setup fails", res.Slug)
+		PrintOK("queued: finalize on daemon — `treeman worktree wait %s` blocks until it is done and fails if it fails", res.Slug)
 	}
 	if len(res.Ports) > 0 {
 		names := make([]string, 0, len(res.Ports))

@@ -1325,6 +1325,15 @@
           },
           "type": "array",
           "description": "Paths (relative to the main worktree) to *copy* into each new\nworktree on create. Use for gitignored files that the worktree\nneeds in its own copy so it can be patched per-branch without\naffecting the main worktree's copy — e.g. `.env`, `.env.local`.\nGlob meta-characters expand against the main worktree root.\nDirectories are recursed; existing destinations are left alone\n(idempotent re-runs)."
+        },
+        "setup": {
+          "type": "string",
+          "enum": [
+            "on-use",
+            "on-create"
+          ],
+          "description": "When a new worktree runs its setup (create-before-engines hooks,\nengine prepare, create-after-engines hooks). `on-use` (the\ndefault) leaves a new worktree dormant, with only its checkout,\nlinks, copies, ports and patches, until its setup is asked for.\n`on-create` runs setup as soon as the worktree is created.",
+          "default": "on-use"
         }
       },
       "additionalProperties": false,

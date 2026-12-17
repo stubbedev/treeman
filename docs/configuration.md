@@ -32,6 +32,7 @@ worktrees:
   root: .worktrees                # default
   copies: [".env"]                # copied into each worktree (patched per-branch; never shared)
   links: ["node_modules"]         # symlinked from main (shared read-only cache)
+  setup: on-use                   # default; `on-create` runs setup as soon as a worktree is created
 
 env_sources:                       # credential-resolver READ list
   - .env
@@ -212,6 +213,22 @@ code path. The same applies to env files: only what
 The built-in framework presets exist solely as init-time templates
 and are listed by `treeman frameworks detect`. Copy fields in by hand for
 custom layouts.
+
+### When setup runs
+
+A new worktree is **dormant** until its setup is asked for: it has its
+checkout, `links`, `copies`, ports and `patches`, but no hook has run
+and no engine holds anything for it. Setup is the
+`create-before-engines` hooks, prepare and the `create-after-engines`
+hooks. It runs for a dormant worktree when you ask for it
+(`treeman worktree finalize`). Once a worktree has
+been set up, a branch switch re-runs setup as before; in a dormant
+worktree a branch switch only re-applies links, copies, ports and
+patches, and an edited input has no database to rebuild.
+
+`worktrees.setup: on-create` restores eager setup: every new worktree
+runs its setup right after it is created. The main worktree is always
+set up.
 
 ## Hooks
 

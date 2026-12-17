@@ -43,3 +43,27 @@ func TestRunRefusesWorktreeWhoseSetupFailed(t *testing.T) {
 		t.Errorf("a finalize that re-runs setup must prepare: %v", err)
 	}
 }
+
+func TestRunMarksADormantWorktreeSetUp(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "tm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	wt := t.TempDir()
+	repoID, _ := st.EnsureRepo(ctx, wt, "repo")
+	wtID, _ := st.EnsureWorktree(ctx, repoID, wt, "wtslug", "develop")
+
+	if _, err := Run(ctx, &config.Config{}, wt, slug.Slug{Value: "wtslug", Source: slug.SourceTicket}, st, repoID, wtID, nil); err != nil {
+		t.Fatal(err)
+	}
+	setUp, err := st.WorktreeSetUp(ctx, wtID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !setUp {
+		t.Fatal("a prepare must record the worktree as set up so no dormant worktree holds engine state")
+	}
+}

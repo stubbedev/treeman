@@ -83,12 +83,16 @@ and its retention rules.
 ## Lifecycle
 
 `treeman worktree create` checks the branch out, applies `copies`,
-`links` and `patches`, registers the worktree, then hands the rest to
-the daemon:
+`links` and `patches`, allocates ports and registers the worktree. The
+worktree is then **dormant**: it does checkout-level work only, in
+about a second and without waiting for a lifecycle slot. Its setup runs
+when it is asked for (`treeman worktree finalize`), or right away with `worktrees.setup: on-create`:
 
 1. `create-before-engines` hooks (dependency installs)
 2. prepare
 3. `create-after-engines` hooks (anything that boots the app)
+
+A branch switch re-runs setup only in a worktree that has been set up.
 
 Deletion mirrors it: `delete-before-engines` hooks, database drops,
 `delete-after-engines` hooks, `git worktree remove`. `checkout` hooks
@@ -102,6 +106,7 @@ each worktree as one of:
 
 | State | Meaning |
 |---|---|
+| `dormant` | checked out, setup not run yet; it runs on first use (`treeman worktree finalize`) |
 | `queued` | a create or delete is waiting for one of the daemon's `daemon.lifecycle_slots` (default 3) |
 | `preparing` | create is running |
 | `ready` | the last create or prepare succeeded |
@@ -118,8 +123,9 @@ them live, `treeman worktree show <name>` summarises one worktree, and
 `treemand` is a per-user daemon that runs hooks and prepares, watches
 inputs with fsnotify, fetches upstream on a timer (`auto_fetch`),
 sweeps old snapshots and logs, and serialises work per worktree. At
-most `daemon.lifecycle_slots` creates and deletes (default 3) run at
-once across every repo; the rest wait in the `queued` state. The
+most `daemon.lifecycle_slots` setups and deletes (default 3) run at
+once across every repo; the rest wait in the `queued` state. A create
+that leaves its worktree dormant takes no slot. The
 `treeman` CLI and the MCP server talk to it over a unix socket that only
 the owning user can connect to.
 

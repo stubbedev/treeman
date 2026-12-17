@@ -39,6 +39,27 @@ func TestPollFinalizeQuietPipedOutput(t *testing.T) {
 		}
 	})
 
+	t.Run("a dormant finalize ends the wait", func(t *testing.T) {
+		did, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/wt-dormant", "slug-dormant", "feature-dormant")
+		wtDormant := worktreeRow{ID: did, Slug: "slug-dormant", Branch: "feature-dormant", Path: "/tmp/repo/wt-dormant", CreatedAt: 1}
+		if err := st.WriteEvent(
+			ctx,
+			store.LevelInfo,
+			store.EvtWorktreeCreateDormant,
+			"checkout ready",
+			repoID,
+			did,
+			"",
+			0,
+			nil,
+		); err != nil {
+			t.Fatal(err)
+		}
+		if err := pollFinalize(ctx, st, wtDormant, store.Event{}, time.Now().Add(5*time.Second), 5*time.Second, true); err != nil {
+			t.Fatalf("pollFinalize should succeed on create:dormant, got %v", err)
+		}
+	})
+
 	t.Run("error event fails with the message", func(t *testing.T) {
 		// Fresh worktree so the earlier create:end can't satisfy the
 		// wait before the error row is reached.

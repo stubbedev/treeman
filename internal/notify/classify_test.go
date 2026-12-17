@@ -24,6 +24,9 @@ func TestBucketMapsLifecycleEvents(t *testing.T) {
 		// Terminal teardown completion is intentionally unmapped.
 		{store.EvtWorktreeDeleteEnd, "info", ""},
 		{store.EvtWorktreeReapEnd, "info", ""},
+		// A dormant worktree is not ready, so its checkout-only finalize
+		// does not announce it.
+		{store.EvtWorktreeCreateDormant, "info", ""},
 		// Unrelated events never notify.
 		{"auto_fetch_done", "info", ""},
 		{store.EvtConfigReload, "info", ""},

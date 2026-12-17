@@ -21,7 +21,7 @@ func TestFinalizeFailedDuringMergeReRunsWhenMergeClears(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	gitRun(t, "", "init", "-q", "-b", "main", repo)
 	gitRun(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
-	cfg := "auto_fetch:\n  enabled: false\nhooks:\n  create-before-engines:\n    - run: test -f merged\n"
+	cfg := "auto_fetch:\n  enabled: false\nworktrees:\n  setup: on-create\nhooks:\n  create-before-engines:\n    - run: test -f merged\n"
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -90,6 +90,7 @@ func TestFinalizeWaitsForGitToReleaseTheIndex(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	gitRun(t, "", "init", "-q", "-b", "main", repo)
 	gitRun(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	writeRepoConfig(t, repo, "worktrees:\n  setup: on-create\n")
 	wt := filepath.Join(repo, ".worktrees", "feat")
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "feat", wt)
 	gitDir, err := resolveGitDir(wt)

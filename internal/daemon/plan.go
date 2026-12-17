@@ -525,6 +525,19 @@ func runTaskConfigWrite(ctx context.Context, st *State, task rpc.Task) (json.Raw
 	return json.Marshal(map[string]any{"bytes": len(body)})
 }
 
+// waitedCreateStatus reports how a create whose tail ran inline ended:
+// set up, or dormant until its setup is asked for.
+func waitedCreateStatus(ctx context.Context, st *State, wtID int64) (wt.CreateStatus, error) {
+	setUp, err := st.Store.WorktreeSetUp(ctx, wtID)
+	if err != nil {
+		return "", fmt.Errorf("read whether the created worktree %d is set up: %w", wtID, err)
+	}
+	if setUp {
+		return wt.CreatedReady, nil
+	}
+	return wt.CreatedDormant, nil
+}
+
 // runTaskWorktreeCreate performs the git-front of worktree creation
 // (git worktree add + register + port alloc) on the daemon's warm store,
 // then runs the tail: the base refresh (fetch + fast-forward, kept off
@@ -573,7 +586,9 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 			return nil, fmt.Errorf("worktree %s was created but its setup failed: %w", wtPath, err)
 		}
 		if tail.Finalize {
-			res.Status = wt.CreatedReady
+			if res.Status, err = waitedCreateStatus(ctx, st, res.WorktreeID); err != nil {
+				return nil, err
+			}
 		}
 		return json.Marshal(res)
 	}

@@ -183,7 +183,7 @@ func Status(s string) string {
 	switch strings.ToLower(s) {
 	case "running", "ready", "ok", "active":
 		return Green(s)
-	case "stopped", "deleted", "gone":
+	case "stopped", "deleted", "gone", "dormant":
 		return Gray(s)
 	case "preparing", "pending", "queued", "deferred":
 		return Yellow(s)

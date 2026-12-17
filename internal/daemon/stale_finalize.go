@@ -96,6 +96,7 @@ var finalizeEventTypes = []string{
 	store.EvtWorktreeCreateEnd,
 	store.EvtWorktreeCreateError,
 	store.EvtWorktreeCreateCancel,
+	store.EvtWorktreeCreateDormant,
 }
 
 func (s staleSweep) covers(last store.Event) bool {

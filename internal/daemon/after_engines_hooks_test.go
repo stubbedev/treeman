@@ -59,7 +59,7 @@ func newHookRepo(t *testing.T, hooksYAML string) (repo, wt string) {
 	repo = filepath.Join(t.TempDir(), "repo")
 	gitRun(t, "", "init", "-q", "-b", "main", repo)
 	gitRun(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
-	cfg := "auto_fetch:\n  enabled: false\nhooks:\n" + hooksYAML
+	cfg := "auto_fetch:\n  enabled: false\nworktrees:\n  setup: on-create\nhooks:\n" + hooksYAML
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}

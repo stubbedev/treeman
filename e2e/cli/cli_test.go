@@ -143,6 +143,7 @@ func TestCLIEndToEnd(t *testing.T) {
 	must(".treeman.yaml", `
 worktrees:
   root: .worktrees
+  setup: on-create
   copies:
     - .env
   links:

@@ -57,6 +57,18 @@ const (
 	// create returned: the caller asked to wait, or no daemon was
 	// reachable to run it detached.
 	CreatedReady CreateStatus = "ready"
+	// CreatedDormant — the checkout tail completed before the create
+	// returned and left the worktree dormant: its setup runs on first
+	// use.
+	CreatedDormant CreateStatus = "dormant"
+)
+
+const (
+	// SetupOnFirstUse says when a dormant worktree's setup runs.
+	SetupOnFirstUse = "setup runs on first use"
+	// DormantMessage is the message of a finalize that left the
+	// worktree dormant.
+	DormantMessage = "checkout ready; " + SetupOnFirstUse
 )
 
 // CreateResult is the structured outcome of a Create call. Status

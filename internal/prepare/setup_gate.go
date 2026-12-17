@@ -24,6 +24,18 @@ func (e *SetupIncompleteError) Error() string {
 		e.WorktreeID, e.Failure)
 }
 
+// markSetUp records that worktreeID's setup has begun before any
+// engine holds state for it, so a dormant worktree never has databases.
+func markSetUp(ctx context.Context, st *store.Store, worktreeID int64) error {
+	if st == nil || worktreeID <= 0 {
+		return nil
+	}
+	if err := st.MarkWorktreeSetUp(ctx, worktreeID); err != nil {
+		return fmt.Errorf("record that worktree %d is set up before preparing its databases: %w", worktreeID, err)
+	}
+	return nil
+}
+
 // requireSetup returns a *SetupIncompleteError when the store records
 // worktreeID's setup as failed. A finalize opens its own lifecycle op
 // before preparing, so only a prepare outside one (a prepare task, the

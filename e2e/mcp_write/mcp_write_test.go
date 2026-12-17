@@ -81,6 +81,7 @@ func TestMCPWriteTools(t *testing.T) {
 	writeFile(t, filepath.Join(mainRepo, ".treeman.yaml"), `
 worktrees:
   root: .worktrees
+  setup: on-create
 env_sources:
   - .env
 connections:

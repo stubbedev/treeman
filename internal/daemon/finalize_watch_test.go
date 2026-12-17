@@ -50,7 +50,30 @@ func newWatchWorktreeWithConfig(t *testing.T, cfg string) (st *State, repo, wt s
 	writeRepoConfig(t, repo, cfg)
 	wt = filepath.Join(repo, ".worktrees", "feat")
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "feat", wt)
+	registerSetUpWorktree(t, st, repo, wt)
 	return st, repo, wt
+}
+
+func registerSetUpWorktree(t *testing.T, st *State, repo, wt string) int64 {
+	t.Helper()
+	wtID := registerWorktree(t, st, repo, wt)
+	if err := st.Store.MarkWorktreeSetUp(t.Context(), wtID); err != nil {
+		t.Fatal(err)
+	}
+	return wtID
+}
+
+func registerWorktree(t *testing.T, st *State, repo, wt string) int64 {
+	t.Helper()
+	repoID, err := st.Store.EnsureRepo(t.Context(), repo, filepath.Base(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtID, err := st.Store.EnsureWorktree(t.Context(), repoID, wt, filepath.Base(wt), filepath.Base(wt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wtID
 }
 
 func writeRepoConfig(t *testing.T, repo, cfg string) {

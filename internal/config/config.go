@@ -1268,6 +1268,35 @@ type WorktreesConfig struct {
 	// Directories are recursed; existing destinations are left alone
 	// (idempotent re-runs).
 	Copies []string `yaml:"copies,omitempty"`
+
+	// When a new worktree runs its setup (create-before-engines hooks,
+	// engine prepare, create-after-engines hooks). `on-use` (the
+	// default) leaves a new worktree dormant, with only its checkout,
+	// links, copies, ports and patches, until its setup is asked for.
+	// `on-create` runs setup as soon as the worktree is created.
+	Setup SetupMode `yaml:"setup,omitempty" jsonschema:"enum=on-use,enum=on-create,default=on-use"`
+}
+
+// SetupMode selects when a new worktree runs its setup.
+type SetupMode string
+
+const (
+	SetupOnUse    SetupMode = "on-use"
+	SetupOnCreate SetupMode = "on-create"
+)
+
+// UnmarshalYAML accepts `on-use` or `on-create` and rejects anything
+// else, so a typo fails the config load instead of silently leaving
+// every new worktree dormant.
+func (m *SetupMode) UnmarshalYAML(node *yaml.Node) error {
+	switch mode := SetupMode(node.Value); mode {
+	case SetupOnUse, SetupOnCreate:
+		*m = mode
+	default:
+		return fmt.Errorf("worktrees.setup (line %d): want %q or %q, got %q",
+			node.Line, SetupOnUse, SetupOnCreate, node.Value)
+	}
+	return nil
 }
 
 // Patch — one entry in the top-level `patches:` block. Each entry
@@ -2845,6 +2874,9 @@ func applyDefaults(cfg *Config) {
 		// Override per-repo with e.g. `worktrees.root: ../foo-worktrees`
 		// for the parent-dir convention.
 		cfg.Worktrees.Root = ".worktrees"
+	}
+	if cfg.Worktrees.Setup == "" {
+		cfg.Worktrees.Setup = SetupOnUse
 	}
 	if cfg.Snapshots.KeepPerSource == 0 {
 		cfg.Snapshots.KeepPerSource = 500

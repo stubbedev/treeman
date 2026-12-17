@@ -90,6 +90,7 @@ worktrees:
         - '...'
     copies:
         - '...'
+    setup: on-use
 # DebounceMs is the file-watcher debounce window in
 debounce_ms: 0
 # User-defined migration frameworks keyed by name. Use this when
@@ -183,6 +184,7 @@ worktrees:
         - '...'
     copies:
         - '...'
+    setup: on-use
 # EnvSources is the ordered list of `.env*` files the credential
 env_sources:
     - '...'
@@ -1598,4 +1600,14 @@ affecting the main worktree's copy — e.g. `.env`, `.env.local`.
 Glob meta-characters expand against the main worktree root.
 Directories are recursed; existing destinations are left alone
 (idempotent re-runs).
+
+#### `setup` *(string)*
+
+When a new worktree runs its setup (create-before-engines hooks,
+engine prepare, create-after-engines hooks). `on-use` (the
+default) leaves a new worktree dormant, with only its checkout,
+links, copies, ports and patches, until its setup is asked for.
+`on-create` runs setup as soon as the worktree is created.
+
+_Allowed: `on-use`, `on-create`_
 

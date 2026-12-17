@@ -139,10 +139,12 @@ func registeredWorktreeIDs(ctx context.Context, st *State, repoID int64, wtRoot 
 	return row.RepoID, row.ID
 }
 
-// FinalizeWorktree is the daemon's tokio-equivalent (just a Go
-// goroutine) tail of `treeman worktree create`: it runs the create
-// hook pipeline + engine prepare against the main repo root,
-// detached from the CLI invocation.
+// FinalizeWorktree is the daemon's tail of `treeman worktree create`,
+// detached from the CLI invocation. It brings in links and copies,
+// allocates ports and applies patches, then runs the setup pipeline
+// (create hooks + engine prepare) only when setup is due: the worktree
+// was set up before, it is the main checkout, or the repo sets
+// `worktrees.setup: on-create`. Otherwise the worktree stays dormant.
 func FinalizeWorktree(
 	ctx context.Context,
 	st *State,
@@ -150,7 +152,7 @@ func FinalizeWorktree(
 	inheritedEnv map[string]string, skipPrepare bool,
 ) error {
 	return finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, skipPrepare,
-		nil,
+		setupWhenDue, nil,
 		func(cancel context.CancelCauseFunc) bool { return st.MarkFinalizeInFlight(worktreePath, cancel) })
 }
 
@@ -161,12 +163,14 @@ func FinalizeWorktree(
 // checkout actions run last, once engine prepare has finished the
 // branch_scoped capture/restore and create-after-engines has run; a
 // failing checkout action is recorded but does not fail the finalize,
-// so it never sends the worktree's databases through recovery.
+// so it never sends the worktree's databases through recovery. In a
+// dormant worktree a branch switch only re-applies links, copies, ports
+// and patches.
 func FinalizeWorktreeForHead(ctx context.Context, st *State, repoPath, worktreePath string, inheritedEnv map[string]string) error {
 	ctx = withTrigger(ctx, trigger{Source: triggerHeadChange})
 	rerun := HeadRerun{RepoPath: repoPath, Env: inheritedEnv, RunID: runid.From(ctx)}
 	return finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, false,
-		[]hooks.Trigger{hooks.Checkout},
+		setupWhenDue, []hooks.Trigger{hooks.Checkout},
 		func(cancel context.CancelCauseFunc) bool {
 			claimed := st.MarkFinalizeInFlightOrQueueHead(worktreePath, cancel, rerun)
 			if !claimed {
@@ -181,6 +185,7 @@ func finalizeWorktree(
 	st *State,
 	repoPath, worktreePath string,
 	inheritedEnv map[string]string, skipPrepare bool,
+	intent setupIntent,
 	afterSetup []hooks.Trigger,
 	claim func(context.CancelCauseFunc) bool,
 ) (err error) {
@@ -251,7 +256,7 @@ func finalizeWorktree(
 	// slips through (e.g. an explicit `treeman worktree finalize` while
 	// one is still running), it returns immediately instead of
 	// re-running setup hooks in parallel.
-	release, err = beginFinalize(ctx, st, wtRoot, claim(cancel))
+	release, scope, err := startFinalize(ctx, st, repoRoot, wtRoot, intent, claim(cancel))
 	if release == nil {
 		return err
 	}
@@ -313,8 +318,7 @@ func finalizeWorktree(
 	}
 
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateStart,
-		"daemon-detached setup + prepare beginning",
-		repoID, wtID, "", 0, triggerPayload(ctx))
+		scope.startMessage(), repoID, wtID, "", 0, triggerPayload(ctx))
 
 	// Wait for `git worktree add` to finish checking out the tree
 	// before firing hooks. Watcher-triggered finalize can race: the
@@ -385,6 +389,10 @@ func finalizeWorktree(
 		applyFinalizePatches(ctx, st, &cfg, wtRoot, sl, repoID, wtID)
 	}
 
+	if scope == scopeCheckout {
+		return finishDormant(ctx, st, repoID, wtID)
+	}
+
 	// Three-step setup pipeline: create-before-engines actions →
 	// engine prepare → create-after-engines actions, then the
 	// best-effort afterSetup actions. Each step waits
@@ -396,11 +404,8 @@ func finalizeWorktree(
 	// and the next check bails before prepare creates databases.
 	done, err := runFinalizeSetupPipeline(lease, st, &cfg, repoRoot, wtRoot, sl,
 		isMain, repoID, wtID, inheritedEnv, skipPrepare, afterSetup, &progress)
-	if err != nil {
+	if err != nil || done {
 		return err
-	}
-	if done {
-		return nil
 	}
 
 	summary.Emit(lease.ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
@@ -590,7 +595,8 @@ func applyFinalizePatches(
 	}
 }
 
-// runFinalizeSetupPipeline runs the three-step setup pipeline:
+// runFinalizeSetupPipeline records that the worktree's setup began,
+// then runs the three-step setup pipeline:
 // create-before-engines actions → engine prepare →
 // create-after-engines actions → the afterSetup triggers' actions,
 // each on the lease's current work context. An afterSetup failure is
@@ -626,6 +632,9 @@ func runFinalizeSetupPipeline(
 	ctx := lease.ctx
 	if stop, err := stopBefore(ctx, st, "pre-hooks", repoID, wtID, nil); stop {
 		return err == nil, err
+	}
+	if err := st.Store.MarkWorktreeSetUp(ctx, wtID); err != nil {
+		return false, err
 	}
 	if err := runTriggerActions(ctx, st, hooks.CreateBeforeEngines,
 		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
@@ -678,6 +687,42 @@ func runFinalizeSetupPipeline(
 	return false, nil
 }
 
+// startFinalize decides, once the run holds its claim on wtRoot, whether
+// the run sets the worktree up or only does checkout-level work, then
+// begins it. Only a finalize of the same worktree sets it up, and the
+// claim serialises those, so the decision holds for the whole run. A nil
+// release means the caller must return the (possibly nil) error, as for
+// beginFinalize.
+func startFinalize(
+	ctx context.Context,
+	st *State,
+	repoRoot, wtRoot string,
+	intent setupIntent,
+	claimed bool,
+) (func(), finalizeScope, error) {
+	if !claimed {
+		return nil, scopeSetup, nil
+	}
+	scope, err := setupScope(ctx, st, repoRoot, wtRoot, intent)
+	if err != nil {
+		releaseClaim(st, wtRoot)
+		return nil, scope, err
+	}
+	release, err := beginFinalize(ctx, st, wtRoot, claimed, scope)
+	return release, scope, err
+}
+
+// finishDormant ends a checkout-level run, leaving the worktree
+// dormant, unless a teardown preempted it.
+func finishDormant(ctx context.Context, st *State, repoID, wtID int64) error {
+	if stop, err := stopBefore(ctx, st, "dormant", repoID, wtID, nil); stop {
+		return err
+	}
+	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateDormant,
+		wt.DormantMessage, repoID, wtID, "", 0, triggerPayload(ctx))
+	return nil
+}
+
 // beginFinalize takes the cross-process lock for a run that has
 // claimed wtRoot's in-flight slot and returns the func that releases
 // both. A nil release means the caller must return the (possibly nil)
@@ -695,13 +740,13 @@ func runFinalizeSetupPipeline(
 // running the hooks and the database build alongside it.
 //
 // Releasing the slot replays the watch reruns queued on it.
-func beginFinalize(ctx context.Context, st *State, wtRoot string, claimed bool) (func(), error) {
+func beginFinalize(ctx context.Context, st *State, wtRoot string, claimed bool, scope finalizeScope) (func(), error) {
 	if !claimed {
 		return nil, nil
 	}
-	releaseSlot, err := st.lifecycleSlots.acquire(ctx, func() { reportFinalizeQueued(ctx, st, wtRoot) })
+	releaseSlot, err := acquireFinalizeSlot(ctx, st, wtRoot, scope)
 	if err != nil {
-		replayReruns(st, wtRoot, st.UnmarkFinalizeInFlight(wtRoot))
+		releaseClaim(st, wtRoot)
 		return nil, unlessCancelled(ctx, err)
 	}
 	unlock, err := wtlock.Acquire(ctx, wtlock.Finalize, wtRoot, nil)
@@ -709,12 +754,28 @@ func beginFinalize(ctx context.Context, st *State, wtRoot string, claimed bool) 
 		return func() {
 			unlock()
 			releaseSlot()
-			replayReruns(st, wtRoot, st.UnmarkFinalizeInFlight(wtRoot))
+			releaseClaim(st, wtRoot)
 		}, nil
 	}
 	releaseSlot()
-	replayReruns(st, wtRoot, st.UnmarkFinalizeInFlight(wtRoot))
+	releaseClaim(st, wtRoot)
 	return nil, unlessCancelled(ctx, err)
+}
+
+// acquireFinalizeSlot takes a lifecycle slot for a run that sets the
+// worktree up. A checkout-only run does about a second of work and
+// takes none, so it never queues behind setups that run for minutes.
+func acquireFinalizeSlot(ctx context.Context, st *State, wtRoot string, scope finalizeScope) (func(), error) {
+	if scope == scopeCheckout {
+		return func() {}, nil
+	}
+	return st.lifecycleSlots.acquire(ctx, func() { reportFinalizeQueued(ctx, st, wtRoot) })
+}
+
+// releaseClaim gives up wtRoot's in-flight slot and replays the reruns
+// queued on it.
+func releaseClaim(st *State, wtRoot string) {
+	replayReruns(st, wtRoot, st.UnmarkFinalizeInFlight(wtRoot))
 }
 
 // preemptFinalize cancels any in-flight FinalizeWorktree of wtRoot so
@@ -929,8 +990,27 @@ func watchPrepareOptions(
 // Setup hooks are NOT re-run by this path — they're for
 // initial worktree setup, not edit-driven re-prep. Use the regular
 // `FinalizeWorktree` (e.g. `treeman worktree finalize`) when hooks need
-// to fire.
+// to fire. A dormant worktree has no databases to rebuild, so nothing
+// runs for it.
 func FinalizeWorktreeForWatch(
+	ctx context.Context,
+	st *State,
+	repoPath, worktreePath string,
+	dbIdx int,
+	inheritedEnv map[string]string,
+) error {
+	setUp, err := worktreeSetUp(ctx, st, repoPath, worktreePath)
+	if err != nil {
+		return err
+	}
+	if !setUp {
+		slog.Info("watch re-prepare skipped: the worktree is dormant", "wt", worktreePath, "db_idx", dbIdx)
+		return nil
+	}
+	return rePrepareForWatch(ctx, st, repoPath, worktreePath, dbIdx, inheritedEnv)
+}
+
+func rePrepareForWatch(
 	ctx context.Context,
 	st *State,
 	repoPath, worktreePath string,
@@ -975,7 +1055,7 @@ func FinalizeWorktreeForWatch(
 	if !claimed {
 		slog.Info("watch re-prepare queued behind in-flight finalize", "wt", wtRoot, "db_idx", dbIdx)
 	}
-	release, err = beginFinalize(ctx, st, wtRoot, claimed)
+	release, err = beginFinalize(ctx, st, wtRoot, claimed, scopeSetup)
 	if release == nil {
 		return err
 	}

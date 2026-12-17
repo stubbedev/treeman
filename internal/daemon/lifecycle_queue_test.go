@@ -16,15 +16,7 @@ func newQueuedFinalizeWorktree(t *testing.T) (st *State, repo, wt string, wtID i
 	t.Helper()
 	st, repo, wt = newWatchWorktree(t, "'mkdir -p data && touch \"$TREEMAN_TARGET_DB\"'")
 	st.lifecycleSlots = newLifecycleSlots(1)
-	repoID, err := st.Store.EnsureRepo(t.Context(), repo, filepath.Base(repo))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wtID, err = st.Store.EnsureWorktree(t.Context(), repoID, wt, "feat", "feat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return st, repo, wt, wtID
+	return st, repo, wt, registerWorktree(t, st, repo, wt)
 }
 
 func waitForWorktreeState(t *testing.T, st *State, wtID int64, want string) {

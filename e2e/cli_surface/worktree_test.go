@@ -775,6 +775,7 @@ func TestSwitchSurfacesSetupFailure(t *testing.T) {
 	gate := filepath.Join(repo, "setup-ok")
 	writeConfig(t, repo, `worktrees:
   root: .worktrees
+  setup: on-create
 hooks:
   create-before-engines:
     - run: "test -e `+gate+` || { echo setup-broke >&2; exit 3; }"

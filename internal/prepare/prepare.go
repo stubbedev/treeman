@@ -867,6 +867,9 @@ func runLocked(
 	if err := checkRunPreconditions(ctx, st, worktreeID, opts); err != nil {
 		return nil, err
 	}
+	if err := markSetUp(ctx, st, worktreeID); err != nil {
+		return nil, err
+	}
 	// Share engine version / max_connections probes across the parallel
 	// per-database goroutines below — N databases on one engine pay one
 	// round-trip instead of N.

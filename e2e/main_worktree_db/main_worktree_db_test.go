@@ -60,6 +60,8 @@ func TestMainWorktreeOverlayHitsRealDB(t *testing.T) {
 	// Base: 2 paratest clones. Overlay (main only): a different
 	// name_template and fanout disabled (clones: 0).
 	writeFile(t, repoRoot, ".treeman.yaml", `
+worktrees:
+  setup: on-create
 main_worktree:
   enabled: true
   databases:

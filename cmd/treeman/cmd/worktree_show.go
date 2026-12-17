@@ -15,6 +15,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/internal/wt"
 )
 
 // wtShow — `treeman worktree show <name>` prints a per-worktree dossier:
@@ -520,8 +521,13 @@ func pollFinalize(
 		case <-tick.C:
 		}
 		rows, err := st.QueryEvents(ctx, store.EventFilter{
-			WorktreeID:  wt.ID,
-			EventTypes:  []string{store.EvtWorktreeCreateEnd, store.EvtWorktreeCreateError, store.EvtWorktreeCreateDeferred},
+			WorktreeID: wt.ID,
+			EventTypes: []string{
+				store.EvtWorktreeCreateEnd,
+				store.EvtWorktreeCreateDormant,
+				store.EvtWorktreeCreateError,
+				store.EvtWorktreeCreateDeferred,
+			},
 			SinceMs:     anchor.Ts,
 			AfterID:     anchor.ID,
 			OldestFirst: true,
@@ -532,7 +538,7 @@ func pollFinalize(
 			return err
 		}
 		for _, e := range rows {
-			if e.EventType == store.EvtWorktreeCreateEnd {
+			if e.EventType == store.EvtWorktreeCreateEnd || e.EventType == store.EvtWorktreeCreateDormant {
 				finishSpinner()
 				if !quiet {
 					ui.Success("finalize complete for %s", wt.Slug)
@@ -707,9 +713,6 @@ func finalizeStateLabel(last store.Event) string {
 
 // finalizeStateDetail renders the parenthetical tail for `wt show`.
 func finalizeStateDetail(last store.Event) string {
-	if last.ID == 0 {
-		return ""
-	}
 	if readyWithWarnings(last) {
 		return "— " + last.Message
 	}
@@ -721,7 +724,12 @@ func finalizeStateDetail(last store.Event) string {
 	case store.StateError:
 		return "— " + last.Message + " (retry: treeman worktree finalize)"
 	case store.StateReady:
+		if last.ID == 0 {
+			return ""
+		}
 		return "(since " + formatTs(last.Ts) + ")"
+	case store.StateDormant:
+		return "— " + wt.SetupOnFirstUse + " (treeman worktree finalize)"
 	}
 	return ""
 }

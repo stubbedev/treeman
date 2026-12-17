@@ -44,6 +44,9 @@ func RunLocalFinalize(
 		return fmt.Errorf("wait for running finalize: %w", err)
 	}
 	defer unlock()
+	if err := st.MarkWorktreeSetUp(ctx, wtID); err != nil {
+		return fmt.Errorf("record that worktree %s is set up: %w", wtPath, err)
+	}
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateStart,
 		"local setup + prepare beginning", repoID, wtID, "", 0, nil)
 	run := &localFinalize{

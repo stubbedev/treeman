@@ -23,7 +23,9 @@ import (
 // The terminal teardown events (worktree:delete:end /
 // worktree:reap:end) are intentionally unmapped: the worktree is gone,
 // so "down" already fired at teardown start and a second banner for
-// the completion would just be noise.
+// the completion would just be noise. worktree:create:dormant is
+// unmapped too: a dormant worktree has not been set up, so announcing
+// it as ready would be wrong.
 func Bucket(eventType, level string) string {
 	switch eventType {
 	case store.EvtWorktreeCreateStart:
