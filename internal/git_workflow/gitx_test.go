@@ -75,6 +75,23 @@ func TestHandleize(t *testing.T) {
 	}
 }
 
+func TestStartsWithTicketKey(t *testing.T) {
+	cases := map[string]bool{
+		"KON-14779":                 true,
+		"kon 1234 fix the login":    true,
+		"KON1234":                   true,
+		"add2fa":                    false,
+		"feature/KON-14779":         false,
+		"experiment":                false,
+		"feature/KON-1-open-portal": false,
+	}
+	for in, want := range cases {
+		if got := StartsWithTicketKey(in); got != want {
+			t.Errorf("StartsWithTicketKey(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 func TestPatchFilename(t *testing.T) {
 	got := PatchFilename("feature/KON-1", "remotes/origin/develop")
 	want := "feature-KON-1--develop.diff"

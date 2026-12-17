@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/git_workflow"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
@@ -30,9 +33,18 @@ func GoCmd() *cli.Command {
 		Description: `Prints the directory to cd into on stdout and nothing else.
 The argument is a worktree selector: a branch, slug, directory basename,
 path, #id, "-" for the previous worktree, or "main" for the main
-worktree. When nothing matches and the argument is a valid branch name,
-the branch's worktree is created and its path printed. treeman go never
-checks a branch out in the main worktree; use git switch there. --wait
+worktree. When nothing matches exactly, the argument is matched as part
+of a name: case-insensitively and on whole segments (KON-14779 finds
+feature/KON-14779-portal, not feature/KON-147790), against the worktrees'
+branches and the local and remote branches. A single match is taken, a
+branch without a worktree getting one created; several open the picker
+filtered by the argument in a terminal and fail otherwise. When nothing
+matches at all, in a terminal a name without a prefix (no "/") goes
+through the branch wizard; otherwise a valid branch name gets its
+worktree created and its path printed, except that a ticket key is
+refused rather than becoming a bare branch. --no-create never creates
+and never opens the wizard. treeman go never checks a branch out in the
+main worktree; use git switch there. --wait
 blocks until the worktree's setup has finished, failing when it failed.
 --follow opens $SHELL in the worktree instead of printing it, so you land
 there without a shell shim; exit that shell to return.
@@ -124,8 +136,12 @@ func pickGoTarget(ctx context.Context, opts goOptions) (string, error) {
 	if len(menu.targets) == 0 {
 		return createFromWizard(ctx, repoRoot, "", opts)
 	}
+	return pickFromMenu(ctx, repoRoot, menu, "", opts)
+}
+
+func pickFromMenu(ctx context.Context, repoRoot string, menu switchMenu, query string, opts goOptions) (string, error) {
 	res, err := selectWithMarkers(ctx, tui.Select, menu.worktrees, menu.branches,
-		tui.Options{Argument: goArgUsage, Prompt: "go", Secondary: &tui.Secondary{Hint: "create"}, Values: menu.targets})
+		tui.Options{Argument: goArgUsage, Prompt: "go", Secondary: &tui.Secondary{Hint: "create"}, Query: query, Values: menu.targets})
 	if err != nil {
 		return "", err
 	}
@@ -202,26 +218,147 @@ func goTo(ctx context.Context, selector string, opts goOptions) (string, error) 
 	if scope.RepoRoot == "" || !worktree.IsNameSelector(selector) {
 		return "", err
 	}
-	resolveErr := err
-	path, ok, liveErr := liveWorktreeForBranch(ctx, scope.RepoRoot, selector)
-	if liveErr != nil {
-		return "", liveErr
+	return goToName(ctx, goName{repoRoot: scope.RepoRoot, selector: selector, unmatched: err}, opts)
+}
+
+type goName struct {
+	repoRoot  string
+	selector  string
+	unmatched error
+}
+
+func goToName(ctx context.Context, n goName, opts goOptions) (string, error) {
+	path, ok, err := goToExactName(ctx, n, opts)
+	if err != nil || ok {
+		return path, err
 	}
-	if ok {
-		return path, settleExisting(ctx, scope.RepoRoot, path, opts.wait)
-	}
-	if opts.noCreate || !validRef(ctx, scope.RepoRoot, selector) {
-		return "", resolveErr
-	}
-	cfg, err := resolve.LoadResolved(scope.RepoRoot)
+	menu, err := buildSwitchMenu(ctx, n.repoRoot)
 	if err != nil {
 		return "", err
 	}
-	fsCandidate := filepath.Join(worktree.WorktreesRoot(cfg, scope.RepoRoot), selector)
-	if isGitWorktreeDir(ctx, scope.RepoRoot, fsCandidate) {
-		return fsCandidate, settleExisting(ctx, scope.RepoRoot, fsCandidate, opts.wait)
+	matches := worktree.MatchPartial(n.selector, menu.targets)
+	switch len(matches) {
+	case 0:
+		return goUnmatched(ctx, n, opts)
+	case 1:
+		return goToBranch(ctx, n, matches[0], opts)
+	default:
+		return goAmbiguous(ctx, n, menu.only(matches), opts)
 	}
-	return goSpawnWorktree(ctx, scope.RepoRoot, selector, spawnOpts{from: opts.from, wait: opts.wait})
+}
+
+func goToExactName(ctx context.Context, n goName, opts goOptions) (string, bool, error) {
+	path, ok, err := liveWorktreeForBranch(ctx, n.repoRoot, n.selector)
+	if err != nil {
+		return "", false, err
+	}
+	if ok {
+		return path, true, settleExisting(ctx, n.repoRoot, path, opts.wait)
+	}
+	if !validRef(ctx, n.repoRoot, n.selector) {
+		return "", false, nil
+	}
+	cfg, err := resolve.LoadResolved(n.repoRoot)
+	if err != nil {
+		return "", false, err
+	}
+	fsCandidate := filepath.Join(worktree.WorktreesRoot(cfg, n.repoRoot), n.selector)
+	if isGitWorktreeDir(ctx, n.repoRoot, fsCandidate) {
+		return fsCandidate, true, settleExisting(ctx, n.repoRoot, fsCandidate, opts.wait)
+	}
+	if !worktree.RefExistsLocal(ctx, n.repoRoot, n.selector) && !worktree.RefExistsRemote(ctx, n.repoRoot, n.selector) {
+		return "", false, nil
+	}
+	path, err = goCreate(ctx, n, n.selector, opts)
+	return path, true, err
+}
+
+func goToBranch(ctx context.Context, n goName, branch string, opts goOptions) (string, error) {
+	path, ok, err := liveWorktreeForBranch(ctx, n.repoRoot, branch)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return path, settleExisting(ctx, n.repoRoot, path, opts.wait)
+	}
+	return goCreate(ctx, n, branch, opts)
+}
+
+func goCreate(ctx context.Context, n goName, branch string, opts goOptions) (string, error) {
+	if opts.noCreate {
+		return "", n.unmatched
+	}
+	return goSpawnWorktree(ctx, n.repoRoot, branch, spawnOpts{from: opts.from, wait: opts.wait})
+}
+
+type goSession int
+
+const (
+	goScripted goSession = iota
+	goInteractive
+)
+
+func goSessionOf(ctx context.Context) goSession {
+	if tui.Interactive() && ui.OutputFrom(ctx).Mode() != ui.ModeJSON {
+		return goInteractive
+	}
+	return goScripted
+}
+
+type goFallback int
+
+const (
+	goFallbackCreate goFallback = iota
+	goFallbackWizard
+	goFallbackRefuse
+)
+
+func (s goSession) fallback(selector string) goFallback {
+	switch {
+	case s == goInteractive && !strings.Contains(selector, "/"):
+		return goFallbackWizard
+	case s == goScripted && git_workflow.StartsWithTicketKey(selector):
+		return goFallbackRefuse
+	default:
+		return goFallbackCreate
+	}
+}
+
+func goUnmatched(ctx context.Context, n goName, opts goOptions) (string, error) {
+	if opts.noCreate {
+		return "", n.unmatched
+	}
+	switch goSessionOf(ctx).fallback(n.selector) {
+	case goFallbackWizard:
+		return createFromWizard(ctx, n.repoRoot, n.selector, opts)
+	case goFallbackRefuse:
+		return "", ticketKeyUnmatched(n.selector)
+	case goFallbackCreate:
+	}
+	if !validRef(ctx, n.repoRoot, n.selector) {
+		return "", n.unmatched
+	}
+	return goCreate(ctx, n, n.selector, opts)
+}
+
+func ticketKeyUnmatched(selector string) error {
+	return cli_err.Classify(cli_err.KindNotFound, fmt.Errorf(
+		"no worktree or branch matches %q, and it looks like a ticket key, so no branch named just that is created: "+
+			"name the branch in full (treeman go %s/%s-<name>) or run `treeman go %s` in a terminal to use the branch wizard",
+		selector, prefixChoices[0], git_workflow.Handleize(selector), selector))
+}
+
+func goAmbiguous(ctx context.Context, n goName, menu switchMenu, opts goOptions) (string, error) {
+	if goSessionOf(ctx) == goInteractive {
+		return pickFromMenu(ctx, n.repoRoot, menu, n.selector, opts)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "ambiguous %q — %d branches match:", n.selector, len(menu.targets))
+	for _, t := range menu.targets {
+		fmt.Fprintf(&b, "\n  %s", t)
+	}
+	b.WriteString("\n(name one in full, or run in a terminal to pick)")
+	return "", cli_err.Classify(cli_err.KindAmbiguous, errors.New(b.String()))
 }
 
 func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpts) (string, error) {

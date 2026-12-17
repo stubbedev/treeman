@@ -44,7 +44,7 @@ the `cd`:
 
 ```sh
 eval "$(treeman shell-init zsh)"    # or bash / fish
-tm KON-1234                         # cd to the branch's worktree (create it if needed)
+tm KON-1234                         # cd to the worktree whose branch names KON-1234 (create it if needed)
 tm -                                # cd to the previously visited worktree
 tm main                             # cd to the main worktree
 tm -b develop KON-1235             # create the worktree from develop, then cd to it
@@ -63,5 +63,8 @@ eval "$(treeman shell-init zsh --name gwt)"   # gwt KON-1234, gwt -, gwt main, g
 `treeman go` prints the directory to `cd` into and never checks a branch
 out in the main worktree; use `git switch` there. Without the shim,
 `treeman go -f KON-1234` opens `$SHELL` in the worktree instead of
-printing it; exit that shell to return. The `contrib/tm.*`
+printing it; exit that shell to return. A ticket key finds the branch
+that contains it (`feature/KON-1234-login`); several matches open a
+picker, and no match opens the branch wizard to pick a prefix instead
+of creating a branch named just `KON-1234`. The `contrib/tm.*`
 files hold the same shims; see [shell integration](cli.md#shell-integration).

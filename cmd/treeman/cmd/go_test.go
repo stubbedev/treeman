@@ -5,14 +5,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/fs_path"
+	"github.com/stubbedev/treeman/internal/rpc_test"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 type goCmdFixture struct {
@@ -203,5 +206,195 @@ func TestGoPickerOutcomes(t *testing.T) {
 				t.Fatalf("goPickOf = %+v; want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+const goPartialBranch = "feature/KON-14779-open-portal-cf-values-under-thumbnail"
+
+func (f goCmdFixture) addWorktree(t *testing.T, branch, dir string) string {
+	t.Helper()
+	path := filepath.Join(f.repo, ".worktrees", dir)
+	goRunGit(t, f.repo, "worktree", "add", "-q", "-b", branch, path)
+	return path
+}
+
+func goCreatedPathDaemon(t *testing.T, path string) *rpc_test.RecordingDaemon {
+	t.Helper()
+	return rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindPlanResult, TaskResults: []rpc.TaskResult{
+		{Type: rpc.TaskWorktreeCreate, OK: true, PayloadJSON: `{"wt_path":"` + filepath.ToSlash(path) + `"}`},
+	}})
+}
+
+func goCreateArgs(d *rpc_test.RecordingDaemon) []rpc.WorktreeCreateArgs {
+	var out []rpc.WorktreeCreateArgs
+	for _, task := range d.QueuedTasks() {
+		if task.Type == rpc.TaskWorktreeCreate {
+			out = append(out, rpc.WorktreeCreateArgsOf(task))
+		}
+	}
+	return out
+}
+
+func TestGoPartialLandsOnTheOnlyMatchingWorktree(t *testing.T) {
+	f := newGoCmdFixture(t)
+	t.Chdir(f.repo)
+	want := f.addWorktree(t, goPartialBranch, "kon")
+	f.addWorktree(t, "feature/KON-147790-other", "other")
+	d := rpc_test.Serve(t)
+	for _, selector := range []string{"KON-14779", "kon-14779", "open-portal"} {
+		c, err := runGoCommand(t, ui.ModePlain, "--no-create", selector)
+		if err != nil {
+			t.Fatalf("go %s: %v", selector, err)
+		}
+		if c.stdout.String() != want+"\n" {
+			t.Errorf("go %s stdout = %q, want %q", selector, c.stdout.String(), want+"\n")
+		}
+	}
+	if args := goCreateArgs(d); len(args) != 0 {
+		t.Errorf("landing on an existing worktree queued creates %+v", args)
+	}
+}
+
+func TestGoPartialCreatesTheWorktreeOfTheOnlyMatchingBranch(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		branch   string
+		ref      string
+		wantFrom string
+	}{
+		{"local branch", "feature/KON-2-thing", "refs/heads/feature/KON-2-thing", ""},
+		{"remote branch tracks it", "feature/KON-2-remote", "refs/remotes/origin/feature/KON-2-remote", "feature/KON-2-remote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGoCmdFixture(t)
+			t.Chdir(f.repo)
+			goRunGit(t, f.repo, "update-ref", tc.ref, "HEAD")
+			created := filepath.Join(f.repo, ".worktrees", "created")
+			d := goCreatedPathDaemon(t, created)
+			c, err := runGoCommand(t, ui.ModePlain, "KON-2")
+			if err != nil {
+				t.Fatalf("go KON-2: %v", err)
+			}
+			if c.stdout.String() != created+"\n" {
+				t.Errorf("stdout = %q, want %q", c.stdout.String(), created+"\n")
+			}
+			args := goCreateArgs(d)
+			if len(args) != 1 || args[0].Branch != tc.branch || args[0].From != tc.wantFrom {
+				t.Fatalf("queued creates %+v, want one of %s from %q", args, tc.branch, tc.wantFrom)
+			}
+		})
+	}
+}
+
+func TestGoAmbiguousPartialWithoutTerminalListsTheCandidates(t *testing.T) {
+	f := newGoCmdFixture(t)
+	t.Chdir(f.repo)
+	f.addWorktree(t, "feature/KON-5-login", "login")
+	goRunGit(t, f.repo, "branch", "bugfix/KON-5-logout")
+	d := rpc_test.Serve(t)
+	for _, mode := range []ui.Mode{ui.ModePlain, ui.ModeJSON} {
+		c, err := runGoCommand(t, mode, "KON-5")
+		if code := cli_err.ExitCode(err); code != cli_err.KindAmbiguous.ExitCode() {
+			t.Fatalf("exit = %d, want %d (err %v)", code, cli_err.KindAmbiguous.ExitCode(), err)
+		}
+		for _, want := range []string{"feature/KON-5-login", "bugfix/KON-5-logout"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not list %s", err, want)
+			}
+		}
+		if c.stdout.String() != "" {
+			t.Errorf("stdout = %q, want empty on failure", c.stdout.String())
+		}
+	}
+	if args := goCreateArgs(d); len(args) != 0 {
+		t.Errorf("an ambiguous selector queued creates %+v", args)
+	}
+}
+
+func TestGoUnmatchedTicketKeyWithoutTerminalCreatesNoBareBranch(t *testing.T) {
+	f := newGoCmdFixture(t)
+	t.Chdir(f.repo)
+	f.addWorktree(t, "feature/KON-147790-other", "other")
+	beforeBranches := goRunGit(t, f.repo, "branch", "--list")
+	d := rpc_test.Serve(t)
+	c, err := runGoCommand(t, ui.ModePlain, "KON-14779")
+	if code := cli_err.ExitCode(err); code != cli_err.KindNotFound.ExitCode() {
+		t.Fatalf("exit = %d, want %d (err %v)", code, cli_err.KindNotFound.ExitCode(), err)
+	}
+	if !strings.Contains(err.Error(), "treeman go feature/KON-14779-<name>") {
+		t.Errorf("error %q does not suggest the full branch name", err)
+	}
+	if c.stdout.String() != "" {
+		t.Errorf("stdout = %q, want empty on failure", c.stdout.String())
+	}
+	if args := goCreateArgs(d); len(args) != 0 {
+		t.Errorf("an unmatched ticket key queued creates %+v", args)
+	}
+	if after := goRunGit(t, f.repo, "branch", "--list"); after != beforeBranches {
+		t.Errorf("branches changed:\nbefore:\n%s\nafter:\n%s", beforeBranches, after)
+	}
+}
+
+func TestGoUnmatchedFullBranchNameWithoutTerminalCreatesIt(t *testing.T) {
+	f := newGoCmdFixture(t)
+	t.Chdir(f.repo)
+	created := filepath.Join(f.repo, ".worktrees", "created")
+	d := goCreatedPathDaemon(t, created)
+	if _, err := runGoCommand(t, ui.ModePlain, "feature/KON-9-new"); err != nil {
+		t.Fatalf("go feature/KON-9-new: %v", err)
+	}
+	if args := goCreateArgs(d); len(args) != 1 || args[0].Branch != "feature/KON-9-new" {
+		t.Fatalf("queued creates %+v, want one of feature/KON-9-new", args)
+	}
+}
+
+func TestGoExactMatchWinsOverPartial(t *testing.T) {
+	f := newGoCmdFixture(t)
+	t.Chdir(f.repo)
+	exact := f.addWorktree(t, "KON-7", "kon-7")
+	f.addWorktree(t, "feature/KON-7-longer", "kon-7-longer")
+	d := rpc_test.Serve(t)
+	c, err := runGoCommand(t, ui.ModePlain, "KON-7")
+	if err != nil {
+		t.Fatalf("go KON-7: %v", err)
+	}
+	if c.stdout.String() != exact+"\n" {
+		t.Errorf("stdout = %q, want the exact match %q", c.stdout.String(), exact+"\n")
+	}
+	if args := goCreateArgs(d); len(args) != 0 {
+		t.Errorf("an exact match queued creates %+v", args)
+	}
+}
+
+func TestGoSessionFallback(t *testing.T) {
+	for _, tc := range []struct {
+		session  goSession
+		selector string
+		want     goFallback
+	}{
+		{goInteractive, "KON-14779", goFallbackWizard},
+		{goInteractive, "experiment", goFallbackWizard},
+		{goInteractive, "feature/KON-1-x", goFallbackCreate},
+		{goScripted, "KON-14779", goFallbackRefuse},
+		{goScripted, "kon 14779 fix login", goFallbackRefuse},
+		{goScripted, "experiment", goFallbackCreate},
+		{goScripted, "feature/KON-1-x", goFallbackCreate},
+	} {
+		if got := tc.session.fallback(tc.selector); got != tc.want {
+			t.Errorf("session %d fallback(%q) = %d, want %d", tc.session, tc.selector, got, tc.want)
+		}
+	}
+}
+
+func TestSwitchMenuOnlyKeepsRowsAlignedWithTargets(t *testing.T) {
+	menu := switchMenu{
+		worktrees: []markerRow{{path: "/a"}, {path: "/b"}},
+		branches:  []string{"[branch]   c", "[branch]   d"},
+		targets:   []string{"a", "b", "c", "d"},
+	}
+	got := menu.only([]string{"b", "d"})
+	if len(got.worktrees) != 1 || got.worktrees[0].path != "/b" ||
+		!slices.Equal(got.branches, []string{"[branch]   d"}) || !slices.Equal(got.targets, []string{"b", "d"}) {
+		t.Fatalf("only = %+v, want worktree b and branch d", got)
 	}
 }

@@ -95,6 +95,10 @@ var handleKeyRe = regexp.MustCompile(`^([A-Za-z]+)[-_ ]*([0-9]+)([-_ ].*|)$`)
 // nonSlug collapses runs of non-`[a-z0-9]` into a single dash.
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
+func StartsWithTicketKey(text string) bool {
+	return handleKeyRe.MatchString(strings.TrimSpace(text))
+}
+
 // Handleize turns arbitrary pasted text into a git-ref-safe handle.
 // A leading ticket key (letters+digits) is upper-cased and dashed to
 // `KON-1234` so `gcm`'s commit-prefix keeps matching; the remainder is

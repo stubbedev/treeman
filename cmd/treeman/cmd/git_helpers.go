@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -276,6 +277,22 @@ func buildSwitchMenu(ctx context.Context, repoRoot string) (switchMenu, error) {
 		menu.targets = append(menu.targets, b)
 	}
 	return menu, nil
+}
+
+func (m switchMenu) only(keep []string) switchMenu {
+	var out switchMenu
+	for i, target := range m.targets {
+		if !slices.Contains(keep, target) {
+			continue
+		}
+		if i < len(m.worktrees) {
+			out.worktrees = append(out.worktrees, m.worktrees[i])
+		} else {
+			out.branches = append(out.branches, m.branches[i-len(m.worktrees)])
+		}
+		out.targets = append(out.targets, target)
+	}
+	return out
 }
 
 // markerRow is a picker row for a worktree whose dirty/unpushed

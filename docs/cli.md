@@ -115,9 +115,18 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 Prints the directory to cd into on stdout and nothing else.
 The argument is a worktree selector: a branch, slug, directory basename,
 path, #id, "-" for the previous worktree, or "main" for the main
-worktree. When nothing matches and the argument is a valid branch name,
-the branch's worktree is created and its path printed. treeman go never
-checks a branch out in the main worktree; use git switch there. --wait
+worktree. When nothing matches exactly, the argument is matched as part
+of a name: case-insensitively and on whole segments (KON-14779 finds
+feature/KON-14779-portal, not feature/KON-147790), against the worktrees'
+branches and the local and remote branches. A single match is taken, a
+branch without a worktree getting one created; several open the picker
+filtered by the argument in a terminal and fail otherwise. When nothing
+matches at all, in a terminal a name without a prefix (no "/") goes
+through the branch wizard; otherwise a valid branch name gets its
+worktree created and its path printed, except that a ticket key is
+refused rather than becoming a bare branch. --no-create never creates
+and never opens the wizard. treeman go never checks a branch out in the
+main worktree; use git switch there. --wait
 blocks until the worktree's setup has finished, failing when it failed.
 --follow opens $SHELL in the worktree instead of printing it, so you land
 there without a shell shim; exit that shell to return.
