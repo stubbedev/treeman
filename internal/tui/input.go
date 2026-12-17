@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"cmp"
+	"fmt"
 	"os"
 	"strings"
 
@@ -17,42 +19,45 @@ type InputOptions struct {
 	Prompt      string // hint text, e.g. "commit message"
 	Initial     string // pre-filled value
 	Placeholder string
+	Secondary   *Secondary
 }
 
-// Input runs a single-line text prompt and returns the entered string.
-// Enter accepts (empty is allowed — the caller decides what "" means);
-// Ctrl+C / Esc returns ErrCanceled. UI renders to stderr, keys from
-// stdin, matching the pickers.
-func Input(opts InputOptions) (string, error) {
+// InputResult is the outcome of a prompt; Value is set only for
+// OutcomeAccept.
+type InputResult struct {
+	Outcome Outcome
+	Value   string
+}
+
+// Input runs a single-line text prompt. Enter accepts (empty is
+// allowed — the caller decides what "" means). UI renders to stderr,
+// keys from stdin, matching the pickers.
+func Input(opts InputOptions) (InputResult, error) {
 	if err := requireTerminalFor(opts.Argument); err != nil {
-		return "", err
+		return InputResult{}, err
 	}
 	ui.EnableColorForStderr()
-	m := &inputModel{ti: newLineEditor(opts.Initial, opts.Placeholder), label: opts.Prompt}
-	p := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithInput(os.Stdin))
+	p := tea.NewProgram(newInputModel(opts), tea.WithOutput(os.Stderr), tea.WithInput(os.Stdin))
 	final, err := p.Run()
 	if err != nil {
-		return "", err
+		return InputResult{}, fmt.Errorf("tui: run the %q prompt: %w", opts.Prompt, err)
 	}
 	fm, ok := final.(*inputModel)
 	if !ok {
-		return "", ErrCanceled
+		return InputResult{}, fmt.Errorf("tui: the %q prompt ended with an unexpected model %T", opts.Prompt, final)
 	}
-	if fm.aborted {
-		return "", ErrAborted
-	}
-	if fm.canceled {
-		return "", ErrCanceled
-	}
-	return strings.TrimRight(fm.ti.Value(), " "), nil
+	return fm.result(), nil
 }
 
 type inputModel struct {
-	ti       textinput.Model
-	label    string
-	canceled bool // Ctrl+C — cancel this step
-	aborted  bool // Esc — quit the whole command
-	done     bool
+	ti      textinput.Model
+	opts    InputOptions
+	outcome Outcome
+	done    bool
+}
+
+func newInputModel(opts InputOptions) *inputModel {
+	return &inputModel{ti: newLineEditor(opts.Initial, opts.Placeholder), opts: opts}
 }
 
 func (m *inputModel) Init() tea.Cmd { return nil }
@@ -60,20 +65,30 @@ func (m *inputModel) Init() tea.Cmd { return nil }
 func (m *inputModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
-		case "esc":
-			m.aborted = true
-			return m, tea.Quit
-		case "ctrl+c":
-			m.canceled = true
-			return m, tea.Quit
-		case "enter":
-			m.done = true
-			return m, tea.Quit
+		case keyEsc:
+			return m, m.finish(OutcomeQuit)
+		case keyCtrlC:
+			return m, m.finish(m.opts.Secondary.outcome())
+		case keyEnter:
+			return m, m.finish(OutcomeAccept)
 		}
 	}
 	var cmd tea.Cmd
 	m.ti, cmd = m.ti.Update(msg)
 	return m, cmd
+}
+
+func (m *inputModel) finish(o Outcome) tea.Cmd {
+	m.outcome = o
+	m.done = true
+	return tea.Quit
+}
+
+func (m *inputModel) result() InputResult {
+	if m.outcome != OutcomeAccept {
+		return InputResult{Outcome: m.outcome}
+	}
+	return InputResult{Outcome: m.outcome, Value: strings.TrimRight(m.ti.Value(), " ")}
 }
 
 func (m *inputModel) View() tea.View {
@@ -84,14 +99,10 @@ func (m *inputModel) View() tea.View {
 }
 
 func (m *inputModel) render() (string, *tea.Cursor) {
-	if m.done || m.canceled || m.aborted {
+	if m.done {
 		return "", nil
 	}
-	label := m.label
-	if label == "" {
-		label = "input"
-	}
-	hint := "  " + ui.Dim(label+" "+ui.SymDot+" enter accept "+ui.SymDot+" esc cancel")
+	hint := "  " + ui.Dim(cmp.Or(m.opts.Prompt, "input")+hintSep+keyHints("accept", nil, m.opts.Secondary))
 	line, caret := editorLine(m.ti)
 	return line + "\n" + hint + "\n", caret
 }

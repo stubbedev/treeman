@@ -59,7 +59,7 @@ func WorktreeCmd() *cli.Command {
 // worktreeRootAction runs when `treeman worktree` gets no subcommand.
 // On a terminal that's the management picker over the repo's
 // worktrees (Enter = resolve + print path for the cd shim, ctrl+d =
-// delete, ctrl+s = show, ctrl+n = create wizard); without a TTY it
+// delete, ctrl+s = show, ctrl+c = create wizard); without a TTY it
 // degrades to the subcommand help exactly as before.
 func worktreeRootAction(ctx context.Context, c *cli.Command) error {
 	if c.NArg() > 0 {
@@ -104,42 +104,21 @@ func worktreeActionPicker(ctx context.Context, repoRoot string) error {
 		rows[i] = worktreeMarkerRow(branch, paths[i], paths[i])
 	}
 	res, err := selectWithMarkers(ctx, tui.Select, rows, nil, tui.Options{
-		Prompt: "manage worktree (enter=open, ctrl+d delete, ctrl+s show, ctrl+n new)",
-		Values: paths,
+		Prompt:    "open",
+		Values:    paths,
+		Secondary: &tui.Secondary{Hint: "create"},
 		Actions: []tui.Action{
 			{Key: "ctrl+d", Name: "delete", Hint: "delete", NeedsSelection: true},
 			{Key: "ctrl+s", Name: "show", Hint: "show", NeedsSelection: true},
-			{Key: "ctrl+n", Name: "new", Hint: "new worktree"},
 		},
 	})
-	switch {
-	case errors.Is(err, tui.ErrAborted), errors.Is(err, tui.ErrCanceled):
-		return nil
-	case err != nil:
+	if err != nil {
 		return err
 	}
-	var path string
-	if res.Index >= 0 {
-		path = paths[res.Index]
-	}
-	switch res.Action {
-	case "delete":
-		if path == "" {
-			return nil
-		}
-		// Same flow as `wt delete <path>`: the root command carries no
-		// --force, so the confirmations still apply.
-		target, err := targetCheckout(ctx, path)
-		if err != nil {
-			return err
-		}
-		return runDelete(ctx, deleteOptions{}, []worktree.Checkout{target})
-	case "show":
-		if path == "" {
-			return nil
-		}
-		return showWorktree(ctx, path)
-	case "new":
+	switch res.Outcome {
+	case tui.OutcomeAccept:
+		return manageWorktree(ctx, repoRoot, paths[res.Index], res.Action)
+	case tui.OutcomeSecondary:
 		name, base, werr := branchWizard(ctx, repoRoot, res.Query)
 		if werr != nil || name == "" {
 			return werr
@@ -149,10 +128,24 @@ func worktreeActionPicker(ctx context.Context, repoRoot string) error {
 			return cerr
 		}
 		return printWorktree(ctx, created)
-	default:
-		if path == "" {
-			return nil
+	case tui.OutcomeQuit:
+	}
+	return nil
+}
+
+func manageWorktree(ctx context.Context, repoRoot, path, action string) error {
+	switch action {
+	case "delete":
+		// Same flow as `wt delete <path>`: the root command carries no
+		// --force, so the confirmations still apply.
+		target, err := targetCheckout(ctx, path)
+		if err != nil {
+			return err
 		}
+		return runDelete(ctx, deleteOptions{}, []worktree.Checkout{target})
+	case "show":
+		return showWorktree(ctx, path)
+	default:
 		return landExisting(ctx, repoRoot, path)
 	}
 }

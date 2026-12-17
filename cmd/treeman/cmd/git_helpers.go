@@ -3,7 +3,6 @@ package cmd
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -62,23 +61,16 @@ func allBranches(dir string) []string {
 	return names
 }
 
-// pickBranch shows a branch picker. Returns the selected branch, the
-// typed text when nothing matched (caller decides what a new name
-// means), or "" on cancel.
+// pickBranch shows a branch picker. Returns the selected branch, or ""
+// when there is none to pick or the user quit.
 func pickBranch(dir string, opts tui.Options) (string, error) {
 	branches := allBranches(dir)
 	if len(branches) == 0 {
 		return "", nil
 	}
 	res, err := tui.Select(branches, opts)
-	if errors.Is(err, tui.ErrCanceled) {
-		return "", nil
-	}
-	if err != nil {
+	if err != nil || res.Outcome != tui.OutcomeAccept {
 		return "", err
-	}
-	if res.Index < 0 {
-		return res.Query, nil // typed something not in the list
 	}
 	return branches[res.Index], nil
 }
@@ -379,18 +371,11 @@ var prefixChoices = []string{"feature", "bugfix", "hotfix"}
 // through git_workflow.Handleize. Returns ("","",nil) on cancel.
 func branchWizard(ctx context.Context, repoRoot, initial string) (name, base string, err error) {
 	if initial == "" {
-		initial, err = tui.Input(tui.InputOptions{Argument: branchArgument, Prompt: "branch name [Ticket: ABC-1234 | Tag: 4.3.21]"})
-		if errors.Is(err, tui.ErrCanceled) {
-			return "", "", nil
-		}
-		// Real failures (e.g. no TTY) must surface — checking the empty
-		// string first used to swallow them into a silent no-op exit 0.
-		if err != nil {
+		in, err := tui.Input(tui.InputOptions{Argument: branchArgument, Prompt: "branch name [Ticket: ABC-1234 | Tag: 4.3.21]"})
+		if err != nil || in.Outcome != tui.OutcomeAccept || in.Value == "" {
 			return "", "", err
 		}
-		if initial == "" {
-			return "", "", nil
-		}
+		initial = in.Value
 	}
 
 	// Semver tag → release branch off the default branch.
@@ -402,14 +387,8 @@ func branchWizard(ctx context.Context, repoRoot, initial string) (name, base str
 		Argument: fmt.Sprintf("a branch name with a prefix (%s/%s)", prefixChoices[0], initial),
 		Prompt:   "select prefix",
 	})
-	if errors.Is(err, tui.ErrCanceled) {
-		return "", "", nil
-	}
-	if err != nil {
+	if err != nil || pres.Outcome != tui.OutcomeAccept {
 		return "", "", err
-	}
-	if pres.Index < 0 {
-		return "", "", nil
 	}
 	prefix := prefixChoices[pres.Index]
 
@@ -423,15 +402,11 @@ func branchWizard(ctx context.Context, repoRoot, initial string) (name, base str
 	}
 
 	nm := git_workflow.Handleize(initial)
-	suffix, serr := tui.Input(tui.InputOptions{Prompt: "suffix (optional, ctrl+c skips)"})
-	switch {
-	case errors.Is(serr, tui.ErrAborted):
-		return "", "", nil // Esc — abort the whole wizard
-	case serr != nil && !errors.Is(serr, tui.ErrCanceled):
-		return "", "", serr
+	in, err := tui.Input(tui.InputOptions{Prompt: "suffix (optional)", Secondary: &tui.Secondary{Hint: "skip"}})
+	if err != nil || in.Outcome == tui.OutcomeQuit {
+		return "", "", err
 	}
-	// Ctrl+C = no suffix; carry on.
-	suffix = git_workflow.Handleize(suffix)
+	suffix := git_workflow.Handleize(in.Value)
 
 	final := prefix + "/" + nm
 	if suffix != "" {
@@ -486,14 +461,8 @@ func pickWorktrees(ctx context.Context, repoRoot, prompt string) ([]string, erro
 		}}
 	}
 	res, err := selectWithMarkers(ctx, tui.MultiSelect, rows, nil, tui.Options{Argument: worktreeArgument, Prompt: prompt})
-	if errors.Is(err, tui.ErrCanceled) {
-		return nil, nil
-	}
-	if err != nil {
+	if err != nil || res.Outcome != tui.OutcomeAccept {
 		return nil, err
-	}
-	if len(res.Indices) == 0 {
-		return nil, nil
 	}
 	picked := make([]string, 0, len(res.Indices))
 	for _, i := range res.Indices {

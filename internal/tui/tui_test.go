@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -49,11 +48,8 @@ func feed(m *model, seq ...string) {
 func TestSelectSingle(t *testing.T) {
 	m := newModel([]string{"alpha", "beta", "gamma"}, Options{Height: 10})
 	feed(m, "down", "enter")
-	if m.canceled {
-		t.Fatal("unexpected cancel")
-	}
 	r := m.result()
-	if r.Index != 1 || len(r.Indices) != 1 || r.Indices[0] != 1 {
+	if r.Outcome != OutcomeAccept || r.Index != 1 || len(r.Indices) != 1 || r.Indices[0] != 1 {
 		t.Errorf("result = %+v, want index 1", r)
 	}
 }
@@ -67,19 +63,6 @@ func TestFilterNarrows(t *testing.T) {
 	feed(m, "enter")
 	if m.result().Index != 1 {
 		t.Errorf("index = %d, want 1", m.result().Index)
-	}
-}
-
-func TestTypedNewNoMatch(t *testing.T) {
-	m := newModel([]string{"alpha", "beta"}, Options{Height: 10})
-	feed(m, "z", "z", "z") // matches nothing
-	feed(m, "enter")
-	r := m.result()
-	if r.Index != -1 {
-		t.Errorf("index = %d, want -1 (no match)", r.Index)
-	}
-	if r.Query != "zzz" {
-		t.Errorf("query = %q, want zzz", r.Query)
 	}
 }
 
@@ -123,14 +106,96 @@ func TestMultiEnterNoMarksFallsBackToCursor(t *testing.T) {
 	}
 }
 
-func TestFooterSingleCancelHint(t *testing.T) {
-	m := newModel([]string{"a"}, Options{Height: 10, Prompt: "switch/create", CancelHint: "wizard"})
-	f := m.footer()
-	if got := strings.Count(f, "ctrl+c"); got != 1 {
-		t.Errorf("footer mentions ctrl+c %d times, want 1: %q", got, f)
+func TestFooter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"no secondary", Options{}, "enter select · esc quit"},
+		{"secondary", Options{Prompt: "go", Secondary: &Secondary{Hint: "create"}}, "enter go · ctrl+c create · esc quit"},
+		{
+			"multi with actions",
+			Options{Prompt: "show", Multi: true, Actions: []Action{{Key: "ctrl+x", Name: "cherry-pick", Hint: "cherry-pick"}}},
+			"enter show · tab mark · ctrl+x cherry-pick · esc quit",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Height = 10
+			if got := newModel([]string{"a"}, tc.opts).footer(); got != "  "+tc.want+"\n" {
+				t.Errorf("footer = %q, want %q", got, tc.want)
+			}
+		})
 	}
-	if !strings.Contains(f, "ctrl+c wizard") {
-		t.Errorf("footer missing cancel override: %q", f)
+}
+
+func TestInputFooter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts InputOptions
+		want string
+	}{
+		{"no secondary", InputOptions{Prompt: "commit message"}, "commit message · enter accept · esc quit"},
+		{"secondary", InputOptions{Prompt: "suffix", Secondary: &Secondary{Hint: "skip"}}, "suffix · enter accept · ctrl+c skip · esc quit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := newInputModel(tc.opts).View().Content; !strings.HasSuffix(got, "\n  "+tc.want+"\n") {
+				t.Errorf("prompt = %q, want footer %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOutcomes(t *testing.T) {
+	create := &Secondary{Hint: "create"}
+	for _, tc := range []struct {
+		name      string
+		secondary *Secondary
+		keys      []string
+		want      Result
+		done      bool
+	}{
+		{"esc quits", nil, []string{"b", "esc"}, Result{Outcome: OutcomeQuit, Index: -1, Query: "b"}, true},
+		{"esc quits despite a secondary", create, []string{"esc"}, Result{Outcome: OutcomeQuit, Index: -1}, true},
+		{"ctrl+c without a secondary quits", nil, []string{"ctrl+c"}, Result{Outcome: OutcomeQuit, Index: -1}, true},
+		{"ctrl+c with a secondary chooses it", create, []string{"b", "ctrl+c"}, Result{Outcome: OutcomeSecondary, Index: -1, Query: "b"}, true},
+		{"unmatched enter without a secondary stays", nil, []string{"z", "enter"}, Result{Outcome: OutcomeQuit, Index: -1, Query: "z"}, false},
+		{"unmatched enter with a secondary chooses it", create, []string{"z", "enter"}, Result{Outcome: OutcomeSecondary, Index: -1, Query: "z"}, true},
+		{"matched enter accepts", create, []string{"b", "enter"}, Result{Outcome: OutcomeAccept, Index: 1, Indices: []int{1}, Query: "b"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newModel([]string{"alpha", "beta"}, Options{Height: 10, Secondary: tc.secondary})
+			feed(m, tc.keys...)
+			if m.done != tc.done {
+				t.Fatalf("done = %v, want %v", m.done, tc.done)
+			}
+			if got := m.result(); fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("result = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInputOutcomes(t *testing.T) {
+	skip := &Secondary{Hint: "skip"}
+	for _, tc := range []struct {
+		name      string
+		secondary *Secondary
+		key       string
+		want      InputResult
+	}{
+		{"enter accepts", nil, "enter", InputResult{Outcome: OutcomeAccept, Value: "x"}},
+		{"esc quits", skip, "esc", InputResult{Outcome: OutcomeQuit}},
+		{"ctrl+c without a secondary quits", nil, "ctrl+c", InputResult{Outcome: OutcomeQuit}},
+		{"ctrl+c with a secondary chooses it", skip, "ctrl+c", InputResult{Outcome: OutcomeSecondary}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newInputModel(InputOptions{Initial: "x", Secondary: tc.secondary})
+			m.Update(key(tc.key))
+			if got := m.result(); !m.done || got != tc.want {
+				t.Errorf("done = %v, result = %+v; want %+v", m.done, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -142,27 +207,6 @@ func TestPickerHeightEnv(t *testing.T) {
 	t.Setenv("TREEMAN_PICKER_HEIGHT", "nonsense")
 	if h := pickerHeight(); h != defaultHeight {
 		t.Errorf("height = %d, want default on junk", h)
-	}
-}
-
-func TestCancel(t *testing.T) {
-	m := newModel([]string{"a"}, Options{Height: 10})
-	feed(m, "ctrl+c")
-	if !m.canceled || m.aborted {
-		t.Errorf("ctrl+c: canceled=%v aborted=%v, want canceled only", m.canceled, m.aborted)
-	}
-}
-
-func TestEscAbortsWholeCommand(t *testing.T) {
-	m := newModel([]string{"a"}, Options{Height: 10})
-	feed(m, "esc")
-	if !m.aborted || m.canceled {
-		t.Errorf("esc: canceled=%v aborted=%v, want aborted only", m.canceled, m.aborted)
-	}
-	// ErrAborted must satisfy ErrCanceled checks so single-step
-	// commands quit without every call site special-casing Esc.
-	if !errors.Is(ErrAborted, ErrCanceled) {
-		t.Error("ErrAborted should wrap ErrCanceled")
 	}
 }
 
@@ -285,7 +329,7 @@ func TestViewHidesCaretOnExit(t *testing.T) {
 }
 
 func TestInputPlacesBlockCaret(t *testing.T) {
-	m := &inputModel{ti: newLineEditor("", "type here")}
+	m := newInputModel(InputOptions{Placeholder: "type here"})
 	v := m.View()
 	if !strings.HasPrefix(v.Content, "❯ type here\n") {
 		t.Errorf("placeholder line = %q", v.Content)
@@ -343,6 +387,7 @@ func TestUpdatesReplaceRowsWhileOpen(t *testing.T) {
 	if got := m.View().Content; !strings.Contains(got, "b *") || !strings.Contains(got, "  a\n") || strings.Contains(got, "…") {
 		t.Errorf("view after updates = %q, want rows replaced", got)
 	}
+	feed(m, "enter")
 	if r := m.result(); r.Index != 1 {
 		t.Errorf("cursor moved by updates: index %d, want 1", r.Index)
 	}

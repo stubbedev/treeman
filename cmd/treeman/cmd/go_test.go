@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -188,32 +187,20 @@ func countWorktreeRows(t *testing.T, st *store.Store) int {
 	return n
 }
 
-func TestGoPickerCtrlCCreatesFromTheQuery(t *testing.T) {
-	got, err := goPickOf([]string{"feature/KON-12345-other"}, tui.Result{Index: 0, Query: "KON-1234", Canceled: true}, tui.ErrCanceled)
-	if err != nil || got != (goPick{kind: goPickCreate, target: "KON-1234"}) {
-		t.Fatalf("ctrl+c pick = %+v, %v; want create from the query KON-1234", got, err)
-	}
-}
-
 func TestGoPickerOutcomes(t *testing.T) {
 	targets := []string{"feature/a", "feature/b"}
-	failure := errors.New("no tty")
 	for _, tc := range []struct {
-		name    string
-		res     tui.Result
-		err     error
-		want    goPick
-		wantErr error
+		name string
+		res  tui.Result
+		want goPick
 	}{
-		{"enter goes to the highlighted target", tui.Result{Index: 1, Query: "b"}, nil, goPick{kind: goPickExisting, target: "feature/b"}, nil},
-		{"enter on an unmatched query creates", tui.Result{Index: -1, Query: "KON-9"}, nil, goPick{kind: goPickCreate, target: "KON-9"}, nil},
-		{"esc quits", tui.Result{Index: 0, Query: "a", Canceled: true}, tui.ErrAborted, goPick{kind: goPickQuit}, nil},
-		{"a picker failure surfaces", tui.Result{}, failure, goPick{}, failure},
+		{"enter goes to the highlighted target", tui.Result{Outcome: tui.OutcomeAccept, Index: 1, Indices: []int{1}, Query: "b"}, goPick{kind: goPickExisting, target: "feature/b"}},
+		{"the secondary action creates from the query", tui.Result{Outcome: tui.OutcomeSecondary, Index: -1, Query: "KON-9"}, goPick{kind: goPickCreate, target: "KON-9"}},
+		{"quit quits", tui.Result{Outcome: tui.OutcomeQuit, Index: -1, Query: "a"}, goPick{kind: goPickQuit}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := goPickOf(targets, tc.res, tc.err)
-			if got != tc.want || !errors.Is(err, tc.wantErr) {
-				t.Fatalf("goPickOf = %+v, %v; want %+v, %v", got, err, tc.want, tc.wantErr)
+			if got := goPickOf(targets, tc.res); got != tc.want {
+				t.Fatalf("goPickOf = %+v; want %+v", got, tc.want)
 			}
 		})
 	}

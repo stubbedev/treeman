@@ -1635,9 +1635,11 @@ func initRepoAction(out *ui.Output, c *cli.Command) error {
 	detected := reg.DetectAll(cwd)
 	engines := enginesForScaffold(c)
 	if c.Bool("interactive") && len(engines) == 0 {
-		if engines, err = pickEngines(); err != nil {
+		picked, ok, err := pickEngines()
+		if err != nil || !ok {
 			return err
 		}
+		engines = picked
 	}
 	target, created, body, err := init_gen.WriteYAML(cwd, c.Bool("force"), detected)
 	if err != nil {
@@ -1747,8 +1749,9 @@ func enginesForScaffold(c *cli.Command) []string {
 }
 
 // pickEngines runs the terminal multi-select over the engine families
-// treeman can scaffold. Empty selection = "leave databases commented".
-func pickEngines() ([]string, error) {
+// treeman can scaffold. Its secondary action picks none, leaving the
+// databases commented; ok is false when the user quit.
+func pickEngines() (engines []string, ok bool, err error) {
 	items := []string{
 		"mysql      — MySQL / MariaDB / TiDB",
 		"postgres   — PostgreSQL",
@@ -1758,23 +1761,25 @@ func pickEngines() ([]string, error) {
 	}
 	values := []string{"mysql", "postgres", "mongodb", "redis", "elasticsearch"}
 	res, err := tui.MultiSelect(items, tui.Options{
-		Argument: "--" + initEngineFlag,
-		Prompt:   "engines to activate in stores: (tab marks, enter confirms, esc = none)",
-		Values:   values,
+		Argument:  "--" + initEngineFlag,
+		Prompt:    "activate engines",
+		Values:    values,
+		Secondary: &tui.Secondary{Hint: "none"},
 	})
-	switch {
-	case errors.Is(err, tui.ErrAborted), errors.Is(err, tui.ErrCanceled):
-		return nil, nil
-	case err != nil:
-		return nil, err
+	if err != nil {
+		return nil, false, err
 	}
-	var engines []string
-	for _, idx := range res.Indices {
-		if idx >= 0 && idx < len(values) {
+	switch res.Outcome {
+	case tui.OutcomeAccept:
+		for _, idx := range res.Indices {
 			engines = append(engines, values[idx])
 		}
+		return engines, true, nil
+	case tui.OutcomeSecondary:
+		return nil, true, nil
+	case tui.OutcomeQuit:
 	}
-	return engines, nil
+	return nil, false, nil
 }
 
 func readFileString(path string) (string, error) {

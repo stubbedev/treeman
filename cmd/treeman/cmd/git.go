@@ -114,17 +114,15 @@ func gitCommit() *cli.Command {
 			if prefix != "" {
 				label = "commit message [" + prefix + "]"
 			}
-			msg, err := tui.Input(tui.InputOptions{
+			in, err := tui.Input(tui.InputOptions{
 				Argument: "<message>",
 				Prompt:   label,
 				Initial:  strings.Join(messageWords, " "),
 			})
-			if errors.Is(err, tui.ErrCanceled) {
-				return nil
-			}
-			if err != nil {
+			if err != nil || in.Outcome != tui.OutcomeAccept {
 				return err
 			}
+			msg := in.Value
 
 			editor := strings.HasSuffix(msg, `\`)
 			if editor {
@@ -249,10 +247,7 @@ func gitAdd() *cli.Command {
 				Prompt: "stage",
 				Header: "[M]odified → patch  [D]eleted → removal  [A]dded → untracked",
 			})
-			if errors.Is(err, tui.ErrCanceled) {
-				return nil
-			}
-			if err != nil {
+			if err != nil || res.Outcome != tui.OutcomeAccept {
 				return err
 			}
 			for _, idx := range res.Indices {
@@ -525,14 +520,8 @@ func gitStash() *cli.Command {
 					}
 					lines := strings.Split(list, "\n")
 					res, err := tui.Select(lines, tui.Options{Prompt: "pop stash"})
-					if errors.Is(err, tui.ErrCanceled) {
-						return nil
-					}
-					if err != nil {
+					if err != nil || res.Outcome != tui.OutcomeAccept {
 						return err
-					}
-					if res.Index < 0 {
-						return nil
 					}
 					ref, _, _ := strings.Cut(lines[res.Index], ":")
 					return runGit(ctx, dir, "stash", "pop", ref)
@@ -674,15 +663,12 @@ func gitLog() *cli.Command {
 				Prompt: "show",
 				Query:  strings.Join(gitLogSpec.all(c), " "), // zsh gl prefilled the filter
 				Actions: []tui.Action{
-					{Key: "ctrl+x", Name: "cherry-pick", Hint: "ctrl+x cherry-pick", NeedsSelection: true},
-					{Key: "ctrl+r", Name: "revert", Hint: "ctrl+r revert", NeedsSelection: true},
-					{Key: "ctrl+y", Name: "copy", Hint: "ctrl+y copy hash"},
+					{Key: "ctrl+x", Name: "cherry-pick", Hint: "cherry-pick", NeedsSelection: true},
+					{Key: "ctrl+r", Name: "revert", Hint: "revert", NeedsSelection: true},
+					{Key: "ctrl+y", Name: "copy", Hint: "copy hash", NeedsSelection: true},
 				},
 			})
-			if errors.Is(err, tui.ErrCanceled) {
-				return nil
-			}
-			if err != nil {
+			if err != nil || res.Outcome != tui.OutcomeAccept {
 				return err
 			}
 			hashOf := func(idx int) string {
@@ -691,9 +677,6 @@ func gitLog() *cli.Command {
 			}
 			switch res.Action {
 			case "copy":
-				if res.Index < 0 {
-					return nil
-				}
 				if err := copyClipboard(hashOf(res.Index)); err != nil {
 					ui.OutputFrom(ctx).Warn("copy failed: %v", err)
 					return nil
@@ -713,9 +696,6 @@ func gitLog() *cli.Command {
 				}
 				return runGit(ctx, dir, append([]string{verb}, hashes...)...)
 			default: // Enter → show the highlighted commit
-				if res.Index < 0 {
-					return nil
-				}
 				return runGit(ctx, dir, "show", "--stat", "--patch", hashOf(res.Index))
 			}
 		},

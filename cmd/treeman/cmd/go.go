@@ -125,19 +125,20 @@ func pickGoTarget(ctx context.Context, opts goOptions) (string, error) {
 		return createFromWizard(ctx, repoRoot, "", opts)
 	}
 	res, err := selectWithMarkers(ctx, tui.Select, menu.worktrees, menu.branches,
-		tui.Options{Argument: goArgUsage, Prompt: "go", CancelHint: "create", Values: menu.targets})
-	pick, err := goPickOf(menu.targets, res, err)
+		tui.Options{Argument: goArgUsage, Prompt: "go", Secondary: &tui.Secondary{Hint: "create"}, Values: menu.targets})
 	if err != nil {
 		return "", err
 	}
+	pick := goPickOf(menu.targets, res)
 	switch pick.kind {
 	case goPickExisting:
 		return goTo(ctx, pick.target, opts)
 	case goPickCreate:
 		return createFromWizard(ctx, repoRoot, pick.target, opts)
-	default:
+	case goPickQuit:
 		return "", nil
 	}
+	return "", fmt.Errorf("unknown go pick kind %d", pick.kind)
 }
 
 type goPickKind int
@@ -156,16 +157,15 @@ type goPick struct {
 	target string
 }
 
-func goPickOf(targets []string, res tui.Result, err error) (goPick, error) {
-	switch {
-	case errors.Is(err, tui.ErrAborted):
-		return goPick{kind: goPickQuit}, nil
-	case errors.Is(err, tui.ErrCanceled), err == nil && res.Index < 0:
-		return goPick{kind: goPickCreate, target: res.Query}, nil
-	case err != nil:
-		return goPick{}, err
+func goPickOf(targets []string, res tui.Result) goPick {
+	switch res.Outcome {
+	case tui.OutcomeAccept:
+		return goPick{kind: goPickExisting, target: targets[res.Index]}
+	case tui.OutcomeSecondary:
+		return goPick{kind: goPickCreate, target: res.Query}
+	case tui.OutcomeQuit:
 	}
-	return goPick{kind: goPickExisting, target: targets[res.Index]}, nil
+	return goPick{kind: goPickQuit}
 }
 
 func createFromWizard(ctx context.Context, repoRoot, query string, opts goOptions) (string, error) {

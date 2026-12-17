@@ -24,10 +24,14 @@ Every subcommand and flag is listed in the
 | Key | Action |
 |---|---|
 | typing | filter |
-| Enter | accept |
+| Enter | accept the highlighted row |
 | Tab | mark (multi-select pickers) |
-| Ctrl+C | cancel the step |
+| Ctrl+C | the picker's secondary action when it has one (e.g. `create` in `treeman go`), else quit |
+| Enter on a query nothing matches | the secondary action when there is one, else nothing |
 | Esc | quit the whole command with no action |
+
+The footer under each picker lists its keys, e.g.
+`enter go · ctrl+c create · esc quit`.
 
 `TREEMAN_PICKER_HEIGHT` sets the list height (default 10). Colours
 respect `NO_COLOR` and `--color`.

@@ -10,7 +10,7 @@
 package tui
 
 import (
-	"errors"
+	"cmp"
 	"fmt"
 	"os"
 	"slices"
@@ -25,17 +25,48 @@ import (
 	"github.com/stubbedev/treeman/internal/ui"
 )
 
-// ErrCanceled is returned when the user cancels a picker step with
-// Ctrl+C. Callers treat it as "no selection" — the same as fzf's
-// non-zero exit — and may route it somewhere (e.g. the branch wizard).
-var ErrCanceled = errors.New("tui: canceled")
+const (
+	keyEnter = "enter"
+	keyCtrlC = "ctrl+c"
+	keyEsc   = "esc"
+)
 
-// ErrAborted is returned when the user hits Esc: quit the WHOLE
-// command, no action — never just the current step. It wraps
-// ErrCanceled so existing `errors.Is(err, ErrCanceled)` quit-paths
-// catch it; flows that give Ctrl+C a step-level meaning must check
-// ErrAborted first and bail out entirely.
-var ErrAborted = fmt.Errorf("esc: %w", ErrCanceled)
+var hintSep = " " + ui.SymDot + " "
+
+// Outcome is how a picker or prompt ended. Esc always yields
+// OutcomeQuit. Ctrl+C yields OutcomeSecondary when a Secondary is
+// declared and OutcomeQuit otherwise; Enter on a query that matches
+// nothing yields OutcomeSecondary when declared and is ignored
+// otherwise.
+type Outcome int
+
+const (
+	OutcomeQuit Outcome = iota
+	OutcomeAccept
+	OutcomeSecondary
+)
+
+// Secondary is a picker's or prompt's second way out, bound to Ctrl+C
+// (and, in a picker, to Enter on an unmatched query). Hint names it in
+// the footer, e.g. "create".
+type Secondary struct {
+	Hint string
+}
+
+func (s *Secondary) outcome() Outcome {
+	if s == nil {
+		return OutcomeQuit
+	}
+	return OutcomeSecondary
+}
+
+func keyHints(enter string, extra []string, s *Secondary) string {
+	parts := append([]string{keyEnter + " " + enter}, extra...)
+	if s != nil {
+		parts = append(parts, keyCtrlC+" "+s.Hint)
+	}
+	return strings.Join(append(parts, keyEsc+" quit"), hintSep)
+}
 
 // Action is an extra key binding on a picker (e.g. Ctrl+X in the log
 // view). When its key is pressed the picker exits with Result.Action
@@ -43,7 +74,7 @@ var ErrAborted = fmt.Errorf("esc: %w", ErrCanceled)
 type Action struct {
 	Key            string // bubbletea key string, e.g. "ctrl+x"
 	Name           string // echoed back in Result.Action
-	Hint           string // shown in the prompt hint line
+	Hint           string // shown after Key in the footer
 	NeedsSelection bool   // ignored when nothing is highlighted/marked
 }
 
@@ -53,14 +84,14 @@ type Options struct {
 	// for, e.g. "<branch>": without a terminal the picker fails with a
 	// usage error saying that argument is required. Empty when the
 	// picker is the command itself, which then just needs a terminal.
-	Argument   string
-	Prompt     string   // what Enter does, e.g. "switch/create" (footer hint)
-	Query      string   // initial filter text
-	Height     int      // max visible rows (0 → $TREEMAN_PICKER_HEIGHT, else 10)
-	Header     string   // static header line shown under the prompt
-	Multi      bool     // Tab-toggle multi-select
-	Actions    []Action // extra key bindings
-	CancelHint string   // what Ctrl+C does (footer hint; default "cancel")
+	Argument  string
+	Prompt    string   // what Enter does, e.g. "go" (footer hint)
+	Query     string   // initial filter text
+	Height    int      // max visible rows (0 → $TREEMAN_PICKER_HEIGHT, else 10)
+	Header    string   // static header line shown under the prompt
+	Multi     bool     // Tab-toggle multi-select
+	Actions   []Action // extra key bindings
+	Secondary *Secondary
 	// Values optionally carries the RAW string each item stands for
 	// when the display rows are decorated (ANSI, prefixes, markers):
 	// the fuzzy filter and ranking run against these, not the display
@@ -80,13 +111,15 @@ type ItemUpdate struct {
 
 type itemUpdateMsg ItemUpdate
 
-// Result is the outcome of a picker run.
+// Result is the outcome of a picker run. Index, Indices and Action
+// are set only for OutcomeAccept; a plain Enter accept always has a
+// highlighted Index.
 type Result struct {
-	Index    int    // highlighted item's original index, -1 if none
-	Indices  []int  // marked set (multi) or [Index] when Index >= 0
-	Query    string // final filter text (for "typed-new" detection)
-	Action   string // "" for a plain Enter accept, else Action.Name
-	Canceled bool
+	Outcome Outcome
+	Index   int    // highlighted item's original index, -1 if none
+	Indices []int  // marked set (multi) or [Index]
+	Query   string // final filter text
+	Action  string // "" for a plain Enter accept, else Action.Name
 }
 
 const defaultHeight = 10
@@ -146,10 +179,7 @@ func notInteractive(argument string) error {
 	return cli_err.Usagef("%s is required when not running in a terminal", argument)
 }
 
-// Select runs a single-select picker and returns the chosen item's
-// original index, the final query text, and any error. Index is -1
-// with a nil error when the list was non-empty but nothing matched the
-// query (the caller's "typed something new" path).
+// Select runs a single-select picker.
 func Select(items []string, opts Options) (Result, error) {
 	opts.Multi = false
 	return run(items, opts)
@@ -164,10 +194,10 @@ func MultiSelect(items []string, opts Options) (Result, error) {
 // run drives the bubbletea program. UI on stderr, input from stdin.
 func run(items []string, opts Options) (Result, error) {
 	if len(opts.Values) != 0 && len(opts.Values) != len(items) {
-		return Result{Canceled: true}, fmt.Errorf("tui: Values (%d) must match items (%d) 1:1", len(opts.Values), len(items))
+		return Result{}, fmt.Errorf("tui: Values (%d) must match items (%d) 1:1", len(opts.Values), len(items))
 	}
 	if err := requireTerminalFor(opts.Argument); err != nil {
-		return Result{Canceled: true}, err
+		return Result{}, err
 	}
 	// Styling keys off stdout by default, but the picker renders to
 	// stderr — and stdout is often a $() capture (the cd shims).
@@ -175,24 +205,17 @@ func run(items []string, opts Options) (Result, error) {
 	if opts.Height <= 0 {
 		opts.Height = pickerHeight()
 	}
-	m := newModel(items, opts)
-	p := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithInput(os.Stdin))
+	p := tea.NewProgram(newModel(items, opts), tea.WithOutput(os.Stderr), tea.WithInput(os.Stdin))
 	final, err := p.Run()
 	if err != nil {
-		return Result{Canceled: true}, err
+		return Result{}, fmt.Errorf("tui: run the %q picker: %w", opts.Prompt, err)
 	}
 	fm, ok := final.(*model)
 	if !ok {
-		return Result{Canceled: true}, ErrCanceled
+		return Result{}, fmt.Errorf("tui: the %q picker ended with an unexpected model %T", opts.Prompt, final)
 	}
 	if fm.err != nil {
-		return Result{Canceled: true}, fm.err
-	}
-	if fm.aborted {
-		return Result{Query: fm.input.Value(), Canceled: true}, ErrAborted
-	}
-	if fm.canceled {
-		return Result{Query: fm.input.Value(), Canceled: true}, ErrCanceled
+		return Result{}, fm.err
 	}
 	return fm.result(), nil
 }
@@ -211,9 +234,8 @@ type model struct {
 	query    query        // the parsed filter, for highlighting its literal occurrences
 	width    int          // terminal columns for row truncation (tea.WindowSizeMsg updates it)
 	action   string
-	canceled bool // Ctrl+C — cancel this step
-	aborted  bool // Esc — quit the whole command
-	quit     bool
+	outcome  Outcome
+	done     bool
 	err      error
 }
 
@@ -328,8 +350,7 @@ func (m *model) tryAction(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, nil
 		}
 		m.action = a.Name
-		m.quit = true
-		return true, tea.Quit
+		return true, m.finish(OutcomeAccept)
 	}
 	return false, nil
 }
@@ -340,15 +361,12 @@ func (m *model) tryAction(key tea.KeyPressMsg) (bool, tea.Cmd) {
 // list owns never reach the editor.
 func (m *model) handleKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
-	case "esc":
-		m.aborted = true
-		return tea.Quit
-	case "ctrl+c":
-		m.canceled = true
-		return tea.Quit
-	case "enter":
-		m.quit = true
-		return tea.Quit
+	case keyEsc:
+		return m.finish(OutcomeQuit)
+	case keyCtrlC:
+		return m.finish(m.opts.Secondary.outcome())
+	case keyEnter:
+		return m.accept()
 	case "up", "ctrl+p":
 		if m.cursor > 0 {
 			m.cursor--
@@ -378,6 +396,23 @@ func (m *model) handleKey(key tea.KeyPressMsg) tea.Cmd {
 	m.input, cmd = m.input.Update(key)
 	m.refilter()
 	return cmd
+}
+
+func (m *model) finish(o Outcome) tea.Cmd {
+	m.outcome = o
+	m.done = true
+	return tea.Quit
+}
+
+func (m *model) accept() tea.Cmd {
+	switch {
+	case len(m.filtered) > 0:
+		return m.finish(OutcomeAccept)
+	case m.opts.Secondary != nil:
+		return m.finish(OutcomeSecondary)
+	default:
+		return nil
+	}
 }
 
 // markCursor toggles the mark on the highlighted row (multi mode) and
@@ -442,12 +477,16 @@ func (m *model) markedCount() int {
 }
 
 func (m *model) result() Result {
-	sel := m.selection()
-	idx := -1
-	if len(m.filtered) > 0 {
-		idx = m.filtered[m.cursor]
+	r := Result{Outcome: m.outcome, Index: -1, Query: m.input.Value()}
+	if m.outcome != OutcomeAccept {
+		return r
 	}
-	return Result{Index: idx, Indices: sel, Query: m.input.Value(), Action: m.action}
+	r.Indices = m.selection()
+	r.Action = m.action
+	if len(m.filtered) > 0 {
+		r.Index = m.filtered[m.cursor]
+	}
+	return r
 }
 
 // View renders:
@@ -458,7 +497,7 @@ func (m *model) result() Result {
 //	❯ ● item (cursor row, bold, match highlighted)
 //	  ○ item
 //	  ↓ 12 more
-//	  enter switch · tab mark · ctrl+c cancel
+//	  enter go · tab mark · ctrl+c create · esc quit
 func (m *model) View() tea.View {
 	content, caret := m.render()
 	v := tea.NewView(content)
@@ -467,7 +506,7 @@ func (m *model) View() tea.View {
 }
 
 func (m *model) render() (string, *tea.Cursor) {
-	if m.quit || m.canceled || m.aborted || m.err != nil {
+	if m.done || m.err != nil {
 		return "", nil
 	}
 	var b strings.Builder
@@ -637,34 +676,19 @@ func (m *model) visible() []int {
 	return out
 }
 
-// footer renders the dim key-hint line: what Enter/Tab/Ctrl+C do, any
-// action hints, and the marked count in multi mode.
+// footer renders the dim key-hint line: what Enter, Tab, the actions,
+// Ctrl+C and Esc do, and the marked count in multi mode.
 func (m *model) footer() string {
-	sep := " " + ui.SymDot + " "
-	enter := m.opts.Prompt
-	if enter == "" {
-		enter = "select"
-	}
-	parts := []string{"enter " + enter}
+	var extra []string
 	if m.opts.Multi {
-		parts = append(parts, "tab mark")
+		extra = append(extra, "tab mark")
 	}
 	for _, a := range m.opts.Actions {
-		if a.Hint != "" {
-			parts = append(parts, a.Hint)
-		}
+		extra = append(extra, a.Key+" "+a.Hint)
 	}
-	// Esc always quits the whole command. When Ctrl+C means the same
-	// thing one combined hint suffices; when it has a step meaning
-	// (e.g. "wizard") spell both out.
-	if cancel := m.opts.CancelHint; cancel != "" && cancel != "cancel" {
-		parts = append(parts, "ctrl+c "+cancel, "esc quit")
-	} else {
-		parts = append(parts, "esc cancel")
-	}
-	line := "  " + ui.Dim(strings.Join(parts, sep))
+	line := "  " + ui.Dim(keyHints(cmp.Or(m.opts.Prompt, "select"), extra, m.opts.Secondary))
 	if n := m.markedCount(); n > 0 {
-		line += ui.Green(fmt.Sprintf("%s%d marked", sep, n))
+		line += ui.Green(fmt.Sprintf("%s%d marked", hintSep, n))
 	}
 	return line + "\n"
 }
