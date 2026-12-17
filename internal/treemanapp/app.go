@@ -69,6 +69,8 @@ var removedFlags = map[string]string{
 	"no-pager":   "--no-pager was removed: nothing is paged unless --pager is given",
 	"foreground": "--foreground was removed: pass --wait to block until the work is done (--timeout bounds it)",
 	"f":          "-f was removed: it is --follow on the log commands only; block on daemon work with --wait, pass a safety check with --force, pick a status format with --format",
+	"events":     "--events was removed: history is `treeman logs -w <worktree>`",
+	"hooks":      "--hooks was removed: hook history is `treeman logs hooks <worktree>`",
 }
 
 // undefinedFlagPrefix is how urfave/cli words a flag the command does

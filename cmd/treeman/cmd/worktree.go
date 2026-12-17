@@ -49,6 +49,8 @@ func WorktreeCmd() *cli.Command {
 			wtUnregister(),
 			wtList(),
 			wtShow(),
+			wtGet(),
+			wtEnv(),
 			wtLogs(),
 			wtWait(),
 			wtFinalize(),
@@ -137,7 +139,7 @@ func worktreeActionPicker(ctx context.Context, repoRoot string) error {
 		if path == "" {
 			return nil
 		}
-		return showWorktree(ctx, showOpts{events: 10, hooks: 5}, path)
+		return showWorktree(ctx, path)
 	case "new":
 		name, base, werr := branchWizard(ctx, repoRoot, res.Query)
 		if werr != nil || name == "" {

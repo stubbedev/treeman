@@ -1452,9 +1452,11 @@ func prepareMySQL(
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtPrepareEnd,
 		fmt.Sprintf("cold_build clones=%d duration=%dms", len(clones), ms),
 		repoID, worktreeID, "", 0, map[string]string{
+			"engine":      d.Engine,
 			"source_db":   sourceDB,
 			"template":    templateName,
 			"clones":      strconv.Itoa(len(clones)),
+			"fingerprint": key.Fingerprint(),
 			"cache_hit":   "false",
 			"duration_ms": strconv.FormatInt(ms, 10),
 		})
@@ -2727,7 +2729,8 @@ func tryDumpOnlyBuild(
 		repoID, worktreeID, "", 0, map[string]string{
 			"engine": d.Engine, "source_db": source, "template": templateName,
 			"clones": strconv.Itoa(len(clones)), "cache_hit": "false",
-			"dump_only": "true", "duration_ms": strconv.FormatInt(ms, 10),
+			"fingerprint": key.Fingerprint(),
+			"dump_only":   "true", "duration_ms": strconv.FormatInt(ms, 10),
 		})
 
 	return Outcome{
@@ -2875,7 +2878,8 @@ func tryRollbackIncrementalBuild(
 		repoID, worktreeID, "", 0, map[string]string{
 			"engine": d.Engine, "source_db": source, "template": templateName,
 			"clones": strconv.Itoa(len(clones)), "cache_hit": "false",
-			"rollback": "true", "ancestor_fingerprint": anc.Fingerprint,
+			"fingerprint": key.Fingerprint(),
+			"rollback":    "true", "ancestor_fingerprint": anc.Fingerprint,
 			"rollback_steps": strconv.Itoa(steps), "duration_ms": strconv.FormatInt(ms, 10),
 		})
 
@@ -3064,6 +3068,7 @@ func preparePostgres(
 			"source_db":   sourceDB,
 			"template":    templateName,
 			"clones":      strconv.Itoa(len(clones)),
+			"fingerprint": key.Fingerprint(),
 			"cache_hit":   "false",
 			"duration_ms": strconv.FormatInt(ms, 10),
 		})
@@ -3309,6 +3314,7 @@ func prepareMongo(
 			"source_db":   sourceDB,
 			"template":    templateName,
 			"clones":      strconv.Itoa(len(clones)),
+			"fingerprint": key.Fingerprint(),
 			"cache_hit":   "false",
 			"duration_ms": strconv.FormatInt(ms, 10),
 		})
@@ -3579,6 +3585,7 @@ func prepareRedisPrefix(
 			"source_db":   sourcePrefix,
 			"template":    templatePrefix,
 			"clones":      strconv.Itoa(len(clones)),
+			"fingerprint": key.Fingerprint(),
 			"cache_hit":   "false",
 			"duration_ms": strconv.FormatInt(ms, 10),
 		})
@@ -3860,6 +3867,7 @@ func prepareES(
 			"source_db":   sourcePrefix,
 			"template":    templatePrefix,
 			"clones":      strconv.Itoa(len(clones)),
+			"fingerprint": key.Fingerprint(),
 			"cache_hit":   "false",
 			"duration_ms": strconv.FormatInt(ms, 10),
 		})
@@ -4087,6 +4095,7 @@ func prepareFileEngine(
 			"source_db":   sourceFile,
 			"template":    templatePath,
 			"clones":      strconv.Itoa(len(clones)),
+			"fingerprint": key.Fingerprint(),
 			"cache_hit":   "false",
 			"duration_ms": strconv.FormatInt(ms, 10),
 		})
@@ -4592,19 +4601,7 @@ func sortedKeys(m map[string]string) []string {
 // workers.name with `{name}` the store's rendered name source and
 // `{n}` each worker number.
 func resolveCloneNames(w *config.WorkersSpec, source string, tplCtx template.Context, repoRoot string) ([]string, error) {
-	if w == nil {
-		return nil, nil
-	}
-	var n uint32
-	if w.Count.Auto {
-		n = testfw.DetectedCloneCount(repoRoot)
-		if n == 0 {
-			n = testfw.NumCPUs()
-		}
-		n = min(n, config.MaxTestClones)
-	} else {
-		n = w.Count.Fixed
-	}
+	n := WorkerCount(w, repoRoot)
 	if n == 0 {
 		return nil, nil
 	}
@@ -4618,6 +4615,24 @@ func resolveCloneNames(w *config.WorkersSpec, source string, tplCtx template.Con
 		out = append(out, name)
 	}
 	return out, nil
+}
+
+// WorkerCount is the number of test-clone worker copies w pre-warms
+// for the repo at repoRoot: its fixed count, or `auto` detected from
+// the project's test framework, capped at MaxTestClones. 0 when w is
+// nil or pre-warming is disabled.
+func WorkerCount(w *config.WorkersSpec, repoRoot string) uint32 {
+	if w == nil {
+		return 0
+	}
+	if !w.Count.Auto {
+		return w.Count.Fixed
+	}
+	n := testfw.DetectedCloneCount(repoRoot)
+	if n == 0 {
+		n = testfw.NumCPUs()
+	}
+	return min(n, config.MaxTestClones)
 }
 
 // TeardownDatabases drops the worktree's namespaces (DropDatabases)

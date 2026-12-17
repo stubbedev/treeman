@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -394,24 +395,34 @@ func buildEnv(ctx context.Context, inheritedEnv map[string]string, cwd string, w
 	if err != nil {
 		return nil, fmt.Errorf("hook environment: %w", err)
 	}
-	merged["TREEMAN_MAIN_ROOT"] = wt.RepoRoot
-	merged["TREEMAN_WORKTREE"] = wt.Path
-	merged["TREEMAN_SLUG"] = wt.Context.Slug
+	maps.Copy(merged, WorktreeEnv(wt))
+	return shellenv.Flatten(merged), nil
+}
+
+// WorktreeEnv is the TREEMAN_* environment every hook, service and
+// `worktree env` call receives for wt: the worktree's identity, every
+// allocated port slot, and every store's rendered name plus host and
+// port where it is served at an address.
+func WorktreeEnv(wt Worktree) map[string]string {
+	out := map[string]string{
+		"TREEMAN_MAIN_ROOT": wt.RepoRoot,
+		"TREEMAN_WORKTREE":  wt.Path,
+		"TREEMAN_SLUG":      wt.Context.Slug,
+		"TREEMAN_IS_MAIN":   "0",
+	}
 	if wt.IsMain {
-		merged["TREEMAN_IS_MAIN"] = "1"
-	} else {
-		merged["TREEMAN_IS_MAIN"] = "0"
+		out["TREEMAN_IS_MAIN"] = "1"
 	}
 	for slot, port := range wt.Context.Ports {
-		merged["TREEMAN_PORT_"+strings.ToUpper(slot)] = strconv.Itoa(int(port))
+		out["TREEMAN_PORT_"+strings.ToUpper(slot)] = strconv.Itoa(int(port))
 	}
 	for id, ref := range wt.Context.Stores {
 		prefix := "TREEMAN_STORE_" + strings.ToUpper(id) + "_"
-		merged[prefix+"NAME"] = ref.Name
+		out[prefix+"NAME"] = ref.Name
 		if ref.Server != nil {
-			merged[prefix+"HOST"] = ref.Server.Host
-			merged[prefix+"PORT"] = strconv.Itoa(int(ref.Server.Port))
+			out[prefix+"HOST"] = ref.Server.Host
+			out[prefix+"PORT"] = strconv.Itoa(int(ref.Server.Port))
 		}
 	}
-	return shellenv.Flatten(merged), nil
+	return out
 }

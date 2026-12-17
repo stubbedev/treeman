@@ -155,17 +155,20 @@ func TestWtList(t *testing.T) {
 
 func TestWtShow(t *testing.T) {
 	e := newEnv(t)
-	repo, _, _ := makeWorktreeFixture(t, e)
+	repo, wtA, _ := makeWorktreeFixture(t, e)
 
-	t.Run("by slug surfaces seeded event", func(t *testing.T) {
+	t.Run("by slug prints the identity card without history", func(t *testing.T) {
 		res := e.run(t, repo, "worktree", "show", "feat_a")
 		if res.err != nil {
 			t.Fatalf("wt show: %v\nstderr:\n%s", res.err, res.stderr)
 		}
-		for _, want := range []string{"feat_a", "fixture_event"} {
+		for _, want := range []string{"feature/a", "feat_a", wtA, "treeman db status"} {
 			if !strings.Contains(res.stdout, want) {
 				t.Errorf("wt show missing %q:\n%s", want, res.stdout)
 			}
+		}
+		if strings.Contains(res.stdout, "fixture_event") {
+			t.Errorf("wt show must not print event history:\n%s", res.stdout)
 		}
 	})
 
@@ -189,10 +192,55 @@ func TestWtShow(t *testing.T) {
 		}
 	})
 
-	t.Run("--events / --hooks caps", func(t *testing.T) {
-		res := e.run(t, repo, "worktree", "show", "feat_a", "--events", "1", "--hooks", "1")
+	t.Run("--events and --hooks point at logs", func(t *testing.T) {
+		for _, tc := range []struct{ flag, want string }{
+			{"--events", "treeman logs -w"},
+			{"--hooks", "treeman logs hooks"},
+		} {
+			res := e.run(t, repo, "worktree", "show", "feat_a", tc.flag, "1")
+			if code := exitCode(res.err); code != clierr.KindUsage.ExitCode() {
+				t.Errorf("wt show %s: exit = %d, want 2\nstderr:\n%s", tc.flag, code, res.stderr)
+			}
+			if !strings.Contains(res.stderr, tc.want) {
+				t.Errorf("wt show %s: stderr does not name %q:\n%s", tc.flag, tc.want, res.stderr)
+			}
+		}
+	})
+
+	t.Run("get and env print single facts", func(t *testing.T) {
+		res := e.run(t, repo, "worktree", "get", "path", "feat_a")
 		if res.err != nil {
-			t.Errorf("wt show with caps: %v\nstderr:\n%s", res.err, res.stderr)
+			t.Fatalf("worktree get path: %v\nstderr:\n%s", res.err, res.stderr)
+		}
+		if strings.TrimSpace(res.stdout) != wtA {
+			t.Errorf("get path = %q, want %q", strings.TrimSpace(res.stdout), wtA)
+		}
+		res = e.run(t, repo, "worktree", "get", "store.app.name", "feature/a")
+		if res.err != nil {
+			t.Fatalf("worktree get store.app.name: %v\nstderr:\n%s", res.err, res.stderr)
+		}
+		if strings.TrimSpace(res.stdout) != "app_feat_a" {
+			t.Errorf("get store.app.name = %q, want app_feat_a", strings.TrimSpace(res.stdout))
+		}
+		res = e.run(t, repo, "worktree", "get", "no-such-field", "feat_a")
+		if code := exitCode(res.err); code != clierr.KindNotFound.ExitCode() {
+			t.Errorf("get unknown field: exit = %d, want 4\nstderr:\n%s", code, res.stderr)
+		}
+		if !strings.Contains(res.stderr, "valid fields") {
+			t.Errorf("get unknown field must list the valid fields:\n%s", res.stderr)
+		}
+		res = e.run(t, repo, "worktree", "get", "path", "ghost")
+		if code := exitCode(res.err); code != clierr.KindNotFound.ExitCode() {
+			t.Errorf("get unknown worktree: exit = %d, want 4\nstderr:\n%s", code, res.stderr)
+		}
+		res = e.run(t, repo, "worktree", "env", "feat_a")
+		if res.err != nil {
+			t.Fatalf("worktree env: %v\nstderr:\n%s", res.err, res.stderr)
+		}
+		for _, want := range []string{"TREEMAN_SLUG=feat_a", "TREEMAN_STORE_APP_NAME=app_feat_a"} {
+			if !strings.Contains(res.stdout, want) {
+				t.Errorf("env missing %q:\n%s", want, res.stdout)
+			}
 		}
 	})
 }

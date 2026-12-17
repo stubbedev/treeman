@@ -405,6 +405,33 @@ func TestBuildEnvExportsPortsAndStores(t *testing.T) {
 	}
 }
 
+func TestWorktreeEnvCarriesEveryScopeVariable(t *testing.T) {
+	tplCtx := template.Context{Slug: "proj_1"}.
+		WithPorts(map[string]uint16{"web": 8042}).
+		WithStores(map[string]template.StoreRef{
+			"app": {Name: "app_proj_1", Server: &template.Server{Host: "127.0.0.1", Port: 33061}},
+		})
+	got := WorktreeEnv(Worktree{RepoRoot: "/repo", Path: "/wt", IsMain: true, Context: tplCtx})
+	want := map[string]string{
+		"TREEMAN_MAIN_ROOT":      "/repo",
+		"TREEMAN_WORKTREE":       "/wt",
+		"TREEMAN_SLUG":           "proj_1",
+		"TREEMAN_IS_MAIN":        "1",
+		"TREEMAN_PORT_WEB":       "8042",
+		"TREEMAN_STORE_APP_NAME": "app_proj_1",
+		"TREEMAN_STORE_APP_HOST": "127.0.0.1",
+		"TREEMAN_STORE_APP_PORT": "33061",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("WorktreeEnv = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("WorktreeEnv[%q] = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
 func TestFirstFailureErrorNilWhenAllZero(t *testing.T) {
 	out := RunOutcome{Groups: []GroupOutcome{
 		{Command: "composer install", ExitCode: 0},

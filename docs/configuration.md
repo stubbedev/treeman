@@ -373,8 +373,8 @@ cancellation are not suppressed.
 The failed exit code and captured output remain in hook history. The daemon's
 create completion summary (`worktree:create:end` in `treeman logs tail --follow`)
 reports non-fatal failures with commands and hook log IDs. `treeman worktree show`
-displays **ready (warnings)** with that summary and recent failed hook runs;
-`treeman logs hooks --all --show ID` retrieves the full output. The immediate
+displays **ready (warnings)** with that summary; `treeman logs hooks --all --show ID`
+retrieves the failed hook runs and their full output. The immediate
 create response only reports that setup was queued, since hooks finish later.
 A successful retry with `treeman worktree finalize` clears the current warning
 state without erasing historical failures. Standalone hook runs continue to

@@ -32,6 +32,14 @@ Array of [Worktree](#worktree).
 
 [Worktree](#worktree).
 
+### treeman worktree get
+
+Array of [WorktreeField](#worktreefield).
+
+### treeman worktree env
+
+Object of string.
+
 ### treeman worktree logs
 
 Array of [Event](#event).
@@ -118,7 +126,7 @@ With `--dry-run`: [StorePlan](#storeplan).
 
 ### treeman db status
 
-Array of [BranchScopedStore](#branchscopedstore).
+Array of [StoreStatus](#storestatus).
 
 ### treeman sync
 
@@ -268,16 +276,6 @@ RFC 3339 string in UTC with millisecond precision.
 | Field | Type | Meaning |
 |---|---|---|
 | `saved` | array of [BranchSave](#branchsave) | one entry per store with per: branch |
-
-### BranchScopedStore
-
-| Field | Type | Meaning |
-|---|---|---|
-| `store` | string | id of the store in the config |
-| `engine` | string | engine of the store |
-| `active` | string | namespace the app connects to |
-| `active_branch` | string *or null* | branch whose data occupies the active namespace |
-| `resumable_branches` | array of string | branches with a durable copy to resume |
 
 ### ConfigChange
 
@@ -717,6 +715,18 @@ RFC 3339 string in UTC with millisecond precision.
 | `path` | string | path of the worktree |
 | `state_changed_at` | time *or null* | when the worktree entered its state |
 
+### Store
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | id of the store in the config |
+| `engine` | string | engine of the store |
+| `name` | string | the store's rendered name in this worktree |
+| `scope` | string | what one copy belongs to: worktree or branch |
+| `server` | string | where the store is served: shared or private |
+| `host` | string *or null* | host of the server holding the store; null when the engine has no address |
+| `port` | integer *or null* | port of the server holding the store; null when the engine has no address |
+
 ### StorePlan
 
 | Field | Type | Meaning |
@@ -724,6 +734,22 @@ RFC 3339 string in UTC with millisecond precision.
 | `worktree` | string | path of the worktree |
 | `branch` | string *or null* | branch the namespaces are derived from |
 | `stores` | array of [PlannedStore](#plannedstore) | one entry per configured store |
+
+### StoreStatus
+
+| Field | Type | Meaning |
+|---|---|---|
+| `store` | string | id of the store in the config |
+| `engine` | string | engine of the store |
+| `name` | string | the store's rendered name in this worktree |
+| `scope` | string | what one copy belongs to: worktree or branch |
+| `server` | string | where the store is served: shared or private |
+| `host` | string *or null* | host of the server holding the store; null when the engine has no address |
+| `port` | integer *or null* | port of the server holding the store; null when the engine has no address |
+| `fingerprint` | string *or null* | inputs fingerprint the store was last built at |
+| `how` | string *or null* | how it was last built: cold_build, cache_hit, incremental or a per: branch decision |
+| `built_at` | time *or null* | when the store was last built |
+| `duration_ms` | integer *or null* | how long the last build took |
 
 ### Sync
 
@@ -795,6 +821,14 @@ RFC 3339 string in UTC with millisecond precision.
 | `setup_at` | time *or null* | when the worktree was first set up; null while dormant |
 | `visited_at` | time *or null* | when a navigation command last landed in it |
 | `ports` | object of integer | allocated port per configured slot |
+| `stores` | array of [Store](#store) | one entry per configured store |
+
+### WorktreeField
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | field name as given on the command line |
+| `value` | string | the field's value |
 
 ### WorktreeMove
 

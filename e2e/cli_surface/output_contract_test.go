@@ -108,6 +108,8 @@ func contractCases(hookRunID int64) []contractCase {
 		{args: []string{"worktree", "list"}},
 		{args: []string{"worktree", "list", "--with-state", "--with-status", "--with-size"}},
 		{args: []string{"worktree", "show", "feat_a"}},
+		{args: []string{"worktree", "get", "path", "feat_a"}},
+		{args: []string{"worktree", "env", "feat_a"}},
 		{args: []string{"worktree", "logs", "feat_a"}},
 		{args: []string{"worktree", "logs", "feat_a", "--hooks"}},
 		{args: []string{"worktree", "delete", "feat_a", "feat_b", "--dry-run"}},

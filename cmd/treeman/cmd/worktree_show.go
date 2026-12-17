@@ -3,279 +3,548 @@ package cmd
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
-// wtShow — `treeman worktree show <name>` prints a per-worktree dossier:
-// metadata, current finalize state, recent events, recent hook runs.
-// Single-page output designed to answer "what's going on with this
-// worktree?" without forcing the operator to compose three queries.
-// With --json it prints the worktree object alone; its history is
-// `logs tail -w` and `logs hooks`.
+const worktreeFieldLabelWidth = 10
+
 func wtShow() *cli.Command {
 	return withResult[cliout.Worktree](&cli.Command{
 		Name:          "show",
-		Usage:         "show details, recent events, and hook runs for a worktree (defaults to the worktree containing the current directory)",
+		Usage:         "show a worktree's identity, ports and stores (defaults to the worktree containing the current directory)",
+		ArgsUsage:     worktreeArgUsage,
+		ShellComplete: completeWorktrees,
+		Action: func(ctx context.Context, c *cli.Command) error {
+			selector, err := worktreeArg(c, 0)
+			if err != nil {
+				return err
+			}
+			return showWorktree(ctx, selector)
+		},
+	})
+}
+
+func showWorktree(ctx context.Context, target string) error {
+	st, closer, err := openLogStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer closer()
+	row, err := targetWorktree(ctx, st, target)
+	if err != nil {
+		return err
+	}
+	view, err := wt.ViewOf(ctx, st, row.ID)
+	if err != nil {
+		return err
+	}
+	out := ui.OutputFrom(ctx)
+	if out.Mode() == ui.ModeJSON {
+		return out.JSON(view.Worktree)
+	}
+	selector := cmp.Or(target, wt.SelectorCwd)
+	return out.Result(view.Worktree, func(w io.Writer) {
+		_, _ = io.WriteString(w, renderWorktreeCard(view, selector, out.Mode(), time.Now()))
+	})
+}
+
+func renderWorktreeCard(view wt.View, selector string, mode ui.Mode, now time.Time) string {
+	style := func(fn func(string) string) func(string) string {
+		if mode == ui.ModeHuman {
+			return fn
+		}
+		return func(s string) string { return s }
+	}
+	bold, dim := style(ui.Bold), style(ui.Dim)
+	var b strings.Builder
+
+	branch := "(detached)"
+	if view.Worktree.Branch != nil && *view.Worktree.Branch != "" {
+		branch = *view.Worktree.Branch
+	}
+	state := view.StateLabel
+	if state == "" {
+		state = view.Worktree.State
+	}
+	detail := deref(view.Worktree.StateDetail)
+	if detail != "" && (view.Worktree.State == store.StateError || strings.Contains(state, "warnings")) {
+		state += ": " + detail
+	}
+	b.WriteString(bold(branch))
+	if pad := 51 - ui.Width(branch); pad > 0 {
+		b.WriteString(strings.Repeat(" ", pad))
+	} else {
+		b.WriteString("  ")
+	}
+	b.WriteString(colorWorktreeState(mode, state))
+	b.WriteString("\n")
+
+	writeField(&b, dim, "path", view.Worktree.Path)
+	idLine := fmt.Sprintf("#%d  (slug %s", view.Worktree.ID, view.Worktree.Slug)
+	if view.Worktree.IsMain {
+		idLine += ", main"
+	}
+	idLine += ")"
+	writeField(&b, dim, "id", idLine)
+	writeField(&b, dim, "setup", worktreeSetupLine(view, now))
+	if view.Worktree.State == store.StateError {
+		writeField(&b, dim, "logs", "treeman logs -w "+selector+" --level error")
+	}
+	writeWorktreePorts(&b, dim, view.Worktree.Ports)
+	writeWorktreeStores(&b, dim, view)
+	b.WriteString("\n")
+	hint := fmt.Sprintf("next: treeman logs -w %s    treeman db status    treeman worktree get --help", selector)
+	b.WriteString("  ")
+	b.WriteString(dim(hint))
+	b.WriteString("\n")
+	return b.String()
+}
+
+func colorWorktreeState(mode ui.Mode, state string) string {
+	if mode != ui.ModeHuman {
+		return state
+	}
+	switch {
+	case strings.HasPrefix(state, store.StateError):
+		return ui.Red(state)
+	case strings.Contains(state, "warnings"):
+		return ui.Yellow(state)
+	default:
+		return ui.Status(state)
+	}
+}
+
+func writeField(b *strings.Builder, dim func(string) string, label, value string) {
+	fmt.Fprintf(b, "  %s%s\n", dim(padRight(label, worktreeFieldLabelWidth)), value)
+}
+
+func worktreeSetupLine(view wt.View, now time.Time) string {
+	if view.Worktree.State == store.StateDormant {
+		if view.CreatedAtMs == 0 {
+			return "dormant"
+		}
+		return "dormant, created " + formatAgo(view.CreatedAtMs, now)
+	}
+	if view.SetupAtMs != 0 {
+		return "set up " + formatAgo(view.SetupAtMs, now)
+	}
+	if view.CreatedAtMs != 0 {
+		return "created " + formatAgo(view.CreatedAtMs, now)
+	}
+	return "—"
+}
+
+func formatAgo(ms int64, now time.Time) string {
+	d := now.Sub(time.UnixMilli(ms))
+	d = max(d, time.Duration(0))
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	default:
+		return "on " + time.UnixMilli(ms).UTC().Format("2006-01-02")
+	}
+}
+
+func writeWorktreePorts(b *strings.Builder, dim func(string) string, ports map[string]uint16) {
+	if len(ports) == 0 {
+		return
+	}
+	names := store.SortedSlotNames(ports)
+	maxSlot, maxPort := 0, 0
+	for _, name := range names {
+		maxSlot = max(maxSlot, ui.Width(name))
+		maxPort = max(maxPort, len(strconv.Itoa(int(ports[name]))))
+	}
+	for i, slot := range names {
+		label := ""
+		if i == 0 {
+			label = "ports"
+		}
+		port := strconv.Itoa(int(ports[slot]))
+		line := padRight(slot, maxSlot) + "  " + padRight(port, maxPort) + "  http://localhost:" + port
+		writeField(b, dim, label, line)
+	}
+}
+
+func writeWorktreeStores(b *strings.Builder, dim func(string) string, view wt.View) {
+	stores := view.Worktree.Stores
+	if len(stores) == 0 {
+		return
+	}
+	maxID, maxEngine, maxName := 0, 0, 0
+	for _, s := range stores {
+		maxID = max(maxID, ui.Width(s.ID))
+		maxEngine = max(maxEngine, ui.Width(s.Engine))
+		maxName = max(maxName, ui.Width(s.Name))
+	}
+	for i, s := range stores {
+		label := ""
+		if i == 0 {
+			label = "stores"
+		}
+		line := padRight(s.ID, maxID) + "  " + padRight(s.Engine, maxEngine) + "  " + padRight(s.Name, maxName)
+		parts := worktreeStoreDetail(s, view.StoreDetails[s.ID])
+		if len(parts) > 0 {
+			line = strings.TrimRight(line, " ") + "  " + strings.Join(parts, ", ")
+		}
+		writeField(b, dim, label, line)
+	}
+}
+
+func worktreeStoreDetail(s cliout.Store, d wt.StoreDetail) []string {
+	scope := "per worktree"
+	if s.Scope == "branch" {
+		scope = "per branch"
+		if d.ActiveBranch != "" {
+			scope += " (" + d.ActiveBranch + ")"
+		}
+	}
+	parts := []string{scope}
+	if d.Workers > 0 {
+		parts = append(parts, fmt.Sprintf("%d workers", d.Workers))
+	}
+	if s.Server == "private" {
+		server := "private server"
+		if d.PrivatePortSet {
+			server += fmt.Sprintf(" :%d", d.PrivatePort)
+		}
+		parts = append(parts, server)
+	}
+	return parts
+}
+
+type worktreeFieldAccessor func(view wt.View, field string) (string, bool)
+
+var worktreeGetFields = map[string]worktreeFieldAccessor{
+	"path": func(v wt.View, _ string) (string, bool) {
+		return v.Worktree.Path, true
+	},
+	"branch": func(v wt.View, _ string) (string, bool) {
+		if v.Worktree.Branch == nil {
+			return "", false
+		}
+		return *v.Worktree.Branch, true
+	},
+	"slug": func(v wt.View, _ string) (string, bool) {
+		return v.Worktree.Slug, true
+	},
+	"id": func(v wt.View, _ string) (string, bool) {
+		return strconv.FormatInt(v.Worktree.ID, 10), true
+	},
+	"state": func(v wt.View, _ string) (string, bool) {
+		return v.Worktree.State, true
+	},
+	"repo": func(v wt.View, _ string) (string, bool) {
+		return v.Worktree.Repo, true
+	},
+	"port.<slot>": func(v wt.View, field string) (string, bool) {
+		slot, ok := strings.CutPrefix(field, "port.")
+		if !ok {
+			return "", false
+		}
+		port, ok := v.Worktree.Ports[slot]
+		if !ok {
+			return "", false
+		}
+		return strconv.Itoa(int(port)), true
+	},
+	"url.<slot>": func(v wt.View, field string) (string, bool) {
+		slot, ok := strings.CutPrefix(field, "url.")
+		if !ok {
+			return "", false
+		}
+		port, ok := v.Worktree.Ports[slot]
+		if !ok {
+			return "", false
+		}
+		return fmt.Sprintf("http://localhost:%d", port), true
+	},
+	"store.<id>.name": func(v wt.View, field string) (string, bool) {
+		id := strings.TrimSuffix(strings.TrimPrefix(field, "store."), ".name")
+		for _, s := range v.Worktree.Stores {
+			if s.ID == id {
+				return s.Name, true
+			}
+		}
+		return "", false
+	},
+	"store.<id>.host": func(v wt.View, field string) (string, bool) {
+		id := strings.TrimSuffix(strings.TrimPrefix(field, "store."), ".host")
+		for _, s := range v.Worktree.Stores {
+			if s.ID == id && s.Host != nil {
+				return *s.Host, true
+			}
+		}
+		return "", false
+	},
+	"store.<id>.port": func(v wt.View, field string) (string, bool) {
+		id := strings.TrimSuffix(strings.TrimPrefix(field, "store."), ".port")
+		for _, s := range v.Worktree.Stores {
+			if s.ID == id && s.Port != nil {
+				return strconv.FormatInt(*s.Port, 10), true
+			}
+		}
+		return "", false
+	},
+}
+
+func fieldPatternParts(pattern string) (prefix, suffix string, ok bool) {
+	open := strings.IndexByte(pattern, '<')
+	closeIdx := strings.IndexByte(pattern, '>')
+	if open < 0 || closeIdx < open {
+		return "", "", false
+	}
+	return pattern[:open], pattern[closeIdx+1:], true
+}
+
+func worktreeFieldAccessorFor(field string) (worktreeFieldAccessor, bool) {
+	if access, ok := worktreeGetFields[field]; ok {
+		return access, true
+	}
+	for pattern, access := range worktreeGetFields {
+		prefix, suffix, ok := fieldPatternParts(pattern)
+		if !ok || len(field) <= len(prefix)+len(suffix) {
+			continue
+		}
+		if strings.HasPrefix(field, prefix) && strings.HasSuffix(field, suffix) {
+			return access, true
+		}
+	}
+	return nil, false
+}
+
+func worktreeFieldTemplates() []string {
+	out := make([]string, 0, len(worktreeGetFields))
+	for pattern := range worktreeGetFields {
+		out = append(out, pattern)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func worktreeFieldNames(view wt.View) []string {
+	var out []string
+	for pattern := range worktreeGetFields {
+		_, _, hasPlaceholder := fieldPatternParts(pattern)
+		if !hasPlaceholder {
+			out = append(out, pattern)
+			continue
+		}
+		open := strings.IndexByte(pattern, '<')
+		closeIdx := strings.IndexByte(pattern, '>')
+		placeholder := pattern[open+1 : closeIdx]
+		switch placeholder {
+		case "slot":
+			for slot := range view.Worktree.Ports {
+				name := strings.NewReplacer("<slot>", slot).Replace(pattern)
+				if access, ok := worktreeFieldAccessorFor(name); ok {
+					if _, ok := access(view, name); ok {
+						out = append(out, name)
+					}
+				}
+			}
+		case "id":
+			for _, s := range view.Worktree.Stores {
+				name := strings.NewReplacer("<id>", s.ID).Replace(pattern)
+				if access, ok := worktreeFieldAccessorFor(name); ok {
+					if _, ok := access(view, name); ok {
+						out = append(out, name)
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func wtGet() *cli.Command {
+	description := "Fields:\n  " + strings.Join(worktreeFieldTemplates(), "\n  ")
+	return withResult[[]cliout.WorktreeField](&cli.Command{
+		Name:          "get",
+		Usage:         "print one or more facts about a worktree",
+		ArgsUsage:     "<field>... " + worktreeArgUsage,
+		Description:   description,
+		ShellComplete: completeWorktreeGet,
+		Action: func(ctx context.Context, c *cli.Command) error {
+			args := c.Args().Slice()
+			if len(args) == 0 {
+				return clierr.Usagef("<field> is required (fields: %s)", strings.Join(worktreeFieldTemplates(), ", "))
+			}
+			fields, selector := splitGetArgs(args)
+			for _, field := range fields {
+				if !isWorktreeFieldSyntax(field) {
+					return clierr.Classify(clierr.KindNotFound, fmt.Errorf(
+						"field %q does not exist; valid fields: %s",
+						field, strings.Join(worktreeFieldTemplates(), ", "),
+					))
+				}
+			}
+			st, closer, err := openLogStore(ctx)
+			if err != nil {
+				return err
+			}
+			defer closer()
+			row, err := targetWorktree(ctx, st, selector)
+			if err != nil {
+				return err
+			}
+			view, err := wt.ViewOf(ctx, st, row.ID)
+			if err != nil {
+				return err
+			}
+			values := make([]cliout.WorktreeField, len(fields))
+			for i, field := range fields {
+				access, ok := worktreeFieldAccessorFor(field)
+				if !ok {
+					return unknownFieldError(view, field)
+				}
+				value, ok := access(view, field)
+				if !ok {
+					return unknownFieldError(view, field)
+				}
+				values[i] = cliout.WorktreeField{Name: field, Value: value}
+			}
+			out := ui.OutputFrom(ctx)
+			return out.Result(values, func(w io.Writer) {
+				for _, v := range values {
+					_, _ = fmt.Fprintln(w, v.Value)
+				}
+			})
+		},
+	})
+}
+
+func splitGetArgs(args []string) (fields []string, selector string) {
+	if len(args) >= 2 && !isWorktreeFieldSyntax(args[len(args)-1]) {
+		return args[:len(args)-1], args[len(args)-1]
+	}
+	return args, ""
+}
+
+func isWorktreeFieldSyntax(arg string) bool {
+	if _, ok := worktreeGetFields[arg]; ok {
+		return true
+	}
+	return strings.HasPrefix(arg, "port.") || strings.HasPrefix(arg, "url.") || strings.HasPrefix(arg, "store.")
+}
+
+func unknownFieldError(view wt.View, field string) error {
+	return clierr.Classify(clierr.KindNotFound, fmt.Errorf(
+		"field %q does not exist on worktree %s; valid fields: %s",
+		field, view.Worktree.Slug, strings.Join(worktreeFieldNames(view), ", "),
+	))
+}
+
+func completeWorktreeGet(ctx context.Context, c *cli.Command) {
+	st, err := openSharedStore(ctx)
+	if err != nil {
+		warnCompletion(err)
+		return
+	}
+	row, err := targetWorktree(ctx, st, "")
+	if err != nil {
+		warnCompletion(err)
+		return
+	}
+	view, err := wt.ViewOf(ctx, st, row.ID)
+	if err != nil {
+		warnCompletion(err)
+		return
+	}
+	typed := c.Args().Slice()
+	for _, name := range worktreeFieldNames(view) {
+		if !slices.Contains(typed, name) {
+			_, _ = fmt.Fprintln(os.Stdout, name)
+		}
+	}
+}
+
+func wtEnv() *cli.Command {
+	return withResult[map[string]string](&cli.Command{
+		Name:          "env",
+		Usage:         "print the TREEMAN_* environment variables hooks and services receive",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
 		Flags: []cli.Flag{
-			&cli.IntFlag{Name: "events", Value: 10, Usage: "number of recent events to show"},
-			&cli.IntFlag{Name: "hooks", Value: 5, Usage: "number of recent hook runs to show"},
+			&cli.BoolFlag{Name: "export", Usage: "prefix each line with `export ` for `eval \"$(treeman worktree env --export)\"`"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			selector, err := worktreeArg(c, 0)
 			if err != nil {
 				return err
 			}
-			return showWorktree(ctx, showOpts{events: c.Int("events"), hooks: c.Int("hooks")}, selector)
+			st, closer, err := openLogStore(ctx)
+			if err != nil {
+				return err
+			}
+			defer closer()
+			row, err := targetWorktree(ctx, st, selector)
+			if err != nil {
+				return err
+			}
+			view, err := wt.ViewOf(ctx, st, row.ID)
+			if err != nil {
+				return err
+			}
+			vars := hooks.WorktreeEnv(view.HookWorktree)
+			out := ui.OutputFrom(ctx)
+			return out.Result(vars, func(w io.Writer) {
+				writeWorktreeEnv(w, vars, c.Bool("export"))
+			})
 		},
 	})
 }
 
-// showOpts carries the show surface's knobs so the bare-`wt` action
-// picker can reuse it without a parsed subcommand.
-type showOpts struct {
-	events int
-	hooks  int
+func writeWorktreeEnv(w io.Writer, vars map[string]string, export bool) {
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		line := k + "=" + shellQuoteEnvValue(vars[k])
+		if export {
+			line = "export " + line
+		}
+		_, _ = fmt.Fprintln(w, line)
+	}
 }
 
-// showWorktree renders the `wt show` surface for the worktree target
-// selects.
-func showWorktree(ctx context.Context, opts showOpts, target string) error {
-	st, closer, err := openLogStore(ctx)
-	if err != nil {
-		return err
+func shellQuoteEnvValue(value string) string {
+	if value == "" {
+		return "''"
 	}
-	defer closer()
-
-	row, err := loadWorktreeRow(ctx, st, target)
-	if err != nil {
-		return err
-	}
-	obj, err := wt.Object(ctx, st, row.ID)
-	if err != nil {
-		return err
-	}
-	out := ui.OutputFrom(ctx)
-	if out.Mode() == ui.ModeJSON {
-		return out.JSON(obj)
-	}
-
-	// Recent events.
-	evs, err := st.QueryEvents(ctx, store.EventFilter{
-		WorktreeID: row.ID,
-		Limit:      opts.events,
-		HydrateWT:  false,
-	})
-	if err != nil {
-		return fmt.Errorf("read recent events of worktree #%d: %w", row.ID, err)
-	}
-	reverseEvents(evs)
-	runs, err := st.QueryHookRuns(ctx, row.ID, opts.hooks)
-	if err != nil {
-		return fmt.Errorf("read recent hook runs of worktree #%d: %w", row.ID, err)
-	}
-	header, err := worktreeHeader(ctx, st, row)
-	if err != nil {
-		return err
-	}
-	prep, err := prepareSummary(ctx, st, row.ID)
-	if err != nil {
-		return err
-	}
-	out.Hint("follow live events: treeman worktree logs %s --follow", row.Slug)
-	return out.Result(obj, func(w io.Writer) {
-		_, _ = io.WriteString(w, header)
-		_, _ = io.WriteString(w, prep)
-		if len(evs) > 0 {
-			_, _ = fmt.Fprintln(w, ui.Bold("recent events"))
-			style := styleFor(out, eventStyle{})
-			for _, e := range evs {
-				printEventStyled(w, style, e)
-			}
-			_, _ = fmt.Fprintln(w)
-		}
-		printWtHookRuns(out, runs)
-	})
-}
-
-func worktreeResources(ctx context.Context, st *store.Store, wtID int64) (map[string]uint16, []store.ActiveBranchRow, error) {
-	ports, err := st.LoadWorktreePorts(ctx, wtID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the ports of worktree #%d: %w", wtID, err)
-	}
-	branches, err := st.ListActiveBranches(ctx, wtID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the branch_scoped databases of worktree #%d: %w", wtID, err)
-	}
-	return ports, branches, nil
-}
-
-// worktreeHeader renders the metadata block (slug, branch, path,
-// state, ports, branch-scoped DBs) of a worktree.
-func worktreeHeader(ctx context.Context, st *store.Store, wt worktreeRow) (string, error) {
-	stateLine, err := finalizeStatusLine(ctx, st, wt.ID)
-	if err != nil {
-		return "", err
-	}
-	portMap, bs, err := worktreeResources(ctx, st, wt.ID)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.WriteString(ui.Bold(wt.Slug) + ui.Dim("  #"+strconv.FormatInt(wt.ID, 10)) + "\n")
-	fmt.Fprintf(&b, "  branch: %s\n", wt.Branch)
-	fmt.Fprintf(&b, "  path:   %s\n", wt.Path)
-	fmt.Fprintf(&b, "  state:  %s\n", stateLine)
-	if len(portMap) > 0 {
-		fmt.Fprintf(&b, "  ports:  %s\n", formatPortMap(portMap))
-	}
-	for _, r := range bs {
-		fmt.Fprintf(&b, "  branch_scoped: %s (%s) → active branch %s\n", r.DBKey, r.Engine, r.Branch)
-	}
-	b.WriteString("\n")
-	return b.String(), nil
-}
-
-// prepareSummary renders the "last prepare" block: per-database
-// outcome (cache hit vs cold build + wall-clock + clone count) and the
-// per-phase duration breakdown from that run's prepare:phase events.
-// Everything here was already in the event log — this renders it so
-// "why was that create slow?" doesn't require spelunking `logs tail`.
-func prepareSummary(ctx context.Context, st *store.Store, wtID int64) (string, error) {
-	ends, err := st.QueryEvents(ctx, store.EventFilter{
-		WorktreeID: wtID,
-		EventTypes: []string{store.EvtPrepareEnd},
-		Limit:      10,
-	})
-	if err != nil {
-		return "", fmt.Errorf("read the last prepare runs of worktree #%d: %w", wtID, err)
-	}
-	if len(ends) == 0 {
-		return "", nil
-	}
-	// Newest run per (engine, source_db) — the query returns newest
-	// first, so first sighting wins.
-	type prep struct {
-		engine, sourceDB, cacheHit, clones string
-		durMs, ts                          int64
-	}
-	seen := map[string]bool{}
-	var preps []prep
-	oldest := ends[0].Ts
-	for _, e := range ends {
-		p := decodePayload(e.PayloadJSON)
-		key := p["engine"] + "|" + p["source_db"]
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		dur := e.DurationMs.Int64
-		if ms, err := strconv.ParseInt(p["duration_ms"], 10, 64); err == nil {
-			dur = ms
-		}
-		preps = append(preps, prep{
-			engine: p["engine"], sourceDB: p["source_db"],
-			cacheHit: p["cache_hit"], clones: p["clones"],
-			durMs: dur, ts: e.Ts,
-		})
-		if e.Ts < oldest {
-			oldest = e.Ts
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("_@%+=:,./-", r):
+		default:
+			return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 		}
 	}
-	// Phase breakdowns belong to the runs above: scope to a window just
-	// before the oldest rendered prepare:end (phases precede their end
-	// event; 30 minutes generously covers the slowest cold build).
-	phases, err := st.QueryEvents(ctx, store.EventFilter{
-		WorktreeID:  wtID,
-		EventTypes:  []string{store.EvtPreparePhase},
-		SinceMs:     oldest - 30*60*1000,
-		OldestFirst: true,
-		Limit:       100,
-	})
-	if err != nil {
-		return "", fmt.Errorf("read the prepare phases of worktree #%d: %w", wtID, err)
-	}
-	phaseByKey := map[string][]string{}
-	for _, e := range phases {
-		p := decodePayload(e.PayloadJSON)
-		key := p["engine"] + "|" + p["source_db"]
-		phaseByKey[key] = append(phaseByKey[key],
-			fmt.Sprintf("%s %s", e.Phase, (time.Duration(e.DurationMs.Int64)*time.Millisecond).String()))
-	}
-
-	var b strings.Builder
-	b.WriteString(ui.Bold("last prepare") + "\n")
-	for _, p := range preps {
-		mode := ui.Yellow("cold build")
-		if p.cacheHit == "true" {
-			mode = ui.Green("cache hit")
-		}
-		line := fmt.Sprintf("  %s %s: %s in %s", ui.Cyan(p.engine), p.sourceDB, mode,
-			(time.Duration(p.durMs) * time.Millisecond).String())
-		if p.clones != "" && p.clones != "0" {
-			line += fmt.Sprintf(" (%s clones)", p.clones)
-		}
-		line += ui.Dim("  " + formatTs(p.ts))
-		b.WriteString(line + "\n")
-		if ph := phaseByKey[p.engine+"|"+p.sourceDB]; len(ph) > 0 {
-			b.WriteString(ui.Dim("    "+strings.Join(ph, " · ")) + "\n")
-		}
-	}
-	b.WriteString("\n")
-	return b.String(), nil
-}
-
-// decodePayload unmarshals an event's payload_json into a flat string
-// map; malformed or empty payloads yield an empty map.
-func decodePayload(raw string) map[string]string {
-	out := map[string]string{}
-	if raw == "" {
-		return out
-	}
-	_ = json.Unmarshal([]byte(raw), &out)
-	return out
-}
-
-// printWtHookRuns prints the recent hook runs table (nothing when the
-// slice is empty).
-func printWtHookRuns(out *ui.Output, runs []store.HookRun) {
-	if len(runs) == 0 {
-		return
-	}
-	w := out.Stdout()
-	_, _ = fmt.Fprintln(w, ui.Bold("recent hook runs"))
-	tbl := ui.NewTable("STARTED", "PHASE", "EXIT", "DURATION")
-	for _, h := range runs {
-		exit := ui.Yellow("running")
-		if h.ExitCode.Valid {
-			s := strconv.FormatInt(h.ExitCode.Int64, 10)
-			if h.ExitCode.Int64 == 0 {
-				exit = ui.Green(s)
-			} else {
-				exit = ui.Red(s)
-			}
-		}
-		dur := "—"
-		if h.FinishedAt.Valid {
-			dur = ui.Dim((time.Duration(h.FinishedAt.Int64-h.StartedAt) * time.Millisecond).String())
-		}
-		tbl.Row(ui.Dim(formatTs(h.StartedAt)), ui.Cyan(h.Phase), exit, dur)
-	}
-	out.Table(tbl)
-	_, _ = fmt.Fprintln(w)
+	return value
 }
 
 // wtLogs — `treeman worktree logs <name>` is a convenience wrapper around
@@ -406,7 +675,7 @@ func formatPortMap(ports map[string]uint16) string {
 }
 
 // loadWorktreeRow resolves a worktree selector to the slim record the
-// show and wait surfaces render.
+// wait surface renders.
 func loadWorktreeRow(ctx context.Context, st *store.Store, selector string) (worktreeRow, error) {
 	row, err := targetWorktree(ctx, st, selector)
 	if err != nil {
@@ -419,30 +688,6 @@ func loadWorktreeRow(ctx context.Context, st *store.Store, selector string) (wor
 	return wt, nil
 }
 
-// finalizeStatusLine derives a human "state" label for `wt show` by
-// inspecting the most recent finalize-related event. Returns the
-// long form (state + parenthetical timestamp / error message).
-func finalizeStatusLine(ctx context.Context, st *store.Store, wtID int64) (string, error) {
-	state, detail, err := finalizeState(ctx, st, wtID)
-	if err != nil {
-		return "", err
-	}
-	if detail == "" {
-		return state, nil
-	}
-	return state + ui.Dim(" "+detail), nil
-}
-
-// finalizeState splits the state derivation so both forms share one
-// query path. detail is "" when there's nothing extra worth showing.
-func finalizeState(ctx context.Context, st *store.Store, wtID int64) (state, detail string, err error) {
-	last, err := st.LatestWorktreeStateEvent(ctx, wtID)
-	if err != nil {
-		return "", "", fmt.Errorf("read the setup state of worktree #%d: %w", wtID, err)
-	}
-	return finalizeStateLabel(last), finalizeStateDetail(last), nil
-}
-
 // finalizeFailed reports whether ev is a failed finalize.
 func finalizeFailed(ev store.Event) bool {
 	return ev.EventType == store.EvtWorktreeCreateError && ev.Level == store.LevelError
@@ -451,35 +696,12 @@ func finalizeFailed(ev store.Event) bool {
 // finalizeStateLabel renders the colored state token derived from the
 // newest lifecycle event.
 func finalizeStateLabel(last store.Event) string {
-	if wt.ReadyWithWarnings(last) {
-		return ui.Yellow("ready (warnings)")
+	label := wt.StateLabel(last)
+	if label == "ready (warnings)" {
+		return ui.Yellow(label)
 	}
 	state, _ := store.DeriveWorktreeState(last)
 	return ui.Status(state)
-}
-
-// finalizeStateDetail renders the parenthetical tail for `wt show`:
-// what the state is waiting on or failed with, the command that moves
-// it on, or since when it holds.
-func finalizeStateDetail(last store.Event) string {
-	state, _ := store.DeriveWorktreeState(last)
-	if detail := wt.StateDetail(last); detail != "" {
-		switch state {
-		case store.StateError, store.StateDormant:
-			return "— " + detail + " (treeman worktree finalize)"
-		}
-		return "— " + detail
-	}
-	switch state {
-	case store.StatePreparing, store.StateTeardown:
-		return "(started " + formatTs(last.Ts) + ")"
-	case store.StateReady:
-		if last.ID == 0 {
-			return ""
-		}
-		return "(since " + formatTs(last.Ts) + ")"
-	}
-	return ""
 }
 
 // finalizeAnchor is the event that opened the worktree's newest

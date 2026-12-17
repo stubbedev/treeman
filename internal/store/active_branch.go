@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -24,25 +25,50 @@ type ActiveBranchRow struct {
 // the worktree has no branch_scoped databases swapped in yet, so callers
 // can range without a nil check.
 func (s *Store) ListActiveBranches(ctx context.Context, worktreeID int64) ([]ActiveBranchRow, error) {
-	out := []ActiveBranchRow{}
 	if worktreeID <= 0 {
-		return out, nil
+		return []ActiveBranchRow{}, nil
 	}
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT db_key, branch, engine FROM active_branch_db WHERE worktree_id = ? ORDER BY db_key`,
-		worktreeID)
+	byID, err := s.ActiveBranchesOf(ctx, []int64{worktreeID})
 	if err != nil {
 		return nil, err
 	}
+	return byID[worktreeID], nil
+}
+
+// ActiveBranchesOf returns every active-namespace marker of the listed
+// worktrees, each list ordered by db_key: one query whatever the count.
+// Every listed id has an entry, empty when it has no markers.
+func (s *Store) ActiveBranchesOf(ctx context.Context, worktreeIDs []int64) (map[int64][]ActiveBranchRow, error) {
+	out := make(map[int64][]ActiveBranchRow, len(worktreeIDs))
+	if len(worktreeIDs) == 0 {
+		return out, nil
+	}
+	for _, id := range worktreeIDs {
+		out[id] = []ActiveBranchRow{}
+	}
+	//nolint:gosec // only `?` placeholders are concatenated; values are parameterized
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT worktree_id, db_key, branch, engine FROM active_branch_db
+		 WHERE worktree_id IN (`+placeholders(len(worktreeIDs))+`) ORDER BY worktree_id, db_key`,
+		int64Args(worktreeIDs)...)
+	if err != nil {
+		return nil, fmt.Errorf("list the active branch markers of worktrees %v: %w", worktreeIDs, err)
+	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var r ActiveBranchRow
-		if err := rows.Scan(&r.DBKey, &r.Branch, &r.Engine); err != nil {
-			return nil, err
+		var (
+			id int64
+			r  ActiveBranchRow
+		)
+		if err := rows.Scan(&id, &r.DBKey, &r.Branch, &r.Engine); err != nil {
+			return nil, fmt.Errorf("scan the active branch marker of worktrees %v: %w", worktreeIDs, err)
 		}
-		out = append(out, r)
+		out[id] = append(out[id], r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the active branch markers of worktrees %v: %w", worktreeIDs, err)
+	}
+	return out, nil
 }
 
 // GetActiveBranch returns the branch currently occupying `dbKey`'s

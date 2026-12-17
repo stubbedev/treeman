@@ -51,14 +51,3 @@ func SavesJSON(saves []BranchScopedSave) []cliout.BranchSave {
 	}
 	return out
 }
-
-// JSON renders d in its documented wire shape.
-func (d BranchScopedDB) JSON() cliout.BranchScopedStore {
-	return cliout.BranchScopedStore{
-		Store:             d.Store,
-		Engine:            d.Engine,
-		Active:            d.Active,
-		ActiveBranch:      cliout.String(d.ActiveBranch),
-		ResumableBranches: cliout.Strings(d.ResumableBranches),
-	}
-}

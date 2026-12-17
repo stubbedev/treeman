@@ -1,14 +1,27 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/ports"
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/template"
+	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/pkg/cliout"
 )
 
 // TestTearingDownPaths asserts the picker-side filter: a worktree
@@ -53,11 +66,383 @@ func TestTearingDownPaths(t *testing.T) {
 	}
 }
 
-// TestPrintWtPrepareSummary seeds prepare:end + prepare:phase events
-// and asserts the "last prepare" block renders the newest run per
-// database — outcome, duration, clone count, and the per-phase
-// breakdown — without leaking older runs.
-func TestPrepareSummary(t *testing.T) {
+const showTestConfig = `connections:
+  mysql:
+    host: 127.0.0.1
+    port: 3306
+    user: root
+ports:
+  web:
+    range: [18000, 18010]
+stores:
+  app:
+    engine: mysql
+    name: app_{slug}
+  test:
+    engine: mysql
+    name: app_testing_{slug}
+    workers: 2
+`
+
+func newShowFixture(t *testing.T) (repo, wtPath string, wtID, repoID int64) {
+	t.Helper()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "treeman.db")
+	t.Setenv("TREEMAN_DB_PATH", dbPath)
+	repo = t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(showTestConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wtPath = filepath.Join(repo, ".worktrees", "feature-x")
+	if err := os.MkdirAll(wtPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	repoID, err = st.EnsureRepo(ctx, repo, filepath.Base(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtID, err = st.EnsureWorktree(ctx, repoID, wtPath, "wt_2a24b326", "feature/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AllocateWorktreePort(ctx, repoID, wtID, "web", 18001); err != nil {
+		t.Fatal(err)
+	}
+	return repo, wtPath, wtID, repoID
+}
+
+type shownWorktree struct {
+	repo, wtPath string
+	wtID         int64
+	obj          cliout.Worktree
+}
+
+func shownWorktreeJSONFromCwd(t *testing.T) shownWorktree {
+	t.Helper()
+	repo, wtPath, wtID, _ := newShowFixture(t)
+	t.Chdir(wtPath)
+	c := newCapturedOutput(t, ui.ModeJSON)
+	if err := showWorktree(c.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var obj cliout.Worktree
+	if err := json.Unmarshal(c.stdout.Bytes(), &obj); err != nil {
+		t.Fatalf("decode show JSON: %v\n%s", err, c.stdout.String())
+	}
+	return shownWorktree{repo: repo, wtPath: wtPath, wtID: wtID, obj: obj}
+}
+
+func TestWorktreeShowJSONFromCwd(t *testing.T) {
+	shown := shownWorktreeJSONFromCwd(t)
+	obj := shown.obj
+	if obj.ID != shown.wtID || obj.Slug != "wt_2a24b326" || obj.Path != shown.wtPath || obj.Repo != shown.repo {
+		t.Fatalf("identity = %+v", obj)
+	}
+	if obj.Branch == nil || *obj.Branch != "feature/x" {
+		t.Fatalf("branch = %v, want feature/x", obj.Branch)
+	}
+	if obj.CreatedAt == nil {
+		t.Fatal("created_at is null when resolved from the cwd")
+	}
+}
+
+func TestWorktreeShowJSONStoresAndPorts(t *testing.T) {
+	obj := shownWorktreeJSONFromCwd(t).obj
+	if obj.Ports["web"] != 18001 {
+		t.Fatalf("ports = %v, want web=18001", obj.Ports)
+	}
+	if len(obj.Stores) != 2 {
+		t.Fatalf("stores = %+v, want app and test", obj.Stores)
+	}
+	app := obj.Stores[0]
+	if app.ID != "app" || app.Engine != "mysql" || app.Name != "app_wt_2a24b326" ||
+		app.Scope != "worktree" || app.Server != "shared" ||
+		app.Host == nil || *app.Host != "127.0.0.1" || app.Port == nil || *app.Port != 3306 {
+		t.Fatalf("app store = %+v", app)
+	}
+	if obj.Stores[1].Name != "app_testing_wt_2a24b326" {
+		t.Fatalf("test store = %+v", obj.Stores[1])
+	}
+}
+
+func TestRenderWorktreeCardGolden(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	setupView := wt.View{
+		Worktree: cliout.Worktree{
+			ID:     12,
+			Slug:   "wt_2a24b326",
+			Branch: cliout.String("feature/checkout-redesign"),
+			Path:   "/src/app/.worktrees/feature/checkout-redesign",
+			Repo:   "/src/app",
+			State:  "ready",
+			Ports:  map[string]uint16{"web": 8001, "assets": 3001},
+			Stores: []cliout.Store{
+				{
+					ID: "app", Engine: "mysql", Name: "app_wt_2a24b326", Scope: "branch", Server: "shared",
+					Host: cliout.String("127.0.0.1"), Port: cliout.Int64(3306),
+				},
+				{
+					ID: "test", Engine: "mysql", Name: "app_testing_wt_2a24b326", Scope: "worktree", Server: "private",
+					Host: cliout.String("127.0.0.1"), Port: cliout.Int64(13306),
+				},
+				{ID: "search", Engine: "elasticsearch", Name: "idx_wt_2a24b326", Scope: "branch", Server: "shared"},
+			},
+		},
+		StateLabel:  "ready",
+		CreatedAtMs: now.Add(-5 * time.Hour).UnixMilli(),
+		SetupAtMs:   now.Add(-2 * time.Hour).UnixMilli(),
+		StoreDetails: map[string]wt.StoreDetail{
+			"app":    {ActiveBranch: "feature/checkout-redesign"},
+			"test":   {Workers: 8, PrivatePort: 13306, PrivatePortSet: true},
+			"search": {},
+		},
+	}
+	dormantView := wt.View{
+		Worktree: cliout.Worktree{
+			ID:     13,
+			Slug:   "wt_2a24b327",
+			Branch: cliout.String("feature/dormant"),
+			Path:   "/src/app/.worktrees/feature/dormant",
+			Repo:   "/src/app",
+			State:  "dormant",
+		},
+		StateLabel:  "dormant",
+		CreatedAtMs: now.Add(-5 * time.Minute).UnixMilli(),
+	}
+	failedView := wt.View{
+		Worktree: cliout.Worktree{
+			ID:          14,
+			Slug:        "wt_2a24b328",
+			Branch:      cliout.String("feature/broken"),
+			Path:        "/src/app/.worktrees/feature/broken",
+			Repo:        "/src/app",
+			State:       "error",
+			StateDetail: cliout.String("before-engines: hook exited 4"),
+		},
+		StateLabel:  "error",
+		CreatedAtMs: now.Add(-3 * time.Hour).UnixMilli(),
+		SetupAtMs:   now.Add(-3 * time.Hour).UnixMilli(),
+	}
+	mainView := wt.View{
+		Worktree: cliout.Worktree{
+			ID:     1,
+			Slug:   "main_develop_43d264f7",
+			Branch: cliout.String("develop"),
+			Path:   "/src/app",
+			Repo:   "/src/app",
+			IsMain: true,
+			State:  "ready",
+		},
+		StateLabel:  "ready",
+		CreatedAtMs: now.Add(-48 * time.Hour).UnixMilli(),
+		SetupAtMs:   now.Add(-90 * time.Minute).UnixMilli(),
+	}
+	cases := []struct {
+		name string
+		view wt.View
+		want string
+	}{
+		{
+			name: "set up",
+			view: setupView,
+			want: "" +
+				"feature/checkout-redesign                          ready\n" +
+				"  path      /src/app/.worktrees/feature/checkout-redesign\n" +
+				"  id        #12  (slug wt_2a24b326)\n" +
+				"  setup     set up 2h ago\n" +
+				"  ports     assets  3001  http://localhost:3001\n" +
+				"            web     8001  http://localhost:8001\n" +
+				"  stores    app     mysql          app_wt_2a24b326  per branch (feature/checkout-redesign)\n" +
+				"            test    mysql          app_testing_wt_2a24b326  per worktree, 8 workers, private server :13306\n" +
+				"            search  elasticsearch  idx_wt_2a24b326  per branch\n" +
+				"\n" +
+				"  next: treeman logs -w .    treeman db status    treeman worktree get --help\n",
+		},
+		{
+			name: "dormant",
+			view: dormantView,
+			want: "" +
+				"feature/dormant                                    dormant\n" +
+				"  path      /src/app/.worktrees/feature/dormant\n" +
+				"  id        #13  (slug wt_2a24b327)\n" +
+				"  setup     dormant, created 5m ago\n" +
+				"\n" +
+				"  next: treeman logs -w .    treeman db status    treeman worktree get --help\n",
+		},
+		{
+			name: "failed",
+			view: failedView,
+			want: "" +
+				"feature/broken                                     error: before-engines: hook exited 4\n" +
+				"  path      /src/app/.worktrees/feature/broken\n" +
+				"  id        #14  (slug wt_2a24b328)\n" +
+				"  setup     set up 3h ago\n" +
+				"  logs      treeman logs -w feature/broken --level error\n" +
+				"\n" +
+				"  next: treeman logs -w feature/broken    treeman db status    treeman worktree get --help\n",
+		},
+		{
+			name: "main",
+			view: mainView,
+			want: "" +
+				"develop                                            ready\n" +
+				"  path      /src/app\n" +
+				"  id        #1  (slug main_develop_43d264f7, main)\n" +
+				"  setup     set up 1h ago\n" +
+				"\n" +
+				"  next: treeman logs -w .    treeman db status    treeman worktree get --help\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := "."
+			if tc.name == "failed" {
+				selector = "feature/broken"
+			}
+			if got := renderWorktreeCard(tc.view, selector, ui.ModePlain, now); got != tc.want {
+				t.Errorf("card mismatch:\n--- got ---\n%s--- want ---\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorktreeGetFields(t *testing.T) {
+	view := wt.View{
+		Worktree: cliout.Worktree{
+			ID:     12,
+			Slug:   "wt_2a24b326",
+			Branch: cliout.String("feature/x"),
+			Path:   "/src/app/.worktrees/feature-x",
+			Repo:   "/src/app",
+			State:  "ready",
+			Ports:  map[string]uint16{"web": 8001, "assets": 3001},
+			Stores: []cliout.Store{
+				{
+					ID: "app", Engine: "mysql", Name: "app_wt_2a24b326", Scope: "worktree", Server: "shared",
+					Host: cliout.String("127.0.0.1"), Port: cliout.Int64(3306),
+				},
+				{ID: "cache", Engine: "redis", Name: "cache:wt_2a24b326:", Scope: "worktree", Server: "shared"},
+			},
+		},
+	}
+	want := map[string]string{
+		"path":             "/src/app/.worktrees/feature-x",
+		"branch":           "feature/x",
+		"slug":             "wt_2a24b326",
+		"id":               "12",
+		"state":            "ready",
+		"repo":             "/src/app",
+		"port.web":         "8001",
+		"port.assets":      "3001",
+		"url.web":          "http://localhost:8001",
+		"url.assets":       "http://localhost:3001",
+		"store.app.name":   "app_wt_2a24b326",
+		"store.app.host":   "127.0.0.1",
+		"store.app.port":   "3306",
+		"store.cache.name": "cache:wt_2a24b326:",
+	}
+	names := worktreeFieldNames(view)
+	for field, expected := range want {
+		access, ok := worktreeFieldAccessorFor(field)
+		if !ok {
+			t.Fatalf("field %q is not in the table", field)
+		}
+		got, ok := access(view, field)
+		if !ok || got != expected {
+			t.Errorf("field %q = %q, %v; want %q", field, got, ok, expected)
+		}
+		if !slices.Contains(names, field) {
+			t.Errorf("valid fields list lacks %q: %v", field, names)
+		}
+	}
+	for _, absent := range []string{"port.missing", "url.missing", "store.missing.name", "store.cache.host", "store.cache.port"} {
+		if access, ok := worktreeFieldAccessorFor(absent); ok {
+			if _, ok := access(view, absent); ok {
+				t.Errorf("field %q must not exist", absent)
+			}
+		}
+	}
+	err := unknownFieldError(view, "nonsense")
+	if code := clierr.ExitCode(err); code != clierr.KindNotFound.ExitCode() {
+		t.Fatalf("unknown field exit = %d, want 4", code)
+	}
+	for _, wantPart := range []string{"valid fields", "path", "port.web", "store.app.name"} {
+		if !strings.Contains(err.Error(), wantPart) {
+			t.Errorf("unknown field error lacks %q: %v", wantPart, err)
+		}
+	}
+}
+
+func TestWorktreeGetArgSplitting(t *testing.T) {
+	for _, tc := range []struct {
+		args     []string
+		fields   []string
+		selector string
+	}{
+		{[]string{"path"}, []string{"path"}, ""},
+		{[]string{"path", "port.web"}, []string{"path", "port.web"}, ""},
+		{[]string{"path", "port.web", "feature/x"}, []string{"path", "port.web"}, "feature/x"},
+		{[]string{"path", "main"}, []string{"path"}, "main"},
+		{[]string{"path", "bogus"}, []string{"path"}, "bogus"},
+	} {
+		fields, selector := splitGetArgs(tc.args)
+		if strings.Join(fields, ",") != strings.Join(tc.fields, ",") || selector != tc.selector {
+			t.Errorf("splitGetArgs(%v) = %v, %q; want %v, %q", tc.args, fields, selector, tc.fields, tc.selector)
+		}
+	}
+}
+
+func TestWorktreeEnvRendersAndEvaluates(t *testing.T) {
+	hw := hooks.Worktree{
+		RepoRoot: "/src/app",
+		Path:     "/src/app/it's a worktree",
+		Context: template.Context{
+			Slug:  "wt_2a24b326",
+			Ports: map[string]uint16{"web": 8001},
+			Stores: map[string]template.StoreRef{
+				"app": {Name: "app wt_2a24b326"},
+			},
+		},
+	}
+	vars := hooks.WorktreeEnv(hw)
+	var plain bytes.Buffer
+	writeWorktreeEnv(&plain, vars, false)
+	if !strings.Contains(plain.String(), "TREEMAN_PORT_WEB=8001\n") {
+		t.Fatalf("simple value is not plain: %s", plain.String())
+	}
+	if !strings.Contains(plain.String(), "TREEMAN_WORKTREE='/src/app/it'\\''s a worktree'\n") {
+		t.Fatalf("value with a quote is not shell-quoted:\n%s", plain.String())
+	}
+	var exported bytes.Buffer
+	writeWorktreeEnv(&exported, vars, true)
+	for line := range strings.SplitSeq(strings.TrimSpace(exported.String()), "\n") {
+		if !strings.HasPrefix(line, "export ") {
+			t.Fatalf("--export line lacks export: %q", line)
+		}
+	}
+	cmd := exec.Command(
+		"sh",
+		"-c",
+		`eval "$1"; printf '%s|%s|%s|%s' "$TREEMAN_WORKTREE" "$TREEMAN_SLUG" "$TREEMAN_PORT_WEB" "$TREEMAN_STORE_APP_NAME"`,
+		"sh",
+		exported.String(),
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("eval env: %v\n%s", err, out)
+	}
+	want := "/src/app/it's a worktree|wt_2a24b326|8001|app wt_2a24b326"
+	if string(out) != want {
+		t.Fatalf("eval produced %q, want %q", out, want)
+	}
+}
+
+func TestStoreStatusesUsesTheNewestBuildPerStore(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
 	if err != nil {
@@ -65,36 +450,53 @@ func TestPrepareSummary(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 	repoID, _ := st.EnsureRepo(ctx, "/tmp/repo", "repo")
-	wtID, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/wt", "feature-x", "feature-x")
-
-	// Older run (cold build) then newer run (cache hit) for the same DB
-	// — only the newer must render.
+	wtID, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/wt", "slug", "feature")
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtPrepareEnd, "old",
 		repoID, wtID, "", 0, map[string]string{
-			"engine": "postgres", "source_db": "app_x",
-			"cache_hit": "false", "duration_ms": "9000", "clones": "2",
-		})
-	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtPreparePhase, "phase",
-		repoID, wtID, "migrate", 1200, map[string]string{
-			"engine": "postgres", "source_db": "app_x", "duration_ms": "1200",
+			"engine": "mysql", "source_db": "app_slug",
+			"fingerprint": "old-fp", "cache_hit": "false", "duration_ms": "9000",
 		})
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtPrepareEnd, "new",
 		repoID, wtID, "", 0, map[string]string{
-			"engine": "postgres", "source_db": "app_x",
-			"cache_hit": "true", "duration_ms": "412", "clones": "2",
+			"engine": "mysql", "source_db": "app_slug",
+			"fingerprint": "new-fp", "cache_hit": "true", "duration_ms": "412",
 		})
-
-	out, err := prepareSummary(ctx, st, wtID)
+	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtPrepareEnd, "inc",
+		repoID, wtID, "", 0, map[string]string{
+			"engine": "mysql", "source_db": "test_slug",
+			"fingerprint": "inc-fp", "cache_hit": "false", "incremental": "true", "duration_ms": "1500",
+		})
+	view := wt.View{Worktree: cliout.Worktree{Stores: []cliout.Store{
+		{ID: "app", Engine: "mysql", Name: "app_slug", Scope: "worktree", Server: "shared"},
+		{ID: "test", Engine: "mysql", Name: "test_slug", Scope: "worktree", Server: "shared"},
+		{ID: "empty", Engine: "mysql", Name: "empty_slug", Scope: "worktree", Server: "shared"},
+	}}}
+	docs, err := storeStatuses(ctx, st, wtID, view)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"last prepare", "postgres", "app_x", "cache hit", "412ms", "2 clones", "migrate 1.2s"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("summary missing %q:\n%s", want, out)
-		}
+	if len(docs) != 3 {
+		t.Fatalf("docs = %+v", docs)
 	}
-	if strings.Contains(out, "9s") {
-		t.Errorf("older run leaked into summary:\n%s", out)
+	if docs[0].Fingerprint == nil || *docs[0].Fingerprint != "new-fp" ||
+		docs[0].How == nil || *docs[0].How != "cache_hit" ||
+		docs[0].DurationMs == nil || *docs[0].DurationMs != 412 || docs[0].BuiltAt == nil {
+		t.Errorf("app status = %+v", docs[0])
+	}
+	if docs[1].How == nil || *docs[1].How != "incremental" || *docs[1].Fingerprint != "inc-fp" {
+		t.Errorf("test status = %+v", docs[1])
+	}
+	if docs[2].Fingerprint != nil || docs[2].How != nil || docs[2].BuiltAt != nil || docs[2].DurationMs != nil {
+		t.Errorf("never-built store has build fields: %+v", docs[2])
+	}
+}
+
+func TestWorktreeGetUnknownFieldExitCode(t *testing.T) {
+	view := wt.View{Worktree: cliout.Worktree{Slug: "slug"}}
+	err := unknownFieldError(view, "port.web")
+	var coded clierr.Coded
+	if !errors.As(err, &coded) || coded.ErrorCode() != cliout.CodeNotFound || clierr.ExitCode(err) != 4 {
+		t.Fatalf("unknown field error = %v, code %v", err, clierr.ExitCode(err))
 	}
 }
 
@@ -119,11 +521,12 @@ func TestWorktreeHeaderShowsMainWorktreePorts(t *testing.T) {
 	if _, err := ports.New().Allocate(ctx, st, cfg, repoID, mainID); err != nil {
 		t.Fatal(err)
 	}
-	out, err := worktreeHeader(ctx, st, worktreeRow{ID: mainID, Slug: "main_main", Branch: "main", Path: "/tmp/repo"})
+	view, err := wt.ViewOf(ctx, st, mainID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "ports:  web=8000") {
-		t.Fatalf("main worktree header missing its ports:\n%s", out)
+	out := renderWorktreeCard(view, "main", ui.ModePlain, time.Now())
+	if !strings.Contains(out, "web") || !strings.Contains(out, "http://localhost:8000") {
+		t.Fatalf("main worktree card missing its ports:\n%s", out)
 	}
 }

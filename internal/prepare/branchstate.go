@@ -847,7 +847,12 @@ func runBranchScoped(ctx context.Context, a branchScopedArgs) (Outcome, error) {
 	ms := time.Since(started).Milliseconds()
 	a.event(ctx, store.EvtPrepareEnd,
 		fmt.Sprintf("branch_scoped decision=%s active=%s branch=%s duration=%dms", decision, active, branch, ms),
-		map[string]string{"duration_ms": strconv.FormatInt(ms, 10), "decision": decision})
+		map[string]string{
+			"engine":      a.eng.engine,
+			"source_db":   active,
+			"duration_ms": strconv.FormatInt(ms, 10),
+			"decision":    decision,
+		})
 
 	return Outcome{Engine: a.eng.engine, SourceDB: active, Decision: decision}, nil
 }

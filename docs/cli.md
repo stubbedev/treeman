@@ -226,7 +226,7 @@ list active worktrees
 
 ### `treeman worktree show`
 
-show details, recent events, and hook runs for a worktree (defaults to the worktree containing the current directory)
+show a worktree's identity, ports and stores (defaults to the worktree containing the current directory)
 
 Usage: `treeman worktree show [worktree]`
 
@@ -234,10 +234,44 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 `--json`: see [treeman worktree show](cli-json.md#treeman-worktree-show).
 
+### `treeman worktree get`
+
+print one or more facts about a worktree
+
+Usage: `treeman worktree get <field>... [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+```
+Fields:
+  branch
+  id
+  path
+  port.<slot>
+  repo
+  slug
+  state
+  store.<id>.host
+  store.<id>.name
+  store.<id>.port
+  url.<slot>
+```
+
+`--json`: see [treeman worktree get](cli-json.md#treeman-worktree-get).
+
+### `treeman worktree env`
+
+print the TREEMAN_* environment variables hooks and services receive
+
+Usage: `treeman worktree env [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+`--json`: see [treeman worktree env](cli-json.md#treeman-worktree-env).
+
 | Flag | Usage |
 |---|---|
-| `--events` | number of recent events to show |
-| `--hooks` | number of recent hook runs to show |
+| `--export` | prefix each line with `export ` for `eval "$(treeman worktree env --export)"` |
 
 ### `treeman worktree logs`
 
@@ -688,7 +722,7 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 ### `treeman db status`
 
-show branch_scoped state: active namespace, current branch, and resumable branches (defaults to the cwd's worktree)
+show each store's name, scope, server and last build (defaults to the cwd's worktree)
 
 Usage: `treeman db status [worktree]`
 

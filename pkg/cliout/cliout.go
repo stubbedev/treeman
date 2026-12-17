@@ -97,6 +97,17 @@ type ErrorBody struct {
 	Message string    `json:"message" jsonschema:"what failed, for a person"`
 }
 
+// Store is one configured store as one worktree sees it.
+type Store struct {
+	ID     string  `json:"id"     jsonschema:"id of the store in the config"`
+	Engine string  `json:"engine" jsonschema:"engine of the store"`
+	Name   string  `json:"name"   jsonschema:"the store's rendered name in this worktree"`
+	Scope  string  `json:"scope"  jsonschema:"what one copy belongs to: worktree or branch"`
+	Server string  `json:"server" jsonschema:"where the store is served: shared or private"`
+	Host   *string `json:"host"   jsonschema:"host of the server holding the store; null when the engine has no address"`
+	Port   *int64  `json:"port"   jsonschema:"port of the server holding the store; null when the engine has no address"`
+}
+
 // Worktree is a worktree, the same object whichever command returns it.
 type Worktree struct {
 	ID          int64             `json:"id"           jsonschema:"registry id; #<id> names the worktree on the command line"`
@@ -111,6 +122,7 @@ type Worktree struct {
 	SetupAt     *Time             `json:"setup_at"     jsonschema:"when the worktree was first set up; null while dormant"`
 	VisitedAt   *Time             `json:"visited_at"   jsonschema:"when a navigation command last landed in it"`
 	Ports       map[string]uint16 `json:"ports"        jsonschema:"allocated port per configured slot"`
+	Stores      []Store           `json:"stores"       jsonschema:"one entry per configured store"`
 }
 
 // Event is one row of the event log.

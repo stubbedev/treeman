@@ -194,7 +194,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 | `worktree_finalize` |  | Set a worktree up now: run its setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). |
 | `worktree_list` | ✓ | List active worktrees (slug, branch, path) from the registry. |
 | `worktree_repair` |  | Recover one stuck/broken worktree end-to-end: ensure registry row, ensure ports allocated, dispatch finalize via the daemon (or run prepare inline when the daemon is unreachable), and check each snapshot for orphan templates. |
-| `worktree_show` |  | Show the full dossier for one worktree: slug, branch, path, ports, per-branch store active namespaces, recent events. |
+| `worktree_show` |  | Show the identity card of one worktree: slug, branch, path, state, ports and stores. |
 
 ## prompts
 

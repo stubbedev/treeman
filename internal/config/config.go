@@ -2047,6 +2047,15 @@ func (p *StoreScope) UnmarshalYAML(node *yaml.Node) error {
 	return decodePairEnum("per", node, perWorktreeName, PerBranch, p)
 }
 
+// String is the scope's name in config, output and the JSON object:
+// "worktree" for the default, "branch" for PerBranch.
+func (p StoreScope) String() string {
+	if p == PerBranch {
+		return string(PerBranch)
+	}
+	return perWorktreeName
+}
+
 func (StoreScope) JSONSchema() *jsonschema.Schema {
 	return pairEnumSchema(perWorktreeName, PerBranch,
 		"`worktree` (default): every worktree gets its own namespace, restored from the cached template. "+
@@ -2066,6 +2075,15 @@ const serverSharedName = "shared"
 
 func (m *ServerMode) UnmarshalYAML(node *yaml.Node) error {
 	return decodePairEnum("server", node, serverSharedName, ServerPrivate, m)
+}
+
+// String is the server mode's name in config and the JSON object:
+// "shared" for the default, "private" for ServerPrivate.
+func (m ServerMode) String() string {
+	if m == ServerPrivate {
+		return string(ServerPrivate)
+	}
+	return serverSharedName
 }
 
 func (ServerMode) JSONSchema() *jsonschema.Schema {

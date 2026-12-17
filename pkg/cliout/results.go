@@ -52,15 +52,6 @@ type BranchSave struct {
 	Skipped *string `json:"skipped" jsonschema:"why nothing was captured"`
 }
 
-// BranchScopedStore is the swap state of one store with per: branch.
-type BranchScopedStore struct {
-	Store             string   `json:"store"              jsonschema:"id of the store in the config"`
-	Engine            string   `json:"engine"             jsonschema:"engine of the store"`
-	Active            string   `json:"active"             jsonschema:"namespace the app connects to"`
-	ActiveBranch      *string  `json:"active_branch"      jsonschema:"branch whose data occupies the active namespace"`
-	ResumableBranches []string `json:"resumable_branches" jsonschema:"branches with a durable copy to resume"`
-}
-
 // HookTriggerRun is the result of `hook run`.
 type HookTriggerRun struct {
 	Phase  string      `json:"phase"  jsonschema:"hook trigger that ran"`
@@ -79,6 +70,27 @@ type HookGroup struct {
 // Destination is where a navigation command lands.
 type Destination struct {
 	Path string `json:"path" jsonschema:"directory to cd into"`
+}
+
+// WorktreeField is one field value `worktree get` printed.
+type WorktreeField struct {
+	Name  string `json:"name"  jsonschema:"field name as given on the command line"`
+	Value string `json:"value" jsonschema:"the field's value"`
+}
+
+// StoreStatus is one row of `db status`: a configured store and its last build.
+type StoreStatus struct {
+	Store       string  `json:"store"       jsonschema:"id of the store in the config"`
+	Engine      string  `json:"engine"      jsonschema:"engine of the store"`
+	Name        string  `json:"name"        jsonschema:"the store's rendered name in this worktree"`
+	Scope       string  `json:"scope"       jsonschema:"what one copy belongs to: worktree or branch"`
+	Server      string  `json:"server"      jsonschema:"where the store is served: shared or private"`
+	Host        *string `json:"host"        jsonschema:"host of the server holding the store; null when the engine has no address"`
+	Port        *int64  `json:"port"        jsonschema:"port of the server holding the store; null when the engine has no address"`
+	Fingerprint *string `json:"fingerprint" jsonschema:"inputs fingerprint the store was last built at"`
+	How         *string `json:"how"         jsonschema:"how it was last built: cold_build, cache_hit, incremental or a per: branch decision"`
+	BuiltAt     *Time   `json:"built_at"    jsonschema:"when the store was last built"`
+	DurationMs  *int64  `json:"duration_ms" jsonschema:"how long the last build took"`
 }
 
 // Unregistration is the result of `worktree unregister`.

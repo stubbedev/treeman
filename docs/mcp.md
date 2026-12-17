@@ -35,7 +35,7 @@ logs:
 - **Diagnosis when prepare fails.** `logs_query` (event log) +
   `logs_hooks` (hook run summaries) + `hook_log_read` (full
   per-hook stdout/stderr) give the agent everything the daemon
-  recorded. `worktree_show` is the per-worktree dossier.
+  recorded. `worktree_show` is the per-worktree identity card (ports and stores).
   `doctor` runs the health-check matrix. `snapshots_inspect`
   resolves a fingerprint to "is this row an orphan or live?" —
   the canonical answer for "cache hit but prepare still failed".

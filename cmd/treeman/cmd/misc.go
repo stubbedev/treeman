@@ -30,7 +30,6 @@ import (
 	mcpsrv "github.com/stubbedev/treeman/internal/mcp"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/migrations/testfw"
-	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/runid"
 	"github.com/stubbedev/treeman/internal/schema"
@@ -503,9 +502,9 @@ func dbSaveCmd() *cli.Command {
 }
 
 func dbStatusCmd() *cli.Command {
-	return withResult[[]cliout.BranchScopedStore](&cli.Command{
+	return withResult[[]cliout.StoreStatus](&cli.Command{
 		Name:          "status",
-		Usage:         "show branch_scoped state: active namespace, current branch, and resumable branches (defaults to the cwd's worktree)",
+		Usage:         "show each store's name, scope, server and last build (defaults to the cwd's worktree)",
 		ArgsUsage:     worktreeArgUsage,
 		ShellComplete: completeWorktrees,
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -513,28 +512,37 @@ func dbStatusCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			target, err := targetCheckout(ctx, selector)
+			st, closer, err := openLogStore(ctx)
 			if err != nil {
 				return err
 			}
-			dbs, err := dbStatus(ctx, target)
+			defer closer()
+			row, err := targetWorktree(ctx, st, selector)
+			if err != nil {
+				return err
+			}
+			view, err := wt2.ViewOf(ctx, st, row.ID)
+			if err != nil {
+				return err
+			}
+			docs, err := storeStatuses(ctx, st, row.ID, view)
 			if err != nil {
 				return err
 			}
 			out := ui.OutputFrom(ctx)
-			if len(dbs) == 0 {
-				out.Info("no store has per: branch")
+			if len(docs) == 0 {
+				out.Info("no stores configured")
 			}
-			docs := make([]cliout.BranchScopedStore, len(dbs))
-			tbl := ui.NewTable("STORE", "ENGINE", "ACTIVE", "ACTIVE BRANCH", "RESUMABLE")
-			for i, d := range dbs {
-				docs[i] = d.JSON()
+			tbl := ui.NewTable("STORE", "ENGINE", "NAME", "SCOPE", "BUILT", "HOW", "TOOK")
+			for _, d := range docs {
 				tbl.Row(
 					ui.Bold(d.Store),
 					ui.Cyan(d.Engine),
-					d.Active,
-					ui.Cyan(d.ActiveBranch),
-					ui.Dim(strings.Join(d.ResumableBranches, ",")),
+					d.Name,
+					storeStatusScopeCell(d, view.StoreDetails[d.Store]),
+					storeStatusBuiltCell(d),
+					storeStatusHowCell(d),
+					storeStatusTookCell(d),
 				)
 			}
 			return out.Result(docs, func(io.Writer) { out.Table(tbl) })
@@ -542,29 +550,131 @@ func dbStatusCmd() *cli.Command {
 	})
 }
 
-// dbStatus reports the branch_scoped swap state per database of a
-// checkout.
-func dbStatus(ctx context.Context, target wt2.Checkout) ([]prepare.BranchScopedDB, error) {
-	repoRoot, wt := target.RepoRoot, target.Path
-	cfg, err := resolve.LoadResolved(repoRoot)
-	if err != nil {
-		return nil, err
+func storeStatuses(ctx context.Context, st *store.Store, wtID int64, view wt2.View) ([]cliout.StoreStatus, error) {
+	if len(view.Worktree.Stores) == 0 {
+		return []cliout.StoreStatus{}, nil
 	}
-	branch := detectBranchOfWorktree(wt)
-	st, err := openDefaultStore(ctx)
+	events, err := st.QueryEvents(ctx, store.EventFilter{
+		WorktreeID: wtID,
+		EventTypes: []string{store.EvtPrepareEnd},
+		Limit:      max(50, len(view.Worktree.Stores)*10),
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the last prepare runs of worktree #%d: %w", wtID, err)
 	}
-	defer func() { _ = st.Close() }()
-	repoID, err := st.EnsureRepo(ctx, repoRoot, filepath.Base(repoRoot))
-	if err != nil {
-		return nil, fmt.Errorf("register repo %s: %w", repoRoot, err)
+	latest := make(map[string]store.Event, len(view.Worktree.Stores))
+	for _, e := range events {
+		p := decodePayload(e.PayloadJSON)
+		source := p["source_db"]
+		if source == "" {
+			continue
+		}
+		if _, seen := latest[source]; !seen {
+			latest[source] = e
+		}
 	}
-	id, err := wt2.ResolveIdentity(ctx, st, &cfg, repoRoot, wt, branch, repoID)
-	if err != nil {
-		return nil, err
+	out := make([]cliout.StoreStatus, len(view.Worktree.Stores))
+	for i, s := range view.Worktree.Stores {
+		d := cliout.StoreStatus{
+			Store:  s.ID,
+			Engine: s.Engine,
+			Name:   s.Name,
+			Scope:  s.Scope,
+			Server: s.Server,
+			Host:   s.Host,
+			Port:   s.Port,
+		}
+		if e, ok := latest[s.Name]; ok {
+			p := decodePayload(e.PayloadJSON)
+			d.Fingerprint = cliout.String(p["fingerprint"])
+			d.How = cliout.String(prepareHow(p))
+			d.BuiltAt = cliout.UnixMilli(e.Ts)
+			dur := e.DurationMs.Int64
+			if ms, err := strconv.ParseInt(p["duration_ms"], 10, 64); err == nil {
+				dur = ms
+			}
+			if dur > 0 {
+				d.DurationMs = cliout.Int64(dur)
+			}
+		}
+		out[i] = d
 	}
-	return prepare.BranchScopedStatus(ctx, &cfg, repoRoot, id.Slug, id.WtID, st)
+	return out, nil
+}
+
+func prepareHow(p map[string]string) string {
+	switch {
+	case p["incremental"] == "true":
+		return "incremental"
+	case p["cache_hit"] == "true":
+		return "cache_hit"
+	case p["cache_hit"] == "false":
+		return "cold_build"
+	case p["decision"] != "":
+		return p["decision"]
+	}
+	return ""
+}
+
+func storeStatusScopeCell(d cliout.StoreStatus, detail wt2.StoreDetail) string {
+	scope := "per worktree"
+	if d.Scope == "branch" {
+		scope = "per branch"
+		if detail.ActiveBranch != "" {
+			scope += " (" + detail.ActiveBranch + ")"
+		}
+	}
+	server := d.Server
+	if d.Server == "private" && detail.PrivatePortSet {
+		server = fmt.Sprintf("private :%d", detail.PrivatePort)
+	} else if d.Host != nil && d.Port != nil {
+		server = fmt.Sprintf("%s %s:%d", d.Server, *d.Host, *d.Port)
+	}
+	return scope + " · " + server
+}
+
+func storeStatusBuiltCell(d cliout.StoreStatus) string {
+	built := "—"
+	if d.Fingerprint != nil {
+		built = *d.Fingerprint
+	}
+	if d.BuiltAt != nil {
+		if t, err := time.Parse(time.RFC3339Nano, string(*d.BuiltAt)); err == nil {
+			built += "  " + formatAgo(t.UnixMilli(), time.Now())
+		}
+	}
+	return built
+}
+
+func storeStatusHowCell(d cliout.StoreStatus) string {
+	switch deref(d.How) {
+	case "":
+		return "—"
+	case "cold_build":
+		return "cold build"
+	case "cache_hit":
+		return "cache hit"
+	default:
+		return *d.How
+	}
+}
+
+func storeStatusTookCell(d cliout.StoreStatus) string {
+	if d.DurationMs == nil {
+		return "—"
+	}
+	return (time.Duration(*d.DurationMs) * time.Millisecond).String()
+}
+
+// decodePayload unmarshals an event's payload_json into a flat string
+// map; malformed or empty payloads yield an empty map.
+func decodePayload(raw string) map[string]string {
+	out := map[string]string{}
+	if raw == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	return out
 }
 
 // HookCmd — `treeman hook run <phase> [worktree]` runs the configured

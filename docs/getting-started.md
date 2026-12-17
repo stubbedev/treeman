@@ -93,7 +93,11 @@ treeman worktree create PROJ-123
 
 cd "$(treeman worktree go PROJ-123)"
 #   first use: daemon runs create hooks → prepare (ensure → dump → migrate → snapshot → test clones)
-treeman worktree show PROJ-123     # databases, recent events, hook runs
+treeman worktree show PROJ-123     # identity, ports and stores
+
+treeman worktree get port.web PROJ-123   # one fact, scriptable
+
+treeman worktree env PROJ-123            # the TREEMAN_* environment hooks receive
 treeman worktree logs              # event log for the current worktree
 
 treeman worktree delete PROJ-123   # delete hooks → drop databases → git worktree remove

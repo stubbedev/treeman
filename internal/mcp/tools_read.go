@@ -97,7 +97,7 @@ func registerWorktreeReadTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "worktree_show",
-		Description: "Show the full dossier for one worktree: slug, branch, path, ports, per-branch store active namespaces, recent events. Call before prepare_run/hook_run to confirm the worktree exists + reached finalize.",
+		Description: "Show the identity card of one worktree: slug, branch, path, state, ports and stores. Call before prepare_run/hook_run to confirm the worktree exists + reached finalize; history is logs_query / logs_hooks.",
 		Annotations: readOnlyAnno("Show worktree", false),
 	}, worktreeShowTool)
 
@@ -500,39 +500,23 @@ type worktreeShowIn struct {
 	Repo string `json:"repo,omitempty"`
 	Name string `json:"name,omitempty" jsonschema:"slug, branch, or basename of the worktree; omit to resolve the worktree containing the current directory"`
 }
-type worktreeShowOut struct {
-	Worktree cliout.Worktree `json:"worktree"`
-	// BranchScoped lists each branch_scoped database's active namespace
-	// and which branch's data currently occupies it — the swap state an
-	// agent needs to reason about resume/seed behaviour.
-	BranchScoped []store.ActiveBranchRow `json:"branch_scoped,omitempty"`
-	Recent       []cliout.Event          `json:"recent_events"`
-}
 
-func worktreeShowTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktreeShowIn) (*mcpsdk.CallToolResult, worktreeShowOut, error) {
+func worktreeShowTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktreeShowIn) (*mcpsdk.CallToolResult, cliout.Worktree, error) {
 	st, err := openStore(ctx)
 	if err != nil {
-		return nil, worktreeShowOut{}, err
+		return nil, cliout.Worktree{}, err
 	}
 	defer func() { _ = st.Close() }()
 
 	row, err := resolveWorktreeRow(ctx, st, in.Repo, in.Name)
 	if err != nil {
-		return nil, worktreeShowOut{}, err
+		return nil, cliout.Worktree{}, err
 	}
-	obj, err := wtpkg.Object(ctx, st, row.ID)
+	view, err := wtpkg.ViewOf(ctx, st, row.ID)
 	if err != nil {
-		return nil, worktreeShowOut{}, err
+		return nil, cliout.Worktree{}, err
 	}
-	branchScoped, err := st.ListActiveBranches(ctx, row.ID)
-	if err != nil {
-		return nil, worktreeShowOut{}, fmt.Errorf("list the branch_scoped databases of worktree #%d: %w", row.ID, err)
-	}
-	events, err := st.QueryEvents(ctx, store.EventFilter{WorktreeID: row.ID, Limit: 50, HydrateWT: false})
-	if err != nil {
-		return nil, worktreeShowOut{}, fmt.Errorf("read the recent events of worktree #%d: %w", row.ID, err)
-	}
-	return nil, worktreeShowOut{Worktree: obj, BranchScoped: branchScoped, Recent: store.EventsJSON(events)}, nil
+	return nil, view.Worktree, nil
 }
 
 // ─── branch_scoped_status ─────────────────────────────────────────
