@@ -26,7 +26,6 @@ RPC methods the daemon answers. Wire envelope: `{"method": <m>, "<m>": {…args}
 | `ping` | `rpc.MethodPing` |  |
 | `repo_register` | `rpc.MethodRepoRegister` |  |
 | `watcher_start` | `rpc.MethodWatcherStart` |  |
-| `watcher_stop` | `rpc.MethodWatcherStop` |  |
 | `watcher_list` | `rpc.MethodWatcherList` |  |
 | `worktree_list` | `rpc.MethodWorktreeList` |  |
 | `config_reload` | `rpc.MethodConfigReload` |  |
@@ -48,7 +47,6 @@ The `kind` field on every response.
 | `pong` | `rpc.KindPong` |  |
 | `status` | `rpc.KindStatus` |  |
 | `repo_registered` | `rpc.KindRepoRegistered` |  |
-| `watcher_stopped` | `rpc.KindWatcherStopped` |  |
 | `watcher_list` | `rpc.KindWatcherList` |  |
 | `worktree_list` | `rpc.KindWorktreeList` |  |
 | `plan_queued` | `rpc.KindPlanQueued` |  |

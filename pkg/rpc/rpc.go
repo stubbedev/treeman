@@ -127,7 +127,6 @@ const (
 	MethodPing         = "ping"
 	MethodRepoRegister = "repo_register"
 	MethodWatcherStart = "watcher_start"
-	MethodWatcherStop  = "watcher_stop"
 	MethodWatcherList  = "watcher_list"
 	MethodWorktreeList = "worktree_list"
 	MethodConfigReload = "config_reload"
@@ -163,7 +162,6 @@ type Request struct {
 	Method         string              `json:"method"`
 	RepoRegister   *RepoRegisterArgs   `json:"repo_register,omitempty"`
 	WatcherStart   *WatcherStartArgs   `json:"watcher_start,omitempty"`
-	WatcherStop    *WatcherStopArgs    `json:"watcher_stop,omitempty"`
 	WorktreeList   *WorktreeListArgs   `json:"worktree_list,omitempty"`
 	ConfigReload   *ConfigReloadArgs   `json:"config_reload,omitempty"`
 	RepoRemove     *RepoRemoveArgs     `json:"repo_remove,omitempty"`
@@ -231,16 +229,10 @@ type RepoRegisterArgs struct {
 // WatcherStartArgs starts the watchers of one worktree: its HEAD
 // watcher, and its inputs watcher when it is set up. A process that
 // sets a worktree up outside the daemon sends it.
-// WatcherStopArgs stops the per-repo watcher.
-type (
-	WatcherStartArgs struct {
-		RepoPath     string `json:"repo_path"`
-		WorktreePath string `json:"worktree_path"`
-	}
-	WatcherStopArgs struct {
-		RepoPath string `json:"repo_path"`
-	}
-)
+type WatcherStartArgs struct {
+	RepoPath     string `json:"repo_path"`
+	WorktreePath string `json:"worktree_path"`
+}
 
 // WatcherStart is the request that starts the watchers of the
 // worktree at worktreePath in the repo at repoPath.
@@ -524,7 +516,6 @@ const (
 	KindPong           = "pong"
 	KindStatus         = "status"
 	KindRepoRegistered = "repo_registered"
-	KindWatcherStopped = "watcher_stopped"
 	KindWatcherList    = "watcher_list"
 	KindWorktreeList   = "worktree_list"
 	KindPlanQueued     = "plan_queued"

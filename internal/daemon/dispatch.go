@@ -74,9 +74,6 @@ func Dispatch(ctx context.Context, st *State, shutdown chan<- struct{}, req rpc.
 	case rpc.MethodWatcherStart:
 		return handleWatcherStart(ctx, st, req)
 
-	case rpc.MethodWatcherStop:
-		return handleWatcherStop(st, req)
-
 	case rpc.MethodConfigReload:
 		return handleConfigReload(st, req)
 
@@ -148,15 +145,6 @@ func handleWatcherStart(ctx context.Context, st *State, req rpc.Request) rpc.Res
 	if err := StartWorktreeWatcher(ctx, st, args.RepoPath, args.WorktreePath); err != nil {
 		return errResp(fmt.Sprintf("watcher_start of %s: %v", args.WorktreePath, err))
 	}
-	return rpc.Response{Kind: rpc.KindOk}
-}
-
-// handleWatcherStop validates args and unregisters the per-repo watcher.
-func handleWatcherStop(st *State, req rpc.Request) rpc.Response {
-	if req.WatcherStop == nil {
-		return errResp("watcher_stop: missing args")
-	}
-	st.UnregisterWatcher(req.WatcherStop.RepoPath)
 	return rpc.Response{Kind: rpc.KindOk}
 }
 
