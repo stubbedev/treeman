@@ -1,0 +1,172 @@
+# Laravel application config: ten stores, shared anchors and every old shape.
+worktrees:
+  root: .worktrees
+  setup: on-create
+connections:
+  mysql:
+    host: 127.0.0.1
+    port: 3306
+    user: root
+    container: app-mysql
+  postgres:
+    host: 127.0.0.1
+    port: 5432
+    user: app
+  mongodb:
+    uri: mongodb://127.0.0.1:27017
+  redis:
+    url: redis://127.0.0.1:6379
+  elasticsearch:
+    url: http://127.0.0.1:9200
+  s3:
+    endpoint: http://127.0.0.1:9000
+    access_key: minio
+    secret_key: minio-secret
+ports:
+  web: [8000, 8099]
+  assets: [3000, 3099]
+  preview:
+    range: [19900, 19999]
+    main: 20050
+  testing_server: [20100, 20199]
+stores:
+  app: &app
+    # The application database.
+    engine: mysql
+    name: app_{slug}
+    dump: storage/dumps/app.sql
+    migrate:
+      run: php artisan migrate --force
+      env:
+        DB_DATABASE: "{store.app.name}"
+        DB_HOST: "{store.app.host}"
+        DB_PORT: "{store.app.port}"
+    seed:
+      run: php artisan db:seed --force
+    inputs:
+      - glob: database/migrations/**/*.php
+        label: migrations
+      - composer.lock
+    workers: auto
+    main: app
+  testing: &testing
+    # Testing database served by a private MySQL.
+    engine: mysql
+    name: testing_{slug}
+    server: private
+    port: testing_server
+    migrate:
+      run: php artisan migrate --env=testing --force
+      env:
+        DB_DATABASE: "{name}"
+        DB_HOST: "{host}"
+        DB_PORT: "{port}"
+    inputs:
+      - glob: database/migrations/**/*.php
+        label: migrations
+    workers: 2
+    main: testing
+  # Per-branch MongoDB store.
+  logs:
+    engine: mongodb
+    name: logs_{slug}
+    per: branch
+    capture: append-only
+    main: logs
+  cache:
+    engine: redis
+    name: "cache:{slug}:"
+  idx:
+    engine: elasticsearch
+    name: "idx_{slug}_"
+    inputs:
+      - glob: config/search/**/*.json
+        label: search
+  myapp_uploads:
+    engine: s3
+    name: "myapp-{slug_dash}-uploads"
+    per: branch
+    main: myapp-dev
+  data_app_db:
+    engine: sqlite
+    name: "data/app_{slug}.db"
+  analytics:
+    engine: postgres
+    name: analytics_{slug}
+    per: branch
+    main: analytics
+  reporting:
+    dump: storage/dumps/app.sql
+    migrate:
+      run: php artisan migrate --force
+      env:
+        DB_DATABASE: "{store.app.name}"
+        DB_HOST: "{store.app.host}"
+        DB_PORT: "{store.app.port}"
+    seed:
+      run: php artisan db:seed --force
+    inputs:
+      - glob: database/migrations/**/*.php
+        label: migrations
+      - composer.lock
+    engine: postgres
+    name: reporting_{slug}
+    workers:
+      count: auto
+      name: "reporting_{slug}_parallel_{n}"
+    main: reporting
+  durable:
+    engine: mysql
+    name: durable_{slug}
+    per: branch
+    main: durable
+main_worktree:
+  enabled: true
+files:
+  vendor: link
+  node_modules: link
+  .env:
+    copy: true
+    format: dotenv
+    set:
+      DB_DATABASE: "{store.app.name}"
+      APP_URL: "http://localhost:{port.web}"
+  config/local/*.json: copy
+  .env.testing:
+    format: dotenv
+    set:
+      DB_DATABASE: "{store.testing.name}"
+      DB_HOST: "{store.app.host}"
+      REDIS_PREFIX: "{store.cache.name}"
+  config/local/app.json:
+    copy: true
+    format: json
+    set:
+      database: "{store.testing.name}"
+      port: "{port.assets}"
+setup:
+  # Dependency installs.
+  composer:
+    run: composer install --no-interaction
+  step_2:
+    run: ./bin/prepare.sh
+  composer_2:
+    run: composer dump-autoload
+  npm:
+    run: [npm ci, npm run build]
+hooks:
+  ready:
+    - &warm
+      run: php artisan cache:clear
+    - run: php artisan config:cache
+  checkout:
+    - run: echo checkout
+  delete:
+    - run: php artisan queue:restart
+  deleted:
+    - *warm
+  reset:
+    - run: php artisan cache:clear
+  change:
+    - match: migrations
+      run: php artisan queue:restart

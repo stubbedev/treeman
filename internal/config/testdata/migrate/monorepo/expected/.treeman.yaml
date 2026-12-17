@@ -1,0 +1,19 @@
+# Monorepo root.
+include: [shared/dbs.yaml, services/api/.treeman.yaml]
+ports:
+  api: [8100, 8199]
+worktrees:
+  root: .worktrees
+main_worktree:
+  enabled: true
+files:
+  node_modules: link
+  .env:
+    copy: true
+    format: dotenv
+    set:
+      DB_DATABASE: "{store.api.name}"
+      API_PORT: "{port.api}"
+hooks:
+  ready:
+    - run: echo ready

@@ -1,0 +1,10 @@
+setup:
+  pnpm:
+    run: pnpm install
+# Hierarchical fragment for the api service.
+hooks:
+  deleted:
+    - run: echo api-gone
+  change:
+    - match: migrations
+      run: echo api-reload

@@ -1,0 +1,9 @@
+# Hierarchical fragment for the api service.
+hooks:
+  create-before-engines:
+    - run: pnpm install
+  delete-after-engines:
+    - run: echo api-gone
+  file-change:
+    - match: migrations
+      run: echo api-reload

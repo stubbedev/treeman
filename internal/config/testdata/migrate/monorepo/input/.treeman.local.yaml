@@ -1,0 +1,4 @@
+# Local override.
+hooks:
+  reset-after-engines:
+    - run: echo local-reset

@@ -1,0 +1,72 @@
+# Rails application config.
+worktrees:
+  root: .worktrees
+  links: [vendor/bundle]
+  copies: [.env.local, config/*.yml]
+
+ports:
+  web: [8000, 8099]
+
+connections:
+  postgres:
+    host: 127.0.0.1
+    port: 5432
+    user: postgres
+  redis:
+    url: redis://127.0.0.1:6379
+
+databases:
+  - engine: postgres
+    name_template: rails_development_{slug}
+    dump: db/structure.sql
+    migrate:
+      run: bundle exec rails db:migrate
+      env:
+        DB_DATABASE: "{db:0}"
+    test_clones:
+      clones: auto
+      name_template: "rails_development_{slug}_test_{n}"
+  - engine: postgres
+    name_template: rails_test_{slug}
+    test_clones:
+      clones: 4
+      name_template: "rails_parallel_{slug}_test_{n}"
+    migrate:
+      run: bundle exec rails db:migrate RAILS_ENV=test
+      env:
+        DB_DATABASE: "{target_db}"
+        DB_HOST: "{target_host}"
+        DB_PORT: "{target_port}"
+  - engine: redis
+    key_prefix: "rails:{slug}:"
+    branch_scoped: true
+
+main_worktree:
+  enabled: true
+  databases:
+    - name_template: rails_development
+    - name_template: rails_test
+    - key_prefix: rails
+
+patches:
+  - file: .env.local
+    format: dotenv
+    set:
+      DATABASE_NAME: "rails_development_{slug}"
+      APP_HOST: "localhost:{port_web}"
+  - file: config/database.yml
+    format: yaml
+    set:
+      "development.database": "{db:0}"
+
+hooks:
+  create-before-engines:
+    - run: bundle install
+    - run: yarn install --frozen-lockfile
+  create-after-engines:
+    - run: bundle exec rails tmp:cache:clear
+  delete-after-engines:
+    - run: echo deleted
+  file-change:
+    - match: migrations
+      run: echo reload

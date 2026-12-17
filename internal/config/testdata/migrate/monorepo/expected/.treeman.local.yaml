@@ -1,0 +1,4 @@
+# Local override.
+hooks:
+  reset:
+    - run: echo local-reset
