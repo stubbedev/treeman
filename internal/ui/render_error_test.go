@@ -26,15 +26,18 @@ func render(err error) string {
 // error classes get their curated hint even without a backticked
 // command.
 func TestRenderErrorOutput(t *testing.T) {
-	t.Run("backticked command becomes a run hint", func(t *testing.T) {
-		serr := render(
-			errors.New(`refusing to delete the worktree you're in — use ` + "`" + `tm rm` + "`"),
-		)
-		if !strings.Contains(serr, "✗") && !strings.Contains(serr, "refusing to delete the worktree you're in") {
-			t.Errorf("error line missing:\n%s", serr)
+	t.Run("a backticked command in the message is not repeated as a run hint", func(t *testing.T) {
+		msg := `no worktree matches "KON-14779"; see ` + "`treeman worktree list`"
+		serr := render(cli_err.Classify(cli_err.KindNotFound, errors.New(msg)))
+		if want := "✗ " + msg + "\n"; serr != want {
+			t.Errorf("got:\n%s\nwant:\n%s", serr, want)
 		}
-		if !strings.Contains(serr, `run: tm rm`) {
-			t.Errorf("run hint missing:\n%s", serr)
+	})
+
+	t.Run("a known class whose command the message names gets no run hint", func(t *testing.T) {
+		serr := render(fmt.Errorf("list services: start it with `treeman daemon start`: %w", errors.New("daemon unreachable")))
+		if strings.Contains(serr, "run:") {
+			t.Errorf("run hint repeats the message:\n%s", serr)
 		}
 	})
 

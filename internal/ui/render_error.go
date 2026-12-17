@@ -4,17 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/pkg/cli_out"
 )
-
-// cmdHintRe finds a backticked shell command inside an error message —
-// the convention error authors use to embed the remediation command.
-var cmdHintRe = regexp.MustCompile("`([^`]+)`")
 
 // knownHints maps error-substring classes to a suggested next command,
 // so failures that span many call sites get one curated remediation
@@ -30,15 +24,16 @@ var knownHints = []struct {
 
 // RenderError prints err to w as: a red ✗ line with the top-level
 // message, one dim indented line per unwrapped/joined cause, and — when
-// the leaf message or a known error class names a backticked command —
-// a dim `run: <cmd>` hint (#73). NO_COLOR / non-TTY output degrades to
-// plain text.
+// a known error class has a remediation the rendered text does not
+// already spell out in backticks — a dim `run: <cmd>` hint (#73).
+// NO_COLOR / non-TTY output degrades to plain text.
 func RenderError(w io.Writer, err error) {
-	fprintln(w, Red(SymError)+" "+err.Error())
-	for _, cause := range causes(err) {
+	shown := append([]string{err.Error()}, causes(err)...)
+	fprintln(w, Red(SymError)+" "+shown[0])
+	for _, cause := range shown[1:] {
 		fprintln(w, "  "+Dim("↳ "+cause))
 	}
-	for _, cmd := range hintCommands(err) {
+	if cmd, ok := hintCommand(strings.Join(shown, "\n")); ok {
 		fprintln(w, "  "+Dim("run: "+cmd))
 	}
 }
@@ -94,57 +89,14 @@ func causes(err error) []string {
 	return out
 }
 
-// hintCommands collects the remediation commands for err: a curated
-// known-class match first, then backticked commands found in the leaf
-// (deepest) message only — wrapper context like `finalize: ...` must
-// not resurrect hints from prose. Sorted + deduped.
-func hintCommands(err error) []string {
-	var cmds []string
-	msg := err.Error()
+// hintCommand is the curated remediation of the first known error
+// class shown names, unless shown already names that command in
+// backticks.
+func hintCommand(shown string) (string, bool) {
 	for _, kh := range knownHints {
-		if strings.Contains(msg, kh.match) {
-			cmds = append(cmds, kh.hint)
-			break
+		if strings.Contains(shown, kh.match) {
+			return kh.hint, !strings.Contains(shown, "`"+kh.hint+"`")
 		}
 	}
-	if leaf := deepest(err); leaf != nil {
-		for _, m := range cmdHintRe.FindAllStringSubmatch(leaf.Error(), -1) {
-			cmds = append(cmds, m[1])
-		}
-	}
-	sort.Strings(cmds)
-	return slicesCompact(cmds)
-}
-
-// deepest returns the last error in the unwrap chain (the leaf
-// message a caller actually wrote).
-func deepest(err error) error {
-	for {
-		switch x := err.(type) { //nolint:errorlint // walking the unwrap chain is the point here, not matching a target type
-		case interface{ Unwrap() error }:
-			if inner := x.Unwrap(); inner != nil {
-				err = inner
-				continue
-			}
-		case interface{ Unwrap() []error }:
-			joined := x.Unwrap()
-			if len(joined) == 0 {
-				return err
-			}
-			return joined[len(joined)-1]
-		}
-		return err
-	}
-}
-
-func slicesCompact(sorted []string) []string {
-	out := sorted[:0]
-	var prev string
-	for i, s := range sorted {
-		if i == 0 || s != prev {
-			out = append(out, s)
-		}
-		prev = s
-	}
-	return out
+	return "", false
 }
