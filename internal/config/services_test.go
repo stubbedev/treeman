@@ -357,6 +357,28 @@ services:
 			want: "",
 		},
 		{
+			name: "busy on a wake follower",
+			body: base + `  queue:
+    run: worker
+    with: web
+    busy: worker status --busy
+    wake:
+      redis:
+        db: "{slug_redis_queue}"
+        keys: "app-{slug}:queues:*"
+`,
+			want: "",
+		},
+		{
+			name: "busy on a follower that never idles",
+			body: base + `  queue:
+    run: worker
+    with: web
+    busy: worker status --busy
+`,
+			want: "services.queue.busy: " + ErrBusyWithoutIdleStop.Error(),
+		},
+		{
 			name: "valid named connection with db window",
 			body: namedBase + `  queue:
     run: worker

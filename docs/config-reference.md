@@ -336,6 +336,7 @@ services:
                 connection: '...'
                 db: '...'
                 keys: '...'
+        busy: '...'
 ```
 
 ## Top-level keys
@@ -1123,6 +1124,17 @@ valid on a service without a `port:`. While the anchor runs the
 service follows it; once the anchor stops, it keeps running and
 stops `idle` after the last matching event, counting from the
 anchor's stop.
+
+#### `busy` *(string)*
+
+Busy is a command line, run like `run:` with the service's
+environment, when the service's idle timer fires. Exit 0 means the
+service is still working: it keeps running and is checked again
+after another `idle`. Exit 1 means it is done: it stops for
+idleness. Any other exit, a run longer than 30s or a failure to
+start is reported as the service's error and keeps it running, so
+a broken check never kills work. Only valid on a service that idles:
+one with `port:` or `wake:` and an `idle:` other than `never`.
 
 ### SetupStep
 

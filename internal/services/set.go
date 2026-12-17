@@ -130,6 +130,9 @@ func validateServiceConfig(id string, cfg config.ServiceConfig) error {
 			return fmt.Errorf("services.%s.wake: redis is required", id)
 		}
 	}
+	if err := cfg.ValidateBusy(); err != nil {
+		return fmt.Errorf("services.%s.busy: %w", id, err)
+	}
 	return nil
 }
 
@@ -313,12 +316,16 @@ func (s *Set) createActivator(svc *Service) error {
 		net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))),
 		net.JoinHostPort("::1", strconv.Itoa(int(port))),
 	}
-	act, err := activation.New(s.bg, activation.Options{
+	opts := activation.Options{
 		Listen:       listen,
 		Idle:         idle,
 		ReadyTimeout: time.Duration(svc.spec.cfg.Ready),
 		OnEvent:      func(e activation.Event) { s.onActivationEvent(svc, e) },
-	}, svc)
+	}
+	if svc.spec.cfg.Busy != "" {
+		opts.Busy = func(ctx context.Context) bool { return s.busy(ctx, svc) }
+	}
+	act, err := activation.New(s.bg, opts, svc)
 	if err != nil {
 		return fmt.Errorf("services.%s: listen on port %d: %w", svc.id, port, err)
 	}
@@ -375,6 +382,7 @@ func sameServiceSpec(a, b serviceSpec) bool {
 		a.cfg.Ready == b.cfg.Ready &&
 		a.cfg.Stop == b.cfg.Stop &&
 		sameWake(a.cfg.Wake, b.cfg.Wake) &&
+		a.cfg.Busy == b.cfg.Busy &&
 		a.publicPort == b.publicPort &&
 		a.dir == b.dir &&
 		a.logPath == b.logPath &&
@@ -694,37 +702,60 @@ func (s *Set) cancelWakeTimerLocked(svc *Service) {
 }
 
 func (s *Set) onWakeIdle(svc *Service, gen uint64) {
+	if !s.wakeIdleDue(svc, gen) {
+		return
+	}
+	if svc.spec.cfg.Busy != "" && s.busy(s.bg, svc) {
+		s.rearmWakeTimer(svc, gen, svc.spec.cfg.Idle.Duration)
+		return
+	}
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	if s.isClosed() || !svc.wakeTimerCurrent(gen) || s.anchorRunning(svc.spec.anchor) {
+		return
+	}
+	if err := s.stopService(s.bg, svc, ReasonIdle); err != nil {
+		s.emit(Event{Kind: EventError, Service: svc.id, Err: err})
+	}
+}
+
+func (s *Set) wakeIdleDue(svc *Service, gen uint64) bool {
 	s.ctrlMu.Lock()
 	defer s.ctrlMu.Unlock()
 	if s.isClosed() {
-		return
+		return false
 	}
 	svc.mu.Lock()
 	if svc.wakeGen != gen || svc.removed {
 		svc.mu.Unlock()
-		return
+		return false
 	}
 	svc.wakeTimer = nil
 	idle := svc.spec.cfg.Idle.Duration
 	last := svc.lastWake
 	svc.mu.Unlock()
 	if svc.spec.cfg.Idle.Never {
-		return
+		return false
 	}
 	if remaining := idle - time.Since(last); remaining > 0 {
-		svc.mu.Lock()
-		if svc.wakeGen == gen && !svc.removed {
-			svc.wakeTimer = time.AfterFunc(remaining, func() { s.onWakeIdle(svc, gen) })
-		}
-		svc.mu.Unlock()
-		return
+		s.rearmWakeTimer(svc, gen, remaining)
+		return false
 	}
-	if s.anchorRunning(svc.spec.anchor) {
-		return
+	return !s.anchorRunning(svc.spec.anchor)
+}
+
+func (s *Set) rearmWakeTimer(svc *Service, gen uint64, after time.Duration) {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.wakeGen == gen && !svc.removed && svc.wakeTimer == nil {
+		svc.wakeTimer = time.AfterFunc(after, func() { s.onWakeIdle(svc, gen) })
 	}
-	if err := s.stopService(s.bg, svc, ReasonIdle); err != nil {
-		s.emit(Event{Kind: EventError, Service: svc.id, Err: err})
-	}
+}
+
+func (svc *Service) wakeTimerCurrent(gen uint64) bool {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	return svc.wakeGen == gen && !svc.removed && svc.wakeTimer == nil
 }
 
 // Stop stops the named services, leaving their listeners in place. An
@@ -826,8 +857,11 @@ func (s *Set) Snapshot() []Status {
 		if svc.group != nil {
 			st.PID = svc.group.PID()
 		}
-		if svc.blockedErr != nil {
+		switch {
+		case svc.blockedErr != nil:
 			st.Error = svc.blockedErr.Error()
+		case svc.busyErr != nil:
+			st.Error = svc.busyErr.Error()
 		}
 		if svc.state == StateStarting || svc.state == StateRunning || svc.state == StateStopping {
 			st.StartedAt = svc.startedAt

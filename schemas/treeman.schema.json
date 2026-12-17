@@ -1118,6 +1118,10 @@
         "wake": {
           "$ref": "#/$defs/WakeConfig",
           "description": "Wake starts this portless service from an external event. Only\nvalid on a service without a `port:`. While the anchor runs the\nservice follows it; once the anchor stops, it keeps running and\nstops `idle` after the last matching event, counting from the\nanchor's stop."
+        },
+        "busy": {
+          "type": "string",
+          "description": "Busy is a command line, run like `run:` with the service's\nenvironment, when the service's idle timer fires. Exit 0 means the\nservice is still working: it keeps running and is checked again\nafter another `idle`. Exit 1 means it is done: it stops for\nidleness. Any other exit, a run longer than 30s or a failure to\nstart is reported as the service's error and keeps it running, so\na broken check never kills work. Only valid on a service that idles:\none with `port:` or `wake:` and an `idle:` other than `never`."
         }
       },
       "additionalProperties": false,

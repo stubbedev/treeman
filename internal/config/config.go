@@ -2333,6 +2333,36 @@ type ServiceConfig struct {
 	// stops `idle` after the last matching event, counting from the
 	// anchor's stop.
 	Wake *WakeConfig `yaml:"wake,omitempty"`
+
+	// Busy is a command line, run like `run:` with the service's
+	// environment, when the service's idle timer fires. Exit 0 means the
+	// service is still working: it keeps running and is checked again
+	// after another `idle`. Exit 1 means it is done: it stops for
+	// idleness. Any other exit, a run longer than 30s or a failure to
+	// start is reported as the service's error and keeps it running, so
+	// a broken check never kills work. Only valid on a service that idles:
+	// one with `port:` or `wake:` and an `idle:` other than `never`.
+	Busy string `yaml:"busy,omitempty"`
+}
+
+// ErrBusyWithoutIdleStop is the error of a `busy:` check on a service
+// that never stops for idleness, so the check would never run.
+var ErrBusyWithoutIdleStop = errors.New(
+	"busy is only allowed on a service that stops for idleness: one with port or wake and an idle other than never",
+)
+
+// IdlesOut reports whether the service stops for idleness: it has a port
+// or a wake trigger, and its idle setting is not never.
+func (s ServiceConfig) IdlesOut() bool {
+	return !s.Idle.Never && (s.Port != "" || s.Wake != nil)
+}
+
+// ValidateBusy rejects a `busy:` check the service would never run.
+func (s ServiceConfig) ValidateBusy() error {
+	if strings.TrimSpace(s.Busy) == "" || s.IdlesOut() {
+		return nil
+	}
+	return ErrBusyWithoutIdleStop
 }
 
 const (

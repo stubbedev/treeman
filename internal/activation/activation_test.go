@@ -329,6 +329,59 @@ func TestIdleStopsTheBackendAfterTheLastConnection(t *testing.T) {
 	}
 }
 
+func TestABusyBackendPostponesTheIdleStopUntilItIsDone(t *testing.T) {
+	b := newFake(echo)
+	var checks atomic.Int32
+	var busy atomic.Bool
+	busy.Store(true)
+	h := start(t, b, Options{Idle: 20 * time.Millisecond, Busy: func(context.Context) bool {
+		checks.Add(1)
+		return busy.Load()
+	}})
+	c := h.dial(t)
+	if err := roundTrip(c, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	eventually(t, "repeated busy checks", func() bool { return checks.Load() >= 3 })
+	if h.a.State() != Running {
+		t.Fatalf("state = %s while busy; want running", h.a.State())
+	}
+	busy.Store(false)
+	eventually(t, "the idle stop once not busy", func() bool { return h.a.State() == Stopped })
+	if _, stops := b.counts(); stops != 1 {
+		t.Fatalf("stops = %d; want 1", stops)
+	}
+}
+
+func TestAConnectionDuringTheBusyCheckWinsOverItsVerdict(t *testing.T) {
+	b := newFake(echo)
+	checking := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	h := start(t, b, Options{Idle: 20 * time.Millisecond, Busy: func(context.Context) bool {
+		once.Do(func() { close(checking) })
+		<-release
+		return false
+	}})
+	first := h.dial(t)
+	if err := roundTrip(first, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Close()
+	<-checking
+	second := h.dial(t)
+	defer func() { _ = second.Close() }()
+	if err := roundTrip(second, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	time.Sleep(50 * time.Millisecond)
+	if h.a.State() != Running {
+		t.Fatalf("state = %s with an open connection; want running", h.a.State())
+	}
+}
+
 func TestAConnectionInsideTheIdleWindowCancelsTheStop(t *testing.T) {
 	b := newFake(echo)
 	idle := 80 * time.Millisecond

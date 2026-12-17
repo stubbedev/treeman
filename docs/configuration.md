@@ -633,6 +633,7 @@ services:
     run: php artisan serve --port=$PORT
     port: web                  # a slot from `ports:`; the public port clients use
     idle: 10m                  # stop this long after the last connection closed. Default 10m. `never` keeps it up
+    busy: ./bin/busy           # optional: exit 0 to keep running past idle, 1 to stop
     ready: 60s                 # how long start plus first accept may take. Default 60s
     stop: 10s                  # SIGTERM-to-SIGKILL grace. Default 10s
     cwd: .                     # relative to the worktree root
@@ -690,6 +691,47 @@ Rules:
   `TREEMAN_STORE_<ID>_*`), then the rendered `env:` map. Values in
   `env:` accept the slug placeholders, `{port.<slot>}` and
   `{store.<id>.*}`.
+- `busy:` keeps a service that is still working from being stopped for
+  idleness (see below).
+
+### Keeping a busy service running
+
+`idle:` measures connections (or, for a wake service, matching events),
+which suits a web or websocket server. A queue worker can be in the
+middle of a long job with no connection and no event. `busy:` is a
+command line that treemand runs when the idle timer fires, before it
+stops the service:
+
+```yaml
+services:
+  queue:
+    run: vendor/bin/laraveld queue --grace 10m
+    with: octane
+    wake:
+      redis: {db: "{slug_redis_queue}", keys: "app-{slug}:queues:*"}
+    busy: vendor/bin/laraveld status --busy
+    idle: 10m
+    stop: 11m
+```
+
+- Exit 0 means busy: the service keeps running and is checked again
+  after another `idle:`.
+- Exit 1 means not busy: the service stops for idleness as it would
+  without `busy:`.
+- Any other exit, a run longer than 30s or a failure to start the
+  command keeps the service running and reports the error, with the
+  command's output, as a `service:error` event and in the `error` of
+  `treeman service ls`. A broken check is loud and never kills work.
+  A check should exit 1, not fail, when it can tell nothing is running.
+- The command runs like `run:`: `/bin/sh -c` in `cwd:` with the
+  service's environment, including `$PORT` while a service with a port
+  runs.
+- `busy:` is valid only on a service that stops for idleness: one with
+  `port:` or `wake:` and an `idle:` other than `never`. A portless
+  follower without `wake:` stops with its anchor, so give the anchor
+  the `busy:` check instead.
+- Keep `stop:` above the worker's own shutdown grace, so a stop that
+  does happen lets a running job finish.
 
 ### Waking a portless service from Redis
 
@@ -704,9 +746,9 @@ last matching event (counting from the anchor's stop if none came
 since), so a long job is not cut off when the app goes quiet.
 
 Keyspace events fire only on writes, so a single job that runs longer
-than `idle:` produces no events while it runs. Set `idle:` above the
-longest expected job, and `stop:` above the worker's own shutdown grace
-so a stop never kills a job the worker would have finished.
+than `idle:` produces no events while it runs. Give the worker a
+[`busy:` check](#keeping-a-busy-service-running) so a running job keeps
+it up, and `stop:` above the worker's own shutdown grace.
 
 ```yaml
 connections:

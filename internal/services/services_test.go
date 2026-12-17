@@ -964,6 +964,22 @@ func TestNewSetRejectsBadDefinitions(t *testing.T) {
 			"b": testService("true", "", "", time.Minute),
 		}},
 		{"bad cwd", map[string]config.ServiceConfig{"a": testService("true", "web", "", time.Minute)}},
+		{"busy on a service that never idles", map[string]config.ServiceConfig{
+			"web": func() config.ServiceConfig {
+				c := testService("true", "web", "", time.Minute)
+				c.Idle = config.IdleSetting{Never: true}
+				c.Busy = "true"
+				return c
+			}(),
+		}},
+		{"busy on a follower without wake", map[string]config.ServiceConfig{
+			"web": testService("true", "web", "", time.Minute),
+			"queue": func() config.ServiceConfig {
+				c := testService("true", "", "web", time.Minute)
+				c.Busy = "true"
+				return c
+			}(),
+		}},
 	}
 	bad[3].svc["a"] = func() config.ServiceConfig {
 		c := testService("true", "web", "", time.Minute)
@@ -1061,14 +1077,18 @@ func TestWakeResetsTheIdleTimerOnEachEvent(t *testing.T) {
 	})
 }
 
-func startWakeFollowerWithItsAnchor(t *testing.T, idle time.Duration) (*Set, *eventLog) {
+func wakeFollower(idle time.Duration) config.ServiceConfig {
+	queue := testService("sleep 300", "", "web", idle)
+	queue.Wake = wakeConfig()
+	return queue
+}
+
+func startWakeFollowerWithItsAnchor(t *testing.T, queue config.ServiceConfig) (*Set, *eventLog) {
 	t.Helper()
 	root := t.TempDir()
 	webPort := freePort(t)
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort)))
 	logs := &eventLog{}
-	queue := testService("sleep 300", "", "web", idle)
-	queue.Wake = wakeConfig()
 	web := testService(helperRun(), "web", "", time.Hour)
 	web.Idle = config.IdleSetting{Never: true}
 	set := newTestSet(t, SetSpec{
@@ -1100,13 +1120,11 @@ func stopTheAnchor(t *testing.T, set *Set) time.Time {
 }
 
 func isQueueStop(reason string) func(Event) bool {
-	return func(ev Event) bool {
-		return ev.Kind == EventStop && ev.Service == "queue" && ev.Reason == reason
-	}
+	return isStopOf("queue", reason)
 }
 
 func TestWakeIgnoresTheIdleTimerWhileTheAnchorRuns(t *testing.T) {
-	set, _ := startWakeFollowerWithItsAnchor(t, 250*time.Millisecond)
+	set, _ := startWakeFollowerWithItsAnchor(t, wakeFollower(250*time.Millisecond))
 	if err := set.Wake(t.Context(), "queue"); err != nil {
 		t.Fatal(err)
 	}
@@ -1117,7 +1135,7 @@ func TestWakeIgnoresTheIdleTimerWhileTheAnchorRuns(t *testing.T) {
 }
 
 func TestAWakeFollowerIsNotStoppedWithItsAnchor(t *testing.T) {
-	set, logs := startWakeFollowerWithItsAnchor(t, 2*time.Second)
+	set, logs := startWakeFollowerWithItsAnchor(t, wakeFollower(2*time.Second))
 	before, _ := statusOf(set, "queue")
 	stopTheAnchor(t, set)
 	time.Sleep(500 * time.Millisecond)
@@ -1132,7 +1150,7 @@ func TestAWakeFollowerIsNotStoppedWithItsAnchor(t *testing.T) {
 
 func TestAWakeFollowerStopsIdleAfterItsAnchorStops(t *testing.T) {
 	const idle = 400 * time.Millisecond
-	set, logs := startWakeFollowerWithItsAnchor(t, idle)
+	set, logs := startWakeFollowerWithItsAnchor(t, wakeFollower(idle))
 	if err := set.Wake(t.Context(), "queue"); err != nil {
 		t.Fatal(err)
 	}
@@ -1153,7 +1171,7 @@ func TestAWakeFollowerStopsIdleAfterItsAnchorStops(t *testing.T) {
 
 func TestAWakeEventAfterTheAnchorStopsPushesTheIdleOut(t *testing.T) {
 	const idle = 600 * time.Millisecond
-	set, logs := startWakeFollowerWithItsAnchor(t, idle)
+	set, logs := startWakeFollowerWithItsAnchor(t, wakeFollower(idle))
 	anchorStopped := stopTheAnchor(t, set)
 	time.Sleep(400 * time.Millisecond)
 	woken := time.Now()
@@ -1224,5 +1242,133 @@ func TestWakeStartFailureCarriesTheWakeReason(t *testing.T) {
 	}
 	if ev.Err == nil || !strings.Contains(ev.Err.Error(), "setup boom") {
 		t.Fatalf("error = %v; want the setup error", ev.Err)
+	}
+}
+
+type busyFlag string
+
+func newBusyFlag(t *testing.T) busyFlag {
+	t.Helper()
+	flag := busyFlag(filepath.Join(t.TempDir(), "busy"))
+	flag.set(t, true)
+	return flag
+}
+
+func (f busyFlag) command() string {
+	return `test -e "` + string(f) + `"`
+}
+
+func (f busyFlag) set(t *testing.T, busy bool) {
+	t.Helper()
+	if !busy {
+		if err := os.Remove(string(f)); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(string(f), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestABusyServiceWithAPortOutlivesItsIdleUntilTheCheckSaysDone(t *testing.T) {
+	const idle = 150 * time.Millisecond
+	root := t.TempDir()
+	port := freePort(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	logs := &eventLog{}
+	flag := newBusyFlag(t)
+	web := testService(helperRun(), "web", "", idle)
+	web.Busy = flag.command()
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("body = %q", got)
+	}
+	time.Sleep(4 * idle)
+	if logs.has(isStopOf("web", ReasonIdle)) {
+		t.Fatalf("web stopped for idleness while its busy check said busy; events=%+v", logs.all())
+	}
+	if st, _ := statusOf(set, "web"); st.State != StateRunning || st.Error != "" {
+		t.Fatalf("web status while busy = %+v; want running without an error", st)
+	}
+	flag.set(t, false)
+	waitEvent(t, logs, "web idle stop once not busy", isStopOf("web", ReasonIdle))
+}
+
+func TestABusyWakeFollowerOutlivesItsAnchorUntilTheCheckSaysDone(t *testing.T) {
+	const idle = 150 * time.Millisecond
+	flag := newBusyFlag(t)
+	queue := wakeFollower(idle)
+	queue.Busy = flag.command()
+	set, logs := startWakeFollowerWithItsAnchor(t, queue)
+	stopTheAnchor(t, set)
+	time.Sleep(4 * idle)
+	if logs.has(isQueueStop(ReasonIdle)) || logs.has(isQueueStop(ReasonAnchor)) {
+		t.Fatalf("queue stopped while its busy check said busy; events=%+v", logs.all())
+	}
+	if st, _ := statusOf(set, "queue"); st.State != StateRunning {
+		t.Fatalf("queue state while busy = %s; want running", st.State)
+	}
+	flag.set(t, false)
+	waitEvent(t, logs, "queue idle stop once not busy", isQueueStop(ReasonIdle))
+}
+
+func TestABrokenBusyCheckKeepsTheServiceRunningAndReportsIt(t *testing.T) {
+	const idle = 150 * time.Millisecond
+	queue := wakeFollower(idle)
+	queue.Busy = "echo laraveld is not reachable; exit 4"
+	set, logs := startWakeFollowerWithItsAnchor(t, queue)
+	stopTheAnchor(t, set)
+	report := waitEvent(t, logs, "the busy check error", func(ev Event) bool {
+		return ev.Kind == EventError && ev.Service == "queue"
+	})
+	for _, want := range []string{"queue", "exited with code 4", "laraveld is not reachable"} {
+		if report.Err == nil || !strings.Contains(report.Err.Error(), want) {
+			t.Fatalf("busy check error = %v; want it to mention %q", report.Err, want)
+		}
+	}
+	time.Sleep(3 * idle)
+	st, _ := statusOf(set, "queue")
+	if st.State != StateRunning || !strings.Contains(st.Error, "exited with code 4") {
+		t.Fatalf("queue status after a broken busy check = %+v; want running with the error", st)
+	}
+	if logs.has(isQueueStop(ReasonIdle)) {
+		t.Fatalf("queue stopped although its busy check failed; events=%+v", logs.all())
+	}
+}
+
+func TestBusyVerdictOfExitCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    int
+		waitErr error
+		busy    bool
+		failed  bool
+	}{
+		{"exit 0 is busy", 0, nil, true, false},
+		{"exit 1 is not busy", 1, nil, false, false},
+		{"another exit keeps it running and fails", 2, nil, true, true},
+		{"an abnormal end keeps it running and fails", -1, errors.New("killed"), true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := busyVerdictOf(tc.code, tc.waitErr, "out")
+			if got.busy != tc.busy || (got.err != nil) != tc.failed {
+				t.Fatalf("busyVerdictOf(%d, %v) = %+v; want busy=%v failed=%v", tc.code, tc.waitErr, got, tc.busy, tc.failed)
+			}
+		})
+	}
+}
+
+func isStopOf(service, reason string) func(Event) bool {
+	return func(ev Event) bool {
+		return ev.Kind == EventStop && ev.Service == service && ev.Reason == reason
 	}
 }

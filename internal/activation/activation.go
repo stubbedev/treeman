@@ -68,6 +68,7 @@ type Options struct {
 	Idle         time.Duration
 	ReadyTimeout time.Duration
 	OnEvent      func(Event)
+	Busy         func(context.Context) bool
 }
 
 type State int
@@ -132,6 +133,8 @@ type Activator struct {
 	listeners []*net.TCPListener
 	life      context.Context
 	endLife   context.CancelFunc
+	checks    context.Context
+	endChecks context.CancelFunc
 
 	mu       sync.Mutex
 	state    State
@@ -177,6 +180,7 @@ func New(ctx context.Context, opts Options, b Backend) (*Activator, error) {
 		a.listeners = append(a.listeners, ln)
 	}
 	a.life, a.endLife = context.WithCancel(context.WithoutCancel(ctx))
+	a.checks, a.endChecks = context.WithCancel(a.life)
 	return a, nil
 }
 
@@ -319,6 +323,7 @@ func (a *Activator) Close(ctx context.Context) error {
 			l.close()
 		}
 		a.mu.Unlock()
+		a.endChecks()
 		a.closeListeners()
 		a.closeErr = a.StopBackend(ctx)
 		a.wg.Wait()
@@ -677,7 +682,31 @@ func (a *Activator) idleFired(seq uint64) {
 	}
 	a.idle = nil
 	a.idleAt = time.Time{}
-	if a.state == Running && len(a.links) == 0 {
+	if a.state != Running || len(a.links) > 0 {
+		a.unlockEmit()
+		return
+	}
+	if a.opts.Busy == nil {
+		a.stopAsyncLocked()
+		a.unlockEmit()
+		return
+	}
+	a.idleSeq++
+	check := a.idleSeq
+	inst := a.inst
+	a.wg.Go(func() { a.finishBusyCheck(check, inst, a.opts.Busy(a.checks)) })
+	a.unlockEmit()
+}
+
+func (a *Activator) finishBusyCheck(check uint64, inst *instance, busy bool) {
+	a.mu.Lock()
+	if a.idleSeq != check || a.inst != inst || a.idle != nil || a.closed || a.state != Running || len(a.links) > 0 {
+		a.unlockEmit()
+		return
+	}
+	if busy {
+		a.armIdleLocked()
+	} else {
 		a.stopAsyncLocked()
 	}
 	a.unlockEmit()

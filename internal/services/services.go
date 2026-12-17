@@ -181,6 +181,8 @@ type Service struct {
 	wakeTimer *time.Timer
 	wakeGen   uint64
 	lastWake  time.Time
+
+	busyErr error
 }
 
 func (s *Service) hasPort() bool {
@@ -380,6 +382,7 @@ func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setu
 	svc.exitDone = done
 	svc.exited = false
 	svc.crashed = false
+	svc.busyErr = nil
 	svc.mu.Unlock()
 	s.emit(Event{Kind: EventStart, Service: svc.id, Reason: reason, Setup: setup})
 	safe_go.Go(s.getLabels().Exit, svc.id, func() { s.waitExit(svc, g, gen, done) })
