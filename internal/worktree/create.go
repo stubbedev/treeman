@@ -212,7 +212,8 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 		return CreateResult{}, CreateTail{}, err
 	}
 
-	sink.OK("created worktree #%d slug=%s path=%s", reg.wtID, sl.Value, wtPath)
+	sink.OK("created %s", wtPath)
+	sink.Info("worktree #%d slug=%s", reg.wtID, sl.Value)
 	if summary := ports.FormatSummary(reg.allocs); summary != "" {
 		sink.Info("%s", summary)
 	}
@@ -368,16 +369,16 @@ func addGitWorktree(ctx context.Context, req CreateRequest, wtPath *string) (*Ba
 	}
 	var gitArgs []string
 	if branchExists {
-		gitArgs = []string{"worktree", "add", *wtPath, req.Branch}
+		gitArgs = []string{"worktree", "add", "--quiet", *wtPath, req.Branch}
 	} else {
-		gitArgs = []string{"worktree", "add", "-b", req.Branch, *wtPath, base}
+		gitArgs = []string{"worktree", "add", "--quiet", "-b", req.Branch, *wtPath, base}
 		// A branch forked off another base must not adopt `origin/<base>`
 		// as its upstream, or it never reads `[gone]` after its own remote
 		// branch is merged and deleted (see git_cmd.RecordBranchBase); the
 		// base is recorded in git config instead, below. A remote-only
 		// checkout (base == branch) keeps tracking its own origin ref.
 		if baseName != req.Branch {
-			gitArgs = []string{"worktree", "add", "--no-track", "-b", req.Branch, *wtPath, base}
+			gitArgs = []string{"worktree", "add", "--quiet", "--no-track", "-b", req.Branch, *wtPath, base}
 		}
 	}
 	// Route git's output to stderr (not stdout) so the --print-path

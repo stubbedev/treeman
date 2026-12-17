@@ -281,7 +281,7 @@ stores:
 //	cd "$(treeman wt create x)"
 //
 // must work, with no flag to keep stdout clean. The worktree path is the ONLY line on stdout; every
-// status line ("created worktree #N …", "queued: …", patch
+// status line ("created <path>", "queued: …", patch
 // announcements, etc.) must go to stderr so the cd substitution
 // never picks up a non-path line. No engine needed — --skip-hooks
 // short-circuits the daemon dispatch.
@@ -339,14 +339,19 @@ func TestCLICreateStreamDiscipline(t *testing.T) {
 	}
 
 	// Stream-discipline checks: stdout must NOT carry status text.
-	for _, marker := range []string{"created worktree", "queued:", "patched"} {
+	for _, marker := range []string{"created ", "queued:", "patched"} {
 		if strings.Contains(stdout.String(), marker) {
 			t.Errorf("stdout leaked status marker %q:\n%s", marker, stdout.String())
 		}
 	}
 	// And stderr SHOULD carry the success line.
-	if !strings.Contains(stderr.String(), "created worktree") {
-		t.Errorf("stderr missing 'created worktree' status line:\n%s", stderr.String())
+	if !strings.Contains(stderr.String(), "created "+wtPath) {
+		t.Errorf("stderr missing the 'created %s' status line:\n%s", wtPath, stderr.String())
+	}
+	for _, gitChatter := range []string{"Preparing worktree", "HEAD is now at"} {
+		if strings.Contains(stderr.String(), gitChatter) {
+			t.Errorf("stderr carries git's %q chatter without --verbose:\n%s", gitChatter, stderr.String())
+		}
 	}
 }
 

@@ -518,7 +518,7 @@ func printScopePreamble(out *ui.Output, s filterScope) {
 // printScope says on stderr which worktree a log command was narrowed
 // to, and how to widen it.
 func printScope(out *ui.Output, name string) {
-	out.Info("scope: worktree=%s (--all to widen)", name)
+	out.Notice("scope: worktree=%s (--all to widen)", name)
 }
 
 // parseSince accepts either a duration (`10m`, `2h`) or an absolute
