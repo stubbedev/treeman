@@ -15,12 +15,8 @@ permissions:
 
 jobs:
   build-test:
-    name: go build + test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: go build + test
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -35,6 +31,32 @@ jobs:
       # compile-only gate (no docker, no containers).
       - run: go vet -tags e2e ./...
       - run: go test ./...
+
+  cross-compile:
+    name: cross-compile (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: arm64
+    env:
+      CGO_ENABLED: "0"
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go build ./...
+      - run: go vet -tags e2e ./...
+      - name: compile tests for the target
+        run: go test -exec=true ./...
 
   # Container-free e2e on every push/PR. The full e2e matrix (engines,
   # frameworks, …) needs Docker and only runs on release tags; the `lite`

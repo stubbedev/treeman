@@ -42,20 +42,17 @@ jobs:
 
   build:
     name: build (${{ matrix.goos }}/${{ matrix.goarch }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - goos: linux
             goarch: amd64
-            os: ubuntu-latest
           - goos: linux
             goarch: arm64
-            os: ubuntu-latest
           - goos: darwin
             goarch: arm64
-            os: macos-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -79,7 +76,7 @@ jobs:
           cp README.md LICENSE-MIT LICENSE-APACHE "dist/$STAGE/" 2>/dev/null || true
           cd dist
           COPYFILE_DISABLE=1 tar --format=ustar -czf "${STAGE}.tar.gz" "$STAGE"
-          shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
+          sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
 
       - uses: actions/upload-artifact@v7
         with:
