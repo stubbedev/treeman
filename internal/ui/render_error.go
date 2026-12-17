@@ -36,7 +36,7 @@ var knownHints = []struct {
 func RenderError(w io.Writer, err error) {
 	fprintln(w, Red(SymError)+" "+err.Error())
 	for _, cause := range causes(err) {
-		fprintln(w, "  "+Dim(fmt.Sprintf("↳ %v", cause)))
+		fprintln(w, "  "+Dim("↳ "+cause))
 	}
 	for _, cmd := range hintCommands(err) {
 		fprintln(w, "  "+Dim("run: "+cmd))
@@ -53,27 +53,40 @@ func RenderErrorJSON(w io.Writer, err error) {
 	fprintln(w, string(b))
 }
 
-// causes flattens err's Unwrap chain and Join trees (root-first,
-// without the top-level message itself), so `fmt.Errorf("finalize:
-// %w", cause)` renders cause and wrapper on separate lines. A wrapper
-// that only classifies its cause (cli_err.Classify) has the cause's
-// message, which is not repeated.
-func causes(err error) []error {
-	var out []error
+// causes flattens the message lines of err's Unwrap chain and Join
+// trees (root-first, without the top-level message itself), so
+// `fmt.Errorf("finalize: %w", cause)` renders cause and wrapper on
+// separate lines. A line already rendered — the top line or an earlier
+// cause — is not repeated, whatever the chain shape: a
+// classifying wrapper (cli_err.Classify) has its cause's message, and a
+// Join's message is its children's lines.
+func causes(err error) []string {
+	topLine, _, _ := strings.Cut(err.Error(), "\n")
+	seen := map[string]bool{topLine: true}
+	var out []string
+	add := func(msg string) {
+		for line := range strings.SplitSeq(msg, "\n") {
+			if !seen[line] {
+				seen[line] = true
+				out = append(out, line)
+			}
+		}
+	}
 	var walk func(e error)
+	visit := func(inner error) {
+		if inner == nil {
+			return
+		}
+		add(inner.Error())
+		walk(inner)
+	}
 	walk = func(e error) {
 		switch x := e.(type) { //nolint:errorlint // walking the unwrap chain is the point here, not matching a target type
 		case interface{ Unwrap() error }:
-			if inner := x.Unwrap(); inner != nil {
-				if inner.Error() != e.Error() {
-					out = append(out, inner)
-				}
-				walk(inner)
-			}
+			visit(x.Unwrap())
 		case interface{ Unwrap() []error }:
 			for _, inner := range x.Unwrap() {
-				out = append(out, inner)
-				walk(inner)
+				visit(inner)
 			}
 		}
 	}

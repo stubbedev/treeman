@@ -10,6 +10,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/pkg/cli_out"
+	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 // render is RenderError's output for err.
@@ -52,12 +53,31 @@ func TestRenderErrorOutput(t *testing.T) {
 		}
 	})
 
+	t.Run("a single-target delete refusal renders its message once", func(t *testing.T) {
+		msg := `worktree /home/x/.worktrees/9.63.0 is in use by pid 165801 "-zsh" (working directory); stop those processes or move them out of it, then retry`
+		serr := render(errors.Join(cli_err.Classify(cli_err.KindConflict, errors.New(msg))))
+		if n := strings.Count(serr, msg); n != 1 {
+			t.Errorf("message rendered %d times, want once:\n%s", n, serr)
+		}
+		if strings.Contains(serr, "↳") {
+			t.Errorf("no cause line expected:\n%s", serr)
+		}
+	})
+
+	t.Run("a cause already rendered as an earlier cause is not repeated", func(t *testing.T) {
+		daemon := &rpc.CodedError{Code: cli_out.CodeConflict, Message: "worktree in use"}
+		serr := render(fmt.Errorf("delete: %w", errors.Join(daemon, classified{daemon})))
+		if n := strings.Count(serr, "↳ worktree in use"); n != 1 {
+			t.Errorf("cause rendered %d times, want once:\n%s", n, serr)
+		}
+	})
+
 	t.Run("joined errors each get a cause line", func(t *testing.T) {
 		joined := errors.Join(errors.New("left failed"), errors.New("right failed"))
 		serr := render(fmt.Errorf("teardown: %w", joined))
 		for _, want := range []string{"↳ left failed", "↳ right failed"} {
-			if !strings.Contains(serr, want) {
-				t.Errorf("missing %q:\n%s", want, serr)
+			if n := strings.Count(serr, want); n != 1 {
+				t.Errorf("%q rendered %d times, want once:\n%s", want, n, serr)
 			}
 		}
 	})
