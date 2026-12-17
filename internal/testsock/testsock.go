@@ -2,6 +2,7 @@ package testsock
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,4 +51,20 @@ func fits(dir string, nameBytes int) error {
 			"this platform's sun_path limit is %d bytes", dir, sunpath.Max-len(dir)-1, nameBytes, sunpath.Max)
 	}
 	return nil
+}
+
+func ClosedLoopbackPort(tb testing.TB) uint16 {
+	tb.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(tb.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		tb.Fatalf("listener addr is %T, not *net.TCPAddr", ln.Addr())
+	}
+	if err := ln.Close(); err != nil {
+		tb.Fatal(err)
+	}
+	return uint16(addr.Port) //nolint:gosec // a TCP listener port always fits uint16
 }

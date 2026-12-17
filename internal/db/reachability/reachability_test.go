@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stubbedev/treeman/internal/testsock"
 )
 
 // TestProbeCtxHonorsCancelledContext is the regression guard for the
@@ -127,26 +129,12 @@ func TestProbeCtxErrorMessageNamesEngine(t *testing.T) {
 	}
 }
 
-func closedLoopbackPort(t *testing.T) uint16 {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr, ok := ln.Addr().(*net.TCPAddr)
-	if !ok {
-		t.Fatalf("listener addr is %T, not *net.TCPAddr", ln.Addr())
-	}
-	_ = ln.Close()
-	return uint16(addr.Port) //nolint:gosec // a TCP listener port always fits uint16
-}
-
 // TestProbeCtxRefusedOnLoopbackSaysEngineNotListening is the #187 hint
 // guard: a refused dial on loopback means the engine is down or still
 // starting, so the error must say that and point at `treeman doctor`
 // instead of suggesting `container:`/`compose_service:`.
 func TestProbeCtxRefusedOnLoopbackSaysEngineNotListening(t *testing.T) {
-	err := ProbeCtx(context.Background(), "elasticsearch", "127.0.0.1", closedLoopbackPort(t))
+	err := ProbeCtx(context.Background(), "elasticsearch", "127.0.0.1", testsock.ClosedLoopbackPort(t))
 	if err == nil {
 		t.Fatal("expected refused probe to fail")
 	}
@@ -276,7 +264,7 @@ func TestWaitForGivesUpAtDeadline(t *testing.T) {
 // at the TCP layer: the port refuses at first and starts listening a
 // moment later; the wait turns that into a delay instead of a failure.
 func TestWaitForProbeSeesEngineStartLate(t *testing.T) {
-	port := closedLoopbackPort(t)
+	port := testsock.ClosedLoopbackPort(t)
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
 	listening := make(chan net.Listener, 1)
 	go func() {
