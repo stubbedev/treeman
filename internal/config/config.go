@@ -1558,7 +1558,10 @@ type SetupStep struct {
 	Inputs []string `yaml:"inputs,omitempty"`
 
 	// Outputs are paths relative to the worktree root that the step
-	// produces. A step with inputs runs when any output is missing.
+	// produces. A step with inputs runs when any output is missing. A
+	// due step whose outputs are all missing may seed them by reflink
+	// from a sibling worktree before it runs, so outputs must be safe
+	// to copy between worktrees and be reconciled by the step.
 	Outputs []string `yaml:"outputs,omitempty"`
 }
 

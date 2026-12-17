@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/fsclone"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/runid"
@@ -227,5 +229,114 @@ func TestHookSummaryRecordsASetupRunThatExecutedAStep(t *testing.T) {
 	}
 	if !summary.SetupRan {
 		t.Fatal("summary did not record that the setup run executed a step")
+	}
+}
+
+func TestFinalizeSeedsSetupOutputsFromSiblingWorktree(t *testing.T) {
+	requireGitAutofetch(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TREEMAN_CONFIG", "")
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitRun(t, "", "init", "-q", "-b", "main", repo)
+	gitRun(t, repo, "config", "user.email", "t@t")
+	gitRun(t, repo, "config", "user.name", "t")
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".treeman.yaml", `auto_fetch:
+  enabled: false
+setup:
+  composer:
+    run: "mkdir -p vendor && echo seed > vendor/seed.txt && echo run >> runs.txt"
+    inputs: [composer.lock]
+    outputs: [vendor]
+`)
+	write("composer.lock", "c1\n")
+	gitRun(t, repo, "add", ".")
+	gitRun(t, repo, "commit", "-q", "-m", "initial")
+	donor := filepath.Join(repo, ".worktrees", "donor")
+	target := filepath.Join(repo, ".worktrees", "target")
+	gitRun(t, repo, "worktree", "add", "-q", "-b", "donor-branch", donor, "main")
+	gitRun(t, repo, "worktree", "add", "-q", "-b", "target-branch", target, "main")
+	if !fsclone.Supported(donor, target) {
+		t.Skip("filesystem does not support reflinks between worktrees")
+	}
+	st := newTestState(t)
+	ctx := t.Context()
+	env := map[string]string{"PATH": os.Getenv("PATH")}
+	if err := SetUpWorktree(ctx, st, repo, donor, env, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetUpWorktree(ctx, st, repo, target, env, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := setupRuns(t, target); !slices.Equal(got, []string{"run"}) {
+		t.Fatalf("target runs = %v, want the step to have run once", got)
+	}
+	body, err := os.ReadFile(filepath.Join(target, "vendor", "seed.txt"))
+	if err != nil {
+		t.Fatalf("target did not receive the seeded output: %v", err)
+	}
+	if strings.TrimSpace(string(body)) != "seed" {
+		t.Fatalf("seeded output = %q, want seed", body)
+	}
+	row, err := st.Store.LookupActiveWorktreeByPath(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := st.Store.QueryEvents(ctx, store.EventFilter{
+		WorktreeID: row.ID,
+		EventTypes: []string{store.EvtSetupSeed},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("setup:seed events = %d, want 1", len(evs))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(evs[0].PayloadJSON), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["exact"] != true || payload["donor"] != donor || payload["step"] != "composer" {
+		t.Fatalf("setup:seed payload = %v, want exact donor=%s step=composer", payload, donor)
+	}
+}
+
+func TestFinalizeSeedErrorWarnsAndRunsStepCold(t *testing.T) {
+	st := newTestState(t)
+	ctx := context.Background()
+	repoRoot, wtRoot := t.TempDir(), t.TempDir()
+	repoID, err := st.Store.EnsureRepo(ctx, repoRoot, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtID, err := st.Store.EnsureWorktree(ctx, repoID, wtRoot, "slug", "feature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Setup: map[string]config.SetupStep{
+			"deps": {
+				Action:  config.Action{Run: []string{"touch ran"}},
+				Outputs: []string{"../outside"},
+			},
+		},
+	}
+	var progress finalizeProgress
+	if _, err := runFinalizeSetupPipeline(st.leaseFinalize(ctx, wtRoot), st, &cfg, repoRoot, wtRoot,
+		slug.Slug{Value: "slug"}, false, repoID, wtID, nil, true, nil, &progress); err != nil {
+		t.Fatalf("a seeding error must not fail the finalize: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wtRoot, "ran")); err != nil {
+		t.Fatalf("the setup step did not run after the seeding error: %v", err)
 	}
 }

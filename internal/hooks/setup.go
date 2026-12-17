@@ -28,7 +28,7 @@ func RunSetupTrigger(
 	if err != nil {
 		return RunOutcome{}, nil, fmt.Errorf("%s: %w", Setup, err)
 	}
-	return runSetupSteps(ctx, st, repoID, wtID, steps, due, hashes, wt, inheritedEnv)
+	return runDueSetup(ctx, st, repoID, wtID, steps, wt, inheritedEnv, due, hashes, nil)
 }
 
 // RunSetupTriggerForced runs every configured setup step, ignoring the
@@ -44,6 +44,68 @@ func RunSetupTriggerForced(
 	due, hashes, err := setup.AllDue(ctx, st, wt.Path, steps)
 	if err != nil {
 		return RunOutcome{}, nil, fmt.Errorf("%s: %w", Setup, err)
+	}
+	return runDueSetup(ctx, st, repoID, wtID, steps, wt, inheritedEnv, due, hashes, nil)
+}
+
+// SetupStepSeed runs before the setup steps start, once for each step
+// that is about to run and with the inputs hash computed for it.
+type SetupStepSeed func(ctx context.Context, step, hash string)
+
+// RunSetupTriggerWithSeed is RunSetupTrigger calling seed for each due
+// step before any hook starts.
+func RunSetupTriggerWithSeed(
+	ctx context.Context,
+	st *store.Store,
+	repoID, wtID int64,
+	steps map[string]config.SetupStep,
+	wt Worktree,
+	inheritedEnv map[string]string,
+	seed SetupStepSeed,
+) (RunOutcome, []int64, error) {
+	due, hashes, err := setup.Due(ctx, st, wt.Path, wtID, steps)
+	if err != nil {
+		return RunOutcome{}, nil, fmt.Errorf("%s: %w", Setup, err)
+	}
+	return runDueSetup(ctx, st, repoID, wtID, steps, wt, inheritedEnv, due, hashes, seed)
+}
+
+// RunSetupTriggerForcedWithSeed is RunSetupTriggerForced calling seed
+// for each step before any hook starts.
+func RunSetupTriggerForcedWithSeed(
+	ctx context.Context,
+	st *store.Store,
+	repoID, wtID int64,
+	steps map[string]config.SetupStep,
+	wt Worktree,
+	inheritedEnv map[string]string,
+	seed SetupStepSeed,
+) (RunOutcome, []int64, error) {
+	due, hashes, err := setup.AllDue(ctx, st, wt.Path, steps)
+	if err != nil {
+		return RunOutcome{}, nil, fmt.Errorf("%s: %w", Setup, err)
+	}
+	return runDueSetup(ctx, st, repoID, wtID, steps, wt, inheritedEnv, due, hashes, seed)
+}
+
+func runDueSetup(
+	ctx context.Context,
+	st *store.Store,
+	repoID, wtID int64,
+	steps map[string]config.SetupStep,
+	wt Worktree,
+	inheritedEnv map[string]string,
+	due []string,
+	hashes map[string]string,
+	seed SetupStepSeed,
+) (RunOutcome, []int64, error) {
+	if seed != nil {
+		for _, name := range due {
+			if err := ctx.Err(); err != nil {
+				return RunOutcome{}, nil, fmt.Errorf("%s: seed setup steps: %w", Setup, err)
+			}
+			seed(ctx, name, hashes[name])
+		}
 	}
 	return runSetupSteps(ctx, st, repoID, wtID, steps, due, hashes, wt, inheritedEnv)
 }

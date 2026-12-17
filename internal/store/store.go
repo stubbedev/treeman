@@ -1006,8 +1006,11 @@ type WorktreeRow struct {
 	// (ListActiveWorktreeRows); empty elsewhere.
 	RepoPath string
 	// LastVisitedMs is the row's last_visited_at (unix ms), populated
-	// by ListActiveWorktreeRows; 0 elsewhere.
+	// by ListActiveWorktreeRows and SetupStepDonors; 0 elsewhere.
 	LastVisitedMs int64
+	// InputsHash is the recorded setup-step hash, populated only by
+	// SetupStepDonors.
+	InputsHash string
 }
 
 // ListWorktreesForRepo returns every worktree row attached to repoID,

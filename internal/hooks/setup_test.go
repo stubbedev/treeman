@@ -310,3 +310,53 @@ func TestSummaryRecordsWhetherASetupRunExecutedAStep(t *testing.T) {
 		t.Fatal("a ready run must not set SetupRan")
 	}
 }
+
+func TestSeedCallbackRunsBeforeEachDueStep(t *testing.T) {
+	ctx := context.Background()
+	st, repoID, wtID, wtRoot := setupStepFixture(t)
+	wt := setupStepWorktree(wtRoot)
+	writeSetupFile(t, wtRoot, "composer.lock", "v1")
+	steps := map[string]config.SetupStep{
+		"composer": {
+			Action:  config.Action{Run: []string{"echo run >> order.txt && mkdir -p vendor"}},
+			Inputs:  []string{"composer.lock"},
+			Outputs: []string{"vendor"},
+		},
+	}
+	var seeded []string
+	seed := func(ctx context.Context, step, hash string) {
+		if hash == "" {
+			t.Errorf("seed callback for %s got an empty hash", step)
+		}
+		seeded = append(seeded, step)
+		writeSetupFile(t, wtRoot, "order.txt", readOrder(t, wtRoot)+"seed\n")
+	}
+	if _, _, err := RunSetupTriggerWithSeed(ctx, st, repoID, wtID, steps, wt, emptyEnv(), seed); err != nil {
+		t.Fatal(err)
+	}
+	if len(seeded) != 1 || seeded[0] != "composer" {
+		t.Fatalf("seeded steps = %v, want [composer]", seeded)
+	}
+	if got := readOrder(t, wtRoot); got != "seed\nrun\n" {
+		t.Fatalf("order = %q, want seed before run", got)
+	}
+	seeded = nil
+	if _, _, err := RunSetupTriggerWithSeed(ctx, st, repoID, wtID, steps, wt, emptyEnv(), seed); err != nil {
+		t.Fatal(err)
+	}
+	if len(seeded) != 0 {
+		t.Fatalf("seed callback ran for skipped steps: %v", seeded)
+	}
+}
+
+func readOrder(t *testing.T, root string) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(root, "order.txt"))
+	if os.IsNotExist(err) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}

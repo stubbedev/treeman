@@ -2,6 +2,8 @@ package wt
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -83,5 +85,31 @@ func TestRunLocalFinalizeWarnsWhenTheDaemonRefusesToWatch(t *testing.T) {
 	got := sink.joined()
 	if !strings.Contains(got, "WARN") || !strings.Contains(got, "boom") || !strings.Contains(got, f.wtPath) {
 		t.Fatalf("sink = %q, want a warning naming the worktree and the daemon's refusal", got)
+	}
+}
+
+func TestRunLocalFinalizeWarnsWhenSeedingFailsAndRunsTheStepCold(t *testing.T) {
+	f := newLocalFinalize(t)
+	ran := filepath.Join(f.wtPath, "ran")
+	cfg := &config.Config{
+		Setup: map[string]config.SetupStep{
+			"deps": {
+				Action:  config.Action{Run: []string{"touch ran"}},
+				Outputs: []string{"../outside"},
+			},
+		},
+	}
+	sink := &recordingSink{}
+	err := RunLocalFinalize(context.Background(), cfg, f.repo, f.wtPath,
+		slug.Slug{Value: "feature", Source: slug.SourceTicket},
+		false, f.st, f.repoID, f.wtID, nil, true, sink)
+	if err != nil {
+		t.Fatalf("a seeding error must not fail local finalize: %v", err)
+	}
+	if got := sink.joined(); !strings.Contains(got, "WARN") || !strings.Contains(got, "seed") {
+		t.Fatalf("sink = %q, want a warning about seeding", got)
+	}
+	if _, err := os.Stat(ran); err != nil {
+		t.Fatalf("the setup step did not run cold after the seeding error: %v", err)
 	}
 }

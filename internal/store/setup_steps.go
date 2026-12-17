@@ -71,3 +71,47 @@ func (s *Store) ClearSetupSteps(ctx context.Context, worktreeID int64) error {
 	}
 	return nil
 }
+
+// SetupStepDonors returns the active, set-up worktrees of repoID that
+// have a recorded row for step, exact matches of hash first and then by
+// last_visited_at descending. Served by the setup_steps primary key and
+// idx_worktrees_repo_visited.
+const setupStepDonorsQuery = `
+		SELECT w.id, w.repo_id, w.path, w.slug, COALESCE(w.branch, ''),
+		       COALESCE(w.admin_dir, ''), w.is_main, COALESCE(w.last_visited_at, 0),
+		       s.inputs_hash
+		FROM worktrees w INDEXED BY idx_worktrees_repo_visited
+		JOIN setup_steps s ON s.worktree_id = w.id AND s.step = ?
+		WHERE w.repo_id = ? AND w.deleted_at IS NULL AND w.setup_at IS NOT NULL
+		ORDER BY CASE WHEN s.inputs_hash = ? THEN 0 ELSE 1 END,
+		         w.last_visited_at DESC, w.id DESC`
+
+func (s *Store) SetupStepDonors(ctx context.Context, repoID int64, step, hash string) ([]WorktreeRow, error) {
+	rows, err := s.DB.QueryContext(ctx, setupStepDonorsQuery, step, repoID, hash)
+	if err != nil {
+		return nil, fmt.Errorf("list donor worktrees for setup step %s of repo %d: %w", step, repoID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []WorktreeRow
+	for rows.Next() {
+		var w WorktreeRow
+		if err := rows.Scan(
+			&w.ID,
+			&w.RepoID,
+			&w.Path,
+			&w.Slug,
+			&w.Branch,
+			&w.AdminDir,
+			&w.IsMain,
+			&w.LastVisitedMs,
+			&w.InputsHash,
+		); err != nil {
+			return nil, fmt.Errorf("scan a donor worktree for setup step %s of repo %d: %w", step, repoID, err)
+		}
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list donor worktrees for setup step %s of repo %d: %w", step, repoID, err)
+	}
+	return out, nil
+}

@@ -41,3 +41,32 @@ func tryPathClone(srcPath, dstPath string, perm os.FileMode) (int64, bool) {
 	}
 	return st.Size(), true
 }
+
+func probeClone(srcDir, dstDir string) bool {
+	src, err := os.CreateTemp(srcDir, ".treeman-clone-probe-*")
+	if err != nil {
+		return false
+	}
+	srcPath := src.Name()
+	defer func() {
+		_ = src.Close()
+		_ = os.Remove(srcPath)
+	}()
+	if _, err := src.WriteString("treeman reflink probe"); err != nil {
+		return false
+	}
+	dst, err := os.CreateTemp(dstDir, ".treeman-clone-probe-*")
+	if err != nil {
+		return false
+	}
+	dstPath := dst.Name()
+	defer func() { _ = os.Remove(dstPath) }()
+	if err := dst.Close(); err != nil {
+		return false
+	}
+	if err := os.Remove(dstPath); err != nil {
+		return false
+	}
+	_, cloned := tryPathClone(srcPath, dstPath, 0o600)
+	return cloned
+}

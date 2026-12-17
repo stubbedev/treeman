@@ -293,6 +293,16 @@ with `phase: setup`) ignores the recorded hashes and runs every step.
 `treeman doctor` warns when a setup step runs a known package manager
 without declaring inputs and suggests its lockfile.
 
+Before a due step with `outputs:` runs in a worktree where none of its
+outputs exists, treeman seeds them by reflink from a sibling worktree
+when the filesystem supports reflinks between the two: an exact input-hash
+match first, otherwise the main worktree, otherwise the most recently
+visited set-up worktree that has the outputs. The step always still runs
+after seeding and reconciles what was copied, so `outputs:` must be safe
+to copy between worktrees and then be reconciled by the step — installed
+trees often carry absolute paths, caches or generated metadata that only
+the package manager can repair for the new worktree.
+
 Each key under `hooks:` is an event name, and its value is a list of
 **actions**. Actions in the same list run in **parallel**; the `run:` field
 inside one action is the action's command list — commands chain sequentially

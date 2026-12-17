@@ -8,10 +8,21 @@ import (
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/ports"
 	"github.com/stubbedev/treeman/internal/prepare"
+	"github.com/stubbedev/treeman/internal/setup"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/wtlock"
 )
+
+func localWorktreeBusy(wtPath string) bool {
+	for _, kind := range []string{wtlock.Finalize, wtlock.Prepare} {
+		held, err := wtlock.Held(kind, wtPath)
+		if err != nil || held {
+			return true
+		}
+	}
+	return false
+}
 
 // RunLocalFinalize executes the setup + prepare tail in the calling
 // process. Used by `wt finalize --local` (the manual retry path when
@@ -137,10 +148,20 @@ func (r *localFinalize) runTrigger(ctx context.Context, trigger hooks.Trigger) e
 		runIDs []int64
 	)
 	if trigger == hooks.Setup {
+		seed := func(ctx context.Context, name, hash string) {
+			donor, _, err := setup.Seed(ctx, r.st, r.repoID, r.wtPath, name, r.cfg.Setup[name], hash, localWorktreeBusy)
+			if err != nil {
+				r.sink.Warn("seed setup step %s from a sibling worktree: %v", name, err)
+				return
+			}
+			if donor != "" {
+				r.sink.Info("setup[%s] seeded from %s", name, donor)
+			}
+		}
 		if r.forceSetup {
-			out, runIDs, err = hooks.RunSetupTriggerForced(ctx, r.st, r.repoID, r.wtID, r.cfg.Setup, hw, r.env)
+			out, runIDs, err = hooks.RunSetupTriggerForcedWithSeed(ctx, r.st, r.repoID, r.wtID, r.cfg.Setup, hw, r.env, seed)
 		} else {
-			out, runIDs, err = hooks.RunSetupTrigger(ctx, r.st, r.repoID, r.wtID, r.cfg.Setup, hw, r.env)
+			out, runIDs, err = hooks.RunSetupTriggerWithSeed(ctx, r.st, r.repoID, r.wtID, r.cfg.Setup, hw, r.env, seed)
 		}
 	} else {
 		out, runIDs, err = hooks.RunTriggerEntries(ctx, r.st, r.repoID, r.wtID, trigger, entries, hw, r.env)

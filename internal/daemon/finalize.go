@@ -23,6 +23,7 @@ import (
 	"github.com/stubbedev/treeman/internal/progress"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/runid"
+	setupPkg "github.com/stubbedev/treeman/internal/setup"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/wt"
@@ -335,8 +336,7 @@ func finalizeWorktree(
 		return unlessCancelled(ctx, err)
 	}
 
-	repoName := filepath.Base(repoRoot)
-	repoID, err := st.Store.EnsureRepo(ctx, repoRoot, repoName)
+	repoID, err := st.Store.EnsureRepo(ctx, repoRoot, filepath.Base(repoRoot))
 	if err != nil {
 		return err
 	}
@@ -1153,8 +1153,7 @@ func rePrepareForWatch(
 	if cfg, err = loadSettledConfig(ctx, repoRoot, wtRoot); err != nil {
 		return unlessCancelled(ctx, err)
 	}
-	repoName := filepath.Base(repoRoot)
-	repoID, err := st.Store.EnsureRepo(ctx, repoRoot, repoName)
+	repoID, err := st.Store.EnsureRepo(ctx, repoRoot, filepath.Base(repoRoot))
 	if err != nil {
 		return err
 	}
@@ -1592,10 +1591,22 @@ func runTriggerActions(
 		runIDs []int64
 	)
 	if trigger == hooks.Setup {
+		seed := func(ctx context.Context, name, hash string) {
+			donor, _, err := setupPkg.Seed(ctx, st.Store, target.repoID, target.wtRoot, name, cfg.Setup[name], hash, st.createRetryBlocked)
+			if err != nil {
+				slog.Warn("seed setup step outputs", "step", name, "wt", target.wtRoot, "err", err)
+				return
+			}
+			if donor != "" {
+				slog.Info("seeded setup step outputs", "step", name, "wt", target.wtRoot, "donor", donor)
+			}
+		}
 		if target.forceSetup {
-			out, runIDs, err = hooks.RunSetupTriggerForced(ctx, st.Store, target.repoID, target.id.WtID, cfg.Setup, hw, inheritedEnv)
+			out, runIDs, err = hooks.RunSetupTriggerForcedWithSeed(
+				ctx, st.Store, target.repoID, target.id.WtID, cfg.Setup, hw, inheritedEnv, seed)
 		} else {
-			out, runIDs, err = hooks.RunSetupTrigger(ctx, st.Store, target.repoID, target.id.WtID, cfg.Setup, hw, inheritedEnv)
+			out, runIDs, err = hooks.RunSetupTriggerWithSeed(
+				ctx, st.Store, target.repoID, target.id.WtID, cfg.Setup, hw, inheritedEnv, seed)
 		}
 	} else {
 		out, runIDs, err = hooks.RunTriggerEntries(

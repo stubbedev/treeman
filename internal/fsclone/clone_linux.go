@@ -16,3 +16,29 @@ import (
 func cloneFile(dst, src *os.File) error {
 	return unix.IoctlFileClone(int(dst.Fd()), int(src.Fd()))
 }
+
+func probeClone(srcDir, dstDir string) bool {
+	src, err := os.CreateTemp(srcDir, ".treeman-clone-probe-*")
+	if err != nil {
+		return false
+	}
+	srcPath := src.Name()
+	defer func() {
+		_ = src.Close()
+		_ = os.Remove(srcPath)
+	}()
+	if _, err := src.WriteString("treeman reflink probe"); err != nil {
+		return false
+	}
+	dst, err := os.CreateTemp(dstDir, ".treeman-clone-probe-*")
+	if err != nil {
+		return false
+	}
+	dstPath := dst.Name()
+	defer func() { _ = os.Remove(dstPath) }()
+	if err := cloneFile(dst, src); err != nil {
+		_ = dst.Close()
+		return false
+	}
+	return dst.Close() == nil
+}

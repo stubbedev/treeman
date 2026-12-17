@@ -31,6 +31,9 @@ const (
 	EvtHooksStart = "hooks:start"
 	EvtHooksEnd   = "hooks:end"
 
+	// setup: seed step outputs from a sibling worktree
+	EvtSetupSeed = "setup:seed"
+
 	// services: on-demand service supervision
 	EvtServiceStart = "service:start"
 	EvtServiceReady = "service:ready"

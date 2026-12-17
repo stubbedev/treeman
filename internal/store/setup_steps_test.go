@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -126,5 +128,102 @@ func TestSetupStepsMigrationAppliesToExistingDB(t *testing.T) {
 	if err := st.DB.QueryRowContext(ctx,
 		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'setup_steps'").Scan(&name); err != nil {
 		t.Fatalf("reopening an existing db did not apply 0033_setup_steps.sql: %v", err)
+	}
+}
+
+func TestSetupStepDonorsOrderAndFilter(t *testing.T) {
+	ctx := context.Background()
+	st, repoID := openSetupStore(t)
+	otherRepo, err := st.EnsureRepo(ctx, "/r2", "r2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(repo int64, path, slug string, setUp bool, visited int64) int64 {
+		t.Helper()
+		id, err := st.EnsureWorktree(ctx, repo, path, slug, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setUp {
+			if err := st.MarkWorktreeSetUp(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := st.DB.ExecContext(ctx,
+			"UPDATE worktrees SET last_visited_at = ? WHERE id = ?", visited, id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	exactOld := mk(repoID, "/r/.worktrees/exact-old", "exact-old", true, 100)
+	exactNew := mk(repoID, "/r/.worktrees/exact-new", "exact-new", true, 300)
+	otherNew := mk(repoID, "/r/.worktrees/other-new", "other-new", true, 500)
+	dormant := mk(repoID, "/r/.worktrees/dormant", "dormant", false, 900)
+	deleted := mk(repoID, "/r/.worktrees/deleted", "deleted", true, 950)
+	otherStep := mk(repoID, "/r/.worktrees/other-step", "other-step", true, 990)
+	otherRepoWt := mk(otherRepo, "/r2/.worktrees/a", "a", true, 1000)
+	record := func(id int64, step, hash string) {
+		t.Helper()
+		if err := st.RecordSetupStep(ctx, id, step, hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(exactOld, "composer", "h1")
+	record(exactNew, "composer", "h1")
+	record(otherNew, "composer", "h2")
+	record(dormant, "composer", "h1")
+	record(deleted, "composer", "h1")
+	record(otherStep, "node", "h1")
+	record(otherRepoWt, "composer", "h1")
+	if err := st.MarkWorktreeDeleted(ctx, deleted); err != nil {
+		t.Fatal(err)
+	}
+
+	donors, err := st.SetupStepDonors(ctx, repoID, "composer", "h1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]int64, 0, len(donors))
+	for _, d := range donors {
+		got = append(got, d.ID)
+		if d.InputsHash == "" {
+			t.Fatalf("donor %d has empty InputsHash", d.ID)
+		}
+	}
+	want := []int64{exactNew, exactOld, otherNew}
+	if !slices.Equal(got, want) {
+		t.Fatalf("donors = %v, want %v", got, want)
+	}
+	if donors[0].InputsHash != "h1" || donors[2].InputsHash != "h2" {
+		t.Fatalf("donor hashes = %q, %q", donors[0].InputsHash, donors[2].InputsHash)
+	}
+}
+
+func TestSetupStepDonorsUsesRepoVisitedIndexAndStepPrimaryKey(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openSetupStore(t)
+	rows, err := st.DB.QueryContext(ctx, "EXPLAIN QUERY PLAN "+setupStepDonorsQuery, "composer", 1, "h1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(details, "\n")
+	if !strings.Contains(joined, "idx_worktrees_repo_visited") {
+		t.Fatalf("donor query plan does not use idx_worktrees_repo_visited:\n%s", joined)
+	}
+	if !strings.Contains(joined, "PRIMARY KEY") {
+		t.Fatalf("donor query plan does not use the setup_steps primary key:\n%s", joined)
 	}
 }

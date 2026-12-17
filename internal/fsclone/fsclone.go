@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/sync/errgroup"
@@ -32,6 +33,50 @@ func copyFanout() int {
 	default:
 		return n
 	}
+}
+
+type devicePair struct {
+	src uint64
+	dst uint64
+}
+
+var (
+	supportedMu    sync.Mutex
+	supportedCache = map[devicePair]bool{}
+)
+
+// Supported reports whether a reflink copy works between srcDir and
+// dstDir. The answer is probed once per pair of source and destination
+// devices and cached for the process lifetime.
+func Supported(srcDir, dstDir string) bool {
+	srcDev, ok := dirDevice(srcDir)
+	if !ok {
+		return false
+	}
+	dstDev, ok := dirDevice(dstDir)
+	if !ok {
+		return false
+	}
+	key := devicePair{src: srcDev, dst: dstDev}
+	supportedMu.Lock()
+	if cached, ok := supportedCache[key]; ok {
+		supportedMu.Unlock()
+		return cached
+	}
+	supportedMu.Unlock()
+	supported := probeClone(srcDir, dstDir)
+	supportedMu.Lock()
+	supportedCache[key] = supported
+	supportedMu.Unlock()
+	return supported
+}
+
+func dirDevice(dir string) (uint64, bool) {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return 0, false
+	}
+	return deviceOf(info)
 }
 
 // CopyTree copies src → dst, returning the count of regular files

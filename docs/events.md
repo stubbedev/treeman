@@ -40,6 +40,12 @@ that emits it.
 | `hooks:start` | `store.EvtHooksStart` |
 | `hooks:end` | `store.EvtHooksEnd` |
 
+## setup: seed step outputs from a sibling worktree
+
+| Event | Constant |
+|-------|----------|
+| `setup:seed` | `store.EvtSetupSeed` |
+
 ## services: on-demand service supervision
 
 | Event | Constant |
