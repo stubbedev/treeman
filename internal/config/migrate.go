@@ -1345,6 +1345,7 @@ func convertPatchSetTokens(setVal *yaml.Node, refs map[string]string) *yaml.Node
 		return setVal
 	}
 	out := cloneNode(setVal)
+	out.Anchor = setVal.Anchor
 	for i := 0; i+1 < len(out.Content); i += 2 {
 		val := out.Content[i+1]
 		raw, ok := scalarString(val)

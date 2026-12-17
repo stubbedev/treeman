@@ -608,6 +608,41 @@ main_worktree:
 	}
 }
 
+func TestMigrateKeepsPatchSetAnchorForMergedFile(t *testing.T) {
+	body := []byte(`databases:
+  - engine: mysql
+    name_template: app_{slug}
+patches:
+  - file: phpunit.xml
+    format: phpunit
+    set: &base
+      DB_DATABASE: "{db:0}"
+      DB_HOST: "{db_host:0}"
+  - file: .env.testing
+    format: dotenv
+    set:
+      !!merge <<: *base
+      REDIS_DB: "{slug_redis_queue}"
+`)
+	out, _, _, err := MigrateYAML(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	for _, want := range []string{"set: &base", "!!merge <<: *base", `DB_DATABASE: "{store.app.name}"`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("output missing %q:\n%s", want, s)
+		}
+	}
+	cfg, err := Parse(out, "out.yaml")
+	if err != nil {
+		t.Fatalf("output parses: %v\n%s", err, s)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("output validates: %v\n%s", err, s)
+	}
+}
+
 func TestMigrateKeepsAnchoredAliases(t *testing.T) {
 	body := []byte(`databases:
   - &base
