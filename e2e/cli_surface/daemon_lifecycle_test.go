@@ -259,8 +259,9 @@ func TestDoctorFixStartsDaemon(t *testing.T) {
 	}
 
 	// Fix: should start the daemon and re-report the check as ok. Run
-	// with --json so the ok status is greppable.
-	fixRes := run("doctor", "--fix", "--json")
+	// with --json so the ok status is greppable, and --yes because
+	// without a terminal a fix's consent is otherwise a usage error (#314).
+	fixRes := run("--yes", "doctor", "--fix", "--json")
 	if fixRes.err != nil {
 		t.Fatalf("doctor --fix failed: %v\nstdout:%s\nstderr:%s", fixRes.err, fixRes.stdout, fixRes.stderr)
 	}

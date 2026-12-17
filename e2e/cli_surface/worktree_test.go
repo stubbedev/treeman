@@ -412,9 +412,9 @@ func TestWtDeleteDispatch(t *testing.T) {
 
 // TestWtDeleteConfirmNonTTY pins the destructive-confirm refusal: a
 // piped (non-TTY) `wt delete` of a DIRTY worktree must not auto-answer
-// the destroy prompt — it fails with the --yes hint, names the worktree
-// it left registered, and exits non-zero (#197); --yes is the scripting
-// opt-in that proceeds.
+// the destroy prompt — it exits with the usage code, names the worktree
+// and the --yes that answers it, and leaves it registered (#197, #314);
+// --yes is the scripting opt-in that proceeds.
 func TestWtDeleteConfirmNonTTY(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
@@ -429,10 +429,10 @@ func TestWtDeleteConfirmNonTTY(t *testing.T) {
 	}
 
 	res = e.run(t, repo, "worktree", "delete", "dirty")
-	if res.err == nil {
-		t.Fatalf("refused delete must exit non-zero:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
+	if code := exitCode(res.err); code != usageExit {
+		t.Fatalf("refused delete: exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, usageExit, res.stdout, res.stderr)
 	}
-	if !strings.Contains(res.stderr, "not deleted: "+dirty) {
+	if !strings.Contains(res.stderr, dirty) {
 		t.Errorf("refused delete must name the worktree it left intact:\nstderr:\n%s", res.stderr)
 	}
 	if !strings.Contains(res.stdout+res.stderr, "--yes") {
@@ -452,9 +452,8 @@ func TestWtDeleteConfirmNonTTY(t *testing.T) {
 
 // TestWtDeleteBatchConfirm pins the multi-target confirmation (#77):
 // two dirty targets non-interactively refuse as a batch (one --yes
-// hint, both worktrees intact, non-zero exit naming both); with --yes the teardown runs with zero
-// prompts and the picked-set summary lands on stderr before the first
-// teardown message.
+// hint, both worktrees intact, the usage exit code, both named); with
+// --yes the teardown runs with zero prompts.
 func TestWtDeleteBatchConfirm(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
@@ -476,11 +475,11 @@ func TestWtDeleteBatchConfirm(t *testing.T) {
 	// Without --yes: the batch confirm refuses (non-TTY) after naming
 	// BOTH targets with their reasons — and nothing is destroyed.
 	res := e.run(t, repo, "worktree", "delete", alpha, beta)
-	if res.err == nil {
-		t.Fatalf("refused batch delete must exit non-zero:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
+	if code := exitCode(res.err); code != usageExit {
+		t.Fatalf("refused batch delete: exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, usageExit, res.stdout, res.stderr)
 	}
-	if !strings.Contains(res.stderr, "2 worktree(s) not deleted") {
-		t.Errorf("refused batch delete must report both skipped worktrees:\nstderr:\n%s", res.stderr)
+	if !strings.Contains(res.stderr, "destroy 2 worktrees with unregenerable state?") {
+		t.Errorf("refused batch delete must ask about both worktrees in one question:\nstderr:\n%s", res.stderr)
 	}
 	combined := res.stdout + res.stderr
 	for _, want := range []string{"unregenerable state", "alpha", "beta", "uncommitted changes"} {
@@ -522,12 +521,13 @@ func TestWtDeleteBatchConfirm(t *testing.T) {
 	}
 }
 
-// TestWtDeleteBatchDeclineKeepsCleanTargets pins #197: in a
-// non-interactive multi-target delete, the refused batch confirmation
-// skips only the risky target. The clean sibling worktree, named by a
-// cwd-relative `../` path, is still torn down, and the run exits
-// non-zero with an error naming the worktree it left intact.
-func TestWtDeleteBatchDeclineKeepsCleanTargets(t *testing.T) {
+// TestWtDeleteBatchRelativeTargets pins #197 and #314 for a batch of
+// sibling worktrees named by cwd-relative `../` paths: without a
+// terminal a batch with one risky target is refused as a whole (usage
+// exit, the risky worktree named, nothing deleted, the clean one
+// included, so a script never gets a partial delete it did not ask
+// for); with --yes both are torn down.
+func TestWtDeleteBatchRelativeTargets(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
 	addSibling := func(name string) string {
@@ -546,35 +546,39 @@ func TestWtDeleteBatchDeclineKeepsCleanTargets(t *testing.T) {
 	}
 
 	res := e.run(t, repo, "worktree", "delete", "../clean", "../risky")
-	if res.err == nil {
-		t.Fatalf("delete that skipped a target must exit non-zero:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
+	if code := exitCode(res.err); code != usageExit {
+		t.Fatalf("refused batch: exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, usageExit, res.stdout, res.stderr)
 	}
-	if !strings.Contains(res.stderr, "1 worktree(s) not deleted: "+risky+" (risky-branch)") {
-		t.Errorf("error must name the skipped worktree %s:\nstderr:\n%s", risky, res.stderr)
+	if !strings.Contains(res.stderr, risky+" (risky-branch) — uncommitted changes") {
+		t.Errorf("the refusal must name the risky worktree %s:\nstderr:\n%s", risky, res.stderr)
 	}
-	if !strings.Contains(res.stdout, "deleting "+clean) {
-		t.Errorf("the clean target must still be deleted:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
+	if strings.Contains(res.stdout+res.stderr, "deleting ") {
+		t.Errorf("a refused batch must delete nothing:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
 	}
-	if strings.Contains(res.stdout, "deleting "+risky) {
-		t.Errorf("the declined target must not be deleted:\nstdout:\n%s", res.stdout)
+	list := e.run(t, repo, "worktree", "list", "--json")
+	if !strings.Contains(list.stdout, `"clean-branch"`) || !strings.Contains(list.stdout, `"risky-branch"`) {
+		t.Fatalf("a refused batch must leave both worktrees registered:\n%s", list.stdout)
 	}
 
+	res = e.run(t, repo, "--yes", "worktree", "delete", "../clean", "../risky")
+	if res.err != nil {
+		t.Fatalf("batch delete --yes: %v\nstderr:\n%s", res.err, res.stderr)
+	}
+	for _, p := range []string{clean, risky} {
+		if !strings.Contains(res.stdout+res.stderr, "deleting "+p) {
+			t.Errorf("--yes must delete %s:\nstdout:\n%s\nstderr:\n%s", p, res.stdout, res.stderr)
+		}
+	}
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		list := e.run(t, repo, "worktree", "list", "--json")
-		if !strings.Contains(list.stdout, `"clean-branch"`) {
-			if !strings.Contains(list.stdout, `"risky-branch"`) {
-				t.Fatalf("declined target must stay registered:\n%s", list.stdout)
-			}
+		list = e.run(t, repo, "worktree", "list", "--json")
+		if !strings.Contains(list.stdout, `"clean-branch"`) && !strings.Contains(list.stdout, `"risky-branch"`) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("clean target must be torn down; still registered:\n%s", list.stdout)
+			t.Fatalf("both targets must be torn down; still registered:\n%s", list.stdout)
 		}
 		time.Sleep(500 * time.Millisecond)
-	}
-	if _, err := os.Stat(filepath.Join(risky, "uncommitted.txt")); err != nil {
-		t.Errorf("declined target's uncommitted work must survive: %v", err)
 	}
 }
 

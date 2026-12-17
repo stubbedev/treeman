@@ -171,11 +171,11 @@ func TestGitSurface(t *testing.T) {
 		}
 	})
 
-	t.Run("add on clean tree is a no-op exit 0", func(t *testing.T) {
+	t.Run("add needs a terminal even on a clean tree", func(t *testing.T) {
 		repo := newGitRepo(t)
 		res := e.run(t, repo, "git", "add")
-		if res.err != nil {
-			t.Errorf("clean-tree add should exit 0: %v\n%s", res.err, res.stderr)
+		if code := exitCode(res.err); code != usageExit {
+			t.Errorf("clean-tree add without a terminal: exit = %d, want %d\n%s", code, usageExit, res.stderr)
 		}
 	})
 }
