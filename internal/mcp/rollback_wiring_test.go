@@ -52,7 +52,7 @@ func TestFwDetectSurfacesRollbackPreset(t *testing.T) {
 			!strings.Contains(s.RollbackRun, "TREEMAN_ROLLBACK_STEPS") {
 			t.Errorf("laravel RollbackRun not surfaced via fw_detect: %q", s.RollbackRun)
 		}
-		if s.RollbackEnv["DB_DATABASE"] != "{target_db}" {
+		if s.RollbackEnv["DB_DATABASE"] != "{name}" {
 			t.Errorf("laravel RollbackEnv not surfaced: %v", s.RollbackEnv)
 		}
 	}

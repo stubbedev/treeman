@@ -68,7 +68,7 @@ func TestRailsEndToEnd(t *testing.T) {
 						`docker exec -w %s -e DATABASE_URL=postgres://postgres:pgpw@postgres:5432/${DB_NAME} %s bin/rails db:migrate`,
 						wt, rubyContainer,
 					),
-					Env: map[string]string{"DB_NAME": "{target_db}"},
+					Env: map[string]string{"DB_NAME": "{name}"},
 				},
 				Inputs: []config.Input{
 					{Glob: "db/migrate/*.rb", Label: "migrations"},

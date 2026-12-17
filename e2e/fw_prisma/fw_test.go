@@ -81,7 +81,7 @@ func TestPrismaEndToEnd(t *testing.T) {
 						nodeContainer,
 					),
 					Env: map[string]string{
-						"DB_NAME": "{target_db}",
+						"DB_NAME": "{name}",
 					},
 				},
 				Inputs: []config.Input{

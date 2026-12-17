@@ -868,7 +868,7 @@ func runLocked(
 	// per-database goroutines below — N databases on one engine pay one
 	// round-trip instead of N.
 	ctx = withProbeCache(ctx)
-	tplCtx, err := WithDatabases(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()), worktreePath, nil, 0)
+	tplCtx, err := stepContext(ctx, cfg, sl, worktreePath, st, worktreeID)
 	if err != nil {
 		return nil, err
 	}
@@ -940,15 +940,16 @@ func checkRunPreconditions(ctx context.Context, st *store.Store, worktreeID int6
 	return nil
 }
 
-// WithDatabases renders every store's namespace in this context, in
-// StoreIDs order, and the server holding each MySQL one, for
-// `{db:<index>}`, `{db_host:<index>}` and `{db_port:<index>}` in step
-// env and patches. cfg is already Config.ForMain when the context is
-// the main worktree's, so a sibling resolves to the name it actually
-// has there. File engines resolve to the path `{target_db}` would give that
-// database's own steps. A database an ephemeral server currently serves
-// for worktreeID resolves to its name and address on that server.
-func WithDatabases(
+// WithStores renders every store of this context, keyed by id, and
+// the server holding each one served at a host and port, for
+// `{store.<id>.name}`, `{store.<id>.host}` and `{store.<id>.port}` in
+// step env and patches. cfg is already Config.ForMain when the context
+// is the main worktree's, so a sibling resolves to the name it
+// actually has there. File engines resolve to the path `{name}` would
+// give that store's own steps. A store a private server currently
+// serves for worktreeID resolves to its name and address on that
+// server.
+func WithStores(
 	ctx context.Context,
 	cfg *config.Config,
 	tplCtx template.Context,
@@ -956,31 +957,52 @@ func WithDatabases(
 	st *store.Store,
 	worktreeID int64,
 ) (template.Context, error) {
-	var ephemeral map[string]store.EphemeralServer
+	var private map[string]store.EphemeralServer
 	if st != nil && worktreeID != 0 {
 		var err error
-		if ephemeral, err = st.EphemeralServersForWorktree(ctx, worktreeID); err != nil {
+		if private, err = st.EphemeralServersForWorktree(ctx, worktreeID); err != nil {
 			return tplCtx, err
 		}
 	}
-	ids := cfg.StoreIDs()
-	dbs := make([]template.DB, len(ids))
-	for i, id := range ids {
-		db, err := renderDatabase(ctx, cfg, cfg.Stores[id], tplCtx, worktreePath)
+	refs := make(map[string]template.StoreRef, len(cfg.Stores))
+	for id, d := range cfg.Stores {
+		ref, err := renderStore(ctx, cfg, d, tplCtx, worktreePath)
 		if err != nil {
 			return tplCtx, fmt.Errorf("stores.%s: %w", id, err)
 		}
-		if srv, ok := ephemeral[db.Name]; ok && db.Server != nil {
-			db = template.DB{Name: srv.ServedDB, Server: &template.Server{Host: srv.Host, Port: srv.Port}}
+		if srv, ok := private[ref.Name]; ok && ref.Server != nil {
+			ref = template.StoreRef{Name: srv.ServedDB, Server: &template.Server{Host: srv.Host, Port: srv.Port}}
 		}
-		dbs[i] = db
+		refs[id] = ref
 	}
-	return tplCtx.WithDBs(dbs), nil
+	return tplCtx.WithStores(refs), nil
+}
+
+// stepContext is the context the steps of worktreeID's stores render
+// their env in: its slug, its allocated ports and every store at the
+// address its configured connection serves it, since a step builds the
+// store itself rather than reaching a private server that serves it.
+func stepContext(
+	ctx context.Context,
+	cfg *config.Config,
+	sl slug.Slug,
+	worktreePath string,
+	st *store.Store,
+	worktreeID int64,
+) (template.Context, error) {
+	var ports map[string]uint16
+	if st != nil {
+		var err error
+		if ports, err = st.LoadWorktreePorts(ctx, worktreeID); err != nil {
+			return template.Context{}, fmt.Errorf("read the ports of worktree %d: %w", worktreeID, err)
+		}
+	}
+	return WithStores(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(ports), worktreePath, nil, 0)
 }
 
 // PatchContext is the context the patches of worktreeID render in: its
-// slug, its allocated ports and every database, with the ephemeral
-// servers that currently serve it.
+// slug, its allocated ports and every store, with the private servers
+// that currently serve it.
 func PatchContext(
 	ctx context.Context,
 	cfg *config.Config,
@@ -993,47 +1015,57 @@ func PatchContext(
 	if err != nil {
 		return template.Context{}, fmt.Errorf("read the ports of worktree %d: %w", worktreeID, err)
 	}
-	return WithDatabases(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(ports), worktreePath, st, worktreeID)
+	return WithStores(ctx, cfg, template.FromSlug(sl, cfg.RedisDBRange()).WithPorts(ports), worktreePath, st, worktreeID)
 }
 
-func renderDatabase(
+func renderStore(
 	ctx context.Context,
 	cfg *config.Config,
 	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
-) (template.DB, error) {
+) (template.StoreRef, error) {
 	fam, _ := engine.Canonical(d.Engine)
 	name, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return template.DB{}, fmt.Errorf("name: %w", err)
+		return template.StoreRef{}, fmt.Errorf("name: %w", err)
 	}
-	if fam == engine.FamilyFile {
+	switch fam {
+	case engine.FamilyFile:
 		name, err = dbfile.SourcePathFor(cfg, d.Connection, worktreePath, name)
-		return template.DB{Name: name}, err
+		return template.StoreRef{Name: name}, err
+	case engine.FamilyMySQL:
+		conn, err := cfg.Connections.ResolveMysql(d.Connection)
+		if err != nil || conn == nil {
+			return template.StoreRef{Name: name}, err
+		}
+		return servedStore(ctx, name, conn.Server(), conn.ContainerRef)
+	case engine.FamilyPostgres:
+		conn, err := cfg.Connections.ResolvePostgres(d.Connection)
+		if err != nil || conn == nil {
+			return template.StoreRef{Name: name}, err
+		}
+		return servedStore(ctx, name, conn.Server(), conn.ContainerRef)
+	default:
+		return template.StoreRef{Name: name}, nil
 	}
-	if fam != engine.FamilyMySQL {
-		return template.DB{Name: name}, nil
-	}
-	conn, err := cfg.Connections.ResolveMysql(d.Connection)
-	if err != nil || conn == nil {
-		return template.DB{Name: name}, err
-	}
-	srv, err := mysqlServer(ctx, conn)
-	if err != nil {
-		return template.DB{}, err
-	}
-	return template.DB{Name: name, Server: &srv}, nil
 }
 
-// mysqlServer is the address treeman itself dials for conn: the
-// configured host and port, or for a container connection the
-// container's published port, else its network IP.
-func mysqlServer(ctx context.Context, conn *config.MysqlConn) (template.Server, error) {
-	srv := conn.Server()
-	addr, err := containerip.ResolveAddr(ctx, containerip.FromRef(conn.ContainerRef, srv.Port))
+func servedStore(ctx context.Context, name string, configured template.Server, ref config.ContainerRef) (template.StoreRef, error) {
+	srv, err := dialedServer(ctx, configured, ref)
 	if err != nil {
-		return srv, fmt.Errorf("resolve the address of the mysql container: %w", err)
+		return template.StoreRef{}, err
+	}
+	return template.StoreRef{Name: name, Server: &srv}, nil
+}
+
+// dialedServer is the address treeman itself dials for a connection:
+// the configured host and port, or for a container connection the
+// container's published port, else its network IP.
+func dialedServer(ctx context.Context, srv template.Server, ref config.ContainerRef) (template.Server, error) {
+	addr, err := containerip.ResolveAddr(ctx, containerip.FromRef(ref, srv.Port))
+	if err != nil {
+		return srv, fmt.Errorf("resolve the address of the container behind %s:%d: %w", srv.Host, srv.Port, err)
 	}
 	if addr == nil {
 		return srv, nil
@@ -1200,7 +1232,7 @@ func prepareMySQL(
 	drv.RecordStagesIn(st.RestoreStageLedger(engine.FamilyMySQL))
 	defer opts.closeMySQL(drv, sourceDB)
 	targetHost, targetPort := drv.Endpoint()
-	tplCtx = tplCtx.WithTargetServer(template.Server{Host: targetHost, Port: targetPort})
+	tplCtx = tplCtx.WithServer(template.Server{Host: targetHost, Port: targetPort})
 
 	// Probe keys ride the connection selector: two entries on one
 	// family can target different servers (#44), so the shared probe
@@ -2857,6 +2889,8 @@ func preparePostgres(
 		return Outcome{}, err
 	}
 	defer func() { _ = drv.Close() }()
+	targetHost, targetPort := drv.Endpoint()
+	tplCtx = tplCtx.WithServer(template.Server{Host: targetHost, Port: targetPort})
 
 	// Probe keys ride the connection selector — different servers must
 	// not share probe results (see prepareMySQL, #44).
@@ -4037,7 +4071,7 @@ func prepareFileEngine(
 // binary dump files are copied in as the base database, .sql dumps
 // execute against it in list order (a .sql dump with no preceding
 // binary seeds an empty sqlite database) — then migrate + seed runner
-// phases, with {target_db} resolving to the file path.
+// phases, with {name} resolving to the file path.
 func fileColdBuildSteps(
 	ctx context.Context,
 	d config.StoreConfig,

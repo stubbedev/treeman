@@ -79,7 +79,7 @@ exit 0
 				Dump:   config.DumpList{{Path: "missing-seed.sql", Optional: true}},
 				Migrate: &config.Step{
 					Run: "./migrate.sh",
-					Env: map[string]string{"DB_DATABASE": "{target_db}"},
+					Env: map[string]string{"DB_DATABASE": "{name}"},
 				},
 			},
 		},

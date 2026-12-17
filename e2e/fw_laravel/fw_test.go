@@ -75,7 +75,7 @@ func TestLaravelEndToEnd(t *testing.T) {
 						"DB_PORT":     "13396",
 						"DB_USERNAME": "root",
 						"DB_PASSWORD": "rootpw",
-						"DB_DATABASE": "{target_db}",
+						"DB_DATABASE": "{name}",
 					},
 				},
 				Inputs: []config.Input{

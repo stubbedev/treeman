@@ -98,7 +98,7 @@ the actual upstream CLI against a real engine container:
 Each framework test:
 1. Boots an engine + a runtime container (or installs locally where the toolchain exists on host).
 2. Lays down a minimal framework-shaped project under `/tmp` (bind-mounted into the runtime container).
-3. Wires `migrate.run = "docker exec <runtime> <cli> ..."` with `{target_db}` redirection through env vars.
+3. Wires `migrate.run = "docker exec <runtime> <cli> ..."` with `{name}` redirection through env vars.
 4. Calls `prepare.Run` → asserts the framework's expected table exists in the per-worktree DB.
 
 ## Adding a new e2e

@@ -73,7 +73,7 @@ func TestDjangoEndToEnd(t *testing.T) {
 							`%s python manage.py migrate --noinput`,
 						wt, pyContainer,
 					),
-					Env: map[string]string{"DB_NAME": "{target_db}"},
+					Env: map[string]string{"DB_NAME": "{name}"},
 				},
 				Inputs: []config.Input{
 					{Glob: "core/migrations/*.py", Label: "migrations"},

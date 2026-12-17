@@ -41,7 +41,7 @@ func buildEphemeralConfig() *config.Config {
 			Migrate: &config.Step{
 				Run: "./fixtures/migrate_tcp.sh",
 				Env: map[string]string{
-					"DB_DATABASE": "{target_db}", "DB_HOST": "{target_host}", "DB_PORT": "{target_port}",
+					"DB_DATABASE": "{name}", "DB_HOST": "{host}", "DB_PORT": "{port}",
 				},
 			},
 			Inputs: []config.Input{{Glob: "fixtures/migrations/*.sql", Label: "migrations"}},
@@ -122,7 +122,7 @@ func assertPatchesRender(t *testing.T, env *harness.Env, cfg *config.Config, wan
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := template.Render("{db:0}@{db_host:0}:{db_port:0}", ctx)
+	got, err := template.Render("{store.mysql.name}@{store.mysql.host}:{store.mysql.port}", ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

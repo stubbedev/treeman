@@ -697,7 +697,7 @@ func TestConfigExamplesHaveOnlyKnownKeys(t *testing.T) {
 func isStoreExcerpt(block string) bool {
 	first, _, _ := strings.Cut(strings.TrimSpace(block), "\n")
 	id, rest, ok := strings.Cut(first, ":")
-	if !ok || strings.TrimSpace(rest) != "" || !config.StoreIDPattern.MatchString(id) {
+	if !ok || strings.TrimSpace(rest) != "" || !config.IDPattern.MatchString(id) {
 		return false
 	}
 	_, topLevel := config.FieldScopes()[id]

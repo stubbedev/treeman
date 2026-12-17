@@ -56,6 +56,15 @@ func TestFamilyScope(t *testing.T) {
 	}
 }
 
+func TestFamilyHasHostPort(t *testing.T) {
+	for _, fam := range []Family{FamilyMySQL, FamilyPostgres, FamilyMongo, FamilyRedis, FamilyES, FamilyS3, FamilyFile} {
+		want := fam == FamilyMySQL || fam == FamilyPostgres
+		if got := fam.HasHostPort(); got != want {
+			t.Errorf("%s.HasHostPort() = %v, want %v", fam, got, want)
+		}
+	}
+}
+
 // TestKnownCoversCanonical asserts every alias listed in Known
 // rounds through Canonical -> ok=true. Drift guard: a new alias
 // added to Known without a Canonical arm fails this immediately.

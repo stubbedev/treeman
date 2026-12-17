@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/containerip"
 	"github.com/stubbedev/treeman/internal/shellenv/shellenvtest"
+	"github.com/stubbedev/treeman/internal/template"
 )
 
 // emptyEnv returns the minimum env needed for `sh -c <cmd>` to
@@ -22,6 +24,12 @@ import (
 // (/usr/bin), Alpine containers (/usr/sbin), etc. The
 // `TREEMAN_TEST_PATH_PROBE` value is set by one specific test and
 // passes through unchanged for any others.
+// linked is the linked worktree at path, its own repo root, slugged
+// "slug".
+func linked(path string) Worktree {
+	return Worktree{RepoRoot: path, Path: path, Context: template.Context{Slug: "slug"}}
+}
+
 func emptyEnv() map[string]string {
 	env := map[string]string{}
 	if p := os.Getenv("PATH"); p != "" {
@@ -48,7 +56,7 @@ func TestGroupRunsSequenceWithin(t *testing.T) {
 			"touch b",
 		}},
 	}
-	out, err := RunHooks(context.Background(), CreateBeforeEngines, entries, wt, wt, "slug", false, emptyEnv(), false)
+	out, err := RunHooks(context.Background(), CreateBeforeEngines, entries, linked(wt), emptyEnv(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +87,7 @@ func TestGroupsRunParallelAcross(t *testing.T) {
 		{Run: []string{"sleep 0.5 && touch one"}},
 		{Run: []string{"sleep 0.5 && touch two"}},
 	}
-	_, err := RunHooks(context.Background(), CreateBeforeEngines, entries, wt, wt, "slug", false, emptyEnv(), false)
+	_, err := RunHooks(context.Background(), CreateBeforeEngines, entries, linked(wt), emptyEnv(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +109,7 @@ func TestRunHooksReturnsFastRegardlessOfCommandDuration(t *testing.T) {
 	wt := t.TempDir()
 	entries := []config.Action{{Run: []string{"sleep 10"}}}
 	started := time.Now()
-	_, err := RunHooks(context.Background(), CreateBeforeEngines, entries, wt, wt, "slug", false, emptyEnv(), false)
+	_, err := RunHooks(context.Background(), CreateBeforeEngines, entries, linked(wt), emptyEnv(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +135,7 @@ func TestRunHooksWaitBlocksUntilGroupsExit(t *testing.T) {
 		{Run: []string{rendezvous("a", "b")}},
 		{Run: []string{rendezvous("b", "a")}},
 	}
-	out, err := RunHooks(context.Background(), CreateBeforeEngines, entries, wt, wt, "slug", false, emptyEnv(), true)
+	out, err := RunHooks(context.Background(), CreateBeforeEngines, entries, linked(wt), emptyEnv(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +163,7 @@ func TestRunHooksWaitSurfacesNonZeroExit(t *testing.T) {
 		{Run: []string{"true"}},
 		{Run: []string{"exit 7"}},
 	}
-	out, err := RunHooks(context.Background(), CreateBeforeEngines, entries, wt, wt, "slug", false, emptyEnv(), true)
+	out, err := RunHooks(context.Background(), CreateBeforeEngines, entries, linked(wt), emptyEnv(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +185,7 @@ func TestInheritedEnvReachesSubprocess(t *testing.T) {
 	entries := []config.Action{
 		{Run: []string{"printenv TREEMAN_TEST_PATH_PROBE > probe.out"}},
 	}
-	_, err := RunHooks(context.Background(), CreateBeforeEngines, entries, wt, wt, "slug", false, env, false)
+	_, err := RunHooks(context.Background(), CreateBeforeEngines, entries, linked(wt), env, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,10 +321,7 @@ func TestBuildEnvUserPathWins(t *testing.T) {
 		context.Background(),
 		map[string]string{"PATH": "/user/shims:/user/bin"},
 		t.TempDir(),
-		"/repo",
-		"/wt",
-		"slug",
-		false,
+		Worktree{RepoRoot: "/repo", Path: "/wt", Context: template.Context{Slug: "slug"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -342,7 +347,12 @@ func TestBuildEnvFallsBackToDaemonPath(t *testing.T) {
 	if os.Getenv("PATH") == "" {
 		t.Skip("test runner has no PATH set; skipping fallback assertion")
 	}
-	env, err := buildEnv(context.Background(), nil, t.TempDir(), "/repo", "/wt", "slug", false)
+	env, err := buildEnv(
+		context.Background(),
+		nil,
+		t.TempDir(),
+		Worktree{RepoRoot: "/repo", Path: "/wt", Context: template.Context{Slug: "slug"}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,6 +364,44 @@ func TestBuildEnvFallsBackToDaemonPath(t *testing.T) {
 	}
 	if !foundPath {
 		t.Error("buildEnv should fall back to os.Getenv(PATH) when inheritedEnv has none")
+	}
+}
+
+// TestBuildEnvExportsPortsAndStores: hooks get every allocated port
+// slot and every store's name, plus host and port where the store is
+// served at an address, next to the scoping variables.
+func TestBuildEnvExportsPortsAndStores(t *testing.T) {
+	tplCtx := template.Context{Slug: "proj_1"}.
+		WithPorts(map[string]uint16{"web": 8042, "vite_hmr": 5173}).
+		WithStores(map[string]template.StoreRef{
+			"app":   {Name: "app_proj_1", Server: &template.Server{Host: "127.0.0.1", Port: 33061}},
+			"cache": {Name: "cache:proj_1:"},
+		})
+	env, err := buildEnv(context.Background(), emptyEnv(), t.TempDir(),
+		Worktree{RepoRoot: "/repo", Path: "/wt", IsMain: true, Context: tplCtx})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"TREEMAN_MAIN_ROOT=/repo",
+		"TREEMAN_WORKTREE=/wt",
+		"TREEMAN_SLUG=proj_1",
+		"TREEMAN_IS_MAIN=1",
+		"TREEMAN_PORT_WEB=8042",
+		"TREEMAN_PORT_VITE_HMR=5173",
+		"TREEMAN_STORE_APP_NAME=app_proj_1",
+		"TREEMAN_STORE_APP_HOST=127.0.0.1",
+		"TREEMAN_STORE_APP_PORT=33061",
+		"TREEMAN_STORE_CACHE_NAME=cache:proj_1:",
+	} {
+		if !slices.Contains(env, want) {
+			t.Errorf("env lacks %s", want)
+		}
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "TREEMAN_STORE_CACHE_HOST=") || strings.HasPrefix(kv, "TREEMAN_STORE_CACHE_PORT=") {
+			t.Errorf("a store without a server exported %s", kv)
+		}
 	}
 }
 
@@ -426,7 +474,7 @@ func TestRunHooksLoadDirenvEnvironment(t *testing.T) {
 	env := emptyEnv()
 	env["PATH"] = shellenvtest.FlakeDirenv(t, tools) + ":" + env["PATH"]
 	entries := []config.Action{{Run: []string{"composer install"}}}
-	out, err := RunHooks(context.Background(), CreateBeforeEngines, entries, wt, wt, "slug", false, env, true)
+	out, err := RunHooks(context.Background(), CreateBeforeEngines, entries, linked(wt), env, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +491,7 @@ func TestRunHooksFailsWhenDirenvCannotLoad(t *testing.T) {
 	env := emptyEnv()
 	env["PATH"] = shellenvtest.FakeDirenv(t, "echo '.envrc is blocked' >&2; exit 1\n") + ":" + env["PATH"]
 	entries := []config.Action{{Run: []string{"true"}}}
-	_, err := RunHooks(context.Background(), CreateBeforeEngines, entries, wt, wt, "slug", false, env, true)
+	_, err := RunHooks(context.Background(), CreateBeforeEngines, entries, linked(wt), env, true)
 	if err == nil || !strings.Contains(err.Error(), ".envrc is blocked") {
 		t.Fatalf("err = %v, want the direnv failure", err)
 	}

@@ -342,7 +342,7 @@ func buildConfig() *config.Config {
 				Seed: &config.Step{
 					Run: "./fixtures/seed.sh",
 					Env: map[string]string{
-						"REDIS_PREFIX":    "{target_db}",
+						"REDIS_PREFIX":    "{name}",
 						"REDIS_CONTAINER": "treeman-e2e-redis",
 					},
 				},
@@ -452,7 +452,7 @@ seq 1 50000 | sed "s/.*/SET ${REDIS_PREFIX}k& &/" | docker exec -i "$container" 
 			Name:   "beefy:{slug}:",
 			Seed: &config.Step{
 				Run: "./seed.sh",
-				Env: map[string]string{"REDIS_PREFIX": "{target_db}", "REDIS_CONTAINER": "treeman-e2e-redis"},
+				Env: map[string]string{"REDIS_PREFIX": "{name}", "REDIS_CONTAINER": "treeman-e2e-redis"},
 			},
 			Inputs: []config.Input{{Glob: "schema.txt", Label: "keyset"}},
 			Workers: &config.WorkersSpec{

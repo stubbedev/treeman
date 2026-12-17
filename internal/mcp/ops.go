@@ -199,6 +199,20 @@ type worktreeScope struct {
 	id           wtpkg.Identity
 }
 
+// runTrigger runs trigger's actions for the scope's worktree.
+func (sc *worktreeScope) runTrigger(ctx context.Context, trigger hooks.Trigger, env map[string]string) (hooks.RunOutcome, error) {
+	actions := trigger.Actions(&sc.cfg.Hooks)
+	if len(actions) == 0 {
+		return hooks.RunOutcome{}, nil
+	}
+	hw, err := wtpkg.HookWorktree(ctx, sc.st, &sc.cfg, sc.repoRoot, sc.wt, sc.id)
+	if err != nil {
+		return hooks.RunOutcome{}, fmt.Errorf("%s: %w", trigger, err)
+	}
+	out, _, err := hooks.RunTrigger(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, actions, hw, env)
+	return out, err
+}
+
 func openWorktreeScope(ctx context.Context, worktree, repoOverride string) (*worktreeScope, error) {
 	wt, branch, err := resolveWorktree(ctx, worktree)
 	if err != nil {
@@ -288,8 +302,7 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) (engineRun, 
 func runPostEngineHooks(ctx context.Context, sc *worktreeScope, triggers ...hooks.Trigger) error {
 	env := shellenv.Inherited()
 	for _, trigger := range triggers {
-		if _, _, err := hooks.RunTrigger(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, trigger.Actions(&sc.cfg.Hooks),
-			sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env); err != nil {
+		if _, err := sc.runTrigger(ctx, trigger, env); err != nil {
 			return err
 		}
 	}
@@ -405,7 +418,5 @@ func runHookPhase(ctx context.Context, trigger hooks.Trigger, worktree string, e
 	defer func() { _ = sc.st.Close() }()
 	env := shellenv.Inherited()
 	maps.Copy(env, envOverrides)
-	out, _, err := hooks.RunTrigger(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, trigger.Actions(&sc.cfg.Hooks),
-		sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env)
-	return out, err
+	return sc.runTrigger(ctx, trigger, env)
 }

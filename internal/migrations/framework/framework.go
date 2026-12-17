@@ -48,7 +48,7 @@ type Spec struct {
 	MigrateRun string
 	// MigrateEnv is the env-var override map `treeman init` writes
 	// into `stores.<id>.migrate.env`. Each value uses the
-	// `{target_db}` placeholder so the runtime substitutes the
+	// `{name}` placeholder so the runtime substitutes the
 	// per-run template DB name. Empty for frameworks that read the
 	// target DB from their own config rather than env.
 	MigrateEnv map[string]string
@@ -254,18 +254,18 @@ func hasGolangMigrateEvidence(repoRoot string) bool {
 // their config to read the var. Matches the convention every fw_*
 // e2e test uses.
 func dbNameEnv() map[string]string {
-	return map[string]string{"DB_NAME": "{target_db}"}
+	return map[string]string{"DB_NAME": "{name}"}
 }
 
 // dbURLEnv scaffolds DATABASE_URL for frameworks that natively read
 // one (Prisma, Drizzle's CLI, sqlx, diesel, golang-migrate). The URL
-// embeds `{target_db}` so treeman substitutes the per-run template
+// embeds `{name}` so treeman substitutes the per-run template
 // DB name; the user replaces the user/password/host/port portion.
 // Postgres is the default scheme — most URL-driven ecosystems lean
 // postgres — but the user is expected to edit the prefix if needed.
 func dbURLEnv() map[string]string {
 	return map[string]string{
-		"DATABASE_URL": "postgres://user:password@127.0.0.1:5432/{target_db}?sslmode=disable",
+		"DATABASE_URL": "postgres://user:password@127.0.0.1:5432/{name}?sslmode=disable",
 	}
 }
 
@@ -350,11 +350,11 @@ func hasEFCoreEvidence(repoRoot string) bool {
 }
 
 // gooseEnv scaffolds Goose's native env-var pair. The user edits the
-// scheme / credentials; treeman substitutes {target_db} per run.
+// scheme / credentials; treeman substitutes {name} per run.
 func gooseEnv() map[string]string {
 	return map[string]string{
 		"GOOSE_DRIVER":   "postgres",
-		"GOOSE_DBSTRING": "postgres://user:password@127.0.0.1:5432/{target_db}?sslmode=disable",
+		"GOOSE_DBSTRING": "postgres://user:password@127.0.0.1:5432/{name}?sslmode=disable",
 	}
 }
 
@@ -362,7 +362,7 @@ func gooseEnv() map[string]string {
 // triplet. The CLI reads each of these without a properties file.
 func liquibaseEnv() map[string]string {
 	return map[string]string{
-		"LIQUIBASE_COMMAND_URL":      "jdbc:postgresql://127.0.0.1:5432/{target_db}",
+		"LIQUIBASE_COMMAND_URL":      "jdbc:postgresql://127.0.0.1:5432/{name}",
 		"LIQUIBASE_COMMAND_USERNAME": "user",
 		"LIQUIBASE_COMMAND_PASSWORD": "password",
 	}
@@ -373,7 +373,7 @@ func liquibaseEnv() map[string]string {
 // the user having to thread anything through the migrate command.
 func flywayURLEnv() map[string]string {
 	return map[string]string{
-		"FLYWAY_URL": "jdbc:postgresql://127.0.0.1:5432/{target_db}",
+		"FLYWAY_URL": "jdbc:postgresql://127.0.0.1:5432/{name}",
 	}
 }
 
@@ -402,13 +402,13 @@ func builtinsClassic() []Spec {
 			EngineHint: "mysql",
 			MigrateRun: "php artisan migrate --force",
 			MigrateEnv: map[string]string{
-				"DB_DATABASE":      "{target_db}",
-				"DB_TEST_DATABASE": "{target_db}",
+				"DB_DATABASE":      "{name}",
+				"DB_TEST_DATABASE": "{name}",
 			},
 			RollbackRun: "php artisan migrate:rollback --force --step=$TREEMAN_ROLLBACK_STEPS",
 			RollbackEnv: map[string]string{
-				"DB_DATABASE":      "{target_db}",
-				"DB_TEST_DATABASE": "{target_db}",
+				"DB_DATABASE":      "{name}",
+				"DB_TEST_DATABASE": "{name}",
 			},
 			Batches: &BatchTable{Table: "migrations", NameColumn: "migration", BatchColumn: "batch"},
 		},

@@ -63,7 +63,7 @@ func TestSqlxCliEndToEnd(t *testing.T) {
 						`docker exec -w %s -e DATABASE_URL=postgres://postgres:pgpw@postgres:5432/${DB_NAME} %s sqlx migrate run`,
 						wt, rustContainer,
 					),
-					Env: map[string]string{"DB_NAME": "{target_db}"},
+					Env: map[string]string{"DB_NAME": "{name}"},
 				},
 				Inputs: []config.Input{
 					{Glob: "migrations/*.sql", Label: "migrations"},

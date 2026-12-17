@@ -443,14 +443,16 @@ repo root.
 
 Ports declares per-worktree port slots. Each entry is a named
 slot with a port range; treeman allocates a free port per slot
-at `worktree create` time and exposes it via the `{port_<name>}`
-template token (usable in `patches[].set[*]` values).
+at `worktree create` time and exposes it via the `{port.<slot>}`
+template token (usable in `patches[].set[*]` and step `env`
+values) and the TREEMAN_PORT_<SLOT> variable of hooks.
 Persisted in SQLite so the assignment survives across daemon
 restarts; freed on `worktree delete`.
 
 Use slot names that match the role they fill in your app (e.g.
 `octane`, `webpack`, `reverb`) — the name shows up in every
-`{port_<name>}` reference and in `wt show` output.
+`{port.<slot>}` reference and in `wt show` output. A slot name
+matches ^[a-z][a-z0-9_]*$, like a store id.
 
 ### `status` *([StatusConfig](#statusconfig))* _[global]_
 
@@ -643,7 +645,7 @@ runnable migrate block instead of a hand-written one (#74).
 #### `migrate_env` *(object)*
 
 MigrateEnv is the env-var override map `treeman init` writes into
-`stores.<id>.migrate.env`. Each value may use the `{target_db}`
+`stores.<id>.migrate.env`. Each value may use the `{name}`
 placeholder so the runtime substitutes the per-run template DB.
 
 #### `rollback_run` *(string)*
@@ -1198,14 +1200,20 @@ user weaves `${DB_NAME}` into the relevant slot of their Run
 command (typically inside a DSN) or wires their config to read
 it. Supported substitutions:
 
-	{target_db}         — resolved per-run database name / key prefix
+	{name}              — resolved per-run database name / key prefix
+	{host}, {port}      — the server the step runs against (MySQL and
+	                      Postgres stores)
 	{slug}              — the slug value
 	{slug_dash}         — slug with underscores → hyphens
 	{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)
 	{slug_redis_cache}  — slug-derived Redis cache DB index (same window)
-	{db:<index>}        — rendered name of the <index>th store (in
-	                      StoreIDs order) in the current context,
-	                      for a step that also migrates a sibling engine
+	{port.<slot>}       — the worktree's port in a `ports:` slot
+	{store.<id>.name}   — the current name of any store in this
+	                      worktree, for a step that also migrates a
+	                      sibling engine
+	{store.<id>.host},
+	{store.<id>.port}   — where that store is served (MySQL and
+	                      Postgres stores)
 
 Unknown keys fail loud at config-load time. Treeman also exports
 `TREEMAN_TARGET_DB` to the subprocess unconditionally as a safety
@@ -1491,9 +1499,9 @@ usable in seconds. The private server boots on a reflink copy of
 a template datadir built once per migration fingerprint; the
 daemon builds the shared copies in the background, points the
 patches back at the shared server and stops the private one once
-no client uses it. Patches reach the store through `{db:<i>}`,
-`{db_host:<i>}` and `{db_port:<i>}`; `migrate.env` / `seed.env`
-must point at `{target_host}` / `{target_port}`. MySQL with
+no client uses it. Patches reach the store through
+`{store.<id>.name}`, `{store.<id>.host}` and `{store.<id>.port}`;
+`migrate.env` / `seed.env` must point at `{host}` / `{port}`. MySQL with
 `workers`, `port` and a container connection only.
 
 #### `port` *(string)*

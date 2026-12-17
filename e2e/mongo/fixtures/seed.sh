@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Seed the target Mongo DB by running a small mongosh script inside the
-# container. {target_db} is substituted by treeman via $MONGO_DB.
+# container. {name} is substituted by treeman via $MONGO_DB.
 #
 # The insert is retried + verified: a fresh mongod can accept a TCP
 # connection (and pass a ping healthcheck) a beat before it is fully

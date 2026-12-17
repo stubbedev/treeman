@@ -265,7 +265,7 @@ func buildConfig() *config.Config {
 				Seed: &config.Step{
 					Run: "./fixtures/seed.sh",
 					Env: map[string]string{
-						"MONGO_DB":        "{target_db}",
+						"MONGO_DB":        "{name}",
 						"MONGO_CONTAINER": "treeman-e2e-mongo",
 					},
 				},
@@ -394,7 +394,7 @@ print('seeded');
 			Name:   "treeman_beefy_{slug}",
 			Seed: &config.Step{
 				Run: "./seed.sh",
-				Env: map[string]string{"MONGO_DB": "{target_db}", "MONGO_CONTAINER": "treeman-e2e-mongo"},
+				Env: map[string]string{"MONGO_DB": "{name}", "MONGO_CONTAINER": "treeman-e2e-mongo"},
 			},
 			Inputs: []config.Input{{Glob: "schema.txt", Label: "schema"}},
 			Workers: &config.WorkersSpec{

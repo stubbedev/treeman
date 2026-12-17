@@ -323,7 +323,7 @@ func TestSiblingESIndicesSurviveMainWtCacheHit(t *testing.T) {
 
 // cacheHitESConfig is a single-engine ES config whose seed populates the
 // source prefix (so the cached template is non-empty). The seed runs on the
-// host via `sh -c`, curling the ES container's published port; `{target_db}`
+// host via `sh -c`, curling the ES container's published port; `{name}`
 // renders to the per-worktree key prefix.
 func cacheHitESConfig() *config.Config {
 	return &config.Config{
@@ -335,7 +335,7 @@ func cacheHitESConfig() *config.Config {
 			Name:   "chk_{slug}_",
 			Seed: &config.Step{
 				Run: `curl -sf -X PUT "` + esURL + `/${ESP}seeded/_doc/1?refresh=true" -H 'Content-Type: application/json' -d '{"v":"x"}'`,
-				Env: map[string]string{"ESP": "{target_db}"},
+				Env: map[string]string{"ESP": "{name}"},
 			},
 		}},
 	}
@@ -610,7 +610,7 @@ func setDiff(want, got []string) []string {
 // + docs under one prefix, dumps to a temp NDJSON file, drops the
 // originals, restores into a different prefix, asserts every doc is
 // present under the new prefix. Catches regressions in scroll
-// handling, `{target_db}` substitution, and the round-trip with the
+// handling, `{name}` substitution, and the round-trip with the
 // existing dbes.Driver.Restore.
 func TestESDumpRoundTrip(t *testing.T) {
 	harness.SkipIfNoDocker(t)
@@ -674,11 +674,11 @@ func TestESDumpRoundTrip(t *testing.T) {
 	if got := esDocCount(t, dstPrefix+"orders"); got != 1 {
 		t.Errorf("dst orders count = %d, want 1", got)
 	}
-	// Confirm the {target_db} substitution actually rewrote the
+	// Confirm the {name} substitution actually rewrote the
 	// _index — restored docs must live under dstPrefix, not under
-	// the literal `{target_db}users`.
-	if got := esIndexExists(t, "{target_db}users"); got {
-		t.Errorf("literal `{target_db}users` index exists — substitution didn't fire")
+	// the literal `{name}users`.
+	if got := esIndexExists(t, "{name}users"); got {
+		t.Errorf("literal `{name}users` index exists — substitution didn't fire")
 	}
 
 	mustDeleteESIndices(t, dstPrefix+"*")

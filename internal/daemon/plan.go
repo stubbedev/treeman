@@ -250,6 +250,13 @@ func resolveTaskIdentity(ctx context.Context, st *State, repoPath, wtPath string
 	return taskIdentity{cfg: cfg, sl: id.Slug, repoID: repoID, wtID: id.WtID, isMain: id.IsMain}, nil
 }
 
+func (id *taskIdentity) hookTarget(task rpc.Task) hookTarget {
+	return hookTarget{
+		cfg: &id.cfg, repoRoot: task.RepoPath, wtRoot: task.WorktreePath, repoID: id.repoID,
+		id: wt.Identity{Slug: id.sl, WtID: id.wtID, IsMain: id.isMain},
+	}
+}
+
 // setUpDormant sets the task's worktree up when it never was and
 // reports whether it did. A dormant worktree has neither its
 // dependencies nor its databases, so a prepare or db reset alone would
@@ -276,9 +283,7 @@ func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	}
 	// Same post-hook contract as finalize: prepare mutated engine
 	// content, so hooks that react to fresh data (cache flushes) fire.
-	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines,
-		&id.cfg.Hooks, task.RepoPath, task.WorktreePath,
-		id.sl.Value, id.isMain, id.repoID, id.wtID, task.InheritedEnv); err != nil {
+	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines, &id.cfg.Hooks, id.hookTarget(task), task.InheritedEnv); err != nil {
 		return nil, err
 	}
 	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
@@ -319,8 +324,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	}
 	// db_reset re-seeded content — post-hooks fire like any prepare.
 	if err := runTriggersActions(ctx, st, []hooks.Trigger{hooks.CreateAfterEngines, hooks.ResetAfterEngines},
-		&id.cfg.Hooks, task.RepoPath, task.WorktreePath,
-		id.sl.Value, id.isMain, id.repoID, id.wtID, task.InheritedEnv); err != nil {
+		id.hookTarget(task), task.InheritedEnv); err != nil {
 		return nil, err
 	}
 	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
@@ -351,8 +355,11 @@ func runTaskHookRun(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if err != nil {
 		return nil, fmt.Errorf("run_plan hook_run: %w", err)
 	}
-	out, _, err := hooks.RunTrigger(ctx, st.Store, id.repoID, id.wtID, trigger, trigger.Actions(&id.cfg.Hooks),
-		task.RepoPath, task.WorktreePath, id.sl.Value, id.isMain, task.InheritedEnv)
+	hw, err := id.hookTarget(task).worktree(ctx, st)
+	if err != nil {
+		return nil, fmt.Errorf("run_plan hook_run: %w", err)
+	}
+	out, _, err := hooks.RunTrigger(ctx, st.Store, id.repoID, id.wtID, trigger, trigger.Actions(&id.cfg.Hooks), hw, task.InheritedEnv)
 	if err != nil {
 		return nil, err
 	}

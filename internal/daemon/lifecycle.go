@@ -503,7 +503,7 @@ func teardownSetUpOrphan(ctx context.Context, st *State, o orphanTeardown) error
 		return fmt.Errorf("load config for the orphan teardown of %s: %w", o.wtPath, err)
 	}
 	target := o.cleanupTarget()
-	if err := enginecleanup.RunOrphanHooks(ctx, st.Store, &cfg.Hooks, hooks.DeleteBeforeEngines, target); err != nil {
+	if err := enginecleanup.RunOrphanHooks(ctx, st.Store, &cfg, hooks.DeleteBeforeEngines, target); err != nil {
 		slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", hooks.DeleteBeforeEngines, "wt", o.wtPath, "err", err)
 	}
 	if err := ctx.Err(); err != nil {

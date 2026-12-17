@@ -46,7 +46,7 @@ func runCancelled(t *testing.T, script string, wantWithin time.Duration) (RunOut
 	go func() {
 		out, err := RunHooks(ctx, CreateBeforeEngines,
 			[]config.Action{{Run: []string{"echo $$ > " + pidFile + "; " + script}}},
-			wt, wt, "slug", false, emptyEnv(), true)
+			linked(wt), emptyEnv(), true)
 		res <- result{out, err}
 	}()
 	pgid := waitForPID(t, pidFile)
@@ -91,7 +91,7 @@ func TestRunHooksFinishingNormallyIsNotCancelled(t *testing.T) {
 	wt := t.TempDir()
 	out, err := RunHooks(context.Background(), CreateBeforeEngines,
 		[]config.Action{{Run: []string{"true"}}, {Run: []string{"exit 4"}, ContinueOnError: true}},
-		wt, wt, "slug", false, emptyEnv(), true)
+		linked(wt), emptyEnv(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -193,7 +193,7 @@ func TestValidate(t *testing.T) {
 			cfg: Config{
 				Stores: map[string]StoreConfig{"mysql": {Engine: "mysql", Name: "{name}_{slug}"}},
 			},
-			want: "stores.mysql.name: unknown template key: name",
+			want: "stores.mysql.name: unknown template key {name}",
 		},
 		{
 			name: "main may bind a bare name",
@@ -212,7 +212,7 @@ func TestValidate(t *testing.T) {
 			cfg: Config{
 				Stores: map[string]StoreConfig{"mysql": {Engine: "mysql", Name: "app_{slug}", Main: "app_{slag}"}},
 			},
-			want: "stores.mysql.main: unknown template key: slag",
+			want: "stores.mysql.main: unknown template key {slag}",
 		},
 		{
 			name: "store id must start with a letter",
@@ -253,6 +253,13 @@ func TestValidate(t *testing.T) {
 			want: "range invalid",
 		},
 		{
+			name: "port slot name must match the id pattern",
+			cfg: Config{
+				Ports: map[string]PortSpec{"web-1": {Range: PortRange{Min: 8000, Max: 8999}}},
+			},
+			want: `ports.web-1: slot name "web-1" must match ^[a-z][a-z0-9_]*$`,
+		},
+		{
 			name: "port range zero",
 			cfg: Config{
 				Ports: map[string]PortSpec{"octane": {Range: PortRange{Min: 0, Max: 0}}},
@@ -265,7 +272,7 @@ func TestValidate(t *testing.T) {
 				Ports: map[string]PortSpec{"octane": {Range: PortRange{Min: 8000, Max: 8999}}},
 				Patches: []Patch{{
 					File: ".env",
-					Set:  map[string]string{"OCTANE_PORT": "{port_octane}"},
+					Set:  map[string]string{"OCTANE_PORT": "{port.octane}"},
 				}},
 			},
 			want: "",
@@ -276,20 +283,20 @@ func TestValidate(t *testing.T) {
 				Ports: map[string]PortSpec{"octane": {Range: PortRange{Min: 8000, Max: 8999}}},
 				Patches: []Patch{{
 					File: ".env",
-					Set:  map[string]string{"WEBPACK_PORT": "{port_webpack}"},
+					Set:  map[string]string{"WEBPACK_PORT": "{port.webpack}"},
 				}},
 			},
-			want: "unknown template key: port_webpack",
+			want: "unknown template key {port.webpack} (declared ports: slots: octane)",
 		},
 		{
 			name: "patch port token without any ports declared fails",
 			cfg: Config{
 				Patches: []Patch{{
 					File: ".env",
-					Set:  map[string]string{"OCTANE_PORT": "{port_octane}"},
+					Set:  map[string]string{"OCTANE_PORT": "{port.octane}"},
 				}},
 			},
-			want: "unknown template key: port_octane",
+			want: "unknown template key {port.octane} (no ports: slots are declared)",
 		},
 		{
 			name: "per branch and workers are mutually exclusive",
@@ -621,15 +628,15 @@ func TestValidate(t *testing.T) {
 			want: "",
 		},
 		{
-			name: "step env may reference a sibling store by index",
+			name: "step env may reference a sibling store by id",
 			cfg: Config{
 				Stores: map[string]StoreConfig{
 					"app": {
 						Engine:   "mysql",
 						Name:     "app_testing_{slug}",
-						Migrate:  &Step{Run: "./mig.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
-						Rollback: &Step{Run: "./rb.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
-						Seed:     &Step{Run: "./seed.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
+						Migrate:  &Step{Run: "./mig.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{store.logs.name}"}},
+						Rollback: &Step{Run: "./rb.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{store.logs.name}"}},
+						Seed:     &Step{Run: "./seed.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{store.logs.name}"}},
 					},
 					"logs": {Engine: "mongodb", Name: "logs_testing_{slug}"},
 				},
@@ -637,25 +644,25 @@ func TestValidate(t *testing.T) {
 			want: "",
 		},
 		{
-			name: "step env db index past the declared stores",
+			name: "step env store id not declared",
 			cfg: Config{
 				Stores: map[string]StoreConfig{"mysql": {
 					Engine:  "mysql",
 					Name:    "app_{slug}",
-					Migrate: &Step{Run: "./mig.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
+					Migrate: &Step{Run: "./mig.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{store.logs.name}"}},
 				}},
 			},
-			want: "stores.mysql.migrate.env[MONGO_DB_DATABASE]: unknown template key: db:1",
+			want: "stores.mysql.migrate.env[MONGO_DB_DATABASE]: unknown template key {store.logs.name} (declared stores: mysql)",
 		},
 		{
-			name: "db token outside step env",
+			name: "store token outside step env",
 			cfg: Config{
 				Stores: map[string]StoreConfig{
-					"mysql":   {Engine: "mysql", Name: "app_{slug}_{db:1}"},
+					"mysql":   {Engine: "mysql", Name: "app_{slug}_{store.mysql_2.name}"},
 					"mysql_2": {Engine: "mysql", Name: "other_{slug}"},
 				},
 			},
-			want: "stores.mysql.name: unknown template key: db:1",
+			want: "stores.mysql.name: unknown template key {store.mysql_2.name} (not valid in this field)",
 		},
 	}
 	for _, c := range cases {
@@ -773,7 +780,7 @@ func TestValidateFileFamily(t *testing.T) {
 func TestValidatePrivateServer(t *testing.T) {
 	workers := &WorkersSpec{Count: ClonesSetting{Fixed: 2}, Name: DefaultWorkersName}
 	redirected := &Step{Run: "migrate", Env: map[string]string{
-		"DB_DATABASE": "{target_db}", "DB_HOST": "{target_host}", "DB_PORT": "{target_port}",
+		"DB_DATABASE": "{name}", "DB_HOST": "{host}", "DB_PORT": "{port}",
 	}}
 	valid := StoreConfig{
 		Engine: "mysql", Name: "app_{slug}", Workers: workers, Migrate: redirected,
@@ -830,14 +837,14 @@ func TestValidatePrivateServer(t *testing.T) {
 		{
 			name: "migrate env must target the private server",
 			edit: func(_ *Config, d *StoreConfig) {
-				d.Migrate = &Step{Run: "migrate", Env: map[string]string{"DB_HOST": "{target_host}"}}
+				d.Migrate = &Step{Run: "migrate", Env: map[string]string{"DB_HOST": "{host}"}}
 			},
-			want: "stores.test.migrate.env: server: private builds the template on a private server, so a value must use {target_port}",
+			want: "stores.test.migrate.env: server: private builds the template on a private server, so a value must use {port}",
 		},
 		{
 			name: "seed env must target the private server",
 			edit: func(_ *Config, d *StoreConfig) { d.Seed = &Step{Run: "seed"} },
-			want: "stores.test.seed.env: server: private builds the template on a private server, so a value must use {target_host}",
+			want: "stores.test.seed.env: server: private builds the template on a private server, so a value must use {host}",
 		},
 	}
 	for _, c := range cases {

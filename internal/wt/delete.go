@@ -201,7 +201,7 @@ func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, en
 		return fmt.Errorf("teardown of %s: %w", wtPath, err)
 	}
 	if setUp {
-		if err := runDeleteBeforeEngines(ctx, st, &cfg.Hooks, target); err != nil {
+		if err := runDeleteBeforeEngines(ctx, st, &cfg, target); err != nil {
 			sink.Warn("%s hooks failed for %s (teardown continues): %v", hooks.DeleteBeforeEngines, wtPath, err)
 		}
 	}
@@ -267,14 +267,11 @@ func removeCheckout(ctx context.Context, cfg config.Config, repoRoot, wtPath str
 
 // runDeleteBeforeEngines runs t's delete-before-engines hooks in its
 // checkout, or from the repo root when the checkout is already gone.
-func runDeleteBeforeEngines(ctx context.Context, st *store.Store, h *config.HooksConfig, t enginecleanup.Target) error {
-	trigger := hooks.DeleteBeforeEngines
+func runDeleteBeforeEngines(ctx context.Context, st *store.Store, cfg *config.Config, t enginecleanup.Target) error {
 	if _, err := os.Stat(t.WtPath); errors.Is(err, fs.ErrNotExist) {
-		return enginecleanup.RunOrphanHooks(ctx, st, h, trigger, t)
+		return enginecleanup.RunOrphanHooks(ctx, st, cfg, hooks.DeleteBeforeEngines, t)
 	}
-	_, _, err := hooks.RunTrigger(ctx, st, t.RepoID, t.WtID, trigger, trigger.Actions(h),
-		t.RepoRoot, t.WtPath, t.Slug, t.IsMain, t.Env)
-	return err
+	return enginecleanup.RunHooks(ctx, st, cfg, hooks.DeleteBeforeEngines, t)
 }
 
 // registeredTarget is the teardown target of a worktree whose directory

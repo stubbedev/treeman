@@ -2,7 +2,7 @@
 # Seeds a per-worktree key prefix with a fixed key set, proving the
 # redis-family driver drives Valkey and DragonflyDB unchanged.
 #
-# {target_db} (the rendered key prefix) arrives in $REDIS_PREFIX.
+# {name} (the rendered key prefix) arrives in $REDIS_PREFIX.
 # EXEC_CONTAINER is the container we shell into for a redis-cli — Valkey
 # ships one, so it serves as the client box for both engines. When
 # TARGET_HOST is set the keys are written to that compose-network host

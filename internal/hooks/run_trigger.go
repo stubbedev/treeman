@@ -14,13 +14,12 @@ func RunTrigger(
 	repoID, wtID int64,
 	trigger Trigger,
 	actions []config.Action,
-	repoRoot, worktreePath, slug string,
-	isMain bool,
+	wt Worktree,
 	inheritedEnv map[string]string,
 ) (RunOutcome, []int64, error) {
 	return runRecorded(ctx, hookRecord{st: st, repoID: repoID, wtID: wtID}, trigger, len(actions),
 		func(ctx context.Context) (RunOutcome, error) {
-			return RunHooks(ctx, trigger, actions, repoRoot, worktreePath, slug, isMain, inheritedEnv, true)
+			return RunHooks(ctx, trigger, actions, wt, inheritedEnv, true)
 		})
 }
 
@@ -30,13 +29,13 @@ func RunOrphanTrigger(
 	repoID, wtID int64,
 	trigger Trigger,
 	actions []config.Action,
-	repoRoot, worktreePath, slug, logDir string,
-	isMain bool,
+	wt Worktree,
+	logDir string,
 	inheritedEnv map[string]string,
 ) (RunOutcome, []int64, error) {
 	return runRecorded(ctx, hookRecord{st: st, repoID: repoID, wtID: wtID}, trigger, len(actions),
 		func(ctx context.Context) (RunOutcome, error) {
-			return RunHooksOrphan(ctx, trigger, actions, repoRoot, worktreePath, slug, logDir, isMain, inheritedEnv, true)
+			return RunHooksOrphan(ctx, trigger, actions, wt, logDir, inheritedEnv, true)
 		})
 }
 

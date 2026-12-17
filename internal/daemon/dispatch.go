@@ -1003,7 +1003,7 @@ func fireOnFileChange(
 		slog.Warn("file-change: resolve identity", "wt", wtPath, "err", err)
 		return
 	}
-	sl, wtID, isMain := id.Slug, id.WtID, id.IsMain
+	sl := id.Slug
 	// Resolve the owning store's engine + rendered name so the hook
 	// can branch on engine without re-parsing config. wt.ResolveIdentity
 	// already applied Config.ForMain for the main worktree.
@@ -1026,7 +1026,8 @@ func fireOnFileChange(
 	env["TREEMAN_WATCH_LABEL"] = label
 	env["TREEMAN_WATCH_ENGINE"] = engine
 	env["TREEMAN_WATCH_DB_NAME"] = dbName
-	if err := runTriggerActions(ctx, st, hooks.FileChange, &matched, repoPath, wtPath, sl.Value, isMain, repoID, wtID, env); err != nil {
+	target := hookTarget{cfg: &cfg, repoRoot: repoPath, wtRoot: wtPath, repoID: repoID, id: id}
+	if err := runTriggerActions(ctx, st, hooks.FileChange, &matched, target, env); err != nil {
 		slog.Warn("file-change: run actions", "wt", wtPath, "err", err)
 	}
 }

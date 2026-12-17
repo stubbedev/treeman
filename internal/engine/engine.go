@@ -89,3 +89,10 @@ func (f Family) Scope() Scope {
 		return ScopeName
 	}
 }
+
+// HasHostPort reports whether a store of the family is reached at a
+// server's host and port, the address `{store.<id>.host}` / `.port`
+// and a step's `{host}` / `{port}` resolve to.
+func (f Family) HasHostPort() bool {
+	return f == FamilyMySQL || f == FamilyPostgres
+}

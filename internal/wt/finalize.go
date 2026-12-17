@@ -83,8 +83,11 @@ func (r *localFinalize) runTrigger(ctx context.Context, trigger hooks.Trigger) e
 	if len(actions) == 0 {
 		return nil
 	}
-	out, runIDs, err := hooks.RunTrigger(ctx, r.st, r.repoID, r.wtID, trigger, actions,
-		r.repoRoot, r.wtPath, r.sl.Value, r.isMain, r.env)
+	hw, err := HookWorktree(ctx, r.st, r.cfg, r.repoRoot, r.wtPath, Identity{Slug: r.sl, WtID: r.wtID, IsMain: r.isMain})
+	if err != nil {
+		return fmt.Errorf("%s: %w", trigger, err)
+	}
+	out, runIDs, err := hooks.RunTrigger(ctx, r.st, r.repoID, r.wtID, trigger, actions, hw, r.env)
 	r.summary.Record(trigger, out, runIDs)
 	if err != nil {
 		return err

@@ -110,6 +110,11 @@ func TestStoresSchemaShape(t *testing.T) {
 					Ref string `json:"$ref"`
 				} `json:"additionalProperties"`
 			} `json:"stores"`
+			Ports struct {
+				PropertyNames struct {
+					Pattern string `json:"pattern"`
+				} `json:"propertyNames"`
+			} `json:"ports"`
 		} `json:"properties"`
 		Defs struct {
 			StoreConfig struct {
@@ -124,8 +129,11 @@ func TestStoresSchemaShape(t *testing.T) {
 	if stores.Type != "object" {
 		t.Errorf("stores type = %q, want object", stores.Type)
 	}
-	if stores.PropertyNames.Pattern != config.StoreIDPattern.String() {
-		t.Errorf("stores propertyNames pattern = %q, want %q", stores.PropertyNames.Pattern, config.StoreIDPattern)
+	if stores.PropertyNames.Pattern != config.IDPattern.String() {
+		t.Errorf("stores propertyNames pattern = %q, want %q", stores.PropertyNames.Pattern, config.IDPattern)
+	}
+	if got := s.Properties.Ports.PropertyNames.Pattern; got != config.IDPattern.String() {
+		t.Errorf("ports propertyNames pattern = %q, want %q", got, config.IDPattern)
 	}
 	if stores.AdditionalProperties.Ref != "#/$defs/StoreConfig" {
 		t.Errorf("stores values = %q, want #/$defs/StoreConfig", stores.AdditionalProperties.Ref)

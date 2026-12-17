@@ -185,12 +185,11 @@ func IsCommandNotFound(err error) bool {
 // Run executes `spec.Run` via `sh -c` against `targetDB`.
 // `inheritedEnv` is the env captured at CLI invocation (the daemon's
 // PATH-aware env layered on top of its own); `spec.Env` values are
-// rendered through `template.Render` with `tplCtx.WithTargetDB(targetDB)`
+// rendered through `template.Render` with `tplCtx.WithName(targetDB)`
 // — the same template pass that already produced `targetDB` — so they
-// can reference every supported placeholder (`{target_db}`, `{slug}`,
-// `{slug_dash}`, `{slug_redis_queue}`, `{slug_redis_cache}`, `{n}`,
-// `{db:<index>}`)
-// and a typo like `{target-db}` fails loud instead of being passed
+// can reference every supported placeholder (`{name}`, `{host}`,
+// `{port}`, the slug family, `{port.<slot>}`, `{store.<id>.*}`)
+// and a typo like `{slugg}` fails loud instead of being passed
 // through to the subprocess. Rendered env entries are appended last
 // so they win over the inherited base.
 func Run(
@@ -208,7 +207,7 @@ func Run(
 		}
 		return Outcome{ExitCode: -1}, fmt.Errorf("%s.run is required", label)
 	}
-	tplCtx = tplCtx.WithTargetDB(targetDB)
+	tplCtx = tplCtx.WithName(targetDB)
 	renderedEnv := make(map[string]string, len(spec.Env))
 	for k, tmpl := range spec.Env {
 		v, err := template.Render(tmpl, tplCtx)

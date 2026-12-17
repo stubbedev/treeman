@@ -20,7 +20,7 @@ import (
 
 // setupPortsRepo builds the treeman binary, isolates state, and lays
 // down a git repo whose .treeman.yaml declares an `octane` port slot
-// and a patch that renders `{port_octane}` into .env.
+// and a patch that renders `{port.octane}` into .env.
 func setupPortsRepo(t *testing.T) (binDir, repoRoot string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -70,8 +70,8 @@ ports:
 patches:
   - file: .env
     set:
-      OCTANE_PORT: "{port_octane}"
-      WEBPACK_PORT: "{port_webpack}"
+      OCTANE_PORT: "{port.octane}"
+      WEBPACK_PORT: "{port.webpack}"
 `)
 	mustGit(t, repoRoot, "add", "-A")
 	mustGit(t, repoRoot, "commit", "-q", "-m", "init")
@@ -79,7 +79,7 @@ patches:
 }
 
 // TestPortsAllocateAndRenderAndShow drives the whole ports surface:
-// allocation at `wt create`, the `{port_<name>}` patch token rendering
+// allocation at `wt create`, the `{port.<slot>}` patch token rendering
 // into .env, and `wt show` (by name AND argument-free from inside the
 // worktree) reporting the assignment.
 func TestPortsAllocateAndRenderAndShow(t *testing.T) {

@@ -231,11 +231,11 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatalf("migrate.env: missing or wrong type\n%s", body)
 	}
-	if got := env["DB_DATABASE"]; got != "{target_db}" {
-		t.Errorf("migrate.env.DB_DATABASE = %v, want {target_db}", got)
+	if got := env["DB_DATABASE"]; got != "{name}" {
+		t.Errorf("migrate.env.DB_DATABASE = %v, want {name}", got)
 	}
-	if got := env["DB_TEST_DATABASE"]; got != "{target_db}" {
-		t.Errorf("migrate.env.DB_TEST_DATABASE = %v, want {target_db}", got)
+	if got := env["DB_TEST_DATABASE"]; got != "{name}" {
+		t.Errorf("migrate.env.DB_TEST_DATABASE = %v, want {name}", got)
 	}
 
 	// Laravel has a step-based rollback CLI, so a rollback block must be
@@ -251,8 +251,8 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatalf("rollback.env: missing or wrong type\n%s", body)
 	}
-	if got := rbEnv["DB_DATABASE"]; got != "{target_db}" {
-		t.Errorf("rollback.env.DB_DATABASE = %v, want {target_db}", got)
+	if got := rbEnv["DB_DATABASE"]; got != "{name}" {
+		t.Errorf("rollback.env.DB_DATABASE = %v, want {name}", got)
 	}
 
 	// Round-trip through the real config loader: the scaffolded rollback
@@ -470,7 +470,7 @@ func TestRenderTemplateMultiEngine(t *testing.T) {
 					Markers:     []string{"Rakefile"},
 					EngineHint:  "mysql",
 					MigrateRun:  "bundle exec rake db:migrate",
-					MigrateEnv:  map[string]string{"DB_NAME": "{target_db}"},
+					MigrateEnv:  map[string]string{"DB_NAME": "{name}"},
 					RollbackRun: "bundle exec rake db:rollback STEP=$TREEMAN_ROLLBACK_STEPS",
 				},
 			},
@@ -489,7 +489,7 @@ func TestRenderTemplateMultiEngine(t *testing.T) {
 		body := RenderTemplate(dir, detected)
 		for _, want := range []string{
 			"run: bundle exec rake db:migrate",
-			"DB_NAME: '{target_db}'",
+			"DB_NAME: '{name}'",
 			"run: bundle exec rake db:rollback STEP=$TREEMAN_ROLLBACK_STEPS",
 		} {
 			if !strings.Contains(body, want) {

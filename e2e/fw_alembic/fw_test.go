@@ -69,7 +69,7 @@ func TestAlembicEndToEnd(t *testing.T) {
 						wt,
 						pyContainer,
 					),
-					Env: map[string]string{"DB_NAME": "{target_db}"},
+					Env: map[string]string{"DB_NAME": "{name}"},
 				},
 				Inputs: []config.Input{
 					{Glob: "migrations/versions/*.py", Label: "migrations"},

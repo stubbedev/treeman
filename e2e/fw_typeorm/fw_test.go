@@ -65,7 +65,7 @@ func TestTypeORMEndToEnd(t *testing.T) {
 						wt,
 						nodeContainer,
 					),
-					Env: map[string]string{"DB_NAME": "{target_db}"},
+					Env: map[string]string{"DB_NAME": "{name}"},
 				},
 				Inputs: []config.Input{
 					{Glob: "migrations/*.ts", Label: "migrations"},

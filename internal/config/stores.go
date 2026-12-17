@@ -7,7 +7,7 @@ import (
 
 // StoreIDs returns the ids of the declared stores sorted lexically:
 // the one order every walk over the stores uses, so prepare fan-out,
-// teardown, events and positional `{db:<index>}` tokens agree.
+// teardown and events agree.
 func (c *Config) StoreIDs() []string {
 	return slices.Sorted(maps.Keys(c.Stores))
 }

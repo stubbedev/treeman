@@ -16,7 +16,7 @@ func TestContinueOnErrorWaitsAndPreservesFailure(t *testing.T) {
 		{},
 		{Run: []string{"sleep 0.05; echo lockfile-invalid >&2; false", "touch must-not-run"}, ContinueOnError: true},
 		{Run: []string{"sleep 0.1; touch backend-ready"}},
-	}, root, root, "slug", false, emptyEnv(), true)
+	}, linked(root), emptyEnv(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestContinueOnErrorDoesNotHideLaunchFailure(t *testing.T) {
 	}
 	_, err := RunHooks(context.Background(), CreateBeforeEngines, []config.Action{
 		{Run: []string{"true"}, ContinueOnError: true},
-	}, root, root, "slug", false, emptyEnv(), true)
+	}, linked(root), emptyEnv(), true)
 	if err == nil {
 		t.Fatal("launch error ignored")
 	}
@@ -80,7 +80,7 @@ func TestContinueOnErrorDoesNotHideRenderFailure(t *testing.T) {
 			ComposeService:  "frontend",
 			ContainerEngine: filepath.Join(root, "missing-engine"),
 		},
-	}, root, root, "slug", false, emptyEnv(), true)
+	}, linked(root), emptyEnv(), true)
 	if err == nil || !strings.Contains(err.Error(), "container resolve") {
 		t.Fatalf("render error ignored: %v", err)
 	}

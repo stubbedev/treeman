@@ -35,7 +35,7 @@ func TestUnknownKeyErrors(t *testing.T) {
 		t.Fatal("want error")
 	}
 	var re *RenderError
-	if !errors.As(err, &re) || re.UnknownKey != "nope" {
+	if !errors.As(err, &re) || re.Key != "nope" || re.Hint != "" {
 		t.Errorf("wrong error: %v", err)
 	}
 }
@@ -57,7 +57,7 @@ func TestNTokenRequiredWhenUsed(t *testing.T) {
 func TestNameTokenRendersTheStoreName(t *testing.T) {
 	_, err := Render("{name}_test_{n}", ctx().WithN(1))
 	var re *RenderError
-	if !errors.As(err, &re) || re.UnknownKey != "name" {
+	if !errors.As(err, &re) || re.Key != "name" {
 		t.Errorf("{name} without WithName: want an unknown-key error, got %v", err)
 	}
 	got, err := Render("{name}_test_{n}", ctx().WithName("app_testing_proj_1234").WithN(2))
@@ -70,17 +70,17 @@ func TestNameTokenRendersTheStoreName(t *testing.T) {
 }
 
 func TestValidateNameFollowsTheScope(t *testing.T) {
-	if err := Validate("{name}_test_{n}", Scope{AllowN: true}); err == nil {
-		t.Error("{name} outside AllowName: want an error")
+	if err := Validate("{name}_test_{n}", Scope{N: true}); err == nil {
+		t.Error("{name} outside Scope.Name: want an error")
 	}
-	if err := Validate("{name}_test_{n}", Scope{AllowN: true, AllowName: true}); err != nil {
-		t.Errorf("{name} with AllowName: %v", err)
+	if err := Validate("{name}_test_{n}", Scope{N: true, Name: true}); err != nil {
+		t.Errorf("{name} with Scope.Name: %v", err)
 	}
 }
 
 func TestPortTokensRenderFromMap(t *testing.T) {
 	c := ctx().WithPorts(map[string]uint16{"octane": 8042, "webpack": 3042})
-	got, err := Render("http://app.test:{port_octane}/assets:{port_webpack}", c)
+	got, err := Render("http://app.test:{port.octane}/assets:{port.webpack}", c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,21 +89,16 @@ func TestPortTokensRenderFromMap(t *testing.T) {
 	}
 }
 
-func TestPortTokenUnknownSlotErrors(t *testing.T) {
-	c := ctx().WithPorts(map[string]uint16{"octane": 8042})
-	_, err := Render("{port_typo}", c)
-	if err == nil {
-		t.Fatal("want error for unknown port slot")
-	}
+func TestPortTokenUnknownSlotListsTheDeclaredSlots(t *testing.T) {
+	c := ctx().WithPorts(map[string]uint16{"vite": 5173, "octane": 8042})
+	_, err := Render("{port.typo}", c)
 	var re *RenderError
-	if !errors.As(err, &re) || re.UnknownKey != "port_typo" {
+	if !errors.As(err, &re) || re.Key != "port.typo" || re.Hint != "declared ports: slots: octane, vite" {
 		t.Errorf("wrong error: %v", err)
 	}
-}
-
-func TestPortTokenWithoutAnyPortsErrors(t *testing.T) {
-	if _, err := Render("{port_octane}", ctx()); err == nil {
-		t.Fatal("want error when ports map empty")
+	_, err = Render("{port.octane}", ctx())
+	if !errors.As(err, &re) || re.Hint != "no ports: slots are declared" {
+		t.Errorf("no ports: wrong error: %v", err)
 	}
 }
 
@@ -120,97 +115,119 @@ func TestRenderMapResolvesAndFailsLoudly(t *testing.T) {
 	// Render — a typo in a status format must not render as empty.
 	_, err = RenderMap("{failed}/{totl}", vals)
 	var re *RenderError
-	if !errors.As(err, &re) || re.UnknownKey != "totl" {
+	if !errors.As(err, &re) || re.Key != "totl" {
 		t.Errorf("wrong error: %v", err)
 	}
 }
 
-func TestValidateAllowedPorts(t *testing.T) {
-	if err := Validate("{port_octane}", Scope{AllowedPorts: []string{"octane"}}); err != nil {
+func TestValidatePorts(t *testing.T) {
+	if err := Validate("{port.octane}", Scope{Refs: &Refs{Ports: []string{"octane"}}}); err != nil {
 		t.Errorf("want valid, got %v", err)
 	}
-	if err := Validate("{port_unlisted}", Scope{AllowedPorts: []string{"octane"}}); err == nil {
+	if err := Validate("{port.unlisted}", Scope{Refs: &Refs{Ports: []string{"octane"}}}); err == nil {
 		t.Errorf("want error for unlisted port slot")
 	}
-	if err := Validate("{port_anything}", Scope{}); err == nil {
+	if err := Validate("{port.anything}", Scope{}); err == nil {
 		t.Errorf("want error when scope disallows port tokens")
 	}
 }
 
-func TestDBTokensRenderByIndex(t *testing.T) {
-	c := ctx().WithDBs([]DB{{Name: "app_proj_1234"}, {Name: "mongodb_testing"}})
-	got, err := Render("{db:0}/{db:1}", c)
+func storesCtx() Context {
+	return ctx().WithStores(map[string]StoreRef{
+		"app":  {Name: "app_x", Server: &Server{Host: "127.0.0.1", Port: 33061}},
+		"file": {Name: "/tmp/app.sqlite"},
+	})
+}
+
+func TestStoreTokensRenderByID(t *testing.T) {
+	got, err := Render("{store.app.host}:{store.app.port}/{store.app.name} {store.file.name}", storesCtx())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "app_proj_1234/mongodb_testing" {
+	if got != "127.0.0.1:33061/app_x /tmp/app.sqlite" {
 		t.Errorf("got %q", got)
 	}
-	for _, tmpl := range []string{"{db:2}", "{db:-1}", "{db:+1}", "{db: 1}", "{db:}", "{db:x}"} {
+}
+
+func TestStoreTokenErrorsNameTheChoices(t *testing.T) {
+	for tmpl, hint := range map[string]string{
+		"{store.nope.name}": "declared stores: app, file",
+		"{store.app}":       "a store's fields are name, host, port",
+		"{store.app.user}":  "a store's fields are name, host, port",
+		"{store.file.host}": `store "file" is not served at a host and port`,
+		"{store.file.port}": `store "file" is not served at a host and port`,
+	} {
 		var re *RenderError
-		if _, err := Render(tmpl, c); !errors.As(err, &re) || re.UnknownKey == "" {
-			t.Errorf("Render(%q): want unknown-key error, got %v", tmpl, err)
+		if _, err := Render(tmpl, storesCtx()); !errors.As(err, &re) || re.Hint != hint {
+			t.Errorf("Render(%q) = %v, want hint %q", tmpl, err, hint)
 		}
 	}
-	if _, err := Render("{db:0}", ctx()); err == nil {
-		t.Errorf("want error when {db:0} used without WithDBs")
+	var re *RenderError
+	if _, err := Render("{store.app.name}", ctx()); !errors.As(err, &re) || re.Hint != "no stores are declared" {
+		t.Errorf("no stores: wrong error: %v", err)
 	}
 }
 
-func TestValidateDBCount(t *testing.T) {
-	if err := Validate("{db:1}", Scope{DBCount: 2}); err != nil {
-		t.Errorf("want valid, got %v", err)
-	}
-	if err := Validate("{db:2}", Scope{DBCount: 2}); err == nil {
-		t.Errorf("want error for an index past the declared databases")
-	}
-	if err := Validate("{db:0}", Scope{}); err == nil {
-		t.Errorf("want error when scope disallows db tokens")
-	}
-}
-
-func TestDBServerTokensRenderTheServerOfANetworkDatabase(t *testing.T) {
-	c := ctx().WithDBs([]DB{{Name: "app_x", Server: &Server{Host: "127.0.0.1", Port: 33061}}, {Name: "/tmp/app.sqlite"}})
-	got, err := Render("{db_host:0}:{db_port:0}/{db:0}", c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "127.0.0.1:33061/app_x" {
-		t.Errorf("got %q", got)
-	}
-	for _, tmpl := range []string{"{db_host:1}", "{db_port:1}", "{db_host:2}", "{db_port:x}"} {
-		var re *RenderError
-		if _, err := Render(tmpl, c); !errors.As(err, &re) || re.UnknownKey == "" {
-			t.Errorf("Render(%q): want unknown-key error, got %v", tmpl, err)
+func TestValidateStoresFollowTheScope(t *testing.T) {
+	sc := Scope{Refs: &Refs{Stores: map[string]bool{"app": true, "cache": false}}}
+	for _, tmpl := range []string{"{store.app.name}", "{store.app.host}", "{store.app.port}", "{store.cache.name}"} {
+		if err := Validate(tmpl, sc); err != nil {
+			t.Errorf("Validate(%q): %v", tmpl, err)
 		}
 	}
+	for _, tmpl := range []string{"{store.cache.host}", "{store.cache.port}", "{store.other.name}"} {
+		if err := Validate(tmpl, sc); err == nil {
+			t.Errorf("Validate(%q): want an error", tmpl)
+		}
+	}
+	var re *RenderError
+	if err := Validate("{store.app.name}", Scope{}); !errors.As(err, &re) || re.Hint != "not valid in this field" {
+		t.Errorf("store token in a field without refs: got %v", err)
+	}
+	if err := Validate("{port.web}", Scope{N: true}); !errors.As(err, &re) || re.Hint != "not valid in this field" {
+		t.Errorf("port token in a field without refs: got %v", err)
+	}
 }
 
-func TestTargetServerTokensNeedWithTargetServer(t *testing.T) {
-	got, err := Render("{target_host}:{target_port}", ctx().WithTargetServer(Server{Host: "10.0.0.5", Port: 3307}))
+func TestServerTokensNeedWithServer(t *testing.T) {
+	got, err := Render("{host}:{port}/{name}", ctx().WithServer(Server{Host: "10.0.0.5", Port: 3307}).WithName("app_x"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "10.0.0.5:3307" {
+	if got != "10.0.0.5:3307/app_x" {
 		t.Errorf("got %q", got)
 	}
-	if _, err := Render("{target_host}", ctx()); err == nil {
-		t.Errorf("want error when {target_host} used without WithTargetServer")
+	for _, tmpl := range []string{"{host}", "{port}"} {
+		if _, err := Render(tmpl, ctx()); err == nil {
+			t.Errorf("want error when %s used without WithServer", tmpl)
+		}
+	}
+	if err := Validate("{host}:{port}", Scope{Server: true}); err != nil {
+		t.Errorf("want valid, got %v", err)
+	}
+	if err := Validate("{port}", Scope{Name: true}); err == nil {
+		t.Errorf("want error when scope disallows server tokens")
 	}
 }
 
-func TestValidateServerTokensFollowTheScope(t *testing.T) {
-	if err := Validate("{db_host:0}", Scope{DBCount: 2, DBServers: []bool{true, false}}); err != nil {
-		t.Errorf("want valid, got %v", err)
-	}
-	if err := Validate("{db_port:1}", Scope{DBCount: 2, DBServers: []bool{true, false}}); err == nil {
-		t.Errorf("want error for a database without a server")
-	}
-	if err := Validate("{target_port}", Scope{AllowTargetServer: true}); err != nil {
-		t.Errorf("want valid, got %v", err)
-	}
-	if err := Validate("{target_port}", Scope{AllowTargetDB: true}); err == nil {
-		t.Errorf("want error when scope disallows target server tokens")
+func TestRemovedKeysNameTheirReplacement(t *testing.T) {
+	sc := Scope{Name: true, Server: true, Refs: &Refs{Ports: []string{"octane"}, Stores: map[string]bool{"app": true, "cache": false}}}
+	for tmpl, hint := range map[string]string{
+		"{db:0}":        "replaced by {store.app.name}",
+		"{db:1}":        "replaced by {store.cache.name}",
+		"{db_host:0}":   "replaced by {store.app.host}",
+		"{db_port:0}":   "replaced by {store.app.port}",
+		"{db:7}":        "replaced by {store.<id>.name}",
+		"{db:x}":        "replaced by {store.<id>.name}",
+		"{port_octane}": "replaced by {port.octane}",
+		"{target_db}":   "replaced by {name}",
+		"{target_host}": "replaced by {host}",
+		"{target_port}": "replaced by {port}",
+	} {
+		var re *RenderError
+		if err := Validate(tmpl, sc); !errors.As(err, &re) || re.Hint != hint {
+			t.Errorf("Validate(%q) = %v, want hint %q", tmpl, err, hint)
+		}
 	}
 }
 

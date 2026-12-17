@@ -180,7 +180,7 @@ func assertFileHas(t *testing.T, path, want string) {
 		t.Fatalf("step did not run (no witness %s): %v", filepath.Base(path), err)
 	}
 	if !strings.Contains(string(b), want) {
-		t.Errorf("%s = %q, want it to contain target_db %q", filepath.Base(path), b, want)
+		t.Errorf("%s = %q, want it to contain the store name %q", filepath.Base(path), b, want)
 	}
 }
 

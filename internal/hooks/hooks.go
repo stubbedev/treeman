@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,8 +24,19 @@ import (
 	"github.com/stubbedev/treeman/internal/db/containerip"
 	"github.com/stubbedev/treeman/internal/procgroup"
 	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/pkg/safego"
 )
+
+// Worktree is the worktree a trigger's hooks run for: the repo's main
+// checkout, the worktree's path, whether it is the main worktree, and
+// the context its slug, ports and stores are exported from.
+type Worktree struct {
+	RepoRoot string
+	Path     string
+	IsMain   bool
+	Context  template.Context
+}
 
 // RunOutcome bundles every group's status.
 type RunOutcome struct {
@@ -94,8 +106,8 @@ func RunHooksOrphan(
 	ctx context.Context,
 	trigger Trigger,
 	entries []config.Action,
-	repoRoot, worktreePath, slug, logDir string,
-	isMain bool,
+	wt Worktree,
+	logDir string,
 	inheritedEnv map[string]string,
 	wait bool,
 ) (RunOutcome, error) {
@@ -103,12 +115,11 @@ func RunHooksOrphan(
 		return RunOutcome{}, nil
 	}
 	if logDir == "" {
-		return RunOutcome{}, fmt.Errorf("%s: run orphan hooks of %s: empty log dir", trigger, worktreePath)
+		return RunOutcome{}, fmt.Errorf("%s: run orphan hooks of %s: empty log dir", trigger, wt.Path)
 	}
 	return launch{
-		trigger: trigger, entries: entries, cwd: repoRoot, logDir: logDir,
-		repoRoot: repoRoot, worktreePath: worktreePath, slug: slug, isMain: isMain,
-		inheritedEnv: inheritedEnv, wait: wait,
+		trigger: trigger, entries: entries, cwd: wt.RepoRoot, logDir: logDir,
+		wt: wt, inheritedEnv: inheritedEnv, wait: wait,
 	}.run(ctx)
 }
 
@@ -129,8 +140,7 @@ func RunHooks(
 	ctx context.Context,
 	trigger Trigger,
 	entries []config.Action,
-	repoRoot, worktreePath, slug string,
-	isMain bool,
+	wt Worktree,
 	inheritedEnv map[string]string,
 	wait bool,
 ) (RunOutcome, error) {
@@ -138,20 +148,18 @@ func RunHooks(
 		return RunOutcome{}, nil
 	}
 	return launch{
-		trigger: trigger, entries: entries, cwd: worktreePath, logDir: WorktreeLogDir(worktreePath),
-		repoRoot: repoRoot, worktreePath: worktreePath, slug: slug, isMain: isMain,
-		inheritedEnv: inheritedEnv, wait: wait,
+		trigger: trigger, entries: entries, cwd: wt.Path, logDir: WorktreeLogDir(wt.Path),
+		wt: wt, inheritedEnv: inheritedEnv, wait: wait,
 	}.run(ctx)
 }
 
 type launch struct {
-	trigger                      Trigger
-	entries                      []config.Action
-	cwd, logDir                  string
-	repoRoot, worktreePath, slug string
-	isMain                       bool
-	inheritedEnv                 map[string]string
-	wait                         bool
+	trigger      Trigger
+	entries      []config.Action
+	cwd, logDir  string
+	wt           Worktree
+	inheritedEnv map[string]string
+	wait         bool
 }
 
 func (l launch) run(ctx context.Context) (RunOutcome, error) {
@@ -167,7 +175,7 @@ func (l launch) spawnAndWait(ctx context.Context) (RunOutcome, error) {
 	if err := os.MkdirAll(l.logDir, 0o755); err != nil {
 		return out, fmt.Errorf("create %s: %w", l.logDir, err)
 	}
-	env, err := buildEnv(ctx, l.inheritedEnv, l.cwd, l.repoRoot, l.worktreePath, l.slug, l.isMain)
+	env, err := buildEnv(ctx, l.inheritedEnv, l.cwd, l.wt)
 	if err != nil {
 		return out, err
 	}
@@ -370,31 +378,40 @@ func spawnDetached(cmdStr, cwd, logPath string, env []string, wait bool) (*procg
 
 // buildEnv assembles the env shipped to every hook subprocess of one
 // phase: shellenv.CommandEnv for cwd (the user's terminal env, including
-// cwd's direnv environment), overlaid with the treeman scoping vars
-// (TREEMAN_MAIN_ROOT, _WORKTREE, _SLUG, _IS_MAIN), which always win.
-// _IS_MAIN is "1" when this hook is firing for the repo root's main-wt
-// enrollment, "0" for any linked worktree.
+// cwd's direnv environment), overlaid with the treeman scoping vars,
+// which always win: TREEMAN_MAIN_ROOT, _WORKTREE, _SLUG, _IS_MAIN,
+// TREEMAN_PORT_<SLOT> for every allocated port slot, and
+// TREEMAN_STORE_<ID>_NAME for every store plus _HOST and _PORT where
+// the store is served at an address. _IS_MAIN is "1" when this hook is
+// firing for the repo root's main-wt enrollment, "0" for any linked
+// worktree.
 //
 // cwd is the hooks' working directory: the worktree normally, the repo
-// root for the lifecycle-orphan flow, where worktreePath is the deleted
+// root for the lifecycle-orphan flow, where wt.Path is the deleted
 // path, still surfaced so user scripts can reference it.
-func buildEnv(
-	ctx context.Context,
-	inheritedEnv map[string]string,
-	cwd, repoRoot, worktreePath, slug string,
-	isMain bool,
-) ([]string, error) {
+func buildEnv(ctx context.Context, inheritedEnv map[string]string, cwd string, wt Worktree) ([]string, error) {
 	merged, err := shellenv.CommandEnv(ctx, inheritedEnv, cwd)
 	if err != nil {
 		return nil, fmt.Errorf("hook environment: %w", err)
 	}
-	merged["TREEMAN_MAIN_ROOT"] = repoRoot
-	merged["TREEMAN_WORKTREE"] = worktreePath
-	merged["TREEMAN_SLUG"] = slug
-	if isMain {
+	merged["TREEMAN_MAIN_ROOT"] = wt.RepoRoot
+	merged["TREEMAN_WORKTREE"] = wt.Path
+	merged["TREEMAN_SLUG"] = wt.Context.Slug
+	if wt.IsMain {
 		merged["TREEMAN_IS_MAIN"] = "1"
 	} else {
 		merged["TREEMAN_IS_MAIN"] = "0"
+	}
+	for slot, port := range wt.Context.Ports {
+		merged["TREEMAN_PORT_"+strings.ToUpper(slot)] = strconv.Itoa(int(port))
+	}
+	for id, ref := range wt.Context.Stores {
+		prefix := "TREEMAN_STORE_" + strings.ToUpper(id) + "_"
+		merged[prefix+"NAME"] = ref.Name
+		if ref.Server != nil {
+			merged[prefix+"HOST"] = ref.Server.Host
+			merged[prefix+"PORT"] = strconv.Itoa(int(ref.Server.Port))
+		}
 	}
 	return shellenv.Flatten(merged), nil
 }

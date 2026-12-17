@@ -155,11 +155,11 @@ func buildRollbackConfig() *config.Config {
 			Dump:   config.DumpList{{Path: "fixtures-rb/seed-baked.sql"}},
 			Migrate: &config.Step{
 				Run: "./fixtures-rb/migrate.sh",
-				Env: map[string]string{"DB_DATABASE": "{target_db}", "MYSQL_CONTAINER": "treeman-e2e-mysql"},
+				Env: map[string]string{"DB_DATABASE": "{name}", "MYSQL_CONTAINER": "treeman-e2e-mysql"},
 			},
 			Rollback: &config.Step{
 				Run: "./fixtures-rb/rollback.sh",
-				Env: map[string]string{"DB_DATABASE": "{target_db}", "MYSQL_CONTAINER": "treeman-e2e-mysql"},
+				Env: map[string]string{"DB_DATABASE": "{name}", "MYSQL_CONTAINER": "treeman-e2e-mysql"},
 			},
 			Inputs: []config.Input{{Glob: "fixtures-rb/migrations/*.sql", Label: "migrations"}},
 		}},

@@ -80,7 +80,7 @@ INSERT INTO widgets (name) VALUES ('alpha'), ('beta'), ('gamma');`), 0o644); err
 				Migrate: &config.Step{
 					Run: migratePath + ` -path db/migrations -database "postgres://postgres:pgpw@127.0.0.1:15442/${DB_NAME}?sslmode=disable" up`,
 					Env: map[string]string{
-						"DB_NAME": "{target_db}",
+						"DB_NAME": "{name}",
 					},
 				},
 				Inputs: []config.Input{

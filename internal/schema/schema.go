@@ -53,18 +53,20 @@ func Reflect() *jsonschema.Schema {
 	s := r.Reflect(&config.Config{})
 	injectEngineEnum(s)
 	injectNamedConnections(s)
-	injectStoreIDs(s)
+	injectIDKeys(s, "stores", "ports")
 	return s
 }
 
-// injectStoreIDs constrains the keys of `stores:` to the id pattern
+// injectIDKeys constrains the keys of each named map to the id pattern
 // validation enforces.
-func injectStoreIDs(s *jsonschema.Schema) {
-	stores, ok := s.Properties.Get("stores")
-	if !ok {
-		panic("schema: the Config schema has no stores property")
+func injectIDKeys(s *jsonschema.Schema, maps ...string) {
+	for _, name := range maps {
+		prop, ok := s.Properties.Get(name)
+		if !ok {
+			panic("schema: the Config schema has no " + name + " property")
+		}
+		prop.PropertyNames = &jsonschema.Schema{Type: "string", Pattern: config.IDPattern.String()}
 	}
-	stores.PropertyNames = &jsonschema.Schema{Type: "string", Pattern: config.StoreIDPattern.String()}
 }
 
 // injectEngineEnum overwrites `stores.<id>.engine`'s enum with the

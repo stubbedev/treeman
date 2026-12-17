@@ -20,9 +20,9 @@ func TestRegistryForCarriesCustomCommands(t *testing.T) {
 				FilePattern:   "[0-9]*_*.rb",
 				EngineHint:    "mysql",
 				MigrateRun:    "bundle exec rake db:migrate",
-				MigrateEnv:    map[string]string{"DB_NAME": "{target_db}"},
+				MigrateEnv:    map[string]string{"DB_NAME": "{name}"},
 				RollbackRun:   "bundle exec rake db:rollback STEP=$TREEMAN_ROLLBACK_STEPS",
-				RollbackEnv:   map[string]string{"DB_NAME": "{target_db}"},
+				RollbackEnv:   map[string]string{"DB_NAME": "{name}"},
 			},
 			"marker-only": {
 				Markers: []string{"just-a-marker.txt"},
@@ -46,10 +46,10 @@ func TestRegistryForCarriesCustomCommands(t *testing.T) {
 	if got.MigrateRun != "bundle exec rake db:migrate" {
 		t.Errorf("MigrateRun = %q", got.MigrateRun)
 	}
-	if got.MigrateEnv["DB_NAME"] != "{target_db}" {
+	if got.MigrateEnv["DB_NAME"] != "{name}" {
 		t.Errorf("MigrateEnv = %v", got.MigrateEnv)
 	}
-	if got.RollbackRun == "" || got.RollbackEnv["DB_NAME"] != "{target_db}" {
+	if got.RollbackRun == "" || got.RollbackEnv["DB_NAME"] != "{name}" {
 		t.Errorf("rollback pair not carried: %q %v", got.RollbackRun, got.RollbackEnv)
 	}
 	if bare == nil || bare.MigrateRun != "" {

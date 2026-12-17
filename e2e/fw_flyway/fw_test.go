@@ -56,7 +56,7 @@ func TestFlywayEndToEnd(t *testing.T) {
 						flywayContainer,
 						wt,
 					),
-					Env: map[string]string{"DB_NAME": "{target_db}"},
+					Env: map[string]string{"DB_NAME": "{name}"},
 				},
 				Inputs: []config.Input{
 					{Glob: "sql/V*.sql", Label: "migrations"},

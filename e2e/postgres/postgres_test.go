@@ -447,7 +447,7 @@ func buildConfig() *config.Config {
 				Migrate: &config.Step{
 					Run: "./fixtures/migrate.sh",
 					Env: map[string]string{
-						"DB_DATABASE":  "{target_db}",
+						"DB_DATABASE":  "{name}",
 						"PG_CONTAINER": "treeman-e2e-postgres",
 					},
 				},

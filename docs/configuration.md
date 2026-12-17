@@ -76,8 +76,8 @@ stores:                                   # keyed by store id: [a-z][a-z0-9_]*
     migrate:                               # shell command + env-var redirects (point the CLI at the per-run template DB)
       run: "php artisan migrate --force"   # or a list of commands, each in its own subshell, chained with &&
       env:
-        DB_DATABASE: "{target_db}"
-        DB_TEST_DATABASE: "{target_db}"
+        DB_DATABASE: "{name}"
+        DB_TEST_DATABASE: "{name}"
     inputs:                                # files folded into the snapshot key; also watched for changes
       - { glob: "database/migrations/**/*.php", label: migrations }
       - composer.lock                      # bare string = glob with no label
@@ -146,22 +146,45 @@ notifications:
 
 ## Templated names
 
-Several config fields are template strings rendered with the
-worktree's slug:
+Several config fields are template strings rendered per worktree.
+Every token names what it refers to; none refers to a store or port by
+position:
 
-| Token | Example |
+| Token | Meaning |
 |---|---|
 | `{slug}` | `proj_123_33a85ab4` |
 | `{slug_dash}` | `proj-123-33a85ab4` |
 | `{slug_redis_queue}` | `9` — checksum-derived Redis DB index inside `connections.redis` `db_min`–`db_max` (default 6–15) |
 | `{slug_redis_cache}` | `12` — checksum-derived Redis DB index inside the same window, distinct from queue |
-| `{port_<name>}` | allocated port for the `ports:` slot `<name>` (e.g. `{port_octane}`) |
-| `{target_db}` | the rendered per-run DB name (only in `migrate.env` / `seed.env` / `rollback.env`) |
-| `{target_host}` / `{target_port}` | the server the step runs against (only in a MySQL database's `migrate.env` / `seed.env` / `rollback.env`) |
-| `{db:<index>}` | the rendered name of the `<index>`th store, stores sorted by id, in the current context (step env and patches) |
-| `{db_host:<index>}` / `{db_port:<index>}` | the server holding that MySQL store: the connection's `host` / `port`, or its private server while one serves the worktree (step env and patches) |
-| `{name}` | the store's rendered name (only in `workers.name`) |
+| `{port.<slot>}` | the worktree's port in the `ports:` slot (e.g. `{port.octane}`) |
+| `{store.<id>.name}` | the store's current name in this worktree |
+| `{store.<id>.host}` / `{store.<id>.port}` | where the store is served for this worktree: its connection's address, or its private server while one serves the worktree (MySQL and Postgres stores) |
+| `{name}` | the store being built: its rendered name inside its `workers.name`, the database a step runs against inside its own `migrate` / `rollback` / `seed` env |
+| `{host}` / `{port}` | the server a step runs against (in a MySQL or Postgres store's step env) |
 | `{n}` | worker index, 1-based (only in `workers.name`) |
+
+Where each is valid:
+
+| Field | slug family | `{port.*}` | `{store.*}` | `{name}` `{host}` `{port}` | `{n}` |
+|---|---|---|---|---|---|
+| `stores.<id>.name`, `.main` | yes | no | no | no | no |
+| `stores.<id>.workers.name` | yes | no | no | `{name}` only | exactly once |
+| step `env` values | yes | yes | yes | yes | no |
+| `patches[].set` values | yes | yes | yes | no | no |
+| hook `run`, `cwd` | not templated; hooks get environment variables instead | | | | |
+
+A token that names an undeclared store or port slot fails at config
+load with the list of declared ones. Store ids and port slot names both
+match `^[a-z][a-z0-9_]*$`. The positional and underscore spellings of
+earlier versions (`{db:<index>}`, `{db_host:<index>}`,
+`{db_port:<index>}`, `{port_<slot>}`, `{target_db}`, `{target_host}`,
+`{target_port}`) fail to load with the token that replaced them.
+
+Hooks receive, next to `TREEMAN_MAIN_ROOT`, `TREEMAN_WORKTREE`,
+`TREEMAN_SLUG` and `TREEMAN_IS_MAIN`, a `TREEMAN_PORT_<SLOT>` variable
+for every allocated port slot and `TREEMAN_STORE_<ID>_NAME` for every
+store, plus `TREEMAN_STORE_<ID>_HOST` and `_PORT` where the store has
+an address (slot and id upper-cased).
 
 A store's `name` must contain `{slug}` or `{slug_dash}`, so each
 worktree gets its own namespace. The file engines are exempt, because
@@ -181,13 +204,13 @@ checked-out branch and of every other local branch, named from each
 store's `main` as prepare names them. A worker count is at most 128;
 `workers: auto` stops at 128 on larger machines.
 
-`{db:<index>}` is for a step that migrates more than one engine at once
-(Laravel runs MySQL and MongoDB migrations in one `php artisan migrate`).
-Every connection the step does not redirect falls through to the
-worktree's `.env`, i.e. the dev databases, so point each sibling at its
-own store. It resolves after each store's `main` applies, so the main
-worktree gets its `main` name and linked worktrees the slugged one.
-Indices follow the store ids in sorted order:
+`{store.<id>.name}` is for a step that migrates more than one engine at
+once (Laravel runs MySQL and MongoDB migrations in one `php artisan
+migrate`), and for patches, so a store's name is written once. Every
+connection the step does not redirect falls through to the worktree's
+`.env`, i.e. the dev databases, so point each sibling at its own store.
+It resolves after each store's `main` applies, so the main worktree gets
+its `main` name and linked worktrees the slugged one:
 
 ```yaml
 stores:
@@ -197,8 +220,8 @@ stores:
     migrate:
       run: "php artisan migrate --force"
       env:
-        DB_DATABASE: "{target_db}"
-        MONGO_DB_DATABASE: "{db:1}"   # stores.logs: ids sort app, logs
+        DB_DATABASE: "{name}"
+        MONGO_DB_DATABASE: "{store.logs.name}"
   logs:
     engine: mongodb
     name: "logs_testing_{slug}"
@@ -538,7 +561,7 @@ test:
   name: "myapp_test_{slug}"
   migrate:
     run: "bin/rails db:migrate"
-    env: { DB_NAME: "{target_db}" }
+    env: { DB_NAME: "{name}" }
   inputs:
     - { glob: "db/migrate/**/*.rb", label: migrations }
     - Gemfile.lock
@@ -555,7 +578,7 @@ test:
   name: "myapp_test_{slug}"
   migrate:
     run: "python manage.py migrate --noinput"
-    env: { DB_NAME: "{target_db}" }
+    env: { DB_NAME: "{name}" }
   inputs:
     - { glob: "**/migrations/[0-9]*_*.py", label: migrations }
     - poetry.lock
@@ -578,7 +601,7 @@ test:
     # database portion.
     run: 'migrate -path migrations -database "$DATABASE_URL" up'
     env:
-      DATABASE_URL: "postgres://user:password@127.0.0.1:5432/{target_db}?sslmode=disable"
+      DATABASE_URL: "postgres://user:password@127.0.0.1:5432/{name}?sslmode=disable"
   inputs:
     - { glob: "migrations/**/*.up.sql", label: migrations }
     - { glob: "services/*/migrations/**/*.up.sql", label: migrations }
@@ -598,7 +621,7 @@ test:
     run: "sqlx migrate run"
     env:
       # sqlx-cli reads DATABASE_URL natively.
-      DATABASE_URL: "postgres://user:password@127.0.0.1:5432/{target_db}?sslmode=disable"
+      DATABASE_URL: "postgres://user:password@127.0.0.1:5432/{name}?sslmode=disable"
   inputs:
     # every matched file is content-hashed, so an in-place edit
     # moves the fingerprint and rebuilds the snapshot.
@@ -651,15 +674,15 @@ stores:
     workers: auto
     migrate:
       run: php artisan migrate --force
-      env: {DB_DATABASE: "{target_db}", DB_HOST: "{target_host}", DB_PORT: "{target_port}"}
+      env: {DB_DATABASE: "{name}", DB_HOST: "{host}", DB_PORT: "{port}"}
 patches:
   - file: .env.testing
     format: dotenv
-    set: {DB_DATABASE: "{db:0}", DB_HOST: "{db_host:0}", DB_PORT: "{db_port:0}"}
+    set: {DB_DATABASE: "{store.test.name}", DB_HOST: "{store.test.host}", DB_PORT: "{store.test.port}"}
 ```
 
 Inside a private server the databases carry a fixed pseudo slug, so one
-template datadir serves every worktree; `{db:<index>}` renders that
+template datadir serves every worktree; `{store.<id>.name}` renders that
 name while the server serves the worktree. Template datadirs live next
 to the treeman store and are removed with their snapshot.
 

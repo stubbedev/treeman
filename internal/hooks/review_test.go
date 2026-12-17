@@ -11,6 +11,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/procgroup"
+	"github.com/stubbedev/treeman/internal/template"
 )
 
 func TestRunHooksStopsStartedGroupsWhenALaterSpawnFails(t *testing.T) {
@@ -21,7 +22,7 @@ func TestRunHooksStopsStartedGroupsWhenALaterSpawnFails(t *testing.T) {
 	out, err := RunHooks(context.Background(), CreateBeforeEngines, []config.Action{
 		{Run: []string{"sleep 300"}},
 		{Run: []string{"true"}},
-	}, wt, wt, "slug", false, emptyEnv(), true)
+	}, linked(wt), emptyEnv(), true)
 	if err == nil {
 		t.Fatal("a group whose log cannot be opened must fail the phase")
 	}
@@ -37,7 +38,7 @@ func TestRunOrphanTriggerFailsOnAFailingHook(t *testing.T) {
 	root := t.TempDir()
 	_, _, err := RunOrphanTrigger(context.Background(), nil, 0, 0, DeleteAfterEngines,
 		[]config.Action{{Run: []string{"exit 3"}}},
-		root, filepath.Join(root, "gone"), "slug", t.TempDir(), false, emptyEnv())
+		Worktree{RepoRoot: root, Path: filepath.Join(root, "gone"), Context: template.Context{Slug: "slug"}}, t.TempDir(), emptyEnv())
 	if err == nil || !strings.Contains(err.Error(), "hook exited 3") {
 		t.Fatalf("err = %v, want the failing orphan hook", err)
 	}

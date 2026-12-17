@@ -338,7 +338,7 @@
             "type": "string"
           },
           "type": "object",
-          "description": "MigrateEnv is the env-var override map `treeman init` writes into\n`stores.\u003cid\u003e.migrate.env`. Each value may use the `{target_db}`\nplaceholder so the runtime substitutes the per-run template DB."
+          "description": "MigrateEnv is the env-var override map `treeman init` writes into\n`stores.\u003cid\u003e.migrate.env`. Each value may use the `{name}`\nplaceholder so the runtime substitutes the per-run template DB."
         },
         "rollback_run": {
           "type": "string",
@@ -1153,7 +1153,7 @@
       "required": [
         "run"
       ],
-      "description": "Step is one user-declared shell command executed against a target\ndatabase. Used by both `stores.\u003cid\u003e.migrate:` and\n`stores.\u003cid\u003e.seed:` — the same shape, different lifecycle slots.\n\nThe framework's CLI reads its target DB from its own config — for\nmost stacks that's a connection string the user already keeps in\n`.env` (or wires up in `config/database.yml`, `data-source.ts`,\netc.). Treeman builds per-worktree template databases with names\nlike `myapp_template_feature-x` and needs to redirect the command\nat *that* DB, not the one the committed `.env` references. The\n`Env` map says which env-var names to override; values are\nrendered through the same `template` pass that produces the\nper-run DB name. The scaffold convention is to set `DB_NAME`\n(Laravel's preset uses the framework-native `DB_DATABASE`); the\nuser weaves `${DB_NAME}` into the relevant slot of their Run\ncommand (typically inside a DSN) or wires their config to read\nit. Supported substitutions:\n\n\t{target_db}         — resolved per-run database name / key prefix\n\t{slug}              — the slug value\n\t{slug_dash}         — slug with underscores → hyphens\n\t{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)\n\t{slug_redis_cache}  — slug-derived Redis cache DB index (same window)\n\t{db:\u003cindex\u003e}        — rendered name of the \u003cindex\u003eth store (in\n\t                      StoreIDs order) in the current context,\n\t                      for a step that also migrates a sibling engine\n\nUnknown keys fail loud at config-load time. Treeman also exports\n`TREEMAN_TARGET_DB` to the subprocess unconditionally as a safety\nnet for tooling that wants the resolved name without a custom env\nmapping."
+      "description": "Step is one user-declared shell command executed against a target\ndatabase. Used by both `stores.\u003cid\u003e.migrate:` and\n`stores.\u003cid\u003e.seed:` — the same shape, different lifecycle slots.\n\nThe framework's CLI reads its target DB from its own config — for\nmost stacks that's a connection string the user already keeps in\n`.env` (or wires up in `config/database.yml`, `data-source.ts`,\netc.). Treeman builds per-worktree template databases with names\nlike `myapp_template_feature-x` and needs to redirect the command\nat *that* DB, not the one the committed `.env` references. The\n`Env` map says which env-var names to override; values are\nrendered through the same `template` pass that produces the\nper-run DB name. The scaffold convention is to set `DB_NAME`\n(Laravel's preset uses the framework-native `DB_DATABASE`); the\nuser weaves `${DB_NAME}` into the relevant slot of their Run\ncommand (typically inside a DSN) or wires their config to read\nit. Supported substitutions:\n\n\t{name}              — resolved per-run database name / key prefix\n\t{host}, {port}      — the server the step runs against (MySQL and\n\t                      Postgres stores)\n\t{slug}              — the slug value\n\t{slug_dash}         — slug with underscores → hyphens\n\t{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)\n\t{slug_redis_cache}  — slug-derived Redis cache DB index (same window)\n\t{port.\u003cslot\u003e}       — the worktree's port in a `ports:` slot\n\t{store.\u003cid\u003e.name}   — the current name of any store in this\n\t                      worktree, for a step that also migrates a\n\t                      sibling engine\n\t{store.\u003cid\u003e.host},\n\t{store.\u003cid\u003e.port}   — where that store is served (MySQL and\n\t                      Postgres stores)\n\nUnknown keys fail loud at config-load time. Treeman also exports\n`TREEMAN_TARGET_DB` to the subprocess unconditionally as a safety\nnet for tooling that wants the resolved name without a custom env\nmapping."
     },
     "StoreConfig": {
       "properties": {
@@ -1239,7 +1239,7 @@
         },
         "server": {
           "$ref": "#/$defs/ServerMode",
-          "description": "Server selects where the store's source and workers are served.\n`shared` (default) uses the configured connection. `private`\nserves them from a private mysqld while the shared server is\nstill building them, so a new worktree or a migration change is\nusable in seconds. The private server boots on a reflink copy of\na template datadir built once per migration fingerprint; the\ndaemon builds the shared copies in the background, points the\npatches back at the shared server and stops the private one once\nno client uses it. Patches reach the store through `{db:\u003ci\u003e}`,\n`{db_host:\u003ci\u003e}` and `{db_port:\u003ci\u003e}`; `migrate.env` / `seed.env`\nmust point at `{target_host}` / `{target_port}`. MySQL with\n`workers`, `port` and a container connection only."
+          "description": "Server selects where the store's source and workers are served.\n`shared` (default) uses the configured connection. `private`\nserves them from a private mysqld while the shared server is\nstill building them, so a new worktree or a migration change is\nusable in seconds. The private server boots on a reflink copy of\na template datadir built once per migration fingerprint; the\ndaemon builds the shared copies in the background, points the\npatches back at the shared server and stops the private one once\nno client uses it. Patches reach the store through\n`{store.\u003cid\u003e.name}`, `{store.\u003cid\u003e.host}` and `{store.\u003cid\u003e.port}`;\n`migrate.env` / `seed.env` must point at `{host}` / `{port}`. MySQL with\n`workers`, `port` and a container connection only."
         },
         "port": {
           "type": "string",
@@ -1425,8 +1425,12 @@
       "additionalProperties": {
         "$ref": "#/$defs/PortSpec"
       },
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
       "type": "object",
-      "description": "Ports declares per-worktree port slots. Each entry is a named\nslot with a port range; treeman allocates a free port per slot\nat `worktree create` time and exposes it via the `{port_\u003cname\u003e}`\ntemplate token (usable in `patches[].set[*]` values).\nPersisted in SQLite so the assignment survives across daemon\nrestarts; freed on `worktree delete`.\n\nUse slot names that match the role they fill in your app (e.g.\n`octane`, `webpack`, `reverb`) — the name shows up in every\n`{port_\u003cname\u003e}` reference and in `wt show` output."
+      "description": "Ports declares per-worktree port slots. Each entry is a named\nslot with a port range; treeman allocates a free port per slot\nat `worktree create` time and exposes it via the `{port.\u003cslot\u003e}`\ntemplate token (usable in `patches[].set[*]` and step `env`\nvalues) and the TREEMAN_PORT_\u003cSLOT\u003e variable of hooks.\nPersisted in SQLite so the assignment survives across daemon\nrestarts; freed on `worktree delete`.\n\nUse slot names that match the role they fill in your app (e.g.\n`octane`, `webpack`, `reverb`) — the name shows up in every\n`{port.\u003cslot\u003e}` reference and in `wt show` output. A slot name\nmatches ^[a-z][a-z0-9_]*$, like a store id."
     }
   },
   "additionalProperties": false,

@@ -92,7 +92,7 @@ func TestRedisVariantsEndToEnd(t *testing.T) {
 
 func buildConfig(v variant) *config.Config {
 	seedEnv := map[string]string{
-		"REDIS_PREFIX":   "{target_db}",
+		"REDIS_PREFIX":   "{name}",
 		"EXEC_CONTAINER": v.execContainer,
 	}
 	if v.targetHost != "" {

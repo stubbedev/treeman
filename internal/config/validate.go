@@ -49,15 +49,15 @@ func (c *Config) Validate() error {
 		errs = appendIfErr(errs, r.validate("connections.redis."+name))
 	}
 
-	dbServers := c.DBServers()
-	ports := c.PortSlotNames()
+	refs := c.refs()
+	ports := refs.Ports
 	for _, id := range c.StoreIDs() {
 		d := c.Stores[id]
 		path := "stores." + id
-		if !StoreIDPattern.MatchString(id) {
-			errs = append(errs, fmt.Errorf("%s: store id %q must match %s", path, id, StoreIDPattern))
+		if !IDPattern.MatchString(id) {
+			errs = append(errs, fmt.Errorf("%s: store id %q must match %s", path, id, IDPattern))
 		}
-		errs = appendIfErr(errs, d.validate(path, dbServers))
+		errs = appendIfErr(errs, d.validate(path, refs))
 		errs = appendIfErr(errs, c.validateConnectionSelector(path, &d))
 		errs = append(errs, c.validatePrivateServer(path, d, ports)...)
 		errs = appendIfErr(errs, c.validateMain(path, d))
@@ -68,9 +68,7 @@ func (c *Config) Validate() error {
 	}
 
 	for i := range c.Patches {
-		errs = appendIfErr(errs, validatePatch(c.Patches[i], fmt.Sprintf("patches[%d]", i), template.Scope{
-			AllowedPorts: ports, DBCount: len(dbServers), DBServers: dbServers,
-		}))
+		errs = appendIfErr(errs, validatePatch(c.Patches[i], fmt.Sprintf("patches[%d]", i), template.Scope{Refs: &refs}))
 	}
 
 	errs = appendIfErr(errs, validateNotifications(c.Notifications))
@@ -102,8 +100,8 @@ func validateNotifications(n NotificationsConfig) error {
 
 // PortSlotNames returns the declared port slot names in stable
 // (sorted) order. Used by config-load validation to decide which
-// `{port_<name>}` tokens patches may reference, and by the
-// allocator to drive its per-slot allocation loop.
+// `{port.<slot>}` tokens may be referenced, and by the allocator to
+// drive its per-slot allocation loop.
 func (c *Config) PortSlotNames() []string {
 	if len(c.Ports) == 0 {
 		return nil
@@ -116,7 +114,10 @@ func (c *Config) PortSlotNames() []string {
 	return names
 }
 
-var StoreIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+// IDPattern is what a store id and a port slot name match, so each
+// reads the same in a `{store.<id>.*}` / `{port.<slot>}` token and in
+// the TREEMAN_STORE_<ID>_* / TREEMAN_PORT_<SLOT> variables of commands.
+var IDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // validatePrivateServer checks what `server: private` needs beyond the
 // store itself: a container-backed MySQL connection and a declared
@@ -176,34 +177,44 @@ func (c *Config) validateMain(path string, d StoreConfig) error {
 	return nil
 }
 
-// DBServers reports, in StoreIDs order, which stores live on a network
-// server that `{db_host:<i>}` / `{db_port:<i>}` resolve.
-func (c *Config) DBServers() []bool {
-	ids := c.StoreIDs()
-	out := make([]bool, len(ids))
-	for i, id := range ids {
-		fam, _ := engine.Canonical(c.Stores[id].Engine)
-		out[i] = fam == engine.FamilyMySQL
+// refs is what `{port.<slot>}` and `{store.<id>.*}` may reference:
+// every port slot and every store, each store mapped to whether
+// `{store.<id>.host}` / `.port` resolve for it.
+func (c *Config) refs() template.Refs {
+	stores := make(map[string]bool, len(c.Stores))
+	for id, d := range c.Stores {
+		fam, _ := engine.Canonical(d.Engine)
+		stores[id] = fam.HasHostPort()
 	}
-	return out
+	return template.Refs{Ports: c.PortSlotNames(), Stores: stores}
 }
 
 // Server is the address the connection's host and port configure,
 // with the documented defaults of 127.0.0.1 and 3306.
 func (c *MysqlConn) Server() template.Server {
-	srv := template.Server{Host: c.Host, Port: c.Port}
+	return serverOrDefault(c.Host, c.Port, 3306)
+}
+
+// Server is the address the connection's host and port configure,
+// with the documented defaults of 127.0.0.1 and 5432.
+func (c *PostgresConn) Server() template.Server {
+	return serverOrDefault(c.Host, c.Port, 5432)
+}
+
+func serverOrDefault(host string, port, defaultPort uint16) template.Server {
+	srv := template.Server{Host: host, Port: port}
 	if srv.Host == "" {
 		srv.Host = "127.0.0.1"
 	}
 	if srv.Port == 0 {
-		srv.Port = 3306
+		srv.Port = defaultPort
 	}
 	return srv
 }
 
 func validatePortSlot(name string, spec PortSpec) error {
-	if name == "" {
-		return errors.New("ports: slot name must be non-empty")
+	if !IDPattern.MatchString(name) {
+		return fmt.Errorf("ports.%s: slot name %q must match %s", name, name, IDPattern)
 	}
 	if spec.Range.Min == 0 || spec.Range.Max == 0 {
 		return fmt.Errorf("ports[%s]: range [min, max] must be non-zero", name)
@@ -290,7 +301,7 @@ func (w *WorkersSpec) validate(path string) []error {
 // teardown matches workers as <before {n}><digits><after {n}>, so a
 // second {n} would make its names unmatchable.
 func validateWorkersName(path, tmpl string) error {
-	if err := validateTemplate(path, tmpl, template.Scope{AllowN: true, AllowName: true}); err != nil {
+	if err := validateTemplate(path, tmpl, template.Scope{N: true, Name: true}); err != nil {
 		return err
 	}
 	keys, err := template.Keys(tmpl)
@@ -491,9 +502,9 @@ func (d StoreConfig) validateName(fam engine.Family, path string) error {
 // validate enforces that Engine is present and recognized, that the
 // name is usable for the engine, and that every template string only
 // references placeholders the rendering stage actually populates. The
-// template checks catch typos (`{target-db}`, `{slag}`, `{n}` outside
+// template checks catch typos (`{slag}`, `{n}` outside
 // workers.name) at load time instead of at the first prepare run.
-func (d StoreConfig) validate(path string, dbServers []bool) error {
+func (d StoreConfig) validate(path string, refs template.Refs) error {
 	if d.Engine == "" {
 		return fmt.Errorf("%s: engine is required (one of: %s)", path, engine.KnownList())
 	}
@@ -509,12 +520,7 @@ func (d StoreConfig) validate(path string, dbServers []bool) error {
 	}
 
 	var errs []error
-	stepEnv := template.Scope{
-		AllowTargetDB:     true,
-		AllowTargetServer: fam == engine.FamilyMySQL,
-		DBCount:           len(dbServers),
-		DBServers:         dbServers,
-	}
+	stepEnv := template.Scope{Name: true, Server: fam.HasHostPort(), Refs: &refs}
 	for _, step := range d.steps() {
 		for k, v := range step.Env {
 			errs = appendIfErr(errs, validateTemplate(fmt.Sprintf("%s.%s.env[%s]", path, step.name, k), v, stepEnv))
@@ -610,7 +616,7 @@ func (d StoreConfig) validateServer(path string) []error {
 		if step.name == "rollback" {
 			continue
 		}
-		for _, token := range []string{"{target_host}", "{target_port}"} {
+		for _, token := range []string{"{host}", "{port}"} {
 			if !envReferences(step.Env, token) {
 				errs = append(errs, fmt.Errorf(
 					"%s.%s.env: server: %s builds the template on a private server, so a value must use %s",

@@ -39,7 +39,7 @@ func TestRunErrorMentionsSeedLabelWhenSeed(t *testing.T) {
 	}
 }
 
-// TestRunSubstitutesTargetDB checks that {target_db} in env values is
+// TestRunSubstitutesTargetDB checks that {name} in env values is
 // replaced with the resolved DB name before exec. Uses shell builtin
 // `echo` so the test doesn't depend on PATH being populated.
 func TestRunSubstitutesTargetDB(t *testing.T) {
@@ -48,8 +48,8 @@ func TestRunSubstitutesTargetDB(t *testing.T) {
 		FromMigrate(config.Step{
 			Run: `echo "DB_DATABASE=$DB_DATABASE"; echo "DB_TEST_DATABASE=$DB_TEST_DATABASE"; echo "PLAIN=$PLAIN"; echo "TREEMAN_TARGET_DB=$TREEMAN_TARGET_DB"`,
 			Env: map[string]string{
-				"DB_DATABASE":      "{target_db}",
-				"DB_TEST_DATABASE": "literal_{target_db}_suffix",
+				"DB_DATABASE":      "{name}",
+				"DB_TEST_DATABASE": "literal_{name}_suffix",
 				"PLAIN":            "no-placeholder",
 			},
 		}),

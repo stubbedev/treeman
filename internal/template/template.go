@@ -1,45 +1,36 @@
 // Package template renders the `{key}` placeholders used by
 // `.treeman.yaml`'s patches `set:` map, store `name:` / `main:` /
-// `workers.name:` strings, and `migrate.env:` / `seed.env:` value
-// templates.
+// `workers.name:` strings, and store step `env:` values.
 //
 // Known keys:
 //
-//	{slug}              — the slug value (e.g. proj_1234)
-//	{slug_dash}         — underscores replaced with hyphens
-//	{slug_redis_queue}  — cksum-derived DB index inside the context's
-//	                     connections.redis db_min..db_max window
-//	                     (default 6..15)
-//	{slug_redis_cache}  — same window, distinct from queue
-//	{n}                 — test worker index (only valid when
-//	                     `.WithN()` was used on the context)
-//	{name}              — the store's rendered name, inside its
-//	                     `workers.name` (only valid when `.WithName()`
-//	                     was used on the context)
-//	{target_db}         — resolved per-run database name / key prefix
-//	                     (only valid when `.WithTargetDB()` was used —
-//	                     i.e. inside `migrate.env:` / `seed.env:` values
-//	                     after the store `name` rendered)
-//	{port_<name>}       — per-worktree port for the slot named `<name>`
-//	                     declared in the top-level `ports:` block. Only
-//	                     valid when `.WithPorts()` populated the context.
-//	{target_host}       — host of the server the step runs against
-//	{target_port}       — port of the server the step runs against
-//	                     (both only valid when `.WithTargetServer()` was
-//	                     used, i.e. inside a MySQL database's step env)
-//	{db:<index>}        — the rendered namespace of the <index>th store
-//	                     (stores in id order) in the current context.
-//	                     Only valid when `.WithDBs()` populated the
-//	                     context: step env values and patches.
-//	{db_host:<index>}   — host of the server holding the <index>th store
-//	{db_port:<index>}   — port of the server holding the <index>th store
-//	                     (both only for a MySQL database; an ephemeral
-//	                     server replaces the configured one while it
-//	                     serves the worktree)
+//	{slug}               — the slug value (e.g. proj_1234)
+//	{slug_dash}          — underscores replaced with hyphens
+//	{slug_redis_queue}   — cksum-derived DB index inside the context's
+//	                      connections.redis db_min..db_max window
+//	                      (default 6..15)
+//	{slug_redis_cache}   — same window, distinct from queue
+//	{port.<slot>}        — the worktree's port in the `ports:` slot
+//	                      (only valid when `.WithPorts()` declared it)
+//	{store.<id>.name}    — the store's current name in this worktree
+//	{store.<id>.host}    — host of the server holding the store
+//	{store.<id>.port}    — port of the server holding the store
+//	                      (all three only valid when `.WithStores()`
+//	                      declared the store; host and port only for a
+//	                      store served at an address)
+//	{name}               — the store being built: its rendered name
+//	                      inside its `workers.name`, the database a
+//	                      step runs against inside its step `env`
+//	                      (only valid when `.WithName()` was used)
+//	{host}, {port}       — the server a step runs against (only valid
+//	                      when `.WithServer()` was used)
+//	{n}                  — worker index (only valid when `.WithN()`
+//	                      was used)
 //
-// Unknown keys fail loudly (RenderError.UnknownKey) so a YAML typo
-// doesn't silently render as empty and quietly break some downstream
-// query.
+// Unknown keys fail loudly (RenderError) so a YAML typo doesn't
+// silently render as empty and quietly break some downstream query.
+// A key an earlier config format used fails with the key that
+// replaced it.
 package template
 
 import (
@@ -61,22 +52,14 @@ type Context struct {
 	HasN         bool
 	Name         string // valid only when HasName is true
 	HasName      bool
-	TargetDB     string // valid only when HasTargetDB is true
-	HasTargetDB  bool
-	TargetServer *Server // nil outside a step that targets a network server
+	Server       *Server // nil outside a step that targets a network server
 	// Ports holds per-worktree port assignments keyed by the slot
-	// name declared in the top-level `ports:` block. Tokens of the
-	// form `{port_<name>}` resolve to ports[name]. Empty map means
-	// "no ports allocated for this context"; rendering a `{port_*}`
-	// token against an empty map returns RenderError.UnknownKey.
+	// name declared in the top-level `ports:` block.
 	Ports map[string]uint16
-	// DBs holds the rendered namespace (database name, key prefix or
-	// file path) of every store in this context,
-	// in StoreIDs order. Tokens of the form `{db:<index>}`
-	// resolve to DBs[index], so a step that migrates several engines at
-	// once can point each sibling connection at its own per-context
-	// namespace instead of the worktree's `.env` (#132).
-	DBs []DB
+	// Stores holds every store of this context keyed by its id, so a
+	// step or patch can point at a sibling store's current name and
+	// address instead of repeating it.
+	Stores map[string]StoreRef
 }
 
 // Server is the network address a database is reached at.
@@ -85,9 +68,9 @@ type Server struct {
 	Port uint16
 }
 
-// DB is one store as the context sees it: its rendered
-// namespace and, for a network engine, the server that holds it.
-type DB struct {
+// StoreRef is one store as the context sees it: its rendered name
+// and, for a store served at an address, the server that holds it.
+type StoreRef struct {
 	Name   string
 	Server *Server
 }
@@ -103,35 +86,24 @@ func FromSlug(s slug.Slug, redisDBRange slug.RedisDBRange) Context {
 	}
 }
 
-// WithN returns a copy with the paratest replica index set.
+// WithN returns a copy with the worker index set.
 func (c Context) WithN(n int) Context {
 	c.N = n
 	c.HasN = true
 	return c
 }
 
-// WithName returns a copy whose `{name}` resolves to the store's
-// rendered name, for its workers' name template.
+// WithName returns a copy whose `{name}` resolves to the name of the
+// store being built.
 func (c Context) WithName(name string) Context {
 	c.Name = name
 	c.HasName = true
 	return c
 }
 
-// WithTargetDB returns a copy with the resolved per-run database
-// name / key prefix set. Used by the migration runner so
-// `migrate.env:` / `seed.env:` values can reference `{target_db}`
-// after the store `name` already rendered.
-func (c Context) WithTargetDB(db string) Context {
-	c.TargetDB = db
-	c.HasTargetDB = true
-	return c
-}
-
-// WithTargetServer returns a copy whose `{target_host}` and
-// `{target_port}` resolve to srv.
-func (c Context) WithTargetServer(srv Server) Context {
-	c.TargetServer = &srv
+// WithServer returns a copy whose `{host}` and `{port}` resolve to srv.
+func (c Context) WithServer(srv Server) Context {
+	c.Server = &srv
 	return c
 }
 
@@ -142,37 +114,42 @@ func (c Context) WithPorts(ports map[string]uint16) Context {
 		c.Ports = nil
 		return c
 	}
-	dup := make(map[string]uint16, len(ports))
-	maps.Copy(dup, ports)
-	c.Ports = dup
+	c.Ports = maps.Clone(ports)
 	return c
 }
 
-// WithDBs returns a copy with the per-context namespaces of every
-// store set, in StoreIDs order.
-func (c Context) WithDBs(dbs []DB) Context {
-	c.DBs = slices.Clone(dbs)
+// WithStores returns a copy with every store of the context set,
+// keyed by store id.
+func (c Context) WithStores(stores map[string]StoreRef) Context {
+	c.Stores = maps.Clone(stores)
 	return c
 }
 
-// RenderError reports a typo or unsupported key in a template.
+// RenderError reports a typo, an unsupported key or an unmatched `{`
+// in a template. Hint, when set, names what to write instead or the
+// valid choices.
 type RenderError struct {
-	UnknownKey  string
+	Key         string
+	Hint        string
 	UnmatchedAt int
 }
 
 func (e *RenderError) Error() string {
-	if e.UnknownKey != "" {
-		return "unknown template key: " + e.UnknownKey
+	if e.Key == "" {
+		return fmt.Sprintf("unmatched '{' at offset %d", e.UnmatchedAt)
 	}
-	return fmt.Sprintf("unmatched '{' at offset %d", e.UnmatchedAt)
+	msg := "unknown template key {" + e.Key + "}"
+	if e.Hint != "" {
+		msg += " (" + e.Hint + ")"
+	}
+	return msg
 }
 
 // Render replaces every `{key}` in `tmpl` with the matching field
 // from ctx. Errors when an unknown key is encountered or a `{` has
 // no closing `}`.
 func Render(tmpl string, ctx Context) (string, error) {
-	return renderWith(tmpl, func(key string) (string, bool) { return lookup(key, ctx) })
+	return renderWith(tmpl, ctx.lookup)
 }
 
 // RenderMap renders the same `{key}` placeholder syntax as Render but
@@ -182,9 +159,11 @@ func Render(tmpl string, ctx Context) (string, error) {
 // introducing a second engine. Unknown keys fail loudly, same as
 // Render, so a typo in a status format surfaces immediately.
 func RenderMap(tmpl string, vals map[string]string) (string, error) {
-	return renderWith(tmpl, func(key string) (string, bool) {
-		v, ok := vals[key]
-		return v, ok
+	return renderWith(tmpl, func(key string) (string, error) {
+		if v, ok := vals[key]; ok {
+			return v, nil
+		}
+		return "", &RenderError{Key: key}
 	})
 }
 
@@ -192,19 +171,19 @@ func RenderMap(tmpl string, vals map[string]string) (string, error) {
 // and with repeats. Errors on an unmatched `{`.
 func Keys(tmpl string) ([]string, error) {
 	var keys []string
-	_, err := renderWith(tmpl, func(key string) (string, bool) {
+	_, err := renderWith(tmpl, func(key string) (string, error) {
 		keys = append(keys, key)
-		return "", true
+		return "", nil
 	})
 	return keys, err
 }
 
 // renderWith is the shared `{key}` scanner. lookup resolves a key to
-// its replacement; returning ok=false triggers RenderError.UnknownKey.
-// A `${...}` sequence is PASSED THROUGH untouched — dollar-braced
-// interpolation belongs to the env layer (envfile.ExpandVars), which
-// runs after {key} rendering (#78).
-func renderWith(tmpl string, lookup func(key string) (string, bool)) (string, error) {
+// its replacement or the error that rejects it. A `${...}` sequence is
+// PASSED THROUGH untouched — dollar-braced interpolation belongs to
+// the env layer (envfile.ExpandVars), which runs after {key} rendering
+// (#78).
+func renderWith(tmpl string, lookup func(key string) (string, error)) (string, error) {
 	var b strings.Builder
 	b.Grow(len(tmpl))
 	i := 0
@@ -227,10 +206,9 @@ func renderWith(tmpl string, lookup func(key string) (string, bool)) (string, er
 		if end < 0 {
 			return "", &RenderError{UnmatchedAt: i}
 		}
-		key := rest[:end]
-		val, ok := lookup(key)
-		if !ok {
-			return "", &RenderError{UnknownKey: key}
+		val, err := lookup(rest[:end])
+		if err != nil {
+			return "", err
 		}
 		b.WriteString(val)
 		i += 1 + end + 1
@@ -238,149 +216,217 @@ func renderWith(tmpl string, lookup func(key string) (string, bool)) (string, er
 	return b.String(), nil
 }
 
-// Scope enables optional keys at validation time. Store `name`
-// strings render before the per-run DB name exists, so
-// `{target_db}` is illegal there; `migrate.env:` / `seed.env:`
-// values render after, so it's legal. `{n}` is only valid in
-// templates the paratest fan-out renders per replica. AllowedPorts
-// lists the slot names that `{port_<name>}` tokens may reference;
-// nil means "no port tokens allowed in this scope". DBCount is the
-// number of stores `{db:<index>}` may reference; 0
-// means "no db tokens allowed in this scope".
+// Scope names the optional keys a field may use, for validation at
+// config load. Store `name` strings render before any store exists,
+// so they take the empty Scope; `{n}` and `{name}` are only valid
+// where a store renders its workers or runs its steps. Refs is nil in
+// a field where `{port.<slot>}` and `{store.<id>.*}` are not valid.
 type Scope struct {
-	AllowN            bool
-	AllowName         bool
-	AllowTargetDB     bool
-	AllowTargetServer bool
-	AllowedPorts      []string
-	DBCount           int
-	DBServers         []bool
+	N      bool
+	Name   bool
+	Server bool
+	Refs   *Refs
+}
+
+// Refs is what `{port.<slot>}` and `{store.<id>.*}` may reference: the
+// declared port slots, and the declared store ids each mapped to
+// whether the store is served at a host and port.
+type Refs struct {
+	Ports  []string
+	Stores map[string]bool
 }
 
 // Validate checks that `tmpl` only references known keys allowed by
-// `sc`. Returns nil when the template would render cleanly with the
-// matching `WithN` / `WithTargetDB` / `WithPorts` already applied.
-// Use this at config-load time so a YAML typo (`{target-db}`,
-// `{slag}`, `{port_typo}`) is caught before a worktree create /
-// prepare run trips over it.
+// `sc`. Returns nil when the template would render cleanly in a
+// context holding everything sc allows. Use this at config-load time
+// so a YAML typo (`{slag}`, `{port.typo}`) is caught before a worktree
+// create / prepare run trips over it.
 func Validate(tmpl string, sc Scope) error {
 	ctx := FromSlug(slug.Slug{Value: "x"}, slug.DefaultRedisDBRange())
-	if sc.AllowN {
+	if sc.N {
 		ctx = ctx.WithN(0)
 	}
-	if sc.AllowName {
+	if sc.Name {
 		ctx = ctx.WithName("x")
 	}
-	if sc.AllowTargetDB {
-		ctx = ctx.WithTargetDB("x")
+	if sc.Server {
+		ctx = ctx.WithServer(Server{Host: "x", Port: 1})
 	}
-	if len(sc.AllowedPorts) > 0 {
-		ports := make(map[string]uint16, len(sc.AllowedPorts))
-		for _, name := range sc.AllowedPorts {
-			ports[name] = 1
+	if sc.Refs == nil {
+		if err := rejectRefs(tmpl); err != nil {
+			return err
 		}
-		ctx = ctx.WithPorts(ports)
+		_, err := Render(tmpl, ctx)
+		return err
 	}
-	if sc.AllowTargetServer {
-		ctx = ctx.WithTargetServer(Server{Host: "x", Port: 1})
-	}
-	if sc.DBCount > 0 {
-		ctx.DBs = make([]DB, sc.DBCount)
-		for i := range ctx.DBs {
-			if i < len(sc.DBServers) && sc.DBServers[i] {
-				ctx.DBs[i].Server = &Server{Host: "x", Port: 1}
-			}
-		}
-	}
-	_, err := Render(tmpl, ctx)
+	_, err := Render(tmpl, ctx.WithPorts(sc.Refs.ports()).WithStores(sc.Refs.stores()))
 	return err
 }
 
-func lookup(key string, ctx Context) (string, bool) {
+func rejectRefs(tmpl string) error {
+	keys, err := Keys(tmpl)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if strings.HasPrefix(key, portPrefix) || strings.HasPrefix(key, storePrefix) {
+			return &RenderError{Key: key, Hint: "not valid in this field"}
+		}
+	}
+	return nil
+}
+
+func (r Refs) ports() map[string]uint16 {
+	ports := make(map[string]uint16, len(r.Ports))
+	for _, name := range r.Ports {
+		ports[name] = 1
+	}
+	return ports
+}
+
+func (r Refs) stores() map[string]StoreRef {
+	stores := make(map[string]StoreRef, len(r.Stores))
+	for id, served := range r.Stores {
+		ref := StoreRef{Name: "x"}
+		if served {
+			ref.Server = &Server{Host: "x", Port: 1}
+		}
+		stores[id] = ref
+	}
+	return stores
+}
+
+const (
+	portPrefix  = "port."
+	storePrefix = "store."
+)
+
+// storeFields are the fields `{store.<id>.<field>}` resolves.
+var storeFields = []string{"name", "host", "port"}
+
+func (c Context) lookup(key string) (string, error) {
 	switch key {
 	case "slug":
-		return ctx.Slug, true
+		return c.Slug, nil
 	case "slug_dash":
-		return ctx.SlugDash, true
+		return c.SlugDash, nil
 	case "slug_redis_queue":
-		queueDB, _ := redisIndices(ctx)
-		return queueDB, true
+		queueDB, _ := c.redisIndices()
+		return queueDB, nil
 	case "slug_redis_cache":
-		_, cacheDB := redisIndices(ctx)
-		return cacheDB, true
+		_, cacheDB := c.redisIndices()
+		return cacheDB, nil
 	case "n":
-		if !ctx.HasN {
-			return "", false
+		if !c.HasN {
+			return "", &RenderError{Key: key}
 		}
-		return strconv.Itoa(ctx.N), true
+		return strconv.Itoa(c.N), nil
 	case "name":
-		if !ctx.HasName {
-			return "", false
+		if !c.HasName {
+			return "", &RenderError{Key: key}
 		}
-		return ctx.Name, true
+		return c.Name, nil
+	case "host", "port":
+		if c.Server == nil {
+			return "", &RenderError{Key: key}
+		}
+		return c.Server.field(key), nil
+	}
+	if slot, ok := strings.CutPrefix(key, portPrefix); ok {
+		return c.lookupPort(key, slot)
+	}
+	if rest, ok := strings.CutPrefix(key, storePrefix); ok {
+		return c.lookupStore(key, rest)
+	}
+	return "", &RenderError{Key: key, Hint: c.replacement(key)}
+}
+
+func (c Context) lookupPort(key, slot string) (string, error) {
+	port, ok := c.Ports[slot]
+	if !ok {
+		return "", &RenderError{Key: key, Hint: declared("ports: slots", slices.Sorted(maps.Keys(c.Ports)))}
+	}
+	return strconv.Itoa(int(port)), nil
+}
+
+func (c Context) lookupStore(key, rest string) (string, error) {
+	id, field, ok := strings.Cut(rest, ".")
+	ref, known := c.Stores[id]
+	if !known {
+		return "", &RenderError{Key: key, Hint: declared("stores", c.storeIDs())}
+	}
+	if !ok || !slices.Contains(storeFields, field) {
+		return "", &RenderError{Key: key, Hint: "a store's fields are " + strings.Join(storeFields, ", ")}
+	}
+	if field == "name" {
+		return ref.Name, nil
+	}
+	if ref.Server == nil {
+		return "", &RenderError{Key: key, Hint: fmt.Sprintf("store %q is not served at a host and port", id)}
+	}
+	return ref.Server.field(field), nil
+}
+
+func (s Server) field(name string) string {
+	if name == "host" {
+		return s.Host
+	}
+	return strconv.Itoa(int(s.Port))
+}
+
+func (c Context) storeIDs() []string {
+	return slices.Sorted(maps.Keys(c.Stores))
+}
+
+func declared(what string, names []string) string {
+	if len(names) == 0 {
+		return "no " + what + " are declared"
+	}
+	return "declared " + what + ": " + strings.Join(names, ", ")
+}
+
+// replacement names the key that replaced a key of an earlier config
+// format (#274), or "" for a key that never existed. A positional
+// `{db:<index>}` names the store at that index in id order, the order
+// it resolved in.
+func (c Context) replacement(key string) string {
+	switch key {
 	case "target_db":
-		if !ctx.HasTargetDB {
-			return "", false
-		}
-		return ctx.TargetDB, true
+		return replacedBy("{name}")
 	case "target_host":
-		if ctx.TargetServer == nil {
-			return "", false
-		}
-		return ctx.TargetServer.Host, true
+		return replacedBy("{host}")
 	case "target_port":
-		if ctx.TargetServer == nil {
-			return "", false
-		}
-		return strconv.Itoa(int(ctx.TargetServer.Port)), true
+		return replacedBy("{port}")
 	}
-	if name, ok := strings.CutPrefix(key, "port_"); ok {
-		if port, exists := ctx.Ports[name]; exists {
-			return strconv.Itoa(int(port)), true
-		}
-		return "", false
+	if slot, ok := strings.CutPrefix(key, "port_"); ok {
+		return replacedBy("{" + portPrefix + slot + "}")
 	}
-	if idx, ok := strings.CutPrefix(key, "db:"); ok {
-		db, found := lookupDB(idx, ctx.DBs)
-		return db.Name, found
-	}
-	return lookupServer(key, ctx.DBs)
-}
-
-func redisIndices(ctx Context) (queueDB, cacheDB string) {
-	q, c := slug.Slug{Value: ctx.Slug}.RedisIndices(ctx.RedisDBRange)
-	return strconv.Itoa(int(q)), strconv.Itoa(int(c))
-}
-
-// lookupServer resolves `{db_host:<index>}` and `{db_port:<index>}`.
-func lookupServer(key string, dbs []DB) (string, bool) {
-	idx, isHost := strings.CutPrefix(key, "db_host:")
-	if !isHost {
-		var isPort bool
-		if idx, isPort = strings.CutPrefix(key, "db_port:"); !isPort {
-			return "", false
+	for _, positional := range positionalStoreKeys {
+		if idx, ok := strings.CutPrefix(key, positional.prefix); ok {
+			return replacedBy("{" + storePrefix + c.storeAt(idx) + "." + positional.field + "}")
 		}
 	}
-	db, found := lookupDB(idx, dbs)
-	if !found || db.Server == nil {
-		return "", false
-	}
-	if isHost {
-		return db.Server.Host, true
-	}
-	return strconv.Itoa(int(db.Server.Port)), true
+	return ""
 }
 
-// lookupDB resolves the `<index>` of a `{db:<index>}` token. Only a
-// plain decimal index inside the declared stores resolves; signs,
-// spaces and out-of-range indices are unknown keys.
-func lookupDB(idx string, dbs []DB) (DB, bool) {
-	if idx == "" || strings.Trim(idx, "0123456789") != "" {
-		return DB{}, false
-	}
+var positionalStoreKeys = []struct{ prefix, field string }{
+	{"db:", "name"}, {"db_host:", "host"}, {"db_port:", "port"},
+}
+
+func (c Context) storeAt(idx string) string {
+	ids := c.storeIDs()
 	n, err := strconv.Atoi(idx)
-	if err != nil || n >= len(dbs) {
-		return DB{}, false
+	if err != nil || n < 0 || n >= len(ids) {
+		return "<id>"
 	}
-	return dbs[n], true
+	return ids[n]
+}
+
+func replacedBy(key string) string {
+	return "replaced by " + key
+}
+
+func (c Context) redisIndices() (queueDB, cacheDB string) {
+	q, cache := slug.Slug{Value: c.Slug}.RedisIndices(c.RedisDBRange)
+	return strconv.Itoa(int(q)), strconv.Itoa(int(cache))
 }

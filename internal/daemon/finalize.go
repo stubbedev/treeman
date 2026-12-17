@@ -417,7 +417,7 @@ func finalizeWorktree(
 	// the main worktree's branch_scoped active DB is the bare,
 	// overlay-resolved name the root `.env` already targets).
 	// Ensure the declared port slots are allocated before patches/hooks
-	// render `{port_<name>}`. The CLI allocates at `wt create` time; an
+	// render `{port.<slot>}`. The CLI allocates at `wt create` time; an
 	// external `git worktree add` reaches finalize via the lifecycle
 	// watcher with no ports yet, so without this its patches/hooks would
 	// see empty port values. Allocate is idempotent — a no-op when the
@@ -702,9 +702,11 @@ func runFinalizeSetupPipeline(
 		return false, err
 	}
 	inputsWatcher().ensure(ctx, st, repoRoot, wtRoot, repoID, wtID)
-	if err := runTriggerActions(ctx, st, hooks.CreateBeforeEngines,
-		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
-		isMain, repoID, wtID, inheritedEnv); err != nil {
+	target := hookTarget{
+		cfg: cfg, repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID,
+		id: wt.Identity{Slug: sl, WtID: wtID, IsMain: isMain},
+	}
+	if err := runTriggerActions(ctx, st, hooks.CreateBeforeEngines, &cfg.Hooks, target, inheritedEnv); err != nil {
 		if ctx.Err() == nil {
 			return false, beforeEnginesFailure(err)
 		}
@@ -730,18 +732,14 @@ func runFinalizeSetupPipeline(
 	if stop, err := stopBefore(ctx, st, "post-hooks", repoID, wtID, prepErr); stop {
 		return err == nil, err
 	}
-	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines,
-		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
-		isMain, repoID, wtID, inheritedEnv); err != nil {
+	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines, &cfg.Hooks, target, inheritedEnv); err != nil {
 		return haltedDuringHooks(ctx, st, "after-setup", repoID, wtID, err)
 	}
 	for _, trigger := range afterSetup {
 		if stop, err := stopBefore(ctx, st, trigger.String()+" hooks", repoID, wtID, nil); stop {
 			return err == nil, err
 		}
-		err := runTriggerActions(ctx, st, trigger,
-			&cfg.Hooks, repoRoot, wtRoot, sl.Value,
-			isMain, repoID, wtID, inheritedEnv)
+		err := runTriggerActions(ctx, st, trigger, &cfg.Hooks, target, inheritedEnv)
 		if err == nil {
 			continue
 		}
@@ -1204,9 +1202,8 @@ func rePrepareForWatch(
 	if stop, err := stopBefore(ctx, st, "post-hooks", repoID, wtID, prepErr); stop {
 		return err
 	}
-	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines,
-		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
-		id.IsMain, repoID, wtID, inheritedEnv); err != nil {
+	target := hookTarget{cfg: &cfg, repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID, id: id}
+	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines, &cfg.Hooks, target, inheritedEnv); err != nil {
 		if _, err := haltedDuringHooks(ctx, st, "completion", repoID, wtID, err); err != nil {
 			return fmt.Errorf("post-hooks (watch-trigger): %w", err)
 		}
@@ -1365,9 +1362,13 @@ func teardownSetUpWorktree(ctx context.Context, st *State, req teardownRequest, 
 		return err
 	}
 	row := req.row
-	_ = runTriggerActions(ctx, st, hooks.DeleteBeforeEngines,
-		&cfg.Hooks, req.repoRoot, req.wtRoot, row.Slug,
-		row.IsMain, req.repoID, row.ID, inheritedEnv)
+	target := hookTarget{
+		cfg: &cfg, repoRoot: req.repoRoot, wtRoot: req.wtRoot, repoID: req.repoID,
+		id: wt.Identity{Slug: slug.Slug{Value: row.Slug}, WtID: row.ID, Branch: row.Branch, IsMain: row.IsMain},
+	}
+	if err := runTriggerActions(ctx, st, hooks.DeleteBeforeEngines, &cfg.Hooks, target, inheritedEnv); err != nil {
+		slog.Warn("teardown hooks failed; teardown continues", "trigger", hooks.DeleteBeforeEngines, "wt", req.wtRoot, "err", err)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1501,20 +1502,32 @@ func lowPriorityCommand(ctx context.Context, name string, args []string) *exec.C
 	return exec.CommandContext(ctx, prefix[0], cmdArgs...)
 }
 
+// hookTarget is the worktree a trigger's actions run for.
+type hookTarget struct {
+	cfg              *config.Config
+	repoRoot, wtRoot string
+	repoID           int64
+	id               wt.Identity
+}
+
+// worktree is the target as its hooks see it, built when a trigger
+// runs so an after-engines hook sees the private servers prepare just
+// started.
+func (t hookTarget) worktree(ctx context.Context, st *State) (hooks.Worktree, error) {
+	return wt.HookWorktree(ctx, st.Store, t.cfg, t.repoRoot, t.wtRoot, t.id)
+}
+
 // runTriggersActions runs each trigger's actions in order via
 // runTriggerActions, stopping at the first error.
 func runTriggersActions(
 	ctx context.Context,
 	st *State,
 	triggers []hooks.Trigger,
-	h *config.HooksConfig,
-	repoRoot, wtRoot, slugVal string,
-	isMain bool,
-	repoID, wtID int64,
+	target hookTarget,
 	inheritedEnv map[string]string,
 ) error {
 	for _, trigger := range triggers {
-		if err := runTriggerActions(ctx, st, trigger, h, repoRoot, wtRoot, slugVal, isMain, repoID, wtID, inheritedEnv); err != nil {
+		if err := runTriggerActions(ctx, st, trigger, &target.cfg.Hooks, target, inheritedEnv); err != nil {
 			return err
 		}
 	}
@@ -1526,18 +1539,19 @@ func runTriggerActions(
 	st *State,
 	trigger hooks.Trigger,
 	h *config.HooksConfig,
-	repoRoot, wtRoot, slugVal string,
-	isMain bool,
-	repoID, wtID int64,
+	target hookTarget,
 	inheritedEnv map[string]string,
 ) error {
 	actions := trigger.Actions(h)
 	if len(actions) == 0 {
 		return nil
 	}
+	hw, err := target.worktree(ctx, st)
+	if err != nil {
+		return fmt.Errorf("%s: %w", trigger, err)
+	}
 	progress.Report(ctx)
-	out, runIDs, err := hooks.RunTrigger(ctx, st.Store, repoID, wtID, trigger, actions,
-		repoRoot, wtRoot, slugVal, isMain, inheritedEnv)
+	out, runIDs, err := hooks.RunTrigger(ctx, st.Store, target.repoID, target.id.WtID, trigger, actions, hw, inheritedEnv)
 	progress.Report(ctx)
 	if summary, ok := ctx.Value(hookSummaryKey{}).(*hooks.Summary); ok {
 		summary.Record(trigger, out, runIDs)

@@ -143,7 +143,7 @@ stores:
       run:
         - "npm ci"
         - "npx prisma migrate deploy"
-      env: { DB_NAME: "{target_db}" }
+      env: { DB_NAME: "{name}" }
     seed:
       run: "npm run seed"
 `)
@@ -155,7 +155,7 @@ stores:
 	if want := "( npm ci ) && ( npx prisma migrate deploy )"; db.Migrate.Run != want {
 		t.Errorf("migrate.run = %q, want %q", db.Migrate.Run, want)
 	}
-	if db.Migrate.Env["DB_NAME"] != "{target_db}" {
+	if db.Migrate.Env["DB_NAME"] != "{name}" {
 		t.Errorf("migrate.env lost next to a list run: %#v", db.Migrate.Env)
 	}
 	if db.Seed.Run != "npm run seed" {
