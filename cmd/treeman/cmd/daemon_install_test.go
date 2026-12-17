@@ -70,7 +70,7 @@ func TestDaemonInstallSystemdWritesUnitAndEnables(t *testing.T) {
 	for _, want := range []string{
 		"[Install]", "WantedBy=default.target",
 		"[Service]", "ExecStart=", "Restart=on-failure", "Type=simple",
-		"[Unit]", "Description=Treeman per-worktree DB orchestrator daemon",
+		"[Unit]", "Description=treemand, the treeman daemon",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit missing %q:\n%s", want, unit)

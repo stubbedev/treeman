@@ -1,6 +1,6 @@
 # treeman
 
-**Isolated databases for every git worktree.**
+**Git worktree manager: navigation, per-worktree databases, on-demand services, hooks and git workflows.**
 
 A git worktree gives each branch its own checkout, but the checkout
 still points at the same development database. treeman gives every

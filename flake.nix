@@ -1,5 +1,5 @@
 {
-  description = "treeman — per-worktree DB orchestrator (Go v1.0+)";
+  description = "treeman — git worktree manager: navigation, per-worktree databases, on-demand services, hooks and git workflows";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

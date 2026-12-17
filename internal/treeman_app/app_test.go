@@ -7,12 +7,17 @@ import (
 	"testing"
 
 	"github.com/urfave/cli/v3"
+
+	"github.com/stubbedev/treeman/internal/version"
 )
 
 func TestCommandTree(t *testing.T) {
 	root := New()
 	if root.Name != "treeman" || root.Version == "" {
 		t.Fatalf("root = %q version=%q", root.Name, root.Version)
+	}
+	if root.Usage != version.Tagline {
+		t.Errorf("root usage = %q, want the tagline %q", root.Usage, version.Tagline)
 	}
 	commands := map[string]*cli.Command{}
 	for _, c := range root.Commands {

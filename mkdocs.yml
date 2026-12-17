@@ -1,5 +1,5 @@
 site_name: treeman
-site_description: Isolated databases for every git worktree.
+site_description: Git worktree manager: navigation, per-worktree databases, on-demand services, hooks and git workflows.
 site_url: https://stubbedev.github.io/treeman/
 repo_url: https://github.com/stubbedev/treeman
 repo_name: stubbedev/treeman

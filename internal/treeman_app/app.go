@@ -277,7 +277,7 @@ func newTree() *cli.Command {
 	var root *cli.Command
 	root = &cli.Command{
 		Name:                   "treeman",
-		Usage:                  "per-worktree DB orchestrator",
+		Usage:                  version.Tagline,
 		Version:                version.Version,
 		EnableShellCompletion:  true,
 		UseShortOptionHandling: true,

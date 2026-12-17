@@ -1,6 +1,6 @@
 # treeman
 
-**Isolated databases for every git worktree.**
+**Git worktree manager: navigation, per-worktree databases, on-demand services, hooks and git workflows.**
 
 treeman gives each git worktree its own databases, search indices and
 parallel test clones: migrated and ready when the worktree is, kept

@@ -76,7 +76,7 @@ Type=simple
 
 [Unit]
 After=default.target
-Description=Treeman per-worktree DB orchestrator daemon
+Description=treemand, the treeman daemon
 `
 }
 
