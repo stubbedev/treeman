@@ -14,10 +14,11 @@ const (
 	fieldStepEnv
 	fieldStepEnvUnserved
 	fieldPatch
+	fieldServiceEnv
 )
 
 func (f tokenField) String() string {
-	return [...]string{"name", "main", "workers.name", "step env", "step env of a redis store", "patch"}[f]
+	return [...]string{"name", "main", "workers.name", "step env", "step env of a redis store", "patch", "service env"}[f]
 }
 
 func (f tokenField) config(token string) Config {
@@ -42,6 +43,8 @@ func (f tokenField) config(token string) Config {
 		stores["cache"] = cache
 	case fieldPatch:
 		cfg.Files = map[string]FileRule{".env": {Mode: FilePatch, Set: map[string]string{"V": token}}}
+	case fieldServiceEnv:
+		cfg.Services = map[string]ServiceConfig{"web": {Run: "true", Port: "web", Env: map[string]string{"V": token}}}
 	}
 	stores["app"] = app
 	cfg.Stores = stores
@@ -54,17 +57,18 @@ func (f tokenField) config(token string) Config {
 // env, its server only in a step of a store served at an address, and
 // the worker number only in workers.name.
 func TestTokensFollowTheFieldTable(t *testing.T) {
-	all := []tokenField{fieldName, fieldMain, fieldWorkersName, fieldStepEnv, fieldStepEnvUnserved, fieldPatch}
+	all := []tokenField{fieldName, fieldMain, fieldWorkersName, fieldStepEnv, fieldStepEnvUnserved, fieldPatch, fieldServiceEnv}
+	refs := []tokenField{fieldStepEnv, fieldStepEnvUnserved, fieldPatch, fieldServiceEnv}
 	allowed := map[string][]tokenField{
 		"{slug}":             all,
 		"{slug_dash}":        all,
 		"{slug_redis_queue}": all,
 		"{slug_redis_cache}": all,
-		"{port.web}":         {fieldStepEnv, fieldStepEnvUnserved, fieldPatch},
-		"{store.app.name}":   {fieldStepEnv, fieldStepEnvUnserved, fieldPatch},
-		"{store.app.host}":   {fieldStepEnv, fieldStepEnvUnserved, fieldPatch},
-		"{store.app.port}":   {fieldStepEnv, fieldStepEnvUnserved, fieldPatch},
-		"{store.cache.name}": {fieldStepEnv, fieldStepEnvUnserved, fieldPatch},
+		"{port.web}":         refs,
+		"{store.app.name}":   refs,
+		"{store.app.host}":   refs,
+		"{store.app.port}":   refs,
+		"{store.cache.name}": refs,
 		"{store.cache.host}": nil,
 		"{name}":             {fieldWorkersName, fieldStepEnv, fieldStepEnvUnserved},
 		"{host}":             {fieldStepEnv},

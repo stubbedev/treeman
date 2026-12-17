@@ -53,7 +53,7 @@ func TestRunCoversEveryCheckInARepo(t *testing.T) {
 	got := names(Run(context.Background(), repo, nil, testCommands))
 	want := []string{
 		daemonCheck, configCheck, configKeysCheck, schemaCheck, frameworkCheck, hooksCheck,
-		registryCheck, teardownsCheck, snapshotsCheck, enginesCheck,
+		servicesCheck, registryCheck, teardownsCheck, snapshotsCheck, enginesCheck,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("doctor ran %v, want every check %v", got, want)
@@ -198,6 +198,59 @@ func TestConfigKeysReportsEveryLayerAtOnce(t *testing.T) {
 		if !strings.Contains(r.Detail, want) {
 			t.Errorf("detail lacks %q:\n%s", want, r.Detail)
 		}
+	}
+}
+
+func TestServicesCheckWarnsWhenAPortHasNoMainPort(t *testing.T) {
+	repo := isolate(t)
+	body := `ports:
+  web: [8000, 8099]
+  ws: {range: [6001, 6099], main: 6000}
+services:
+  web:
+    run: server --port=$PORT
+    port: web
+  ws:
+    run: ws --port=$PORT
+    port: ws
+  queue:
+    run: worker
+    with: web
+`
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := checkServices(repo)
+	if r.Status != StatusWarn {
+		t.Fatalf("status = %s, want warn: %+v", r.Status, r)
+	}
+	for _, want := range []string{"web (ports.web)", "no main", "main: <port>"} {
+		if !strings.Contains(r.Detail+r.Hint, want) {
+			t.Errorf("check lacks %q: %+v", want, r)
+		}
+	}
+	if strings.Contains(r.Detail, "ws") || strings.Contains(r.Detail, "queue") {
+		t.Errorf("check should name only the unavailable port services: %+v", r)
+	}
+}
+
+func TestServicesCheckPassesWhenEveryPortHasMain(t *testing.T) {
+	repo := isolate(t)
+	body := `ports:
+  web: {range: [8001, 8099], main: 8000}
+services:
+  web:
+    run: server --port=$PORT
+    port: web
+  queue:
+    run: worker
+    with: web
+`
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkServices(repo); r.Status != StatusOK {
+		t.Fatalf("services check: %+v", r)
 	}
 }
 

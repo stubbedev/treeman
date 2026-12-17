@@ -71,6 +71,24 @@ func TestRenderTemplateContainsModeline(t *testing.T) {
 	}
 }
 
+func TestRenderTemplateCommentsServicesExample(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "artisan"), "#!/usr/bin/env php\n")
+	writeFile(t, filepath.Join(dir, "composer.json"), "{}\n")
+	body := renderDetected(dir)
+	want := "# services:\n#   web:\n#     run: php artisan serve --port=$PORT\n#     port: web"
+	if !strings.Contains(body, want) {
+		t.Errorf("template missing commented-out services example:\n%s", body)
+	}
+	var cfg config.Config
+	if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
+		t.Fatalf("rendered template does not decode as config.Config: %v\n%s", err, body)
+	}
+	if len(cfg.Services) != 0 {
+		t.Errorf("services example must stay commented out, got %+v", cfg.Services)
+	}
+}
+
 func TestRenderTemplateEmitsFilesMap(t *testing.T) {
 	dir := t.TempDir()
 	body := renderDetected(dir)

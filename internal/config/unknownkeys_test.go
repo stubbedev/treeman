@@ -201,7 +201,7 @@ func TestUnknownKeyErrorText(t *testing.T) {
 		{
 			name: "misspelt top-level key",
 			doc:  "storse:\n  app:\n    engine: mysql\n",
-			want: `c.yaml:1: unknown key "storse" at top level; valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
+			want: `c.yaml:1: unknown key "storse" at top level; valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, services, status, notifications`,
 		},
 		{
 			name: "stale hook trigger",
@@ -226,7 +226,7 @@ func TestUnknownKeyErrorText(t *testing.T) {
 		{
 			name: "old databases list",
 			doc:  "databases:\n  - engine: mysql\n    name_template: app_{slug}\n",
-			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
+			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, services, status, notifications`,
 		},
 		{
 			name: "file-change action keeps match",

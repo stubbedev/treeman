@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -82,6 +83,7 @@ func (c *Config) Validate() error {
 		errs = appendIfErr(errs, validateFileRule(path, c.Files[path], template.Scope{Refs: &refs}))
 	}
 
+	errs = append(errs, c.validateServices(refs)...)
 	errs = appendIfErr(errs, validateNotifications(c.Notifications))
 
 	return errors.Join(errs...)
@@ -142,6 +144,9 @@ func (c *Config) MainPorts() map[string]uint16 {
 // the TREEMAN_STORE_<ID>_* / TREEMAN_PORT_<SLOT> variables of commands.
 var IDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+// ServiceIDPattern is what a service id matches.
+var ServiceIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+
 // validatePrivateServer checks what `server: private` needs beyond the
 // store itself: a container-backed MySQL connection and a declared
 // port slot. A port slot or an idle period without a private server
@@ -157,11 +162,10 @@ func (c *Config) validatePrivateServer(path string, d StoreConfig, ports []strin
 		}
 		return errs
 	}
-	switch {
-	case d.Port == "":
+	if d.Port == "" {
 		errs = append(errs, fmt.Errorf("%s: server: %s needs port: <slot> naming the private server's ports: slot", path, ServerPrivate))
-	case !slices.Contains(ports, d.Port):
-		errs = append(errs, fmt.Errorf("%s: port %q is not a declared ports: slot (declared: %s)", path, d.Port, strings.Join(ports, ", ")))
+	} else {
+		errs = appendIfErr(errs, validatePortSlotRef(path, d.Port, ports))
 	}
 	conn, err := c.Connections.ResolveMysql(d.Connection)
 	if err == nil && conn != nil && conn.Container == "" && conn.ComposeService == "" {
@@ -170,6 +174,97 @@ func (c *Config) validatePrivateServer(path string, d StoreConfig, ports []strin
 			path, ServerPrivate))
 	}
 	return errs
+}
+
+// validateServices checks every `services:` entry: ids, required run, a
+// port or with, known and uniquely used port slots, with targets (known,
+// acyclic, rooted at a service with a port), relative cwd inside the
+// worktree, and env templates.
+func (c *Config) validateServices(refs template.Refs) []error {
+	if len(c.Services) == 0 {
+		return nil
+	}
+	ids := slices.Sorted(maps.Keys(c.Services))
+	ports := c.PortSlotNames()
+	seenPort := make(map[string]string, len(c.Services))
+	var errs []error
+	for _, id := range ids {
+		svc := c.Services[id]
+		path := "services." + id
+		if !ServiceIDPattern.MatchString(id) {
+			errs = append(errs, fmt.Errorf("%s: service id %q must match %s", path, id, ServiceIDPattern))
+		}
+		if strings.TrimSpace(svc.Run) == "" {
+			errs = append(errs, fmt.Errorf("%s: run is required (one long-running command line, executed with /bin/sh -c)", path))
+		}
+		if svc.Port == "" && svc.With == "" {
+			errs = append(errs, fmt.Errorf("%s: needs port: <slot>, with: <service>, or both", path))
+		}
+		if svc.Port != "" {
+			errs = appendIfErr(errs, validatePortSlotRef(path, svc.Port, ports))
+			if other, dup := seenPort[svc.Port]; dup {
+				errs = append(errs, fmt.Errorf("%s: port %q is already used by services.%s", path, svc.Port, other))
+			} else {
+				seenPort[svc.Port] = id
+			}
+		}
+		if svc.With != "" {
+			errs = appendIfErr(errs, validateServiceWith(path, id, svc.With, c.Services))
+		}
+		errs = appendIfErr(errs, validateServiceCwd(path, svc.Cwd))
+		for _, k := range slices.Sorted(maps.Keys(svc.Env)) {
+			errs = appendIfErr(errs, validateTemplate(fmt.Sprintf("%s.env[%s]", path, k), svc.Env[k], template.Scope{Refs: &refs}))
+		}
+	}
+	return errs
+}
+
+func validatePortSlotRef(path, slot string, ports []string) error {
+	if !slices.Contains(ports, slot) {
+		return fmt.Errorf("%s: port %q is not a declared ports: slot (declared: %s)", path, slot, strings.Join(ports, ", "))
+	}
+	return nil
+}
+
+func validateServiceWith(path, id, with string, services map[string]ServiceConfig) error {
+	seen := map[string]bool{id: true}
+	hasPort := false
+	cur := with
+	for {
+		if seen[cur] {
+			return fmt.Errorf("%s: with forms a cycle through %q", path, cur)
+		}
+		seen[cur] = true
+		target, ok := services[cur]
+		if !ok {
+			return fmt.Errorf("%s: with names unknown service %q", path, cur)
+		}
+		if target.Port != "" {
+			hasPort = true
+		}
+		if target.With == "" {
+			break
+		}
+		cur = target.With
+	}
+	if !hasPort {
+		return fmt.Errorf("%s: with %q must name a service that has a port (directly or through its with chain's root)", path, with)
+	}
+	return nil
+}
+
+func validateServiceCwd(path, cwd string) error {
+	if cwd == "" {
+		return nil
+	}
+	if filepath.IsAbs(cwd) || strings.HasPrefix(cwd, "/") || strings.HasPrefix(cwd, "\\") {
+		return fmt.Errorf("%s.cwd: %q must be a relative path inside the worktree", path, cwd)
+	}
+	clean := filepath.Clean(cwd)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%s.cwd: %q must stay inside the worktree", path, cwd)
+	}
+	return nil
 }
 
 // validateMain checks the store's main-worktree name. A per-branch

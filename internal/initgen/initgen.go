@@ -504,6 +504,9 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 		// slot the missing stores: block would have occupied.
 		mapKeyNode(root, "hooks").HeadComment = "stores: {} — add a store above when DB scaffolding is needed."
 	}
+	if dev := devServerFor(detected); dev != "" {
+		mapKeyNode(root, "hooks").FootComment = "services:\n  web:\n    run: " + dev + "\n    port: web"
+	}
 
 	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}
 	body, err := yamlpatch.Marshal(doc)
@@ -663,6 +666,15 @@ func hasFrameworkNamed(specs []framework.Spec, names ...string) bool {
 		}
 	}
 	return false
+}
+
+func devServerFor(specs []framework.Spec) string {
+	for _, s := range specs {
+		if s.DevServer != "" {
+			return s.DevServer
+		}
+	}
+	return ""
 }
 
 // detectJSPkgMgr returns "yarn", "pnpm", "npm", "bun", or "deno"

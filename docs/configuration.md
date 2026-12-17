@@ -17,7 +17,7 @@ config against the global-scoped one (`treeman schema install` /
 | Scope | Keys | Lives in |
 |-------|------|----------|
 | **global** | `daemon`, `snapshots`, `logs`, `status`, `notifications` | `~/.config/treeman/config.yaml` only |
-| **repo** | `stores`, `files`, `hooks`, `main_worktree`, `env_sources` | `.treeman.yaml` only |
+| **repo** | `stores`, `files`, `hooks`, `services`, `main_worktree`, `env_sources` | `.treeman.yaml` only |
 | **both** | `connections`, `worktrees`, `auto_fetch`, `ports`, `frameworks`, `debounce_ms` | either (global = default, repo overrides) |
 
 For the full per-key reference + auto-generated examples see
@@ -563,6 +563,92 @@ remain). Add `--purge` to drop every per-branch DB the
 
 `treeman main status` reports the current enrollment state +
 branch-aware slug.
+
+## Services
+
+`services:` declares a worktree's long-running processes — app server,
+asset dev server with hot reload, websocket server, queue worker — keyed
+by service id (matching `^[a-z][a-z0-9_-]*$`). Nothing runs while the
+worktree is idle: treemand listens on each service's public port and
+starts its process when a connection arrives.
+
+```yaml
+ports:
+  web:    {range: [8001, 8100]}
+  assets: {range: [3001, 3100]}
+  ws:     {range: [6002, 6100]}
+
+services:
+  web:
+    run: php artisan serve --port=$PORT
+    port: web                  # a slot from `ports:`; the public port clients use
+    idle: 10m                  # stop this long after the last connection closed. Default 10m. `never` keeps it up
+    ready: 60s                 # how long start plus first accept may take. Default 60s
+    stop: 10s                  # SIGTERM-to-SIGKILL grace. Default 10s
+    cwd: .                     # relative to the worktree root
+    env:                       # values are templates
+      APP_URL: "http://localhost:{port.web}"
+  assets:
+    run: pnpm dev --port $PORT
+    port: assets
+  ws:
+    run: php artisan reverb:start --port=$PORT
+    port: ws
+  queue:
+    run: php artisan queue:work
+    with: web                  # no port of its own: runs while `web` runs
+```
+
+Rules:
+
+- A service has a `port:`, a `with:`, or both.
+  - `port:` names a slot from `ports:`. Treeman listens on the
+    worktree's port in that slot and starts the service when a
+    connection arrives.
+  - `with: <service>` starts this service whenever that service starts
+    and stops it when that service stops. For a service that also has a
+    port, this pre-warms it. `with:` may not form a cycle, must name an
+    existing service, and that service must have a port directly or
+    through its own `with:` chain's root. A port slot is used by at most
+    one service.
+- `run:` is one long-running command line, executed with `/bin/sh -c`.
+  It must stay in the foreground.
+- The process is told where to listen through `$PORT`, a free loopback
+  port chosen at each start. **It must not bind the public port:**
+  treeman holds that port and relays connections to the process. Every
+  other reference — patched files, URLs, other services — keeps using
+  the public port, via `{port.<slot>}`.
+- A service with a port on the main worktree needs its slot to declare
+  `main:`; otherwise the service is not available there and `treeman
+  doctor` says so.
+- `cwd:` is relative to the worktree root and must stay inside it.
+- Environment of the process: the worktree's hook environment, `PORT`,
+  the `TREEMAN_*` variables (including `TREEMAN_PORT_<SLOT>` and
+  `TREEMAN_STORE_<ID>_*`), then the rendered `env:` map. Values in
+  `env:` accept the slug placeholders, `{port.<slot>}` and
+  `{store.<id>.*}`.
+
+### The `$PORT` contract
+
+The process listens on `$PORT`, a loopback port treeman chooses at each
+start; the service's public port stays owned by treemand so it can
+accept, relay and idle-stop connections. A common mistake is invoking a
+dev server without `--port=$PORT` (or `-p $PORT`, or passing `$PORT` to
+`runserver`) so it binds its default or configured public port. Because
+treemand already listens there, the process exits immediately with an
+address-already-in-use error — for example Laravel prints `Failed to
+listen on 127.0.0.1:8000` / `Address already in use`, and the same
+`bind: address already in use` reaches the service log for Node,
+Python and Rails servers. `treeman logs` records a `service:error` for
+that service. Pass `$PORT` to the dev server's port flag and point all
+other URLs at `{port.<slot>}`.
+
+Validation rejects an invalid description at config load, naming the
+service and the rule: a service with neither `port:` nor `with:`, an
+unknown port slot, a slot used by two services, a `with:` cycle or
+unknown target, a malformed or non-positive duration, an absolute `cwd:`
+or one escaping the worktree, and an env template using an unknown
+placeholder.
 
 ## Example: per-stack `stores:` entries
 

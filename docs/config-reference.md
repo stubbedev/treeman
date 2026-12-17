@@ -36,6 +36,7 @@ Later layers override earlier ones. Each top-level key has a **scope** that dete
 | `auto_fetch` | both |
 | `main_worktree` | repo |
 | `ports` | both |
+| `services` | repo |
 | `status` | global |
 | `notifications` | global |
 
@@ -311,6 +312,18 @@ main_worktree:
 ports:
     <name>:
         - 0
+# Services declares per-worktree long-running processes keyed by
+services:
+    <name>:
+        run: '...'
+        port: '...'
+        with: '...'
+        idle: never
+        ready: '...'
+        stop: '...'
+        cwd: '...'
+        env:
+            <name>: '...'
 ```
 
 ## Top-level keys
@@ -451,6 +464,17 @@ Use slot names that match the role they fill in your app (e.g.
 `octane`, `webpack`, `reverb`) — the name shows up in every
 `{port.<slot>}` reference and in `wt show` output. A slot name
 matches ^[a-z][a-z0-9_]*$, like a store id.
+
+### `services` *(map of name → [ServiceConfig](#serviceconfig))* _[repo]_
+
+Services declares per-worktree long-running processes keyed by
+service id (matching ^[a-z][a-z0-9_-]*$): dev servers, asset
+servers, websocket servers, queue workers. A service has a
+`port:` naming a `ports:` slot, a `with:` naming another service,
+or both; treemand listens on its public port and starts the
+process on a free internal loopback port passed as `$PORT` when a
+connection arrives, stopping it `idle` after the last connection
+closed. `with:` followers start and stop with their anchor.
 
 ### `status` *([StatusConfig](#statusconfig))* _[global]_
 
@@ -854,6 +878,10 @@ The subprocess receives extra env vars naming the trigger:
   TREEMAN_WATCH_ENGINE — engine of the owning store (mysql, postgres, …)
   TREEMAN_WATCH_DB_NAME — rendered name of the owning store
 
+### IdleSetting
+
+Time to keep the service running after its last client disconnected: a positive Go duration (`90s`, `10m`), or `never` to keep it up. Default 10m.
+
 ### Input
 
 One source of file state for the template fingerprint. Bare string OR full mapping.
@@ -985,6 +1013,86 @@ redis connection — bare URL string OR structured object.
 ### ServerMode
 
 `shared` (default): the configured connection's server. `private`: a linked worktree's store is served by a private mysqld that runs only while a client is connected. MySQL with `workers`, `port` and a container connection only.
+
+### ServiceConfig
+
+ServiceConfig — one entry in the top-level `services:` block: a
+long-running command treeman runs per worktree on demand, keyed by
+service id (^[a-z][a-z0-9_-]*$).
+
+YAML shape:
+
+	services:
+	  web:
+	    run: php artisan serve --port=$PORT
+	    port: web
+	    idle: 10m
+	    ready: 60s
+	    stop: 10s
+	    cwd: .
+	    env:
+	      APP_URL: "http://localhost:{port.web}"
+	  queue:
+	    run: php artisan queue:work
+	    with: web
+
+A service needs `port:`, `with:`, or both. With `port:` treeman
+listens on the worktree's port in that slot and starts the process
+on a free loopback port passed as `$PORT` when a connection arrives.
+The process must bind `$PORT`, never the public port. With `with:`
+it starts and stops alongside the named service, which must have a
+port directly or through its own `with:` chain's root. A port slot is
+used by at most one service.
+
+Environment values accept the slug family, `{port.<slot>}` and
+`{store.<id>.*}`. On the main worktree a service with a port needs
+its slot to declare `main:`.
+
+#### `run` *(string)* — **required**
+
+Run is the long-running command line, executed with `/bin/sh -c`.
+It must stay in the foreground and listen on `$PORT`, the free
+loopback port treeman provides at each start. Required.
+
+#### `port` *(string)*
+
+Port names the `ports:` slot whose public port clients use.
+Treeman listens on that port and starts the service when a
+connection arrives. A service has `port:`, `with:`, or both.
+
+#### `with` *(string)*
+
+With names the service this one runs alongside: it starts when
+that service starts and stops when it stops. The target must have
+a `port:` directly or through its own `with:` chain's root; `with:`
+may not form a cycle.
+
+#### `idle` *([IdleSetting](#idlesetting))*
+
+Idle is how long the service keeps running after its last client
+disconnected, as a Go duration (`90s`, `10m`) or `never` to keep it
+up. Default 10m.
+
+#### `ready` *([Duration](#duration))*
+
+Ready is how long start plus the first accepted connection may
+take, as a Go duration (`60s`, `2m`). Default 60s.
+
+#### `stop` *([Duration](#duration))*
+
+Stop is the SIGTERM-to-SIGKILL grace, as a Go duration (`10s`).
+Default 10s.
+
+#### `cwd` *(string)*
+
+Cwd is the working directory, relative to the worktree root and
+staying inside it. Default `.`.
+
+#### `env` *(object)*
+
+Env holds extra environment variables for the process. Values are
+templates using the slug family, `{port.<slot>}` and
+`{store.<id>.*}`.
 
 ### SnapshotsConfig
 

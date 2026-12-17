@@ -151,6 +151,16 @@ type Config struct {
 	// matches ^[a-z][a-z0-9_]*$, like a store id.
 	Ports map[string]PortSpec `yaml:"ports,omitempty" scope:"both"`
 
+	// Services declares per-worktree long-running processes keyed by
+	// service id (matching ^[a-z][a-z0-9_-]*$): dev servers, asset
+	// servers, websocket servers, queue workers. A service has a
+	// `port:` naming a `ports:` slot, a `with:` naming another service,
+	// or both; treemand listens on its public port and starts the
+	// process on a free internal loopback port passed as `$PORT` when a
+	// connection arrives, stopping it `idle` after the last connection
+	// closed. `with:` followers start and stop with their anchor.
+	Services map[string]ServiceConfig `yaml:"services,omitempty" scope:"repo"`
+
 	// Status configures the `treeman status` widget output (icons,
 	// labels, hover lines, custom bar formats). Lives in the global
 	// config since the widget aggregates worktrees across every repo.
@@ -2109,19 +2119,27 @@ func (d StoreConfig) PrivateServerIdle() time.Duration {
 type Duration time.Duration
 
 func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
-	value, err := scalarValue("duration", node)
+	parsed, err := parsePositiveDuration("duration", node)
 	if err != nil {
 		return err
 	}
-	parsed, err := time.ParseDuration(value)
-	if err != nil {
-		return fmt.Errorf("duration (line %d): %w", node.Line, err)
-	}
-	if parsed <= 0 {
-		return fmt.Errorf("duration (line %d): want a positive duration, got %q", node.Line, value)
-	}
 	*d = Duration(parsed)
 	return nil
+}
+
+func parsePositiveDuration(owner string, node *yaml.Node) (time.Duration, error) {
+	value, err := scalarValue(owner, node)
+	if err != nil {
+		return 0, err
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s (line %d): %w", owner, node.Line, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s (line %d): want a positive duration, got %q", owner, node.Line, value)
+	}
+	return parsed, nil
 }
 
 func (d Duration) MarshalYAML() (any, error) {
@@ -2131,10 +2149,139 @@ func (d Duration) MarshalYAML() (any, error) {
 func (Duration) JSONSchema() *jsonschema.Schema {
 	return &jsonschema.Schema{
 		Type:        "string",
-		Pattern:     `^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`,
+		Pattern:     durationPattern,
 		Description: "A positive Go duration, such as `90s` or `10m`.",
 	}
 }
+
+// ServiceConfig — one entry in the top-level `services:` block: a
+// long-running command treeman runs per worktree on demand, keyed by
+// service id (^[a-z][a-z0-9_-]*$).
+//
+// YAML shape:
+//
+//	services:
+//	  web:
+//	    run: php artisan serve --port=$PORT
+//	    port: web
+//	    idle: 10m
+//	    ready: 60s
+//	    stop: 10s
+//	    cwd: .
+//	    env:
+//	      APP_URL: "http://localhost:{port.web}"
+//	  queue:
+//	    run: php artisan queue:work
+//	    with: web
+//
+// A service needs `port:`, `with:`, or both. With `port:` treeman
+// listens on the worktree's port in that slot and starts the process
+// on a free loopback port passed as `$PORT` when a connection arrives.
+// The process must bind `$PORT`, never the public port. With `with:`
+// it starts and stops alongside the named service, which must have a
+// port directly or through its own `with:` chain's root. A port slot is
+// used by at most one service.
+//
+// Environment values accept the slug family, `{port.<slot>}` and
+// `{store.<id>.*}`. On the main worktree a service with a port needs
+// its slot to declare `main:`.
+type ServiceConfig struct {
+	// Run is the long-running command line, executed with `/bin/sh -c`.
+	// It must stay in the foreground and listen on `$PORT`, the free
+	// loopback port treeman provides at each start. Required.
+	Run string `yaml:"run"`
+
+	// Port names the `ports:` slot whose public port clients use.
+	// Treeman listens on that port and starts the service when a
+	// connection arrives. A service has `port:`, `with:`, or both.
+	Port string `yaml:"port,omitempty"`
+
+	// With names the service this one runs alongside: it starts when
+	// that service starts and stops when it stops. The target must have
+	// a `port:` directly or through its own `with:` chain's root; `with:`
+	// may not form a cycle.
+	With string `yaml:"with,omitempty"`
+
+	// Idle is how long the service keeps running after its last client
+	// disconnected, as a Go duration (`90s`, `10m`) or `never` to keep it
+	// up. Default 10m.
+	Idle IdleSetting `yaml:"idle,omitempty"`
+
+	// Ready is how long start plus the first accepted connection may
+	// take, as a Go duration (`60s`, `2m`). Default 60s.
+	Ready Duration `yaml:"ready,omitempty"`
+
+	// Stop is the SIGTERM-to-SIGKILL grace, as a Go duration (`10s`).
+	// Default 10s.
+	Stop Duration `yaml:"stop,omitempty"`
+
+	// Cwd is the working directory, relative to the worktree root and
+	// staying inside it. Default `.`.
+	Cwd string `yaml:"cwd,omitempty"`
+
+	// Env holds extra environment variables for the process. Values are
+	// templates using the slug family, `{port.<slot>}` and
+	// `{store.<id>.*}`.
+	Env map[string]string `yaml:"env,omitempty"`
+}
+
+const (
+	DefaultServiceIdle  = 10 * time.Minute
+	DefaultServiceReady = 60 * time.Second
+	DefaultServiceStop  = 10 * time.Second
+)
+
+// IdleSetting is a service's `idle:` duration or the word `never`.
+type IdleSetting struct {
+	Never    bool
+	Duration time.Duration
+}
+
+func (s *IdleSetting) UnmarshalYAML(node *yaml.Node) error {
+	value, err := scalarValue("idle", node)
+	if err != nil {
+		return err
+	}
+	if value == idleNever {
+		*s = IdleSetting{Never: true}
+		return nil
+	}
+	parsed, err := parsePositiveDuration("idle", node)
+	if err != nil {
+		return err
+	}
+	*s = IdleSetting{Duration: parsed}
+	return nil
+}
+
+func (s IdleSetting) MarshalYAML() (any, error) {
+	if s.Never {
+		return idleNever, nil
+	}
+	return s.Duration.String(), nil
+}
+
+func (IdleSetting) JSONSchema() *jsonschema.Schema {
+	return &jsonschema.Schema{
+		Description: "Time to keep the service running after its last client disconnected: a positive Go duration (`90s`, `10m`), or `never` to keep it up. Default 10m.",
+		OneOf: []*jsonschema.Schema{
+			{
+				Type:        "string",
+				Enum:        []any{idleNever},
+				Description: "Keep the service running after its last client disconnects.",
+			},
+			{
+				Type:        "string",
+				Pattern:     durationPattern,
+				Description: "A positive Go duration, such as `90s` or `10m`.",
+			},
+		},
+	}
+}
+
+const idleNever = "never"
+
+const durationPattern = `^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 
 // Input declares one source of file state that contributes to the
 // template fingerprint AND triggers a re-prep when it changes.
@@ -2798,21 +2945,20 @@ type CustomFramework struct {
 // `.treeman.yaml` and `.treeman.local.yaml` still load on top of it.
 func LoadGlobal() (Config, error) {
 	var cfg Config
-	applyDefaults(&cfg)
 	g, ok := globalConfigPath()
-	if !ok {
-		return cfg, nil
-	}
-	if explicitGlobalConfigPath() == "" {
-		if err := checkLayerScope(g, "global"); err != nil {
+	if ok {
+		if explicitGlobalConfigPath() == "" {
+			if err := checkLayerScope(g, "global"); err != nil {
+				return cfg, err
+			}
+		} else if _, err := os.Stat(g); err != nil {
+			return cfg, fmt.Errorf("explicit config %s: %w", g, err)
+		}
+		if err := mergeYAMLFile(&cfg, g); err != nil {
 			return cfg, err
 		}
-	} else if _, err := os.Stat(g); err != nil {
-		return cfg, fmt.Errorf("explicit config %s: %w", g, err)
 	}
-	if err := mergeYAMLFile(&cfg, g); err != nil {
-		return cfg, err
-	}
+	applyDefaults(&cfg)
 	return cfg, nil
 }
 
@@ -2979,6 +3125,7 @@ func fragmentPaths(mainRoot, wtRoot string) []string {
 }
 
 func finishLoad(cfg *Config) error {
+	applyDefaults(cfg)
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("config invalid: %w", err)
 	}
@@ -3195,7 +3342,23 @@ func applyDefaults(cfg *Config) {
 	if cfg.Notifications.Events == nil {
 		cfg.Notifications.Events = []string{"stable", "failed"}
 	}
+	applyServiceDefaults(cfg)
 	applyStatusDefaults(cfg)
+}
+
+func applyServiceDefaults(cfg *Config) {
+	for id, svc := range cfg.Services {
+		if !svc.Idle.Never && svc.Idle.Duration == 0 {
+			svc.Idle = IdleSetting{Duration: DefaultServiceIdle}
+		}
+		if svc.Ready == 0 {
+			svc.Ready = Duration(DefaultServiceReady)
+		}
+		if svc.Stop == 0 {
+			svc.Stop = Duration(DefaultServiceStop)
+		}
+		cfg.Services[id] = svc
+	}
 }
 
 // applyStatusDefaults fills the `status:` block defaults — separator,

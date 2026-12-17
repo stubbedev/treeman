@@ -151,6 +151,54 @@ func TestStoresSchemaShape(t *testing.T) {
 	}
 }
 
+func TestServicesSchemaShape(t *testing.T) {
+	s := Reflect()
+	services, ok := s.Properties.Get("services")
+	if !ok {
+		t.Fatal("schema has no services property")
+	}
+	if services.PropertyNames == nil || services.PropertyNames.Pattern != config.ServiceIDPattern.String() {
+		t.Errorf("services propertyNames = %+v, want pattern %q", services.PropertyNames, config.ServiceIDPattern)
+	}
+	if services.AdditionalProperties == nil || services.AdditionalProperties.Ref != "#/$defs/ServiceConfig" {
+		t.Errorf("services values = %+v, want #/$defs/ServiceConfig", services.AdditionalProperties)
+	}
+	def, ok := s.Definitions["ServiceConfig"]
+	if !ok {
+		t.Fatal("schema has no ServiceConfig definition")
+	}
+	for _, k := range []string{"run", "port", "with", "idle", "ready", "stop", "cwd", "env"} {
+		if _, ok := def.Properties.Get(k); !ok {
+			t.Errorf("ServiceConfig schema missing %q", k)
+		}
+	}
+	idle, ok := def.Properties.Get("idle")
+	if !ok {
+		t.Fatal("ServiceConfig schema has no idle property")
+	}
+	if idle.Ref != "" {
+		ref := idle.Ref
+		idle, ok = s.Definitions[strings.TrimPrefix(ref, "#/$defs/")]
+		if !ok {
+			t.Fatalf("idle ref %q has no definition", ref)
+		}
+	}
+	var never, duration bool
+	for _, alt := range idle.OneOf {
+		for _, v := range alt.Enum {
+			if v == "never" {
+				never = true
+			}
+		}
+		if alt.Pattern != "" {
+			duration = true
+		}
+	}
+	if !never || !duration {
+		t.Errorf("idle schema = %+v, want oneOf never and a positive duration", idle)
+	}
+}
+
 // scopedKeys renders the scoped schema and returns its top-level
 // property names as a set.
 func scopedKeys(t *testing.T, scope Scope) map[string]bool {
@@ -181,7 +229,7 @@ func TestReflectScopedGlobalDropsRepoOnlyKeys(t *testing.T) {
 		}
 	}
 	// Repo-only keys dropped.
-	for _, k := range []string{"stores", "files", "hooks", "main_worktree", "env_sources"} {
+	for _, k := range []string{"stores", "files", "hooks", "services", "main_worktree", "env_sources"} {
 		if g[k] {
 			t.Errorf("global schema should not contain repo-only key %q", k)
 		}
@@ -191,7 +239,7 @@ func TestReflectScopedGlobalDropsRepoOnlyKeys(t *testing.T) {
 func TestReflectScopedRepoDropsGlobalOnlyKeys(t *testing.T) {
 	r := scopedKeys(t, ScopeRepo)
 	// Repo-only + both keys present.
-	for _, k := range []string{"stores", "files", "hooks", "main_worktree", "env_sources", "connections", "worktrees"} {
+	for _, k := range []string{"stores", "files", "hooks", "services", "main_worktree", "env_sources", "connections", "worktrees"} {
 		if !r[k] {
 			t.Errorf("repo schema missing expected key %q", k)
 		}
@@ -206,8 +254,8 @@ func TestReflectScopedRepoDropsGlobalOnlyKeys(t *testing.T) {
 
 func TestReflectScopedFullEqualsReflect(t *testing.T) {
 	full := scopedKeys(t, ScopeFull)
-	if len(full) != 18 {
-		t.Errorf("full scope = %d top-level keys, want 18", len(full))
+	if want := len(config.FieldScopes()); len(full) != want {
+		t.Errorf("full scope = %d top-level keys, want %d", len(full), want)
 	}
 }
 

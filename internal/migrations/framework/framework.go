@@ -63,6 +63,11 @@ type Spec struct {
 	// RollbackEnv is the env-var override map for the rollback command —
 	// the same DB-targeting env as MigrateEnv. Empty when RollbackRun is.
 	RollbackEnv map[string]string
+	// DevServer is the framework's conventional dev-server command,
+	// listening on $PORT where its CLI accepts one. `treeman init` writes
+	// it into a commented-out `services:` example. Empty when the
+	// framework has no conventional app server.
+	DevServer string
 	// Batches, when non-nil, names the table the framework records
 	// its applied migrations in, with the run (batch) that applied
 	// each. Nil for frameworks that unwind by name alone.
@@ -410,7 +415,8 @@ func builtinsClassic() []Spec {
 				"DB_DATABASE":      "{name}",
 				"DB_TEST_DATABASE": "{name}",
 			},
-			Batches: &BatchTable{Table: "migrations", NameColumn: "migration", BatchColumn: "batch"},
+			DevServer: "php artisan serve --port=$PORT",
+			Batches:   &BatchTable{Table: "migrations", NameColumn: "migration", BatchColumn: "batch"},
 		},
 		{
 			Name:          "rails",
@@ -423,6 +429,7 @@ func builtinsClassic() []Spec {
 			MigrateEnv:    dbNameEnv(),
 			RollbackRun:   "bin/rails db:rollback STEP=$TREEMAN_ROLLBACK_STEPS",
 			RollbackEnv:   dbNameEnv(),
+			DevServer:     "bin/rails server -p $PORT",
 		},
 		{
 			Name:          "django",
@@ -433,6 +440,7 @@ func builtinsClassic() []Spec {
 			OnModify:      OnRebuild,
 			MigrateRun:    "python manage.py migrate --noinput",
 			MigrateEnv:    dbNameEnv(),
+			DevServer:     "python manage.py runserver $PORT",
 		},
 		{
 			Name:          "golang-migrate",
@@ -493,6 +501,7 @@ func builtinsJSAndOther() []Spec {
 			OnModify:   OnDelta,
 			MigrateRun: "npx prisma migrate deploy",
 			MigrateEnv: dbURLEnv(),
+			DevServer:  "npm run dev",
 		},
 		{
 			Name:          "knex",
@@ -503,6 +512,7 @@ func builtinsJSAndOther() []Spec {
 			OnModify:      OnRebuild,
 			MigrateRun:    "npx knex migrate:latest",
 			MigrateEnv:    dbNameEnv(),
+			DevServer:     "npm run dev",
 			Batches:       &BatchTable{Table: "knex_migrations", NameColumn: "name", BatchColumn: "batch", NameKeepsExt: true},
 		},
 		{
@@ -545,6 +555,7 @@ func builtinsJSAndOther() []Spec {
 			// without a separate compile step.
 			MigrateRun: "npx typeorm-ts-node-commonjs migration:run -- -d ./src/data-source.ts",
 			MigrateEnv: dbNameEnv(),
+			DevServer:  "npm run dev",
 		},
 		{
 			Name: "drizzle",
@@ -557,6 +568,7 @@ func builtinsJSAndOther() []Spec {
 			OnModify:      OnDelta,
 			MigrateRun:    "npx drizzle-kit migrate",
 			MigrateEnv:    dbNameEnv(),
+			DevServer:     "npm run dev",
 		},
 	}
 }
@@ -572,6 +584,7 @@ func builtinsExtra() []Spec {
 			OnModify:      OnRebuild,
 			MigrateRun:    "npx sequelize-cli db:migrate",
 			MigrateEnv:    dbNameEnv(),
+			DevServer:     "npm run dev",
 		},
 		{
 			Name:    "mikro-orm",
@@ -589,6 +602,7 @@ func builtinsExtra() []Spec {
 			OnModify:   OnRebuild,
 			MigrateRun: "npx mikro-orm migration:up",
 			MigrateEnv: dbNameEnv(),
+			DevServer:  "npm run dev",
 		},
 		{
 			// Symfony bundle (the dominant Doctrine Migrations layout).

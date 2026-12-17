@@ -670,6 +670,23 @@
       "type": "object",
       "description": "HooksConfig — `hooks:` block. A flat set of trigger-keyed action\nlists. Each key's value is a list of Actions that fire when that\ntrigger happens. Actions in the same list run in parallel; the\ntrigger key itself encodes BOTH the lifecycle phase AND the timing\npoint, so there's no separate `when:` field anywhere.\n\nTriggers (all optional — omit any you don't need):\n\n  - create-before-engines — during `worktree create`, after patches +\n    bring-in (copies/links), BEFORE engine prepare. Standard\n    home of dependency installs (composer/yarn/pip) so migrate\n    can find vendor/. The engine databases do NOT exist yet in\n    this phase, so a hook that BOOTS THE APP and queries the DB\n    (e.g. a Laravel `composer install` whose post-autoload-dump\n    runs a framework command) fails with \"Unknown database\". Keep\n    DB-touching work in create-after-engines.\n  - create-after-engines — during `worktree create`, after engine\n    prepare. Use when actions need a populated database\n    (cache warming, seed verification).\n  - delete-before-engines — during `worktree delete`, in the\n    checkout, before it is removed and before any DB drop.\n    Graceful shutdown: drain queues, docker compose stop.\n  - delete-after-engines — after `worktree delete` has removed the\n    checkout, once the background engine cleanup has dropped the\n    DBs. The checkout is gone, so actions run with the repo root\n    as cwd; TREEMAN_WORKTREE and TREEMAN_SLUG still name the\n    deleted worktree. External notifications (Slack, CDN purge)\n    that should announce only once the data is gone.\n    Both delete triggers undo setup, so the delete of a dormant\n    worktree (never set up) runs neither.\n  - checkout — fires when the HEAD watcher sees a branch\n    switch inside an existing worktree, as the last step of the\n    finalize that switch re-runs: after engine prepare has\n    finished the per-branch capture/restore and after\n    create-after-engines, so its actions see the new branch's\n    restored data. A switch made while a finalize runs fires it\n    once the queued re-run completes; a re-run that fails or is\n    deferred by a merge/rebase in progress does not fire it. A\n    failing checkout action is recorded but does not fail the\n    finalize.\n  - reset-after-engines — during `treeman db reset` (CLI and the\n    MCP db_reset tool), after every reset per-branch namespace\n    has been re-seeded and after create-after-engines. The\n    active namespace keeps its name across a reset, so this is\n    where caches keyed on the database name are flushed.\n  - file-change — fires when any `stores.\u003cid\u003e.inputs[]` glob\n    matches a filesystem event. Each action can optionally\n    `match: \u003clabel\u003e` to filter by the input entry's label.\n\nDaemon execution is always non-blocking from the CLI's\nperspective — each list of actions dispatches in parallel."
     },
+    "IdleSetting": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "never"
+          ],
+          "description": "Keep the service running after its last client disconnects."
+        },
+        {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "description": "A positive Go duration, such as `90s` or `10m`."
+        }
+      ],
+      "description": "Time to keep the service running after its last client disconnected: a positive Go duration (`90s`, `10m`), or `never` to keep it up. Default 10m."
+    },
     "Input": {
       "oneOf": [
         {
@@ -1048,6 +1065,51 @@
       ],
       "description": "`shared` (default): the configured connection's server. `private`: a linked worktree's store is served by a private mysqld that runs only while a client is connected. MySQL with `workers`, `port` and a container connection only.",
       "default": "shared"
+    },
+    "ServiceConfig": {
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "Run is the long-running command line, executed with `/bin/sh -c`.\nIt must stay in the foreground and listen on `$PORT`, the free\nloopback port treeman provides at each start. Required."
+        },
+        "port": {
+          "type": "string",
+          "description": "Port names the `ports:` slot whose public port clients use.\nTreeman listens on that port and starts the service when a\nconnection arrives. A service has `port:`, `with:`, or both."
+        },
+        "with": {
+          "type": "string",
+          "description": "With names the service this one runs alongside: it starts when\nthat service starts and stops when it stops. The target must have\na `port:` directly or through its own `with:` chain's root; `with:`\nmay not form a cycle."
+        },
+        "idle": {
+          "$ref": "#/$defs/IdleSetting",
+          "description": "Idle is how long the service keeps running after its last client\ndisconnected, as a Go duration (`90s`, `10m`) or `never` to keep it\nup. Default 10m."
+        },
+        "ready": {
+          "$ref": "#/$defs/Duration",
+          "description": "Ready is how long start plus the first accepted connection may\ntake, as a Go duration (`60s`, `2m`). Default 60s."
+        },
+        "stop": {
+          "$ref": "#/$defs/Duration",
+          "description": "Stop is the SIGTERM-to-SIGKILL grace, as a Go duration (`10s`).\nDefault 10s."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Cwd is the working directory, relative to the worktree root and\nstaying inside it. Default `.`."
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Env holds extra environment variables for the process. Values are\ntemplates using the slug family, `{port.\u003cslot\u003e}` and\n`{store.\u003cid\u003e.*}`."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "run"
+      ],
+      "description": "ServiceConfig — one entry in the top-level `services:` block: a\nlong-running command treeman runs per worktree on demand, keyed by\nservice id (^[a-z][a-z0-9_-]*$).\n\nYAML shape:\n\n\tservices:\n\t  web:\n\t    run: php artisan serve --port=$PORT\n\t    port: web\n\t    idle: 10m\n\t    ready: 60s\n\t    stop: 10s\n\t    cwd: .\n\t    env:\n\t      APP_URL: \"http://localhost:{port.web}\"\n\t  queue:\n\t    run: php artisan queue:work\n\t    with: web\n\nA service needs `port:`, `with:`, or both. With `port:` treeman\nlistens on the worktree's port in that slot and starts the process\non a free loopback port passed as `$PORT` when a connection arrives.\nThe process must bind `$PORT`, never the public port. With `with:`\nit starts and stops alongside the named service, which must have a\nport directly or through its own `with:` chain's root. A port slot is\nused by at most one service.\n\nEnvironment values accept the slug family, `{port.\u003cslot\u003e}` and\n`{store.\u003cid\u003e.*}`. On the main worktree a service with a port needs\nits slot to declare `main:`."
     },
     "SnapshotsConfig": {
       "properties": {
@@ -1443,6 +1505,17 @@
       },
       "type": "object",
       "description": "Ports declares per-worktree port slots. Each entry is a named\nslot with a port range; treeman allocates a free port per slot\nat `worktree create` time and exposes it via the `{port.\u003cslot\u003e}`\ntemplate token (usable in `files.\u003cpath\u003e.set` values and step\n`env` values) and the TREEMAN_PORT_\u003cSLOT\u003e variable of hooks.\nPersisted in SQLite so the assignment survives across daemon\nrestarts; freed on `worktree delete`.\n\nUse slot names that match the role they fill in your app (e.g.\n`octane`, `webpack`, `reverb`) — the name shows up in every\n`{port.\u003cslot\u003e}` reference and in `wt show` output. A slot name\nmatches ^[a-z][a-z0-9_]*$, like a store id."
+    },
+    "services": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ServiceConfig"
+      },
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]*$"
+      },
+      "type": "object",
+      "description": "Services declares per-worktree long-running processes keyed by\nservice id (matching ^[a-z][a-z0-9_-]*$): dev servers, asset\nservers, websocket servers, queue workers. A service has a\n`port:` naming a `ports:` slot, a `with:` naming another service,\nor both; treemand listens on its public port and starts the\nprocess on a free internal loopback port passed as `$PORT` when a\nconnection arrives, stopping it `idle` after the last connection\nclosed. `with:` followers start and stop with their anchor."
     }
   },
   "additionalProperties": false,

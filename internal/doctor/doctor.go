@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -55,6 +57,7 @@ const (
 	schemaCheck     = "schema"
 	frameworkCheck  = "framework"
 	hooksCheck      = "hooks"
+	servicesCheck   = "services"
 	registryCheck   = "registry"
 	teardownsCheck  = "teardowns"
 	snapshotsCheck  = "snapshots"
@@ -74,6 +77,7 @@ func Run(ctx context.Context, repoRoot string, repoErr error, cmds Commands) []R
 		checkSchema(repoRoot, cmds),
 		checkFrameworks(repoRoot, cmds),
 		checkHooks(repoRoot),
+		checkServices(repoRoot),
 		checkRegistry(ctx, repoRoot),
 		checkTeardowns(ctx, repoRoot),
 		checkSnapshots(ctx, repoRoot, cmds),
@@ -363,6 +367,35 @@ func checkFrameworks(repoRoot string, cmds Commands) Result {
 		names = append(names, s.Name)
 	}
 	return Result{Name: frameworkCheck, Status: StatusOK, Detail: strings.Join(names, ", ")}
+}
+
+func checkServices(repoRoot string) Result {
+	cfg, err := resolve.LoadResolved(repoRoot)
+	if err != nil {
+		return Result{Name: servicesCheck, Status: StatusFail, Detail: "load config of " + repoRoot + ": " + err.Error()}
+	}
+	if len(cfg.Services) == 0 {
+		return Result{Name: servicesCheck, Status: StatusOK, Detail: "no services declared"}
+	}
+	var unavailable []string
+	for _, id := range slices.Sorted(maps.Keys(cfg.Services)) {
+		svc := cfg.Services[id]
+		if svc.Port == "" {
+			continue
+		}
+		if spec, ok := cfg.Ports[svc.Port]; !ok || spec.Main == 0 {
+			unavailable = append(unavailable, id+" (ports."+svc.Port+")")
+		}
+	}
+	if len(unavailable) > 0 {
+		return Result{
+			Name:   servicesCheck,
+			Status: StatusWarn,
+			Detail: "not available in the main worktree: " + strings.Join(unavailable, ", ") + " — the port slot has no main",
+			Hint:   "add `main: <port>` to each ports: slot so the service can use it in the main worktree",
+		}
+	}
+	return Result{Name: servicesCheck, Status: StatusOK, Detail: fmt.Sprintf("%d service(s) declared", len(cfg.Services))}
 }
 
 func checkRegistry(ctx context.Context, repoRoot string) Result {

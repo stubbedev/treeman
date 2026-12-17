@@ -110,6 +110,29 @@ func TestLookupBuiltinKnownAndUnknown(t *testing.T) {
 	}
 }
 
+func TestBuiltinDevServers(t *testing.T) {
+	for name, want := range map[string]string{
+		"laravel":        "php artisan serve --port=$PORT",
+		"rails":          "bin/rails server -p $PORT",
+		"django":         "python manage.py runserver $PORT",
+		"prisma":         "npm run dev",
+		"knex":           "npm run dev",
+		"typeorm":        "npm run dev",
+		"drizzle":        "npm run dev",
+		"sequelize":      "npm run dev",
+		"mikro-orm":      "npm run dev",
+		"golang-migrate": "",
+	} {
+		spec, ok := LookupBuiltin(name)
+		if !ok {
+			t.Fatalf("lookup %q failed", name)
+		}
+		if spec.DevServer != want {
+			t.Errorf("%s DevServer = %q, want %q", name, spec.DevServer, want)
+		}
+	}
+}
+
 func TestBuiltinsHaveUniqueNames(t *testing.T) {
 	r := DefaultRegistry()
 	seen := map[string]bool{}
