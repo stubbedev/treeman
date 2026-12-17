@@ -164,7 +164,9 @@ type Config struct {
 	// or both; treemand listens on its public port and starts the
 	// process on a free internal loopback port passed as `$PORT` when a
 	// connection arrives, stopping it `idle` after the last connection
-	// closed. `with:` followers start and stop with their anchor.
+	// closed. `with:` followers start and stop with their anchor. A
+	// portless service can also declare `wake:` to start from Redis
+	// keyspace activity.
 	Services map[string]ServiceConfig `yaml:"services,omitempty" scope:"repo"`
 
 	// Status configures the `treeman status` widget output (icons,
@@ -2264,6 +2266,11 @@ func (Duration) JSONSchema() *jsonschema.Schema {
 //	  queue:
 //	    run: php artisan queue:work
 //	    with: web
+//	    wake:
+//	      redis:
+//	        connection: default
+//	        db: "{slug_redis_queue}"
+//	        keys: "app-{slug}:queues:*"
 //
 // A service needs `port:`, `with:`, or both. With `port:` treeman
 // listens on the worktree's port in that slot and starts the process
@@ -2271,7 +2278,8 @@ func (Duration) JSONSchema() *jsonschema.Schema {
 // The process must bind `$PORT`, never the public port. With `with:`
 // it starts and stops alongside the named service, which must have a
 // port directly or through its own `with:` chain's root. A port slot is
-// used by at most one service.
+// used by at most one service. `wake:` is only valid on a service
+// without a port.
 //
 // Environment values accept the slug family, `{port.<slot>}` and
 // `{store.<id>.*}`. On the main worktree a service with a port needs
@@ -2316,6 +2324,11 @@ type ServiceConfig struct {
 	// templates using the slug family, `{port.<slot>}` and
 	// `{store.<id>.*}`.
 	Env map[string]string `yaml:"env,omitempty"`
+
+	// Wake starts this portless service from an external event. Only
+	// valid on a service without a `port:`; it is an optimisation on
+	// top of `with:`, which keeps working.
+	Wake *WakeConfig `yaml:"wake,omitempty"`
 }
 
 const (

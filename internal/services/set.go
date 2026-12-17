@@ -122,6 +122,14 @@ func validateServiceConfig(id string, cfg config.ServiceConfig) error {
 	if !cfg.Idle.Never && cfg.Idle.Duration <= 0 {
 		return fmt.Errorf("services.%s: idle must be a positive duration or never", id)
 	}
+	if cfg.Wake != nil {
+		if cfg.Port != "" {
+			return fmt.Errorf("services.%s: wake is only allowed on a service without a port", id)
+		}
+		if cfg.Wake.Redis == nil {
+			return fmt.Errorf("services.%s.wake: redis is required", id)
+		}
+	}
 	return nil
 }
 
@@ -366,10 +374,21 @@ func sameServiceSpec(a, b serviceSpec) bool {
 		a.cfg.Idle == b.cfg.Idle &&
 		a.cfg.Ready == b.cfg.Ready &&
 		a.cfg.Stop == b.cfg.Stop &&
+		sameWake(a.cfg.Wake, b.cfg.Wake) &&
 		a.publicPort == b.publicPort &&
 		a.dir == b.dir &&
 		a.logPath == b.logPath &&
 		a.pidPath == b.pidPath
+}
+
+func sameWake(a, b *config.WakeConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Redis == nil || b.Redis == nil {
+		return a.Redis == b.Redis
+	}
+	return *a.Redis == *b.Redis
 }
 
 func serviceActive(svc *Service) bool {
@@ -589,16 +608,16 @@ func (s *Set) upWithAnchors(ctx context.Context, svc *Service) error {
 			}
 		}
 	}
-	return s.upOne(ctx, svc)
+	return s.upOne(ctx, svc, "")
 }
 
-func (s *Set) upOne(ctx context.Context, svc *Service) error {
+func (s *Set) upOne(ctx context.Context, svc *Service, reason string) error {
 	if !svc.hasPort() {
 		svc.mu.Lock()
 		svc.exitTimes = nil
 		svc.restarts = 0
 		svc.mu.Unlock()
-		return s.startPortless(ctx, svc)
+		return s.startPortlessReason(ctx, svc, reason)
 	}
 	svc.mu.Lock()
 	act := svc.act
@@ -609,6 +628,103 @@ func (s *Set) upOne(ctx context.Context, svc *Service) error {
 		}
 	}
 	return s.startService(ctx, svc)
+}
+
+// Wake starts a portless wake service without starting its anchor and
+// resets its idle timer for the next wake event.
+func (s *Set) Wake(ctx context.Context, name string) error {
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	if s.isClosed() {
+		return ErrClosed
+	}
+	targets, err := s.targets([]string{name})
+	if err != nil {
+		return err
+	}
+	svc := targets[0]
+	if svc.hasPort() {
+		return fmt.Errorf("service %s: wake requires a service without a port", svc.id)
+	}
+	if svc.spec.cfg.Wake == nil {
+		return fmt.Errorf("service %s: wake is not declared", svc.id)
+	}
+	svc.mu.Lock()
+	svc.lastWake = time.Now()
+	svc.mu.Unlock()
+	if err := s.upOne(ctx, svc, ReasonWake); err != nil {
+		s.cancelWakeTimer(svc)
+		return err
+	}
+	s.updateWakeTimer(svc)
+	return nil
+}
+
+func (s *Set) updateWakeTimer(svc *Service) {
+	if s.anchorRunning(svc.spec.anchor) {
+		s.cancelWakeTimer(svc)
+		return
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	s.cancelWakeTimerLocked(svc)
+	if svc.spec.cfg.Wake == nil || svc.spec.cfg.Idle.Never || svc.removed {
+		return
+	}
+	idle := svc.spec.cfg.Idle.Duration
+	if idle <= 0 {
+		return
+	}
+	gen := svc.wakeGen
+	svc.wakeTimer = time.AfterFunc(idle, func() { s.onWakeIdle(svc, gen) })
+}
+
+func (s *Set) cancelWakeTimer(svc *Service) {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	s.cancelWakeTimerLocked(svc)
+}
+
+func (s *Set) cancelWakeTimerLocked(svc *Service) {
+	svc.wakeGen++
+	if svc.wakeTimer != nil {
+		svc.wakeTimer.Stop()
+		svc.wakeTimer = nil
+	}
+}
+
+func (s *Set) onWakeIdle(svc *Service, gen uint64) {
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	if s.isClosed() {
+		return
+	}
+	svc.mu.Lock()
+	if svc.wakeGen != gen || svc.removed {
+		svc.mu.Unlock()
+		return
+	}
+	svc.wakeTimer = nil
+	idle := svc.spec.cfg.Idle.Duration
+	last := svc.lastWake
+	svc.mu.Unlock()
+	if svc.spec.cfg.Idle.Never {
+		return
+	}
+	if remaining := idle - time.Since(last); remaining > 0 {
+		svc.mu.Lock()
+		if svc.wakeGen == gen && !svc.removed {
+			svc.wakeTimer = time.AfterFunc(remaining, func() { s.onWakeIdle(svc, gen) })
+		}
+		svc.mu.Unlock()
+		return
+	}
+	if s.anchorRunning(svc.spec.anchor) {
+		return
+	}
+	if err := s.stopService(s.bg, svc, ReasonIdle); err != nil {
+		s.emit(Event{Kind: EventError, Service: svc.id, Err: err})
+	}
 }
 
 // Stop stops the named services, leaving their listeners in place. An

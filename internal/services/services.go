@@ -24,6 +24,7 @@ const (
 	GoLabelActivator = "service:activator"
 	GoLabelExit      = "service:exit"
 	GoLabelFollower  = "service:follower"
+	GoLabelWake      = "service:wake"
 
 	logMaxBytes       = 10 << 20
 	failureWindow     = time.Minute
@@ -40,6 +41,7 @@ const (
 	ReasonTeardown  = "teardown"
 	ReasonReload    = "reload"
 	ReasonAnchor    = "anchor"
+	ReasonWake      = "wake"
 )
 
 // EventKind identifies one service lifecycle event.
@@ -175,6 +177,10 @@ type Service struct {
 	beforePending bool
 	beforeErr     error
 	beforeSetup   bool
+
+	wakeTimer *time.Timer
+	wakeGen   uint64
+	lastWake  time.Time
 }
 
 func (s *Service) hasPort() bool {
@@ -197,7 +203,7 @@ func (s *Service) Start(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("service %s: %w", s.id, err)
 	}
-	if err := s.set.launchProcess(ctx, s, port, setup); err != nil {
+	if err := s.set.launchProcess(ctx, s, port, setup, ""); err != nil {
 		return "", err
 	}
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), nil
@@ -331,7 +337,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	return nil
 }
 
-func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setup bool) error {
+func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setup bool, reason string) error {
 	env, err := s.getEnvFunc()(ctx, svc.id)
 	if err != nil {
 		return fmt.Errorf("service %s: %w", svc.id, err)
@@ -375,7 +381,7 @@ func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setu
 	svc.exited = false
 	svc.crashed = false
 	svc.mu.Unlock()
-	s.emit(Event{Kind: EventStart, Service: svc.id, Setup: setup})
+	s.emit(Event{Kind: EventStart, Service: svc.id, Reason: reason, Setup: setup})
 	safe_go.Go(s.getLabels().Exit, svc.id, func() { s.waitExit(svc, g, gen, done) })
 	return nil
 }
@@ -457,6 +463,7 @@ func (s *Set) waitExit(svc *Service, g *proc_group.Group, gen uint64, done chan 
 		svc.group = nil
 		svc.internalPort = 0
 		svc.exited = true
+		s.cancelWakeTimerLocked(svc)
 		expected = svc.stopping || svc.pendingStopReason != ""
 		if svc.hasPort() {
 			svc.crashed = !expected
@@ -543,6 +550,10 @@ func (s *Set) cancelBackoffLocked(svc *Service) {
 }
 
 func (s *Set) startPortless(ctx context.Context, svc *Service) error {
+	return s.startPortlessReason(ctx, svc, "")
+}
+
+func (s *Set) startPortlessReason(ctx context.Context, svc *Service, reason string) error {
 	svc.opMu.Lock()
 	defer svc.opMu.Unlock()
 	svc.mu.Lock()
@@ -561,11 +572,11 @@ func (s *Set) startPortless(ctx context.Context, svc *Service) error {
 	s.notifyStarting(svc)
 	setup, err := svc.prepareBeforeStart(ctx)
 	if err != nil {
-		s.prepareFailed(svc, err)
+		s.prepareFailed(svc, err, reason)
 		return err
 	}
-	if err := s.launchProcess(ctx, svc, 0, setup); err != nil {
-		s.prepareFailed(svc, err)
+	if err := s.launchProcess(ctx, svc, 0, setup, reason); err != nil {
+		s.prepareFailed(svc, err, reason)
 		return err
 	}
 	svc.mu.Lock()
@@ -576,11 +587,11 @@ func (s *Set) startPortless(ctx context.Context, svc *Service) error {
 	return nil
 }
 
-func (s *Set) prepareFailed(svc *Service, err error) {
+func (s *Set) prepareFailed(svc *Service, err error, reason string) {
 	svc.mu.Lock()
 	svc.state = StateStopped
 	svc.mu.Unlock()
-	s.emit(Event{Kind: EventError, Service: svc.id, Err: err})
+	s.emit(Event{Kind: EventError, Service: svc.id, Reason: reason, Err: err})
 	s.notifyStopped(svc)
 	if s.anchorRunning(svc.spec.anchor) {
 		svc.mu.Lock()
@@ -595,6 +606,7 @@ func (s *Set) stopPortless(ctx context.Context, svc *Service, reason string) err
 	defer svc.opMu.Unlock()
 	svc.mu.Lock()
 	s.cancelBackoffLocked(svc)
+	s.cancelWakeTimerLocked(svc)
 	g := svc.group
 	done := svc.exitDone
 	active := g != nil || svc.state == StateRunning || svc.state == StateStarting || svc.state == StateFailed

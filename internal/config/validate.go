@@ -218,6 +218,7 @@ func (c *Config) validateServices(refs template.Refs) []error {
 		if svc.With != "" {
 			errs = appendIfErr(errs, validateServiceWith(path, id, svc.With, c.Services))
 		}
+		errs = append(errs, c.validateServiceWake(path+".wake", svc)...)
 		errs = appendIfErr(errs, validateServiceCwd(path, svc.Cwd))
 		for _, k := range slices.Sorted(maps.Keys(svc.Env)) {
 			errs = appendIfErr(errs, validateTemplate(fmt.Sprintf("%s.env[%s]", path, k), svc.Env[k], template.Scope{Refs: &refs}))

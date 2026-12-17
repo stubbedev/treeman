@@ -980,3 +980,183 @@ func TestNewSetRejectsBadDefinitions(t *testing.T) {
 		})
 	}
 }
+
+func wakeConfig() *config.WakeConfig {
+	return &config.WakeConfig{Redis: &config.RedisWake{DB: "6", Keys: "app-{slug}:queues:*"}}
+}
+
+func TestWakeStartsAPortlessServiceWithoutItsAnchorAndStopsAfterIdle(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	logs := &eventLog{}
+	web := testService(helperRun(), "web", "", time.Hour)
+	web.Idle = config.IdleSetting{Never: true}
+	queue := testService("sleep 300", "", "web", 300*time.Millisecond)
+	queue.Wake = wakeConfig()
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web, "queue": queue},
+		PublicPorts:  map[string]uint16{"web": webPort},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	if err := set.Wake(t.Context(), "queue"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "queue to run from wake", func() bool {
+		st, ok := statusOf(set, "queue")
+		return ok && st.State == StateRunning && processAlive(st.PID)
+	})
+	if st, _ := statusOf(set, "web"); st.State != StateStopped || st.PID != 0 {
+		t.Fatalf("web status = %+v; wake must not start the anchor", st)
+	}
+	start := waitEvent(t, logs, "wake start event", func(ev Event) bool {
+		return ev.Kind == EventStart && ev.Service == "queue"
+	})
+	if start.Reason != ReasonWake {
+		t.Fatalf("start reason = %q; want %q", start.Reason, ReasonWake)
+	}
+	waitEvent(t, logs, "queue idle stop", func(ev Event) bool {
+		return ev.Kind == EventStop && ev.Service == "queue" && ev.Reason == ReasonIdle
+	})
+	waitFor(t, "queue to stop after idle", func() bool {
+		st, ok := statusOf(set, "queue")
+		return ok && st.State == StateStopped
+	})
+}
+
+func TestWakeResetsTheIdleTimerOnEachEvent(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	queue := testService("sleep 300", "", "web", 400*time.Millisecond)
+	queue.Wake = wakeConfig()
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services: map[string]config.ServiceConfig{
+			"web":   testService(helperRun(), "web", "", time.Hour),
+			"queue": queue,
+		},
+		PublicPorts: map[string]uint16{"web": webPort},
+		EnvFunc:     helperEnv("body"),
+		LogDir:      filepath.Join(root, "logs"),
+	}, nil)
+	if err := set.Wake(t.Context(), "queue"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if err := set.Wake(t.Context(), "queue"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if st, _ := statusOf(set, "queue"); st.State != StateRunning {
+		t.Fatalf("state after reset = %s; want running", st.State)
+	}
+	waitFor(t, "queue to stop after the reset idle window", func() bool {
+		st, ok := statusOf(set, "queue")
+		return ok && st.State == StateStopped
+	})
+}
+
+func TestWakeIgnoresTheIdleTimerWhileTheAnchorRuns(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort)))
+	logs := &eventLog{}
+	queue := testService("sleep 300", "", "web", 250*time.Millisecond)
+	queue.Wake = wakeConfig()
+	web := testService(helperRun(), "web", "", time.Hour)
+	web.Idle = config.IdleSetting{Never: true}
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web, "queue": queue},
+		PublicPorts:  map[string]uint16{"web": webPort},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("web body = %q", got)
+	}
+	waitFor(t, "queue to follow the anchor", func() bool {
+		st, ok := statusOf(set, "queue")
+		return ok && st.State == StateRunning
+	})
+	if err := set.Wake(t.Context(), "queue"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if st, _ := statusOf(set, "queue"); st.State != StateRunning {
+		t.Fatalf("queue state = %s while anchor runs; want running", st.State)
+	}
+	if err := set.Stop(t.Context(), "web"); err != nil {
+		t.Fatal(err)
+	}
+	waitEvent(t, logs, "queue anchor stop", func(ev Event) bool {
+		return ev.Kind == EventStop && ev.Service == "queue" && ev.Reason == ReasonAnchor
+	})
+	waitFor(t, "queue to stop with its anchor", func() bool {
+		st, ok := statusOf(set, "queue")
+		return ok && st.State == StateStopped
+	})
+}
+
+func TestWakeRequestsAreRejectedWithoutAWakeDeclaration(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services: map[string]config.ServiceConfig{
+			"web":   testService(helperRun(), "web", "", time.Hour),
+			"queue": testService("sleep 300", "", "web", time.Minute),
+		},
+		PublicPorts: map[string]uint16{"web": webPort},
+		EnvFunc:     helperEnv("body"),
+		LogDir:      filepath.Join(root, "logs"),
+	}, nil)
+	if err := set.Wake(t.Context(), "missing"); err == nil {
+		t.Fatal("Wake accepted an unknown service")
+	}
+	if err := set.Wake(t.Context(), "queue"); err == nil {
+		t.Fatal("Wake accepted a service without wake declared")
+	}
+}
+
+func TestWakeStartFailureCarriesTheWakeReason(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	logs := &eventLog{}
+	queue := testService("sleep 300", "", "web", time.Minute)
+	queue.Wake = wakeConfig()
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services: map[string]config.ServiceConfig{
+			"web":   testService(helperRun(), "web", "", time.Hour),
+			"queue": queue,
+		},
+		PublicPorts: map[string]uint16{"web": webPort},
+		EnvFunc:     helperEnv("body"),
+		BeforeStart: func(context.Context) error { return errors.New("setup boom") },
+		LogDir:      filepath.Join(root, "logs"),
+	}, logs)
+	if err := set.Wake(t.Context(), "queue"); err == nil {
+		t.Fatal("Wake succeeded despite a failing BeforeStart")
+	}
+	ev := waitEvent(t, logs, "the wake start error", func(ev Event) bool {
+		return ev.Kind == EventError && ev.Service == "queue"
+	})
+	if ev.Reason != ReasonWake {
+		t.Fatalf("error reason = %q; want %q", ev.Reason, ReasonWake)
+	}
+	if ev.Err == nil || !strings.Contains(ev.Err.Error(), "setup boom") {
+		t.Fatalf("error = %v; want the setup error", ev.Err)
+	}
+}

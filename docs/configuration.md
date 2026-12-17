@@ -647,6 +647,10 @@ services:
   queue:
     run: php artisan queue:work
     with: web                  # no port of its own: runs while `web` runs
+    wake:
+      redis:
+        db: "{slug_redis_queue}"
+        keys: "app-{slug}:queues:*"
 ```
 
 Rules:
@@ -672,11 +676,62 @@ Rules:
   `main:`; otherwise the service is not available there and `treeman
   doctor` says so.
 - `cwd:` is relative to the worktree root and must stay inside it.
+- `wake:` starts a portless service from an external event. It is an
+  optimisation on top of `with:`: when the anchor runs the service
+  follows the anchor and the wake timer is ignored; when the anchor does
+  not run, a matching event starts the service and it stops `idle:`
+  after the last matching event.
 - Environment of the process: the worktree's hook environment, `PORT`,
   the `TREEMAN_*` variables (including `TREEMAN_PORT_<SLOT>` and
   `TREEMAN_STORE_<ID>_*`), then the rendered `env:` map. Values in
   `env:` accept the slug placeholders, `{port.<slot>}` and
   `{store.<id>.*}`.
+
+### Waking a portless service from Redis
+
+A queue worker has no port of its own, so `with: web` runs it only
+while `web` runs. `wake.redis` wakes it from Redis keyspace activity
+instead: a push to a matching queue key starts the worker even when the
+app is down, and the worker stops `idle:` after the last matching event.
+The anchor is not started by a wake event; `with:` still governs the
+worker while the anchor runs.
+
+```yaml
+connections:
+  redis: redis://127.0.0.1:6379/0
+services:
+  queue:
+    run: php artisan queue:work
+    with: web
+    wake:
+      redis:
+        connection: default     # optional named `connections.redis` block
+        db: "{slug_redis_queue}" # logical DB index to watch
+        keys: "app-{slug}:queues:*"
+    idle: 5m
+```
+
+- `wake:` is valid only on a service without a `port:`.
+- `connection:` names a block under `connections.redis`; omitted uses
+  the singular `connections.redis` block.
+- `db:` renders to an integer inside the connection's `db_min`..`db_max`
+  window.
+- `keys:` is a non-empty Redis glob pattern; it accepts only the slug
+  family of template placeholders.
+
+Redis keyspace notifications must carry `K` and the list and sorted-set
+classes `l` and `z` (`A` covers the classes, not `K`), so the setting is
+`notify-keyspace-events Klz` or a superset. treemand reads the current
+value with `CONFIG GET` and sets the union with `Klz` through
+`CONFIG SET`. On a managed Redis that refuses `CONFIG`, it emits one
+`service:error` naming the exact setting to apply and leaves wake
+disabled; `with:` keeps working.
+
+The setting has a cost: while it is on, Redis publishes one keyspace
+message for every write to a watched key class, whether or not any
+worktree is watching it. Wake is an optimisation on top of `with:` —
+use it for services that must react to work while their anchor is down,
+not as a replacement for `with:`.
 
 ### The `$PORT` contract
 
@@ -696,7 +751,9 @@ other URLs at `{port.<slot>}`.
 Validation rejects an invalid description at config load, naming the
 service and the rule: a service with neither `port:` nor `with:`, an
 unknown port slot, a slot used by two services, a `with:` cycle or
-unknown target, a malformed or non-positive duration, an absolute `cwd:`
+unknown target, `wake:` on a service with a port, a `wake.redis` db
+outside the connection's window or keys template using a non-slug
+placeholder, a malformed or non-positive duration, an absolute `cwd:`
 or one escaping the worktree, and an env template using an unknown
 placeholder.
 

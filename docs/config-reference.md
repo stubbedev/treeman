@@ -331,6 +331,11 @@ services:
         cwd: '...'
         env:
             <name>: '...'
+        wake:
+            redis:
+                connection: '...'
+                db: '...'
+                keys: '...'
 ```
 
 ## Top-level keys
@@ -488,7 +493,9 @@ servers, websocket servers, queue workers. A service has a
 or both; treemand listens on its public port and starts the
 process on a free internal loopback port passed as `$PORT` when a
 connection arrives, stopping it `idle` after the last connection
-closed. `with:` followers start and stop with their anchor.
+closed. `with:` followers start and stop with their anchor. A
+portless service can also declare `wake:` to start from Redis
+keyspace activity.
 
 ### `status` *([StatusConfig](#statusconfig))* _[global]_
 
@@ -985,6 +992,14 @@ Postgres connection — bare DSN string OR structured object.
 
 redis connection — bare URL string OR structured object.
 
+### RedisWake
+
+#### `connection` *(string)*
+
+#### `db` *(string)* — **required**
+
+#### `keys` *(string)* — **required**
+
 ### S3Conn
 
 #### `endpoint` *(string)*
@@ -1032,6 +1047,11 @@ YAML shape:
 	  queue:
 	    run: php artisan queue:work
 	    with: web
+	    wake:
+	      redis:
+	        connection: default
+	        db: "{slug_redis_queue}"
+	        keys: "app-{slug}:queues:*"
 
 A service needs `port:`, `with:`, or both. With `port:` treeman
 listens on the worktree's port in that slot and starts the process
@@ -1039,7 +1059,8 @@ on a free loopback port passed as `$PORT` when a connection arrives.
 The process must bind `$PORT`, never the public port. With `with:`
 it starts and stops alongside the named service, which must have a
 port directly or through its own `with:` chain's root. A port slot is
-used by at most one service.
+used by at most one service. `wake:` is only valid on a service
+without a port.
 
 Environment values accept the slug family, `{port.<slot>}` and
 `{store.<id>.*}`. On the main worktree a service with a port needs
@@ -1092,6 +1113,12 @@ staying inside it. Default `.`.
 Env holds extra environment variables for the process. Values are
 templates using the slug family, `{port.<slot>}` and
 `{store.<id>.*}`.
+
+#### `wake` *([WakeConfig](#wakeconfig))*
+
+Wake starts this portless service from an external event. Only
+valid on a service without a `port:`; it is an optimisation on
+top of `with:`, which keeps working.
 
 ### SetupStep
 
@@ -1630,6 +1657,10 @@ without it or have none it could enable.
 ### StoreScope
 
 `worktree` (default): every worktree gets its own namespace, restored from the cached template. `branch`: one stable namespace per checkout whose contents are captured and swapped per branch.
+
+### WakeConfig
+
+#### `redis` *([RedisWake](#rediswake))*
 
 ### WorkersSpec
 

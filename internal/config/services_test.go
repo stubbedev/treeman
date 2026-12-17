@@ -254,3 +254,287 @@ func TestServiceIdleSettingRoundTrips(t *testing.T) {
 		t.Errorf("never did not marshal as `never`:\n%s", body)
 	}
 }
+
+func TestServicesWakeDecodeAndRoundTrip(t *testing.T) {
+	dir := writeTmp(t, `
+connections:
+  redis:
+    default:
+      url: redis://127.0.0.1:6379/0
+      db_min: 0
+      db_max: 3
+ports:
+  web: [8000, 8099]
+services:
+  web:
+    run: server --port=$PORT
+    port: web
+  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        connection: default
+        db: "{slug_redis_queue}"
+        keys: "app-{slug}:queues:*"
+`)
+	cfg, err := LoadLayered(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &WakeConfig{Redis: &RedisWake{
+		Connection: "default",
+		DB:         "{slug_redis_queue}",
+		Keys:       "app-{slug}:queues:*",
+	}}
+	if !reflect.DeepEqual(cfg.Services["queue"].Wake, want) {
+		t.Fatalf("queue wake = %+v, want %+v", cfg.Services["queue"].Wake, want)
+	}
+	round := Config{Services: map[string]ServiceConfig{
+		"queue": {
+			Run:   "worker",
+			With:  "web",
+			Idle:  IdleSetting{Duration: DefaultServiceIdle},
+			Ready: Duration(DefaultServiceReady),
+			Stop:  Duration(DefaultServiceStop),
+			Wake:  want,
+		},
+	}}
+	body, err := yaml.Marshal(round)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(body, "roundtrip.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Services, round.Services) {
+		t.Fatalf("round trip changed services:\n got %+v\nwant %+v", got.Services, round.Services)
+	}
+}
+
+func TestServicesWakeValidate(t *testing.T) {
+	base := `
+ports:
+  web: [8000, 8099]
+connections:
+  redis:
+    url: redis://127.0.0.1:6379/0
+services:
+  web:
+    run: server --port=$PORT
+    port: web
+`
+	namedBase := `
+ports:
+  web: [8000, 8099]
+connections:
+  redis:
+    cache:
+      url: redis://127.0.0.1:6379/0
+      db_min: 0
+      db_max: 2
+services:
+  web:
+    run: server --port=$PORT
+    port: web
+`
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "valid default connection",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: "{slug_redis_queue}"
+        keys: "app-{slug}:queues:*"
+`,
+			want: "",
+		},
+		{
+			name: "valid named connection with db window",
+			body: namedBase + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        connection: cache
+        db: "{slug_redis_cache}"
+        keys: "app-{slug}:queues:*"
+`,
+			want: "",
+		},
+		{
+			name: "wake on a ported service",
+			body: base + `  worker:
+    run: worker
+    port: web
+    wake:
+      redis:
+        db: "{slug_redis_queue}"
+        keys: "app-{slug}:*"
+`,
+			want: "services.worker.wake: wake is only allowed on a service without a port",
+		},
+		{
+			name: "wake without redis",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake: {}
+`,
+			want: "services.queue.wake.redis: a wake mechanism is required",
+		},
+		{
+			name: "no redis connection",
+			body: `
+ports:
+  web: [8000, 8099]
+services:
+  web:
+    run: server --port=$PORT
+    port: web
+  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: "6"
+        keys: "app-{slug}:*"
+`,
+			want: "services.queue.wake.redis.connection: no redis connection is configured",
+		},
+		{
+			name: "unknown named connection",
+			body: namedBase + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        connection: nope
+        db: "1"
+        keys: "app-{slug}:*"
+`,
+			want: `services.queue.wake.redis.connection: connections.redis: no connection named "nope"`,
+		},
+		{
+			name: "db outside window",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: "16"
+        keys: "app-{slug}:*"
+`,
+			want: "services.queue.wake.redis.db: db renders to 16, outside the redis db window 6..15",
+		},
+		{
+			name: "db outside named window",
+			body: namedBase + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        connection: cache
+        db: "3"
+        keys: "app-{slug}:*"
+`,
+			want: "services.queue.wake.redis.db: db renders to 3, outside the redis db window 0..2",
+		},
+		{
+			name: "db not an integer",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: "nope"
+        keys: "app-{slug}:*"
+`,
+			want: `services.queue.wake.redis.db: db "nope" must render to an integer`,
+		},
+		{
+			name: "db empty",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: ""
+        keys: "app-{slug}:*"
+`,
+			want: "services.queue.wake.redis.db: db is required",
+		},
+		{
+			name: "db unknown template key",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: "{port.web}"
+        keys: "app-{slug}:*"
+`,
+			want: "services.queue.wake.redis.db: unknown template key {port.web}",
+		},
+		{
+			name: "keys empty",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: "6"
+        keys: ""
+`,
+			want: "services.queue.wake.redis.keys: keys is required",
+		},
+		{
+			name: "keys unknown template key",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: "6"
+        keys: "app-{slag}:*"
+`,
+			want: "services.queue.wake.redis.keys: unknown template key {slag}",
+		},
+		{
+			name: "keys port token rejected",
+			body: base + `  queue:
+    run: worker
+    with: web
+    wake:
+      redis:
+        db: "6"
+        keys: "app-{port.web}:*"
+`,
+			want: "services.queue.wake.redis.keys: unknown template key {port.web}",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(tc.body), "c.yaml")
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			err = cfg.Validate()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %v should contain %q", err, tc.want)
+			}
+		})
+	}
+}

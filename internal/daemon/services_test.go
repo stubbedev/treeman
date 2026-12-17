@@ -420,3 +420,51 @@ func TestABlockedServicePortRecoversAfterTheSquatterExits(t *testing.T) {
 		return serviceStatus(t, st, wtPath, "web").State == services.StateRunning
 	})
 }
+
+func TestWakeServiceEventMapping(t *testing.T) {
+	st, cleanup := setup(t)
+	defer cleanup()
+	repoID, err := st.Store.EnsureRepo(t.Context(), "/repo", "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtID, err := st.Store.EnsureWorktree(t.Context(), repoID, "/wt", "feat", "feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := serviceWorktree{wtPath: "/wt", repoID: repoID, wtID: wtID}
+	onEvent := st.services.onEvent(w)
+	onEvent(services.Event{Kind: services.EventStart, Service: "queue", Reason: services.ReasonWake})
+	onEvent(services.Event{
+		Kind:    services.EventError,
+		Service: "queue",
+		Reason:  services.ReasonWake,
+		Err:     errors.New("setup boom"),
+	})
+	st.services.reportWake(w, "queue", errors.New("notify-keyspace-events refused"))
+	st.Store.FlushEvents(t.Context())
+	starts, err := st.Store.QueryEvents(t.Context(), store.EventFilter{
+		WorktreeID: wtID,
+		EventTypes: []string{store.EvtServiceStart},
+	})
+	if err != nil || len(starts) != 1 {
+		t.Fatalf("service:start events = %+v, err = %v", starts, err)
+	}
+	if !strings.Contains(starts[0].PayloadJSON, `"reason":"wake"`) {
+		t.Fatalf("service:start payload = %s; want reason wake", starts[0].PayloadJSON)
+	}
+	wakeErrs, err := st.Store.QueryEvents(t.Context(), store.EventFilter{
+		WorktreeID: wtID,
+		EventTypes: []string{store.EvtServiceWakeError},
+	})
+	if err != nil || len(wakeErrs) != 1 || !strings.Contains(wakeErrs[0].Message, "setup boom") {
+		t.Fatalf("service:wake:error events = %+v, err = %v", wakeErrs, err)
+	}
+	errs, err := st.Store.QueryEvents(t.Context(), store.EventFilter{
+		WorktreeID: wtID,
+		EventTypes: []string{store.EvtServiceError},
+	})
+	if err != nil || len(errs) != 1 || !strings.Contains(errs[0].Message, "notify-keyspace-events refused") {
+		t.Fatalf("service:error events = %+v, err = %v", errs, err)
+	}
+}

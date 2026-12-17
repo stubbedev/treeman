@@ -42,14 +42,20 @@ type serviceManager struct {
 
 	setupMu    sync.Mutex
 	setupLocks map[string]*sync.Mutex
+
+	wakeMu        sync.Mutex
+	wakeWatchers  map[string]*redisWakeHandle
+	wakeWorktrees map[string]map[string]wakeBinding
 }
 
 func newServiceManager(bg context.Context, st *State, tearingDown func(wtPath string) bool) *serviceManager {
 	return &serviceManager{
 		st: st, bg: bg, tearingDown: tearingDown,
-		locks:      map[string]*sync.Mutex{},
-		sets:       map[string]*services.Set{},
-		setupLocks: map[string]*sync.Mutex{},
+		locks:         map[string]*sync.Mutex{},
+		sets:          map[string]*services.Set{},
+		setupLocks:    map[string]*sync.Mutex{},
+		wakeWatchers:  map[string]*redisWakeHandle{},
+		wakeWorktrees: map[string]map[string]wakeBinding{},
 	}
 }
 
@@ -166,11 +172,13 @@ func (sm *serviceManager) Ensure(ctx context.Context, w serviceWorktree, cfg *co
 	sm.mu.Unlock()
 	if len(cfg.Services) == 0 {
 		if set == nil {
+			sm.reconcileWake(w, cfg)
 			return nil
 		}
 		if err := set.Reconcile(spec); err != nil {
 			return fmt.Errorf("reconcile the services of %s: %w", w.wtPath, err)
 		}
+		sm.reconcileWake(w, cfg)
 		return set.Close(ctx)
 	}
 	if set == nil {
@@ -183,6 +191,7 @@ func (sm *serviceManager) Ensure(ctx context.Context, w serviceWorktree, cfg *co
 		sm.mu.Lock()
 		sm.sets[w.wtPath] = set
 		sm.mu.Unlock()
+		sm.reconcileWake(w, cfg)
 		return nil
 	}
 	if err := set.Reconcile(spec); err != nil {
@@ -190,6 +199,7 @@ func (sm *serviceManager) Ensure(ctx context.Context, w serviceWorktree, cfg *co
 		sm.report(w, "", err)
 		return err
 	}
+	sm.reconcileWake(w, cfg)
 	return nil
 }
 
@@ -237,6 +247,9 @@ func (sm *serviceManager) onEvent(w serviceWorktree) func(services.Event) {
 			if ev.Setup {
 				payload["setup"] = true
 			}
+			if ev.Reason != "" {
+				payload["reason"] = ev.Reason
+			}
 			message = fmt.Sprintf("service %s started", ev.Service)
 		case services.EventReady:
 			level, eventType = store.LevelInfo, store.EvtServiceReady
@@ -259,6 +272,9 @@ func (sm *serviceManager) onEvent(w serviceWorktree) func(services.Event) {
 			message = fmt.Sprintf("service %s exited with code %d", ev.Service, ev.ExitCode)
 		case services.EventError:
 			level, eventType = store.LevelError, store.EvtServiceError
+			if ev.Reason == services.ReasonWake {
+				eventType = store.EvtServiceWakeError
+			}
 			message = "service error"
 			if ev.Err != nil {
 				payload["error"] = ev.Err.Error()
@@ -403,6 +419,7 @@ func (sm *serviceManager) closeWorktree(ctx context.Context, wtPath string) erro
 	lock := sm.lock(wtPath)
 	lock.Lock()
 	defer lock.Unlock()
+	sm.closeWake(wtPath)
 	sm.mu.Lock()
 	set := sm.sets[wtPath]
 	delete(sm.sets, wtPath)
@@ -414,6 +431,7 @@ func (sm *serviceManager) closeWorktree(ctx context.Context, wtPath string) erro
 }
 
 func (sm *serviceManager) closeAll(ctx context.Context) error {
+	sm.closeWake("")
 	sm.mu.Lock()
 	sets := make([]*services.Set, 0, len(sm.sets))
 	paths := slices.Sorted(maps.Keys(sm.sets))

@@ -55,6 +55,7 @@ that emits it.
 | `service:stop` | `store.EvtServiceStop` |
 | `service:exit` | `store.EvtServiceExit` |
 | `service:error` | `store.EvtServiceError` |
+| `service:wake:error` | `store.EvtServiceWakeError` |
 
 ## stores — prepare pipeline
 

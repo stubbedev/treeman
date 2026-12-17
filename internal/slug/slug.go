@@ -68,6 +68,10 @@ func (r RedisDBRange) bounds() (lo, hi int) {
 	return DefaultRedisDBMin + int(r.minOffset), DefaultRedisDBMax + int(r.maxOffset)
 }
 
+// Bounds returns the inclusive lower and upper logical-DB indices of
+// the window.
+func (r RedisDBRange) Bounds() (lo, hi int) { return r.bounds() }
+
 // NewRedisDBRange validates an inclusive [lo, hi] window. Hosted Redis
 // tiers and proxies that expose fewer than 16 databases narrow it via
 // connections.redis db_min / db_max.

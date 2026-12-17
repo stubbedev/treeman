@@ -35,11 +35,12 @@ const (
 	EvtSetupSeed = "setup:seed"
 
 	// services: on-demand service supervision
-	EvtServiceStart = "service:start"
-	EvtServiceReady = "service:ready"
-	EvtServiceStop  = "service:stop"
-	EvtServiceExit  = "service:exit"
-	EvtServiceError = "service:error"
+	EvtServiceStart     = "service:start"
+	EvtServiceReady     = "service:ready"
+	EvtServiceStop      = "service:stop"
+	EvtServiceExit      = "service:exit"
+	EvtServiceError     = "service:error"
+	EvtServiceWakeError = "service:wake:error"
 
 	// stores — prepare pipeline
 	EvtPrepareStart               = "prepare:start"
