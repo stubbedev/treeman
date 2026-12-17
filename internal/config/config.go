@@ -214,14 +214,16 @@ type StatusConfig struct {
 
 	// Header is the `{key}` template for each repo heading in the
 	// built-in `hover` format. Tokens: `{repo}`, `{total}`,
-	// `{stable}`, `{up}`, `{down}`, `{failed}` (repo-scoped counts).
+	// `{stable}`, `{up}`, `{down}`, `{failed}` (repo-scoped counts)
+	// and `{services}` (running services in the repo).
 	// Default "{repo}  ({total})".
 	Header string `yaml:"header,omitempty"`
 
 	// Row is the `{key}` template for each worktree line in the
 	// built-in `hover` format. Tokens: `{branch}`, `{slug}`,
 	// `{state}`, `{bucket}`, `{main}`, `{state_suffix}`, `{path}`,
-	// `{icon}`. Default "  {main}{branch}{state_suffix}".
+	// `{icon}` and `{services}` (running services of the worktree).
+	// Default "  {main}{branch}{state_suffix}".
 	Row string `yaml:"row,omitempty"`
 
 	// MainMarker is substituted for `{main}` on a repo's main-worktree
@@ -234,8 +236,9 @@ type StatusConfig struct {
 	// `hover`/`waybar`/`json` are reserved and cannot be overridden.
 	// Available tokens match
 	// the `icon` line: `{total}`, `{stable}`, `{up}`, `{down}`,
-	// `{failed}`, `{icon_*}`, `{icon}`, `{label_*}`, `{class}`,
-	// `{sep}`. A flat template cannot express the multi-line hover
+	// `{failed}`, `{icon_*}`, `{icon}`, `{label_*}`, `{services}`
+	// (running services across all worktrees), `{class}`, `{sep}`.
+	// A flat template cannot express the multi-line hover
 	// body — customize that with `header` / `row` instead.
 	Formats map[string]string `yaml:"formats,omitempty"`
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/stubbedev/treeman/internal/patcher"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/version"
@@ -90,6 +91,12 @@ func Dispatch(ctx context.Context, st *State, shutdown chan<- struct{}, req rpc.
 
 	case rpc.MethodDaemonState:
 		return handleDaemonState(st)
+
+	case rpc.MethodServiceList:
+		return handleServiceList(ctx, st, req)
+
+	case rpc.MethodServiceUp, rpc.MethodServiceDown, rpc.MethodServiceRestart:
+		return handleServiceAction(ctx, st, req)
 
 	case rpc.MethodRunPlan:
 		return handleRunPlan(ctx, st, req)
@@ -557,8 +564,77 @@ func handleDaemonState(st *State) rpc.Response {
 			InFlightTeardowns: st.SnapshotInFlightTeardowns(),
 			SyncBackoffs:      backoffList,
 			SyncLastSkips:     st.SnapshotSyncLastSkips(),
+			Services:          st.services.runningCounts(),
 		},
 	}
+}
+
+func rpcServiceStatuses(statuses []services.Status) []rpc.ServiceStatus {
+	out := make([]rpc.ServiceStatus, len(statuses))
+	for i, s := range statuses {
+		row := rpc.ServiceStatus{
+			Worktree:     s.Worktree,
+			Slug:         s.Slug,
+			Name:         s.Name,
+			State:        string(s.State),
+			Port:         s.PublicPort,
+			InternalPort: s.InternalPort,
+			PID:          s.PID,
+			Conns:        s.Conns,
+			With:         s.Anchor,
+			Error:        s.Error,
+			LogPath:      s.LogPath,
+		}
+		if !s.StartedAt.IsZero() {
+			row.StartedAtMs = s.StartedAt.UnixMilli()
+		}
+		if !s.IdleAt.IsZero() {
+			row.IdleAtMs = s.IdleAt.UnixMilli()
+		}
+		out[i] = row
+	}
+	return out
+}
+
+func handleServiceList(ctx context.Context, st *State, req rpc.Request) rpc.Response {
+	args := rpc.ServiceListArgs{}
+	if req.ServiceList != nil {
+		args = *req.ServiceList
+	}
+	statuses, err := st.services.list(ctx, args.RepoPath, args.WorktreePath)
+	if err != nil {
+		return rpc.ErrorResponse(fmt.Errorf("service_list: %w", err))
+	}
+	return rpc.Response{Kind: rpc.KindServices, Services: rpcServiceStatuses(statuses)}
+}
+
+func handleServiceAction(ctx context.Context, st *State, req rpc.Request) rpc.Response {
+	var (
+		args   *rpc.ServiceArgs
+		label  string
+		action func(context.Context, string, []string) ([]services.Status, error)
+	)
+	switch req.Method {
+	case rpc.MethodServiceUp:
+		args, label, action = req.ServiceUp, "service_up", st.services.up
+	case rpc.MethodServiceDown:
+		args, label, action = req.ServiceDown, "service_down", st.services.down
+	case rpc.MethodServiceRestart:
+		args, label, action = req.ServiceRestart, "service_restart", st.services.restart
+	default:
+		return rpc.ErrorResponse(fmt.Errorf("unsupported service action %q", req.Method))
+	}
+	if args == nil {
+		return rpc.ErrorResponse(fmt.Errorf("%s: missing args", label))
+	}
+	if args.WorktreePath == "" {
+		return rpc.ErrorResponse(fmt.Errorf("%s: empty worktree_path", label))
+	}
+	statuses, err := action(ctx, args.WorktreePath, args.Names)
+	if err != nil {
+		return rpc.ErrorResponse(fmt.Errorf("%s: %w", label, err))
+	}
+	return rpc.Response{Kind: rpc.KindServices, Services: rpcServiceStatuses(statuses)}
 }
 
 // handleSyncStatus returns a snapshot of per-repo sync state.

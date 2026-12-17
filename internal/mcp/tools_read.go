@@ -39,6 +39,7 @@ func registerReadTools(srv *mcpsdk.Server) {
 	registerPlanningReadTools(srv)
 	registerEngineReadTools(srv)
 	registerSyncReadTools(srv)
+	registerServiceReadTools(srv)
 }
 
 // registerCoreReadTools binds the four "always-on" tools agents reach for

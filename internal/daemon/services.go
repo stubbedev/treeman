@@ -8,10 +8,11 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/resolve"
@@ -72,11 +73,11 @@ func (sm *serviceManager) setupLock(wtPath string) *sync.Mutex {
 }
 
 func ServiceLogRoot() string {
-	return filepath.Join(hooks.StateDir(), "treeman", "services")
+	return services.LogRoot()
 }
 
 func serviceLogDir(wtID int64) string {
-	return filepath.Join(ServiceLogRoot(), strconv.FormatInt(wtID, 10))
+	return services.LogDir(wtID)
 }
 
 const serviceFinalizeWait = finalizeTimeout + watchdogInterval
@@ -274,6 +275,128 @@ func (sm *serviceManager) report(w serviceWorktree, service string, err error) {
 	payload := map[string]any{"worktree_id": w.wtID, "service": service, "error": err.Error()}
 	_ = sm.st.Store.WriteEvent(context.WithoutCancel(sm.bg), store.LevelError, store.EvtServiceError,
 		err.Error(), w.repoID, w.wtID, "", 0, payload)
+}
+
+func (sm *serviceManager) get(wtPath string) *services.Set {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.sets[wtPath]
+}
+
+func (sm *serviceManager) list(ctx context.Context, repoPath, worktreePath string) ([]services.Status, error) {
+	if worktreePath != "" {
+		if set := sm.get(worktreePath); set != nil {
+			return set.Snapshot(), nil
+		}
+		row, err := sm.st.Store.LookupActiveWorktreeByPath(ctx, worktreePath)
+		if err != nil {
+			return nil, fmt.Errorf("look up worktree %s: %w", worktreePath, err)
+		}
+		if row.ID == 0 {
+			return nil, clierr.Classify(clierr.KindNotFound, fmt.Errorf("no active worktree at %s", worktreePath))
+		}
+		return []services.Status{}, nil
+	}
+	sm.mu.Lock()
+	paths := slices.Sorted(maps.Keys(sm.sets))
+	sets := make(map[string]*services.Set, len(paths))
+	for _, path := range paths {
+		sets[path] = sm.sets[path]
+	}
+	sm.mu.Unlock()
+	repoByPath := map[string]string{}
+	if repoPath != "" {
+		active, err := sm.st.Store.ListActiveWorktrees(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list active worktrees to filter services by repo %s: %w", repoPath, err)
+		}
+		for _, w := range active {
+			repoByPath[w.WorktreePath] = w.RepoPath
+		}
+	}
+	out := []services.Status{}
+	for _, path := range paths {
+		statuses := sets[path].Snapshot()
+		if repoPath != "" {
+			repo, ok := repoByPath[path]
+			if !ok || !strings.EqualFold(filepath.Clean(repo), filepath.Clean(repoPath)) {
+				continue
+			}
+		}
+		out = append(out, statuses...)
+	}
+	return out, nil
+}
+
+func (sm *serviceManager) requireSet(ctx context.Context, worktreePath string) (*services.Set, error) {
+	if worktreePath == "" {
+		return nil, errors.New("worktree_path is required")
+	}
+	if set := sm.get(worktreePath); set != nil {
+		return set, nil
+	}
+	row, err := sm.st.Store.LookupActiveWorktreeByPath(ctx, worktreePath)
+	if err != nil {
+		return nil, fmt.Errorf("look up worktree %s: %w", worktreePath, err)
+	}
+	if row.ID == 0 {
+		return nil, clierr.Classify(clierr.KindNotFound, fmt.Errorf("no active worktree at %s", worktreePath))
+	}
+	return nil, fmt.Errorf("worktree %s has no services declared", worktreePath)
+}
+
+func (sm *serviceManager) up(ctx context.Context, worktreePath string, names []string) ([]services.Status, error) {
+	set, err := sm.requireSet(ctx, worktreePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := set.Up(ctx, names...); err != nil {
+		return nil, fmt.Errorf("start services of %s: %w", worktreePath, err)
+	}
+	return set.Snapshot(), nil
+}
+
+func (sm *serviceManager) down(ctx context.Context, worktreePath string, names []string) ([]services.Status, error) {
+	set, err := sm.requireSet(ctx, worktreePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := set.Stop(ctx, names...); err != nil {
+		return nil, fmt.Errorf("stop services of %s: %w", worktreePath, err)
+	}
+	return set.Snapshot(), nil
+}
+
+func (sm *serviceManager) restart(ctx context.Context, worktreePath string, names []string) ([]services.Status, error) {
+	set, err := sm.requireSet(ctx, worktreePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := set.Restart(ctx, names...); err != nil {
+		return nil, fmt.Errorf("restart services of %s: %w", worktreePath, err)
+	}
+	return set.Snapshot(), nil
+}
+
+func (sm *serviceManager) runningCounts() map[string]uint32 {
+	sm.mu.Lock()
+	sets := make(map[string]*services.Set, len(sm.sets))
+	maps.Copy(sets, sm.sets)
+	sm.mu.Unlock()
+	if len(sets) == 0 {
+		return nil
+	}
+	out := make(map[string]uint32, len(sets))
+	for path, set := range sets {
+		var n uint32
+		for _, st := range set.Snapshot() {
+			if st.State == services.StateRunning {
+				n++
+			}
+		}
+		out[path] = n
+	}
+	return out
 }
 
 func (sm *serviceManager) closeWorktree(ctx context.Context, wtPath string) error {

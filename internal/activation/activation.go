@@ -141,6 +141,7 @@ type Activator struct {
 	stopErr  error
 	links    map[*link]struct{}
 	idle     *time.Timer
+	idleAt   time.Time
 	idleSeq  uint64
 	retiring bool
 	running  bool
@@ -229,6 +230,14 @@ func (a *Activator) Conns() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.links)
+}
+
+// IdleAt is when the running backend will stop for idleness, or the
+// zero time when no idle stop is scheduled.
+func (a *Activator) IdleAt() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.idleAt
 }
 
 func (a *Activator) EnsureStarted(ctx context.Context) error {
@@ -646,15 +655,18 @@ func (a *Activator) armIdleLocked() {
 	}
 	a.idleSeq++
 	seq := a.idleSeq
+	a.idleAt = time.Now().Add(a.opts.Idle)
 	a.idle = time.AfterFunc(a.opts.Idle, func() { a.idleFired(seq) })
 }
 
 func (a *Activator) cancelIdleLocked() {
 	if a.idle == nil {
+		a.idleAt = time.Time{}
 		return
 	}
 	a.idle.Stop()
 	a.idle = nil
+	a.idleAt = time.Time{}
 }
 
 func (a *Activator) idleFired(seq uint64) {
@@ -664,6 +676,7 @@ func (a *Activator) idleFired(seq uint64) {
 		return
 	}
 	a.idle = nil
+	a.idleAt = time.Time{}
 	if a.state == Running && len(a.links) == 0 {
 		a.stopAsyncLocked()
 	}

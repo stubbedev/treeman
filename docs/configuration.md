@@ -618,6 +618,10 @@ by service id (matching `^[a-z][a-z0-9_-]*$`). Nothing runs while the
 worktree is idle: treemand listens on each service's public port and
 starts its process when a connection arrives.
 
+Inspect and control them with `treeman service ls` (or `ls --all`),
+`up`, `down`, `restart`, `logs` and `open` — see the
+[CLI reference](cli.md#treeman-service).
+
 ```yaml
 ports:
   web:    {range: [8001, 8100]}

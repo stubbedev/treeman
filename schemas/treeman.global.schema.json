@@ -1246,11 +1246,11 @@
         },
         "header": {
           "type": "string",
-          "description": "Header is the `{key}` template for each repo heading in the\nbuilt-in `hover` format. Tokens: `{repo}`, `{total}`,\n`{stable}`, `{up}`, `{down}`, `{failed}` (repo-scoped counts).\nDefault \"{repo}  ({total})\"."
+          "description": "Header is the `{key}` template for each repo heading in the\nbuilt-in `hover` format. Tokens: `{repo}`, `{total}`,\n`{stable}`, `{up}`, `{down}`, `{failed}` (repo-scoped counts)\nand `{services}` (running services in the repo).\nDefault \"{repo}  ({total})\"."
         },
         "row": {
           "type": "string",
-          "description": "Row is the `{key}` template for each worktree line in the\nbuilt-in `hover` format. Tokens: `{branch}`, `{slug}`,\n`{state}`, `{bucket}`, `{main}`, `{state_suffix}`, `{path}`,\n`{icon}`. Default \"  {main}{branch}{state_suffix}\"."
+          "description": "Row is the `{key}` template for each worktree line in the\nbuilt-in `hover` format. Tokens: `{branch}`, `{slug}`,\n`{state}`, `{bucket}`, `{main}`, `{state_suffix}`, `{path}`,\n`{icon}` and `{services}` (running services of the worktree).\nDefault \"  {main}{branch}{state_suffix}\"."
         },
         "main_marker": {
           "type": "string",
@@ -1261,7 +1261,7 @@
             "type": "string"
           },
           "type": "object",
-          "description": "Formats declares named single-line `{key}` templates selectable\nwith `treeman status --format \u003cname\u003e`. A name matching the\nbuilt-in `icon` line overrides it; the structured built-ins\n`hover`/`waybar`/`json` are reserved and cannot be overridden.\nAvailable tokens match\nthe `icon` line: `{total}`, `{stable}`, `{up}`, `{down}`,\n`{failed}`, `{icon_*}`, `{icon}`, `{label_*}`, `{class}`,\n`{sep}`. A flat template cannot express the multi-line hover\nbody — customize that with `header` / `row` instead."
+          "description": "Formats declares named single-line `{key}` templates selectable\nwith `treeman status --format \u003cname\u003e`. A name matching the\nbuilt-in `icon` line overrides it; the structured built-ins\n`hover`/`waybar`/`json` are reserved and cannot be overridden.\nAvailable tokens match\nthe `icon` line: `{total}`, `{stable}`, `{up}`, `{down}`,\n`{failed}`, `{icon_*}`, `{icon}`, `{label_*}`, `{services}`\n(running services across all worktrees), `{class}`, `{sep}`.\nA flat template cannot express the multi-line hover\nbody — customize that with `header` / `row` instead."
         }
       },
       "additionalProperties": false,

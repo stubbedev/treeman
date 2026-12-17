@@ -72,6 +72,13 @@ type Destination struct {
 	Path string `json:"path" jsonschema:"directory to cd into"`
 }
 
+// ServiceURL is the URL `service open` prints for one service.
+type ServiceURL struct {
+	Worktree string `json:"worktree" jsonschema:"path of the worktree"`
+	Service  string `json:"service"  jsonschema:"service id from the config"`
+	URL      string `json:"url"      jsonschema:"URL of the service's public port"`
+}
+
 // WorktreeField is one field value `worktree get` printed.
 type WorktreeField struct {
 	Name  string `json:"name"  jsonschema:"field name as given on the command line"`
@@ -300,6 +307,7 @@ type DaemonState struct {
 	InFlightTeardowns []string          `json:"in_flight_teardowns" jsonschema:"worktrees being torn down now"`
 	SyncBackoffs      []SyncBackoff     `json:"sync_backoffs"       jsonschema:"repos whose auto-fetch is backing off"`
 	SyncLastSkips     map[string]string `json:"sync_last_skips"     jsonschema:"why each repo's last auto-fetch was skipped"`
+	Services          map[string]int    `json:"services"            jsonschema:"running services per worktree path"`
 }
 
 // RepoWatcher is one watched repo of a DaemonState.

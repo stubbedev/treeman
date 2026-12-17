@@ -376,7 +376,7 @@ func serviceActive(svc *Service) bool {
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
 	return svc.group != nil || svc.state == StateRunning || svc.state == StateStarting ||
-		svc.state == StateStopping || svc.state == StateBackoff
+		svc.state == StateStopping || svc.state == StateFailed
 }
 
 // Reconcile makes the set match newSpec: removed and changed services
@@ -687,6 +687,7 @@ func (s *Set) targets(names []string) ([]*Service, error) {
 // service name.
 func (s *Set) Snapshot() []Status {
 	s.mu.RLock()
+	root, slug := s.root, s.slug
 	defs := make([]*Service, 0, len(s.defs))
 	for _, id := range slices.Sorted(maps.Keys(s.defs)) {
 		defs = append(defs, s.defs[id])
@@ -696,11 +697,15 @@ func (s *Set) Snapshot() []Status {
 	for _, svc := range defs {
 		svc.mu.Lock()
 		st := Status{
-			Name:       svc.id,
-			State:      svc.state,
-			PublicPort: svc.spec.publicPort,
-			Anchor:     svc.spec.anchor,
-			Restarts:   svc.restarts,
+			Worktree:     root,
+			Slug:         slug,
+			Name:         svc.id,
+			State:        svc.state,
+			PublicPort:   svc.spec.publicPort,
+			InternalPort: svc.internalPort,
+			Anchor:       svc.spec.anchor,
+			Restarts:     svc.restarts,
+			LogPath:      svc.spec.logPath,
 		}
 		if svc.group != nil {
 			st.PID = svc.group.PID()
@@ -708,7 +713,15 @@ func (s *Set) Snapshot() []Status {
 		if svc.blockedErr != nil {
 			st.Error = svc.blockedErr.Error()
 		}
+		if svc.state == StateStarting || svc.state == StateRunning || svc.state == StateStopping {
+			st.StartedAt = svc.startedAt
+		}
+		act := svc.act
 		svc.mu.Unlock()
+		if act != nil {
+			st.Conns = act.Conns()
+			st.IdleAt = act.IdleAt()
+		}
 		out = append(out, st)
 	}
 	return out

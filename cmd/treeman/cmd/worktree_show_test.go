@@ -17,11 +17,13 @@ import (
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/ports"
+	"github.com/stubbedev/treeman/internal/rpctest"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 // TestTearingDownPaths asserts the picker-side filter: a worktree
@@ -84,11 +86,12 @@ stores:
     workers: 2
 `
 
-func newShowFixture(t *testing.T) (repo, wtPath string, wtID, repoID int64) {
+func newShowFixture(t *testing.T) (repo, wtPath string, wtID int64) {
 	t.Helper()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "treeman.db")
 	t.Setenv("TREEMAN_DB_PATH", dbPath)
+	t.Setenv("TREEMAN_SOCKET", filepath.Join(t.TempDir(), "none.sock"))
 	repo = t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(showTestConfig), 0o600); err != nil {
 		t.Fatal(err)
@@ -102,7 +105,7 @@ func newShowFixture(t *testing.T) (repo, wtPath string, wtID, repoID int64) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	repoID, err = st.EnsureRepo(ctx, repo, filepath.Base(repo))
+	repoID, err := st.EnsureRepo(ctx, repo, filepath.Base(repo))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +116,7 @@ func newShowFixture(t *testing.T) (repo, wtPath string, wtID, repoID int64) {
 	if err := st.AllocateWorktreePort(ctx, repoID, wtID, "web", 18001); err != nil {
 		t.Fatal(err)
 	}
-	return repo, wtPath, wtID, repoID
+	return repo, wtPath, wtID
 }
 
 type shownWorktree struct {
@@ -124,7 +127,7 @@ type shownWorktree struct {
 
 func shownWorktreeJSONFromCwd(t *testing.T) shownWorktree {
 	t.Helper()
-	repo, wtPath, wtID, _ := newShowFixture(t)
+	repo, wtPath, wtID := newShowFixture(t)
 	t.Chdir(wtPath)
 	c := newCapturedOutput(t, ui.ModeJSON)
 	if err := showWorktree(c.ctx, ""); err != nil {
@@ -553,5 +556,50 @@ func TestWorktreeHeaderShowsMainWorktreePorts(t *testing.T) {
 	out := renderWorktreeCard(view, "main", ui.ModePlain, time.Now())
 	if !strings.Contains(out, "web") || !strings.Contains(out, "http://localhost:8000") {
 		t.Fatalf("main worktree card missing its ports:\n%s", out)
+	}
+}
+
+func TestWorktreeShowServicesBlockAndJSON(t *testing.T) {
+	_, wtPath, _ := newShowFixture(t)
+	t.Chdir(wtPath)
+	rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{{
+		Worktree: wtPath, Slug: "wt_2a24b326", Name: "web", State: "running", Port: 18001,
+	}}})
+	c := newCapturedOutput(t, ui.ModePlain)
+	if err := showWorktree(c.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	out := c.stdout.String()
+	for _, want := range []string{"services", "web", "running", "http://localhost:18001"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("show output lacks %q:\n%s", want, out)
+		}
+	}
+	c2 := newCapturedOutput(t, ui.ModeJSON)
+	if err := showWorktree(c2.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var obj cliout.Worktree
+	if err := json.Unmarshal(c2.stdout.Bytes(), &obj); err != nil {
+		t.Fatal(err)
+	}
+	if len(obj.Services) != 1 || obj.Services[0].Name != "web" || obj.Services[0].Port == nil || *obj.Services[0].Port != 18001 {
+		t.Fatalf("show JSON services = %+v", obj.Services)
+	}
+}
+
+func TestWorktreeShowServicesUnavailableWhenDaemonDown(t *testing.T) {
+	_, wtPath, _ := newShowFixture(t)
+	t.Chdir(wtPath)
+	c := newCapturedOutput(t, ui.ModePlain)
+	if err := showWorktree(c.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	out := c.stdout.String()
+	if !strings.Contains(out, "services") || !strings.Contains(out, "the daemon is not running") {
+		t.Fatalf("show output lacks the unavailable services block:\n%s", out)
+	}
+	if !strings.Contains(out, wtPath) {
+		t.Fatalf("show output lost the rest of the card when services were unavailable:\n%s", out)
 	}
 }

@@ -3,6 +3,7 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
 	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 const worktreeFieldLabelWidth = 10
@@ -53,6 +55,14 @@ func showWorktree(ctx context.Context, target string) error {
 	if err != nil {
 		return err
 	}
+	statuses, note, err := listWorktreeServices(ctx, row.Path)
+	if err != nil {
+		return err
+	}
+	if statuses != nil {
+		view.Worktree.Services = statuses
+	}
+	view.ServicesNote = note
 	out := ui.OutputFrom(ctx)
 	if out.Mode() == ui.ModeJSON {
 		return out.JSON(view.Worktree)
@@ -61,6 +71,26 @@ func showWorktree(ctx context.Context, target string) error {
 	return out.Result(view.Worktree, func(w io.Writer) {
 		_, _ = io.WriteString(w, renderWorktreeCard(view, selector, out.Mode(), time.Now()))
 	})
+}
+
+func listWorktreeServices(ctx context.Context, wtPath string) ([]cliout.ServiceStatus, string, error) {
+	resp, err := rpc.Call(ctx, rpc.Request{
+		Method:      rpc.MethodServiceList,
+		ServiceList: &rpc.ServiceListArgs{WorktreePath: wtPath},
+	})
+	if err != nil {
+		if errors.Is(err, rpc.ErrDaemonUnreachable) {
+			return nil, "unavailable — the daemon is not running; start it with `treeman daemon start`", nil
+		}
+		return nil, "", fmt.Errorf("list the services of %s: %w", wtPath, err)
+	}
+	if err := resp.Failure(); err != nil {
+		return nil, "", fmt.Errorf("list the services of %s: %w", wtPath, err)
+	}
+	if resp.Kind != rpc.KindServices {
+		return nil, "", fmt.Errorf("list the services of %s: unexpected response %q", wtPath, resp.Kind)
+	}
+	return rpc.ServiceStatusesJSON(resp.Services), "", nil
 }
 
 func renderWorktreeCard(view wt.View, selector string, mode ui.Mode, now time.Time) string {
@@ -114,6 +144,7 @@ func renderWorktreeCard(view wt.View, selector string, mode ui.Mode, now time.Ti
 	}
 	writeWorktreePorts(&b, dim, view.Worktree.Ports)
 	writeWorktreeStores(&b, dim, view)
+	writeWorktreeServices(&b, dim, view, mode)
 	b.WriteString("\n")
 	hint := fmt.Sprintf("next: treeman logs -w %s    treeman db status    treeman worktree get --help", selector)
 	b.WriteString("  ")
@@ -214,6 +245,44 @@ func writeWorktreeStores(b *strings.Builder, dim func(string) string, view wt.Vi
 		parts := worktreeStoreDetail(s, view.StoreDetails[s.ID])
 		if len(parts) > 0 {
 			line = strings.TrimRight(line, " ") + "  " + strings.Join(parts, ", ")
+		}
+		writeField(b, dim, label, line)
+	}
+}
+
+func writeWorktreeServices(b *strings.Builder, dim func(string) string, view wt.View, mode ui.Mode) {
+	if view.ServicesNote != "" {
+		writeField(b, dim, "services", view.ServicesNote)
+		return
+	}
+	if view.Worktree.Services == nil {
+		return
+	}
+	services := view.Worktree.Services
+	if len(services) == 0 {
+		writeField(b, dim, "services", "none")
+		return
+	}
+	maxName, maxState := 0, 0
+	for _, s := range services {
+		maxName = max(maxName, ui.Width(s.Name))
+		maxState = max(maxState, ui.Width(s.State))
+	}
+	for i, s := range services {
+		label := ""
+		if i == 0 {
+			label = "services"
+		}
+		state := s.State
+		if mode == ui.ModeHuman {
+			state = ui.Status(state)
+		}
+		line := padRight(s.Name, maxName) + "  " + padRight(state, maxState)
+		if s.Port != nil {
+			line += "  http://localhost:" + strconv.FormatInt(*s.Port, 10)
+		}
+		if s.Error != nil {
+			line += "  " + *s.Error
 		}
 		writeField(b, dim, label, line)
 	}

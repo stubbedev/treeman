@@ -34,6 +34,10 @@ RPC methods the daemon answers. Wire envelope: `{"method": <m>, "<m>": {…args}
 | `sync_now` | `rpc.MethodSyncNow` |  |
 | `sync_status` | `rpc.MethodSyncStatus` |  |
 | `daemon_state` | `rpc.MethodDaemonState` |  |
+| `service_list` | `rpc.MethodServiceList` | list the supervised services of one worktree or every worktree |
+| `service_up` | `rpc.MethodServiceUp` | start services now, without waiting for a connection |
+| `service_down` | `rpc.MethodServiceDown` | stop services; the next connection starts them again |
+| `service_restart` | `rpc.MethodServiceRestart` | stop and start services |
 | `run_plan` | `rpc.MethodRunPlan` |  |
 | `event_subscribe` | `rpc.MethodEventSubscribe` |  |
 
@@ -54,6 +58,7 @@ The `kind` field on every response.
 | `sync_result` | `rpc.KindSyncResult` |  |
 | `sync_status` | `rpc.KindSyncStatus` |  |
 | `daemon_state` | `rpc.KindDaemonState` |  |
+| `services` | `rpc.KindServices` | one ServiceStatus per supervised service |
 | `subscribed` | `rpc.KindSubscribed` |  |
 | `event` | `rpc.KindEvent` |  |
 | `error` | `rpc.KindError` |  |

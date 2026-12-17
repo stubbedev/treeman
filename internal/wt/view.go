@@ -35,6 +35,7 @@ type View struct {
 	MainEnabled  bool
 	StoreDetails map[string]StoreDetail
 	HookWorktree hooks.Worktree
+	ServicesNote string
 }
 
 // ViewOf returns the view of the worktree id.

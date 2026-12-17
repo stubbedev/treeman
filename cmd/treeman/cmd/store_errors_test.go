@@ -18,6 +18,7 @@ func newBrokenStoreFixture(t *testing.T) (st *store.Store, wtID int64) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "treeman.db")
 	t.Setenv("TREEMAN_DB_PATH", dbPath)
+	t.Setenv("TREEMAN_SOCKET", filepath.Join(t.TempDir(), "none.sock"))
 	t.Chdir(t.TempDir())
 	st, err := store.Open(ctx, dbPath)
 	if err != nil {

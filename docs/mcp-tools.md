@@ -156,6 +156,16 @@ through the `tools` gateway (`action=list` / `action=enable`).
 |------|------|---------|
 | `schema_install` |  | Generate the .treeman.yaml JSON Schema and wire the yaml-language-server modeline so editors get autocomplete + inline validation. |
 
+## service
+
+| Tool | Core | Summary |
+|------|------|---------|
+| `service_down` |  | Stop one or more of a worktree's services; the next connection starts them again. |
+| `service_list` |  | List a worktree's supervised dev services with state, public port, PID, open connections, start time and log path. |
+| `service_logs` |  | Read the last N lines of one supervised service's log file. |
+| `service_restart` |  | Stop and start one or more of a worktree's services. |
+| `service_up` |  | Start one or more of a worktree's services now, without waiting for a connection. |
+
 ## slug
 
 | Tool | Core | Summary |

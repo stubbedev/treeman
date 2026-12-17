@@ -155,6 +155,7 @@ func registerWriteTools(srv *mcpsdk.Server) {
 
 	registerEngineWriteTools(srv)
 	registerSyncWriteTools(srv)
+	registerServiceWriteTools(srv)
 }
 
 // registerRegistryWriteTools binds in-process registry mutations. No

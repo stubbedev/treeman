@@ -261,3 +261,47 @@ func TestWtListFilterSortAndPaths(t *testing.T) {
 		t.Error("unknown --sort must fail")
 	}
 }
+
+func TestWtListServicesColumn(t *testing.T) {
+	_ = ui.SetColorMode("never")
+	defer func() { _ = ui.SetColorMode("auto") }()
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	repo := t.TempDir()
+	repoID, err := st.EnsureRepo(ctx, repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtPath := filepath.Join(repo, ".worktrees", "feat")
+	if _, err := st.EnsureWorktree(ctx, repoID, wtPath, "feat", "feature"); err != nil {
+		t.Fatal(err)
+	}
+	cols, err := selectWtListColumns("branch,services")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := defaultWtListProbes()
+	probes.services = func(_ context.Context, rows []wtRow) error {
+		for i := range rows {
+			rows[i].ServiceRunning, rows[i].ServiceTotal = 2, 4
+		}
+		return nil
+	}
+	rows, err := loadWtList(ctx, st, wtListScope{repoPath: repo, singleRepo: true}, cols, nil, "visited", probes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newCapturedOutput(t, ui.ModePlain)
+	renderWtList(c.out, rows, cols)
+	if got := c.stdout.String(); !strings.Contains(got, "\t2/4\n") {
+		t.Fatalf("services column output = %q, want 2/4", got)
+	}
+	needs := wtListNeedsForColumns(cols)
+	if needs&wtNeedServices == 0 {
+		t.Fatal("selecting the services column must set wtNeedServices")
+	}
+}

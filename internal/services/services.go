@@ -81,18 +81,25 @@ const (
 	StateRunning  State = "running"
 	StateStopping State = "stopping"
 	StateBlocked  State = "blocked"
-	StateBackoff  State = "backoff"
+	StateFailed   State = "failed"
 )
 
 // Status is a point-in-time view of one service.
 type Status struct {
-	Name       string
-	State      State
-	PublicPort uint16
-	PID        int
-	Anchor     string
-	Restarts   int
-	Error      string
+	Worktree     string
+	Slug         string
+	Name         string
+	State        State
+	PublicPort   uint16
+	InternalPort uint16
+	PID          int
+	Conns        int
+	StartedAt    time.Time
+	IdleAt       time.Time
+	Anchor       string
+	Restarts     int
+	Error        string
+	LogPath      string
 }
 
 // SetSpec is the resolved description of one worktree's services.
@@ -152,6 +159,7 @@ type Service struct {
 
 	state             State
 	group             *procgroup.Group
+	internalPort      uint16
 	gen               uint64
 	exitDone          chan struct{}
 	startedAt         time.Time
@@ -362,6 +370,7 @@ func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setu
 	svc.gen++
 	gen := svc.gen
 	svc.group = g
+	svc.internalPort = port
 	svc.exitDone = done
 	svc.exited = false
 	svc.crashed = false
@@ -446,6 +455,7 @@ func (s *Set) waitExit(svc *Service, g *procgroup.Group, gen uint64, done chan s
 	var expected bool
 	if current {
 		svc.group = nil
+		svc.internalPort = 0
 		svc.exited = true
 		expected = svc.stopping || svc.pendingStopReason != ""
 		if svc.hasPort() {
@@ -501,7 +511,7 @@ func (s *Set) scheduleRestart(svc *Service, gen uint64) {
 	if svc.backoff != nil {
 		svc.backoff.Stop()
 	}
-	svc.state = StateBackoff
+	svc.state = StateFailed
 	svc.backoff = time.AfterFunc(delay, func() {
 		safego.Go(s.getLabels().Follower, svc.id, func() { s.fireRestart(svc) })
 	})
@@ -587,7 +597,7 @@ func (s *Set) stopPortless(ctx context.Context, svc *Service, reason string) err
 	s.cancelBackoffLocked(svc)
 	g := svc.group
 	done := svc.exitDone
-	active := g != nil || svc.state == StateRunning || svc.state == StateStarting || svc.state == StateBackoff
+	active := g != nil || svc.state == StateRunning || svc.state == StateStarting || svc.state == StateFailed
 	if g != nil {
 		svc.pendingStopReason = reason
 		svc.stopping = true

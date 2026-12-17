@@ -18,7 +18,7 @@ var allTools = []string{
 	"daemon_status", "daemon_state",
 	"snapshots_list", "logs_wait", "logs_subscribe", "branches_list",
 	"config_diff", "config_history", "inputs_fingerprint", "prepare_dry_run",
-	"prompts_list",
+	"prompts_list", "service_list", "service_logs",
 	// engine
 	"engine_status", "db_schema_dump", "db_query", "snapshots_inspect",
 	"hook_log_read", "snapshots_drop", "db_dump", "connection_probe",
@@ -34,6 +34,8 @@ var allTools = []string{
 	"worktree_finalize", "main_worktree", "status_overview", "notify_test",
 	// sync
 	"sync_status", "sync_now",
+	// services
+	"service_up", "service_down", "service_restart",
 }
 
 // allPromptNames is every prompt the server can serve (deferred behind

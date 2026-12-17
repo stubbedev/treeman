@@ -261,7 +261,7 @@ See also: `treeman worktree show`, `treeman worktree branches`.
 
 | Flag | Usage |
 |---|---|
-| `--columns` | comma-separated columns in display order: branch, state, ports, age, path, slug, id, repo, status, size, head, visited |
+| `--columns` | comma-separated columns in display order: branch, state, ports, age, path, slug, id, repo, status, services, size, head, visited |
 | `--state` | only worktrees in this lifecycle state; repeatable |
 | `--sort` | branch \| age (newest first) \| visited (most recent first) \| id |
 | `--repo` | only the worktrees of the repo at this path |
@@ -483,6 +483,113 @@ See also: `treeman worktree list`, `treeman go`.
 | `--local-only` | only branches with a local ref |
 | `--remote-only` | only branches that exist on origin but not locally |
 | `--available` | only branches not currently occupying a live worktree |
+
+### `treeman service`
+
+inspect and control a worktree's on-demand services
+
+### `treeman service ls [worktree]`
+
+List services and their state
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman service ls --all
+```
+
+See also: `treeman service up`, `treeman service logs`.
+
+`--json`: see [treeman service ls](cli-json.md#treeman-service-ls).
+
+| Flag | Usage |
+|---|---|
+| `--all` | list the services of every worktree |
+
+### `treeman service up [name...] [worktree]`
+
+Start services now without waiting for a connection
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman service up
+```
+
+See also: `treeman service ls`.
+
+`--json`: see [treeman service up](cli-json.md#treeman-service-up).
+
+### `treeman service down [name...] [worktree]`
+
+Stop services; the next connection starts them again
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman service down
+```
+
+See also: `treeman service ls`.
+
+`--json`: see [treeman service down](cli-json.md#treeman-service-down).
+
+### `treeman service restart [name...] [worktree]`
+
+Stop and restart services
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman service restart
+```
+
+See also: `treeman service ls`.
+
+`--json`: see [treeman service restart](cli-json.md#treeman-service-restart).
+
+### `treeman service logs <name> [worktree]`
+
+Print a service's log file directly
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman service logs web -n 100
+```
+
+See also: `treeman service ls`.
+
+| Flag | Usage |
+|---|---|
+| `-f`, `--follow` | stream new log output as it is written |
+| `-n` | lines of the log to print before following |
+
+### `treeman service open [name] [worktree]`
+
+Print the URL of a service
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman service open web
+```
+
+See also: `treeman service ls`.
+
+`--json`: see [treeman service open](cli-json.md#treeman-service-open).
 
 ### `treeman hook`
 

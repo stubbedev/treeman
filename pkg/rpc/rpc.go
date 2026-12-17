@@ -144,18 +144,22 @@ func checkedSocketPath(path, fix string) (string, error) {
 
 // RequestMethod values.
 const (
-	MethodStatus       = "status"
-	MethodPing         = "ping"
-	MethodRepoRegister = "repo_register"
-	MethodWatcherStart = "watcher_start"
-	MethodWatcherList  = "watcher_list"
-	MethodWorktreeList = "worktree_list"
-	MethodConfigReload = "config_reload"
-	MethodRepoRemove   = "repo_remove"
-	MethodShutdown     = "shutdown"
-	MethodSyncNow      = "sync_now"
-	MethodSyncStatus   = "sync_status"
-	MethodDaemonState  = "daemon_state"
+	MethodStatus         = "status"
+	MethodPing           = "ping"
+	MethodRepoRegister   = "repo_register"
+	MethodWatcherStart   = "watcher_start"
+	MethodWatcherList    = "watcher_list"
+	MethodWorktreeList   = "worktree_list"
+	MethodConfigReload   = "config_reload"
+	MethodRepoRemove     = "repo_remove"
+	MethodShutdown       = "shutdown"
+	MethodSyncNow        = "sync_now"
+	MethodSyncStatus     = "sync_status"
+	MethodDaemonState    = "daemon_state"
+	MethodServiceList    = "service_list"    // list the supervised services of one worktree or every worktree
+	MethodServiceUp      = "service_up"      // start services now, without waiting for a connection
+	MethodServiceDown    = "service_down"    // stop services; the next connection starts them again
+	MethodServiceRestart = "service_restart" // stop and start services
 	// MethodRunPlan offloads a plan to the daemon, the sole mutator of
 	// repo/worktree state. A plan is a set of groups: groups run in
 	// PARALLEL with each other, tasks within a group run SEQUENTIALLY
@@ -188,6 +192,10 @@ type Request struct {
 	RepoRemove     *RepoRemoveArgs     `json:"repo_remove,omitempty"`
 	SyncNow        *SyncNowArgs        `json:"sync_now,omitempty"`
 	SyncStatus     *SyncStatusArgs     `json:"sync_status,omitempty"`
+	ServiceList    *ServiceListArgs    `json:"service_list,omitempty"`
+	ServiceUp      *ServiceArgs        `json:"service_up,omitempty"`
+	ServiceDown    *ServiceArgs        `json:"service_down,omitempty"`
+	ServiceRestart *ServiceArgs        `json:"service_restart,omitempty"`
 	RunPlan        *RunPlanArgs        `json:"run_plan,omitempty"`
 	EventSubscribe *EventSubscribeArgs `json:"event_subscribe,omitempty"`
 }
@@ -292,6 +300,37 @@ type SyncNowArgs struct {
 // registered repo; non-empty filters to one.
 type SyncStatusArgs struct {
 	RepoPath string `json:"repo_path,omitempty"`
+}
+
+// ServiceListArgs selects the services to list: empty filters list
+// every supervised service of every worktree.
+type ServiceListArgs struct {
+	RepoPath     string `json:"repo_path,omitempty"`
+	WorktreePath string `json:"worktree_path,omitempty"`
+}
+
+// ServiceArgs targets one worktree's services. An empty Names list
+// targets every service of the worktree.
+type ServiceArgs struct {
+	WorktreePath string   `json:"worktree_path"`
+	Names        []string `json:"names,omitempty"`
+}
+
+// ServiceStatus is one supervised service as the daemon sees it.
+type ServiceStatus struct {
+	Worktree     string `json:"worktree"`
+	Slug         string `json:"slug"`
+	Name         string `json:"name"`
+	State        string `json:"state"`
+	Port         uint16 `json:"port,omitempty"`
+	InternalPort uint16 `json:"internal_port,omitempty"`
+	PID          int    `json:"pid,omitempty"`
+	Conns        int    `json:"conns,omitempty"`
+	StartedAtMs  int64  `json:"started_at_ms,omitempty"`
+	IdleAtMs     int64  `json:"idle_at_ms,omitempty"`
+	With         string `json:"with,omitempty"`
+	Error        string `json:"error,omitempty"`
+	LogPath      string `json:"log_path,omitempty"`
 }
 
 // SyncRepoStatus is one row in a SyncStatus response.
@@ -577,6 +616,7 @@ const (
 	KindSyncResult     = "sync_result"
 	KindSyncStatus     = "sync_status"
 	KindDaemonState    = "daemon_state"
+	KindServices       = "services" // one ServiceStatus per supervised service
 	// KindSubscribed is the first frame of a MethodEventSubscribe
 	// stream: the daemon sends it once the subscription's filter is
 	// live, so every event written after the client reads it is
@@ -615,6 +655,8 @@ type Response struct {
 	SyncErrors  []string         `json:"sync_errors,omitempty"`
 	// DaemonState
 	State *DaemonStateSnapshot `json:"state,omitempty"`
+	// ServiceList / ServiceUp / ServiceDown / ServiceRestart
+	Services []ServiceStatus `json:"services,omitempty"`
 	// Streaming event subscription — one Response with Kind=KindEvent
 	// per matching event.
 	Event *EventEnvelope `json:"event,omitempty"`
@@ -638,6 +680,7 @@ type DaemonStateSnapshot struct {
 	InFlightTeardowns []string           `json:"in_flight_teardowns,omitempty"`
 	SyncBackoffs      []SyncBackoffEntry `json:"sync_backoffs,omitempty"`
 	SyncLastSkips     map[string]string  `json:"sync_last_skips,omitempty"`
+	Services          map[string]uint32  `json:"services,omitempty"`
 }
 
 // InFlightWork pairs a worktree path with when the in-flight goroutine

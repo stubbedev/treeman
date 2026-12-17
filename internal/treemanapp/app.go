@@ -336,6 +336,7 @@ func newTree() *cli.Command {
 		Commands: []*cli.Command{
 			inCategory(CategoryWorktrees, cmd.GoCmd()),
 			inCategory(CategoryWorktrees, cmd.WorktreeCmd()),
+			inCategory(CategoryWorktrees, cmd.ServiceCmd()),
 			inCategory(CategoryWorktrees, cmd.HookCmd()),
 			inCategory(CategoryData, cmd.DbCmd()),
 			inCategory(CategoryData, cmd.SnapshotsCmd()),

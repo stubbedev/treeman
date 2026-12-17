@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -15,10 +16,12 @@ import (
 
 	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 // defaultIconFormat is the built-in `icon` line when the user hasn't
@@ -28,12 +31,13 @@ import (
 const defaultIconFormat = "{icon_stable} {label_stable}: {stable}{sep}{icon_up} {label_up}: {up}{sep}{icon_down} {label_down}: {down}{sep}{icon_failed} {label_failed}: {failed}"
 
 type statusWt struct {
-	Branch string
-	Slug   string
-	State  string
-	Bucket string
-	IsMain bool
-	Path   string
+	Branch   string
+	Slug     string
+	State    string
+	Bucket   string
+	IsMain   bool
+	Path     string
+	Services int
 	// AgeTs is the unix-ms of the worktree's latest lifecycle event —
 	// the "how long has it been in this state" input for the table
 	// format's AGE column (#57). 0 when no event exists yet.
@@ -47,13 +51,14 @@ type statusRepo struct {
 }
 
 type statusData struct {
-	Total  int
-	Stable int
-	Up     int
-	Down   int
-	Failed int
-	Class  string
-	Repos  []statusRepo
+	Total    int
+	Stable   int
+	Up       int
+	Down     int
+	Failed   int
+	Services int
+	Class    string
+	Repos    []statusRepo
 }
 
 // JSON renders d in its documented wire shape.
@@ -145,9 +150,10 @@ formats are all configured under the global config's status: block.`,
 						"--watch is for terminal formats (table/icon/hover); --format waybar and --json are one-shot machine shapes",
 					)
 				}
-				return watchStatus(ctx, c.String(repoFilterFlagName), format, gcfg.Status, c.Duration("watch-interval"))
+				return watchStatus(ctx, c.String(repoFilterFlagName), format, gcfg.Status, out.Mode(), c.Duration("watch-interval"))
 			}
-			data, err := collectStatus(ctx, c.String(repoFilterFlagName))
+			needServices := out.Mode() != ui.ModeJSON && statusNeedsServices(format, gcfg.Status)
+			data, err := collectStatusWithServices(ctx, c.String(repoFilterFlagName), needServices)
 			if err != nil {
 				return err
 			}
@@ -165,12 +171,13 @@ formats are all configured under the global config's status: block.`,
 // prints, still correct — just scrollier). Ctrl-C ends the loop; a
 // store error prints once and keeps retrying so a daemon restart
 // doesn't kill the watch.
-func watchStatus(ctx context.Context, repoFilter, format string, cfg config.StatusConfig, interval time.Duration) error {
+func watchStatus(ctx context.Context, repoFilter, format string, cfg config.StatusConfig, mode ui.Mode, interval time.Duration) error {
 	out := ui.OutputFrom(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	needServices := mode != ui.ModeJSON && statusNeedsServices(format, cfg)
 	for {
-		data, err := collectStatus(ctx, repoFilter)
+		data, err := collectStatusWithServices(ctx, repoFilter, needServices)
 		if err == nil {
 			text, rerr := renderStatus(format, data, cfg, out.Mode())
 			if rerr == nil {
@@ -189,6 +196,10 @@ func watchStatus(ctx context.Context, repoFilter, format string, cfg config.Stat
 // derives its bucket. Reads the store directly — no daemon round-trip
 // — so the widget keeps working while the daemon is restarting.
 func collectStatus(ctx context.Context, repoFilter string) (statusData, error) {
+	return collectStatusWithServices(ctx, repoFilter, false)
+}
+
+func collectStatusWithServices(ctx context.Context, repoFilter string, needServices bool) (statusData, error) {
 	dbPath, err := store.DefaultDBPath()
 	if err != nil {
 		return statusData{}, err
@@ -269,7 +280,73 @@ func collectStatus(ctx context.Context, repoFilter string) (statusData, error) {
 		data.Repos = append(data.Repos, *byRepo[rp])
 	}
 	data.Class = worstClass(data)
+	if needServices {
+		counts, total, err := runningServiceCounts(ctx, repoFilter)
+		if err != nil {
+			return statusData{}, err
+		}
+		data.Services = total
+		for ri := range data.Repos {
+			for wi := range data.Repos[ri].Worktrees {
+				wt := &data.Repos[ri].Worktrees[wi]
+				wt.Services = counts[wt.Path]
+			}
+		}
+	}
 	return data, nil
+}
+
+func runningServiceCounts(ctx context.Context, repoPath string) (map[string]int, int, error) {
+	resp, err := rpc.Call(ctx, rpc.Request{
+		Method:      rpc.MethodServiceList,
+		ServiceList: &rpc.ServiceListArgs{RepoPath: repoPath},
+	})
+	if err != nil {
+		if errors.Is(err, rpc.ErrDaemonUnreachable) {
+			return map[string]int{}, 0, nil
+		}
+		return nil, 0, fmt.Errorf("list running services: %w", err)
+	}
+	if err := resp.Failure(); err != nil {
+		return nil, 0, fmt.Errorf("list running services: %w", err)
+	}
+	if resp.Kind != rpc.KindServices {
+		return nil, 0, fmt.Errorf("list running services: unexpected response %q", resp.Kind)
+	}
+	counts := map[string]int{}
+	total := 0
+	for _, s := range resp.Services {
+		if s.State == string(services.StateRunning) {
+			counts[s.Worktree]++
+			total++
+		}
+	}
+	return counts, total, nil
+}
+
+func statusNeedsServices(format string, cfg config.StatusConfig) bool {
+	if format == "table" {
+		return false
+	}
+	if format == "hover" || format == "waybar" {
+		if strings.Contains(cfg.Header, "{services}") || strings.Contains(cfg.Row, "{services}") {
+			return true
+		}
+	}
+	if format == "waybar" {
+		return statusTemplateNeedsServices("icon", cfg)
+	}
+	return statusTemplateNeedsServices(format, cfg)
+}
+
+func statusTemplateNeedsServices(format string, cfg config.StatusConfig) bool {
+	if tmpl, ok := cfg.Formats[format]; ok && format != "hover" && format != "waybar" && format != "table" {
+		return strings.Contains(tmpl, "{services}")
+	}
+	if format == "" || format == "icon" {
+		return strings.Contains(defaultIconFormat, "{services}")
+	}
+	return false
 }
 
 // statusWtWithID pairs a status row with the ids/paths needed for the
@@ -415,6 +492,7 @@ func statusTokens(d statusData, cfg config.StatusConfig) map[string]string {
 		"label_up":     cfg.Labels.Up,
 		"label_down":   cfg.Labels.Down,
 		"label_failed": cfg.Labels.Failed,
+		"services":     strconv.Itoa(d.Services),
 		"class":        d.Class,
 		"sep":          cfg.Separator,
 	}
@@ -422,8 +500,9 @@ func statusTokens(d statusData, cfg config.StatusConfig) map[string]string {
 
 // repoTokens is the `{key}` namespace for a hover repo header.
 func repoTokens(r statusRepo) map[string]string {
-	var stable, up, down, failed int
+	var stable, up, down, failed, running int
 	for _, wt := range r.Worktrees {
+		running += wt.Services
 		switch wt.Bucket {
 		case store.BucketStable:
 			stable++
@@ -436,12 +515,13 @@ func repoTokens(r statusRepo) map[string]string {
 		}
 	}
 	return map[string]string{
-		"repo":   r.Repo,
-		"total":  strconv.Itoa(r.Total),
-		"stable": strconv.Itoa(stable),
-		"up":     strconv.Itoa(up),
-		"down":   strconv.Itoa(down),
-		"failed": strconv.Itoa(failed),
+		"repo":     r.Repo,
+		"total":    strconv.Itoa(r.Total),
+		"stable":   strconv.Itoa(stable),
+		"up":       strconv.Itoa(up),
+		"down":     strconv.Itoa(down),
+		"failed":   strconv.Itoa(failed),
+		"services": strconv.Itoa(running),
 	}
 }
 
@@ -466,6 +546,7 @@ func wtTokens(wt statusWt, cfg config.StatusConfig) map[string]string {
 		"state_suffix": suffix,
 		"path":         wt.Path,
 		"icon":         bucketIcon(wt.Bucket, cfg),
+		"services":     strconv.Itoa(wt.Services),
 	}
 }
 

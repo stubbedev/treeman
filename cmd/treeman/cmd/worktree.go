@@ -24,6 +24,7 @@ import (
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
@@ -894,18 +895,19 @@ func previewBranchReset(ctx context.Context, engine, repoRoot, wtPath string) er
 const (
 	wtListDefaultColumns = colBranch + "," + colState + "," + colPorts + "," + colAge + "," + colPath
 
-	colBranch  = "branch"
-	colState   = "state"
-	colPorts   = "ports"
-	colAge     = "age"
-	colPath    = "path"
-	colSlug    = "slug"
-	colID      = "id"
-	colRepo    = "repo"
-	colStatus  = "status"
-	colSize    = "size"
-	colHead    = "head"
-	colVisited = "visited"
+	colBranch   = "branch"
+	colState    = "state"
+	colPorts    = "ports"
+	colAge      = "age"
+	colPath     = "path"
+	colSlug     = "slug"
+	colID       = "id"
+	colRepo     = "repo"
+	colStatus   = "status"
+	colServices = "services"
+	colSize     = "size"
+	colHead     = "head"
+	colVisited  = "visited"
 )
 
 func wtList() *cli.Command {
@@ -977,6 +979,7 @@ const (
 	wtNeedPorts
 	wtNeedHead
 	wtNeedStatus
+	wtNeedServices
 	wtNeedSize
 )
 
@@ -997,6 +1000,7 @@ var wtListColumns = []wtListColumn{
 	{name: colID, header: "ID", cell: func(r wtRow) string { return ui.Dim(strconv.FormatInt(r.ID, 10)) }},
 	{name: colRepo, header: "REPO", cell: func(r wtRow) string { return r.RepoPath }},
 	{name: colStatus, header: "STATUS", needs: wtNeedStatus, cell: wtListStatusCell},
+	{name: colServices, header: "SERVICES", needs: wtNeedServices, cell: wtListServicesCell},
 	{name: colSize, header: "SIZE", needs: wtNeedSize, cell: func(r wtRow) string { return ui.Dim(humanBytes(r.SizeBytes)) }},
 	{name: colHead, header: "HEAD", needs: wtNeedHead, cell: func(r wtRow) string { return ui.Dim(lastLabel(r.HeadTs, 0)) }},
 	{name: colVisited, header: "VISITED", cell: func(r wtRow) string { return ui.Dim(lastLabel(0, r.VisitedAtMs)) }},
@@ -1070,6 +1074,48 @@ func wtListStatusCell(r wtRow) string {
 	return colorStatus(r.Dirty, r.Unpushed)
 }
 
+func wtListServicesCell(r wtRow) string {
+	return fmt.Sprintf("%d/%d", r.ServiceRunning, r.ServiceTotal)
+}
+
+func enrichRowsServices(ctx context.Context, rows []wtRow) error {
+	resp, err := rpc.Call(ctx, rpc.Request{
+		Method:      rpc.MethodServiceList,
+		ServiceList: &rpc.ServiceListArgs{},
+	})
+	if err != nil {
+		if errors.Is(err, rpc.ErrDaemonUnreachable) {
+			return fmt.Errorf("list services for worktree list: the daemon is not running; start it with `treeman daemon start`: %w", err)
+		}
+		return fmt.Errorf("list services for worktree list: %w", err)
+	}
+	if err := resp.Failure(); err != nil {
+		return fmt.Errorf("list services for worktree list: %w", err)
+	}
+	if resp.Kind != rpc.KindServices {
+		return fmt.Errorf("list services for worktree list: unexpected response %q", resp.Kind)
+	}
+	type counts struct{ running, total int }
+	byPath := map[string]*counts{}
+	for _, s := range resp.Services {
+		c := byPath[s.Worktree]
+		if c == nil {
+			c = &counts{}
+			byPath[s.Worktree] = c
+		}
+		c.total++
+		if s.State == string(services.StateRunning) {
+			c.running++
+		}
+	}
+	for i := range rows {
+		if c := byPath[rows[i].Path]; c != nil {
+			rows[i].ServiceRunning, rows[i].ServiceTotal = c.running, c.total
+		}
+	}
+	return nil
+}
+
 type wtListScope struct {
 	repoPath   string
 	singleRepo bool
@@ -1112,37 +1158,41 @@ func resolveWtListScope(ctx context.Context, st *store.Store, repoFlag string, a
 
 // wtRow is one row of the `treeman worktree list` table.
 type wtRow struct {
-	ID          int64
-	Slug        string
-	Branch      string
-	Path        string
-	DisplayPath string
-	RepoPath    string
-	IsMain      bool
-	CreatedAtMs int64
-	SetupAtMs   int64
-	VisitedAtMs int64
-	State       string
-	StateLabel  string
-	Ports       map[string]uint16
-	HeadTs      int64
-	StatusError string
-	Dirty       bool
-	Unpushed    bool
-	SizeBytes   int64
+	ID             int64
+	Slug           string
+	Branch         string
+	Path           string
+	DisplayPath    string
+	RepoPath       string
+	IsMain         bool
+	CreatedAtMs    int64
+	SetupAtMs      int64
+	VisitedAtMs    int64
+	State          string
+	StateLabel     string
+	Ports          map[string]uint16
+	HeadTs         int64
+	StatusError    string
+	Dirty          bool
+	Unpushed       bool
+	ServiceRunning int
+	ServiceTotal   int
+	SizeBytes      int64
 }
 
 type wtListProbes struct {
-	status func(context.Context, *wtRow)
-	size   func(context.Context, string) int64
-	head   func(context.Context, []wtRow)
+	status   func(context.Context, *wtRow)
+	services func(context.Context, []wtRow) error
+	size     func(context.Context, string) int64
+	head     func(context.Context, []wtRow)
 }
 
 func defaultWtListProbes() wtListProbes {
 	return wtListProbes{
-		status: enrichRowStatus,
-		size:   treeBytes,
-		head:   fillHeadTimestamps,
+		status:   enrichRowStatus,
+		services: enrichRowsServices,
+		size:     treeBytes,
+		head:     fillHeadTimestamps,
 	}
 }
 
@@ -1272,6 +1322,11 @@ func enrichWtRows(ctx context.Context, st *store.Store, rows []wtRow, needs wtLi
 		parallelWtRows(ctx, len(rows), func(ctx context.Context, i int) {
 			probes.status(ctx, &rows[i])
 		})
+	}
+	if needs&wtNeedServices != 0 {
+		if err := probes.services(ctx, rows); err != nil {
+			return err
+		}
 	}
 	if needs&wtNeedSize != 0 {
 		parallelWtRows(ctx, len(rows), func(ctx context.Context, i int) {

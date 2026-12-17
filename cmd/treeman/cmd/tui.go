@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,11 +97,12 @@ type dashboard struct {
 	filter  string
 	filterQ bool
 
-	evLines []string
-	state   string
-	width   int
-	height  int
-	err     error
+	evLines  []string
+	state    string
+	services map[string]int
+	width    int
+	height   int
+	err      error
 }
 
 func newDashboard(ctx context.Context, st *store.Store, events <-chan rpc.EventEnvelope) dashboard {
@@ -198,12 +200,17 @@ func (d *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case stateMsg:
 		if msg.err != nil {
 			d.state = "daemon unreachable"
+			d.services = nil
 		} else {
 			d.state = fmt.Sprintf("watchers=%d finalizing=%d teardowns=%d backoffs=%d",
 				msg.snap.WatcherCount,
 				len(msg.snap.InFlightFinalizes),
 				len(msg.snap.InFlightTeardowns),
 				len(msg.snap.SyncBackoffs))
+			d.services = make(map[string]int, len(msg.snap.Services))
+			for path, n := range msg.snap.Services {
+				d.services[path] = int(n)
+			}
 		}
 		return d, nil
 
@@ -324,7 +331,7 @@ func (d dashboard) render() string {
 func (d *dashboard) renderRows(height int) []string {
 	rows := d.filtered()
 	out := make([]string, 0, height)
-	out = append(out, ui.Bold(" WORKTREES"))
+	out = append(out, ui.Bold(fmt.Sprintf(" %-14s %-14s %s", "WORKTREES", "BRANCH", "SERVICES")))
 	if d.err != nil {
 		out = append(out, ui.Red(" "+d.err.Error()))
 	}
@@ -341,7 +348,18 @@ func (d *dashboard) renderRows(height int) []string {
 		if i == d.cursor {
 			cursor = ui.Cyan("> ")
 		}
-		line := fmt.Sprintf("%s%s%-14s %s", cursor, marker, truncate(r.Slug, 14), ui.Dim(truncate(r.Branch, 20)))
+		count := "—"
+		if d.services != nil {
+			n := d.services[r.Path]
+			count = strconv.Itoa(n)
+			if n > 0 {
+				count = ui.Green(count)
+			} else {
+				count = ui.Dim(count)
+			}
+		}
+		line := fmt.Sprintf("%s%s%-14s %s %s",
+			cursor, marker, truncate(r.Slug, 14), ui.Dim(truncate(r.Branch, 14)), count)
 		out = append(out, line)
 	}
 	for len(out) < height {

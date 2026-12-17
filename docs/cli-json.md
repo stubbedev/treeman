@@ -58,6 +58,26 @@ With `--status`: array of [SyncRepo](#syncrepo).
 
 Array of [Branch](#branch).
 
+### treeman service ls
+
+Array of [ServiceStatus](#servicestatus).
+
+### treeman service up
+
+Array of [ServiceStatus](#servicestatus).
+
+### treeman service down
+
+Array of [ServiceStatus](#servicestatus).
+
+### treeman service restart
+
+Array of [ServiceStatus](#servicestatus).
+
+### treeman service open
+
+[ServiceURL](#serviceurl).
+
 ### treeman hook run
 
 [HookTriggerRun](#hooktriggerrun).
@@ -321,6 +341,7 @@ RFC 3339 string in UTC with millisecond precision.
 | `in_flight_teardowns` | array of string | worktrees being torn down now |
 | `sync_backoffs` | array of [SyncBackoff](#syncbackoff) | repos whose auto-fetch is backing off |
 | `sync_last_skips` | object of string | why each repo's last auto-fetch was skipped |
+| `services` | object of integer | running services per worktree path |
 
 ### DaemonStatus
 
@@ -616,6 +637,32 @@ RFC 3339 string in UTC with millisecond precision.
 | `schema` | string | path or URL of the installed schema |
 | `modeline_file` | string *or null* | config file whose schema modeline was updated; null when it already pointed there |
 
+### ServiceStatus
+
+| Field | Type | Meaning |
+|---|---|---|
+| `worktree` | string | path of the worktree |
+| `slug` | string | slug of the worktree |
+| `name` | string | service id from the config |
+| `state` | string | stopped, starting, running, stopping, blocked or failed |
+| `port` | integer *or null* | public port the daemon listens on; null when the service has no port |
+| `internal_port` | integer *or null* | loopback port the process listens on; null when not running |
+| `pid` | integer *or null* | process group id of the service; null when stopped |
+| `conns` | integer | open connections relayed to the service |
+| `started_at` | time *or null* | when the current process started; null when stopped |
+| `idle_at` | time *or null* | when the service will stop for idleness; null when not counting down |
+| `with` | string *or null* | service this one runs alongside; null when independent |
+| `error` | string *or null* | why the service is blocked or failed; null when none |
+| `log_path` | string *or null* | path of the service log file; null when unset |
+
+### ServiceURL
+
+| Field | Type | Meaning |
+|---|---|---|
+| `worktree` | string | path of the worktree |
+| `service` | string | service id from the config |
+| `url` | string | URL of the service's public port |
+
 ### SkippedTarget
 
 | Field | Type | Meaning |
@@ -807,6 +854,7 @@ RFC 3339 string in UTC with millisecond precision.
 | `visited_at` | time *or null* | when a navigation command last landed in it |
 | `ports` | object of integer | allocated port per configured slot |
 | `stores` | array of [Store](#store) | one entry per configured store |
+| `services` | array of [ServiceStatus](#servicestatus) | supervised services of the worktree; present when services were loaded |
 
 ### WorktreeField
 
