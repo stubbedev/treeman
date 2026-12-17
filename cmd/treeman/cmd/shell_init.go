@@ -10,7 +10,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 //go:embed shims/tm.zsh shims/tm.bash shims/tm.fish
@@ -77,7 +77,7 @@ func shellShim(name string) (string, error) {
 		}
 		return string(b), nil
 	}
-	return "", clierr.Usagef("unknown shell %q (want %s)", name, strings.Join(shellNames(), ", "))
+	return "", cli_err.Usagef("unknown shell %q (want %s)", name, strings.Join(shellNames(), ", "))
 }
 
 func shellNames() []string {

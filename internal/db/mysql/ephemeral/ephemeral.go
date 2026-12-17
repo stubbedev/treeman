@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/fsclone"
+	"github.com/stubbedev/treeman/internal/fs_clone"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -100,7 +100,7 @@ func CopyDatadir(ctx context.Context, src, dst string) error {
 	if err != nil {
 		return fmt.Errorf("read datadir %s: %w", src, err)
 	}
-	if _, _, err := fsclone.CopyTree(ctx, src, dst, info); err != nil {
+	if _, _, err := fs_clone.CopyTree(ctx, src, dst, info); err != nil {
 		return fmt.Errorf("copy datadir %s to %s: %w", src, dst, err)
 	}
 	if os.Geteuid() != 0 {

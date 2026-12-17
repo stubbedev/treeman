@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 // makeWorktreeFixture lays down a git repo + .treeman.yaml, registers
@@ -201,7 +201,7 @@ func TestWtShow(t *testing.T) {
 			{"--hooks", "treeman logs hooks"},
 		} {
 			res := e.run(t, repo, "worktree", "show", "feat_a", tc.flag, "1")
-			if code := exitCode(res.err); code != clierr.KindUsage.ExitCode() {
+			if code := exitCode(res.err); code != cli_err.KindUsage.ExitCode() {
 				t.Errorf("wt show %s: exit = %d, want 2\nstderr:\n%s", tc.flag, code, res.stderr)
 			}
 			if !strings.Contains(res.stderr, tc.want) {
@@ -226,14 +226,14 @@ func TestWtShow(t *testing.T) {
 			t.Errorf("get store.app.name = %q, want app_feat_a", strings.TrimSpace(res.stdout))
 		}
 		res = e.run(t, repo, "worktree", "get", "no-such-field", "feat_a")
-		if code := exitCode(res.err); code != clierr.KindNotFound.ExitCode() {
+		if code := exitCode(res.err); code != cli_err.KindNotFound.ExitCode() {
 			t.Errorf("get unknown field: exit = %d, want 4\nstderr:\n%s", code, res.stderr)
 		}
 		if !strings.Contains(res.stderr, "valid fields") {
 			t.Errorf("get unknown field must list the valid fields:\n%s", res.stderr)
 		}
 		res = e.run(t, repo, "worktree", "get", "path", "ghost")
-		if code := exitCode(res.err); code != clierr.KindNotFound.ExitCode() {
+		if code := exitCode(res.err); code != cli_err.KindNotFound.ExitCode() {
 			t.Errorf("get unknown worktree: exit = %d, want 4\nstderr:\n%s", code, res.stderr)
 		}
 		res = e.run(t, repo, "worktree", "env", "feat_a")
@@ -327,7 +327,7 @@ func TestWtWait(t *testing.T) {
 	// blocking the test suite. A missing finalize event = the wait
 	// should NOT find one in the registry and should report so.
 	res := e.run(t, repo, "worktree", "wait", "feat_a", "--timeout", "1s", "--quiet")
-	wantExit(t, res, clierr.KindTimeout.ExitCode())
+	wantExit(t, res, cli_err.KindTimeout.ExitCode())
 }
 
 // TestColorFlag pins the --color global override on a pipe: never and
@@ -337,30 +337,30 @@ func TestColorFlag(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
 
-	res := e.run(t, repo, "--color=never", "wt", "list")
+	res := e.run(t, repo, "--color=never", "worktree", "list")
 	if strings.Contains(res.stdout+res.stderr, "\x1b[") {
 		t.Errorf("--color=never emitted ANSI codes:\n%q", res.stdout)
 	}
 
-	res = e.run(t, repo, "wt", "list")
+	res = e.run(t, repo, "worktree", "list")
 	if strings.Contains(res.stdout+res.stderr, "\x1b[") {
 		t.Errorf("auto on a pipe emitted ANSI codes:\n%q", res.stdout)
 	}
 
 	// Piped stdout is plain output, which is never coloured, even when
 	// colour is forced.
-	res = e.runColor(t, repo, "--color=always", "wt", "list")
+	res = e.runColor(t, repo, "--color=always", "worktree", "list")
 	if strings.Contains(res.stdout+res.stderr, "\x1b[") {
 		t.Errorf("--color=always coloured plain output:\n%q", res.stdout)
 	}
 
 	// NO_COLOR beats --color=always (ecosystem convention).
-	res = e.run(t, repo, "--color=always", "wt", "list")
+	res = e.run(t, repo, "--color=always", "worktree", "list")
 	if strings.Contains(res.stdout+res.stderr, "\x1b[") {
 		t.Errorf("NO_COLOR=1 must suppress --color=always:\n%q", res.stdout)
 	}
 
-	res = e.run(t, repo, "--color=bogus", "wt", "list")
+	res = e.run(t, repo, "--color=bogus", "worktree", "list")
 	if res.err == nil {
 		t.Error("invalid --color value must error")
 	}
@@ -611,47 +611,6 @@ func TestWtDeleteBatchRemovesStaleTarget(t *testing.T) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-}
-
-func TestWtAlias(t *testing.T) {
-	t.Run("alias routes identically to the full spelling", func(t *testing.T) {
-		repo := newGitRepo(t)
-		e := newEnv(t)
-		viaAlias := e.run(t, repo, "wt", "list")
-		viaFull := e.run(t, repo, "worktree", "list")
-		if viaAlias.err != nil {
-			t.Fatalf("wt list: %v\nstderr:\n%s", viaAlias.err, viaAlias.stderr)
-		}
-		if viaAlias.stdout != viaFull.stdout {
-			t.Errorf("wt list output diverges from worktree list:\nalias:\n%s\nfull:\n%s",
-				viaAlias.stdout, viaFull.stdout)
-		}
-	})
-
-	t.Run("bare wt shows the worktree help", func(t *testing.T) {
-		e := newEnv(t)
-		res := e.run(t, e.home, "wt")
-		if res.err != nil {
-			t.Fatalf("bare wt: %v\nstderr:\n%s", res.err, res.stderr)
-		}
-		combined := res.stdout + res.stderr
-		for _, want := range []string{"worktree lifecycle", "worktree [command"} {
-			if !strings.Contains(combined, want) {
-				t.Errorf("bare wt help missing %q:\n%s", want, combined)
-			}
-		}
-	})
-
-	t.Run("typo near the alias suggests wt", func(t *testing.T) {
-		e := newEnv(t)
-		res := e.run(t, e.home, "wtt", "list")
-		if res.err == nil {
-			t.Errorf("expected wtt to fail as an unknown command")
-		}
-		if !strings.Contains(res.stdout+res.stderr, "wt") {
-			t.Errorf("wtt should suggest wt:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
-		}
-	})
 }
 
 // TestWtCreateWaitSurfacesFailure pins #117: a create whose plan

@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/stubbedev/treeman/internal/enginecleanup"
+	"github.com/stubbedev/treeman/internal/engine_cleanup"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -40,7 +40,7 @@ func retryPendingTeardowns(ctx context.Context, st *State, repo registeredRepo) 
 }
 
 func retryTeardown(ctx context.Context, st *State, repo registeredRepo, p store.PendingTeardown) {
-	t := enginecleanup.Target{
+	t := engine_cleanup.Target{
 		RepoRoot: repo.root, WtPath: p.Path, Slug: p.Slug,
 		RepoID: p.RepoID, WtID: p.WorktreeID, IsMain: p.IsMain, HooksOwed: p.HooksOwed(),
 	}

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/envfile"
+	"github.com/stubbedev/treeman/internal/env_file"
 )
 
 func TestYamlWins(t *testing.T) {
@@ -23,7 +23,7 @@ func TestYamlWins(t *testing.T) {
 }
 
 func TestLaravelDbTestOverridesWin(t *testing.T) {
-	env := envfile.Parse("DB_HOST=base\nDB_TEST_HOST=test-host\nDB_TEST_PORT=3307\n")
+	env := env_file.Parse("DB_HOST=base\nDB_TEST_HOST=test-host\nDB_TEST_PORT=3307\n")
 	cfg := &config.Config{}
 	r := resolveMysql(cfg, env)
 	if r == nil {
@@ -44,7 +44,7 @@ func TestYamlMysqlPicksUpPasswordFromEnvFile(t *testing.T) {
 		Password: "$DB_TEST_PASSWORD",
 		PoolMax:  8,
 	}
-	env := envfile.Parse("DB_TEST_PASSWORD=secret-pw\n")
+	env := env_file.Parse("DB_TEST_PASSWORD=secret-pw\n")
 	r := resolveMysql(cfg, env)
 	if r.Conn.Password != "secret-pw" {
 		t.Errorf("password: %q", r.Conn.Password)
@@ -52,7 +52,7 @@ func TestYamlMysqlPicksUpPasswordFromEnvFile(t *testing.T) {
 }
 
 func TestSpringBootJDBCMysqlURL(t *testing.T) {
-	env := envfile.Parse(
+	env := env_file.Parse(
 		"SPRING_DATASOURCE_URL=jdbc:mysql://db.internal:3307/app\n" +
 			"SPRING_DATASOURCE_USERNAME=spring\n" +
 			"SPRING_DATASOURCE_PASSWORD=letmein\n",
@@ -68,7 +68,7 @@ func TestSpringBootJDBCMysqlURL(t *testing.T) {
 }
 
 func TestSpringBootJDBCPostgresURL(t *testing.T) {
-	env := envfile.Parse(
+	env := env_file.Parse(
 		"SPRING_DATASOURCE_URL=jdbc:postgresql://pg.internal/app\n" +
 			"SPRING_DATASOURCE_USERNAME=pg\n" +
 			"SPRING_DATASOURCE_PASSWORD=pgsecret\n",
@@ -84,7 +84,7 @@ func TestSpringBootJDBCPostgresURL(t *testing.T) {
 }
 
 func TestSpringBootMongoComposed(t *testing.T) {
-	env := envfile.Parse(
+	env := env_file.Parse(
 		"SPRING_DATA_MONGODB_HOST=mh\n" +
 			"SPRING_DATA_MONGODB_PORT=27020\n" +
 			"SPRING_DATA_MONGODB_USERNAME=u\n" +
@@ -98,7 +98,7 @@ func TestSpringBootMongoComposed(t *testing.T) {
 }
 
 func TestRedisComposedFromComponentizedEnv(t *testing.T) {
-	env := envfile.Parse("REDIS_HOST=127.0.0.1\nREDIS_PORT=6390\nREDIS_PASSWORD=hello/world\n")
+	env := env_file.Parse("REDIS_HOST=127.0.0.1\nREDIS_PORT=6390\nREDIS_PASSWORD=hello/world\n")
 	r := resolveRedis(&config.Config{}, env)
 	if r.Conn.URL != "redis://:hello%2Fworld@127.0.0.1:6390" {
 		t.Errorf("got %s", r.Conn.URL)
@@ -106,7 +106,7 @@ func TestRedisComposedFromComponentizedEnv(t *testing.T) {
 }
 
 func TestRedisSkipsLiteralNullPassword(t *testing.T) {
-	env := envfile.Parse("REDIS_HOST=127.0.0.1\nREDIS_PORT=6379\nREDIS_PASSWORD=null\n")
+	env := env_file.Parse("REDIS_HOST=127.0.0.1\nREDIS_PORT=6379\nREDIS_PASSWORD=null\n")
 	r := resolveRedis(&config.Config{}, env)
 	if r.Conn.URL != "redis://127.0.0.1:6379" {
 		t.Errorf("got %s", r.Conn.URL)
@@ -114,7 +114,7 @@ func TestRedisSkipsLiteralNullPassword(t *testing.T) {
 }
 
 func TestElasticsearchHostsGainsHttpScheme(t *testing.T) {
-	env := envfile.Parse("ELASTICSEARCH_HOSTS=localhost:9200\n")
+	env := env_file.Parse("ELASTICSEARCH_HOSTS=localhost:9200\n")
 	r := resolveElasticsearch(&config.Config{}, env)
 	if r.Conn.URL != "http://localhost:9200" {
 		t.Errorf("got %s", r.Conn.URL)
@@ -122,7 +122,7 @@ func TestElasticsearchHostsGainsHttpScheme(t *testing.T) {
 }
 
 func TestMongoUriComposedFromHostPort(t *testing.T) {
-	env := envfile.Parse("MONGO_DB_HOST=localhost\nMONGO_DB_PORT=27017\n")
+	env := env_file.Parse("MONGO_DB_HOST=localhost\nMONGO_DB_PORT=27017\n")
 	r := resolveMongodb(&config.Config{}, env)
 	if r.Conn.URI != "mongodb://localhost:27017" {
 		t.Errorf("got %s", r.Conn.URI)
@@ -138,7 +138,7 @@ func TestNullPasswordInEnvYieldsNoPassword(t *testing.T) {
 		Password: "$DB_PASSWORD",
 		PoolMax:  8,
 	}
-	env := envfile.Parse("DB_PASSWORD=null\n")
+	env := env_file.Parse("DB_PASSWORD=null\n")
 	r := resolveMysql(cfg, env)
 	if r.Conn.Password != "" {
 		t.Errorf("password should be empty, got %q", r.Conn.Password)
@@ -153,7 +153,7 @@ func TestS3FieldsPickUpEnvRefs(t *testing.T) {
 		AccessKey: "$STORAGE_KEY",
 		SecretKey: "$STORAGE_SECRET",
 	}
-	env := envfile.Parse("STORAGE_ENDPOINT=http://127.0.0.1:9000\nSTORAGE_REGION=garage\nSTORAGE_KEY=GKabc\nSTORAGE_SECRET=shh\n")
+	env := env_file.Parse("STORAGE_ENDPOINT=http://127.0.0.1:9000\nSTORAGE_REGION=garage\nSTORAGE_KEY=GKabc\nSTORAGE_SECRET=shh\n")
 	r := resolveS3(cfg, env)
 	if r.Conn.Endpoint != "http://127.0.0.1:9000" || r.Conn.Region != "garage" ||
 		r.Conn.AccessKey != "GKabc" || r.Conn.SecretKey != "shh" {
@@ -169,7 +169,7 @@ func TestS3LiteralFieldsPassThrough(t *testing.T) {
 		AccessKey: "GKabc",
 		SecretKey: "shh",
 	}
-	r := resolveS3(cfg, envfile.Parse(""))
+	r := resolveS3(cfg, env_file.Parse(""))
 	if r.Conn.Endpoint != "http://127.0.0.1:9000" || r.Conn.Region != "garage" ||
 		r.Conn.AccessKey != "GKabc" || r.Conn.SecretKey != "shh" {
 		t.Errorf("got %+v", r.Conn)
@@ -199,7 +199,7 @@ func TestYamlURIFieldsPickUpEnvRefs(t *testing.T) {
 	cfg.Connections.Mongodb = &config.MongoConn{URI: "$MONGO_REF"}
 	cfg.Connections.Redis = &config.RedisConn{URL: "${REDIS_REF}"}
 	cfg.Connections.Elasticsearch = &config.EsConn{URL: "$ES_REF"}
-	env := envfile.Parse("MONGO_REF=mongodb://h:27017\nREDIS_REF=redis://h:6379\nES_REF=http://h:9200\n")
+	env := env_file.Parse("MONGO_REF=mongodb://h:27017\nREDIS_REF=redis://h:6379\nES_REF=http://h:9200\n")
 	if r := resolveMongodb(cfg, env); r.Conn.URI != "mongodb://h:27017" {
 		t.Errorf("mongo: %q", r.Conn.URI)
 	}
@@ -214,7 +214,7 @@ func TestYamlURIFieldsPickUpEnvRefs(t *testing.T) {
 func TestYamlURILiteralsPassThrough(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Connections.Mongodb = &config.MongoConn{URI: "mongodb://lit:27017"}
-	if r := resolveMongodb(cfg, envfile.Parse("")); r.Conn.URI != "mongodb://lit:27017" {
+	if r := resolveMongodb(cfg, env_file.Parse("")); r.Conn.URI != "mongodb://lit:27017" {
 		t.Errorf("mongo literal: %q", r.Conn.URI)
 	}
 }

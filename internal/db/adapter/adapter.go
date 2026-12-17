@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 )
 
@@ -45,7 +45,7 @@ func Await[T any](ctx context.Context, connect func(context.Context) (T, error))
 func Connect[T any](
 	ctx context.Context,
 	engine string,
-	opts containerip.Opts,
+	opts container_ip.Opts,
 	host string,
 	port uint16,
 	connect func(ctx context.Context, host string, port uint16) (T, error),
@@ -67,7 +67,7 @@ func Connect[T any](
 func ConnectURL[T any](
 	ctx context.Context,
 	engine string,
-	opts containerip.Opts,
+	opts container_ip.Opts,
 	uri string,
 	connect func(ctx context.Context, uri, addr string) (T, error),
 ) (T, error) {
@@ -79,13 +79,13 @@ func ConnectURL[T any](
 	return Connect(ctx, engine, opts, host, port, func(ctx context.Context, h string, p uint16) (T, error) {
 		resolved := uri
 		if h != host || p != port {
-			resolved = containerip.RewriteHostPortInURIWithPort(uri, h, p)
+			resolved = container_ip.RewriteHostPortInURIWithPort(uri, h, p)
 		}
 		return connect(ctx, resolved, net.JoinHostPort(h, strconv.Itoa(int(p))))
 	})
 }
 
-func resolveAndProbeOnce(ctx context.Context, engine string, opts containerip.Opts, host string, port uint16) (string, uint16, error) {
+func resolveAndProbeOnce(ctx context.Context, engine string, opts container_ip.Opts, host string, port uint16) (string, uint16, error) {
 	h, p, err := resolveEndpoint(ctx, engine, opts, host, port)
 	if err != nil {
 		return host, port, err
@@ -94,7 +94,7 @@ func resolveAndProbeOnce(ctx context.Context, engine string, opts containerip.Op
 	if probeErr == nil || (opts.Container == "" && opts.ComposeService == "") {
 		return h, p, probeErr
 	}
-	containerip.RefreshOpts(opts)
+	container_ip.RefreshOpts(opts)
 	h2, p2, err := resolveEndpoint(ctx, engine, opts, host, port)
 	if err != nil {
 		return h, p, fmt.Errorf("%w (re-resolving the container after that also failed: %w)", probeErr, err)
@@ -105,9 +105,9 @@ func resolveAndProbeOnce(ctx context.Context, engine string, opts containerip.Op
 // resolveEndpoint returns the address of the container opts names, or
 // host:port when it names none. A container that is stopped or not
 // created yet is an engine that is down: an *UnreachableError.
-func resolveEndpoint(ctx context.Context, engine string, opts containerip.Opts, host string, port uint16) (string, uint16, error) {
-	addr, err := containerip.ResolveAddr(ctx, opts)
-	if nr, ok := errors.AsType[*containerip.NotRunningError](err); ok {
+func resolveEndpoint(ctx context.Context, engine string, opts container_ip.Opts, host string, port uint16) (string, uint16, error) {
+	addr, err := container_ip.ResolveAddr(ctx, opts)
+	if nr, ok := errors.AsType[*container_ip.NotRunningError](err); ok {
 		return "", 0, &reachability.UnreachableError{Engine: engine, Addr: nr.Ref, Reason: reachability.ContainerDown, Err: err}
 	}
 	if err != nil {

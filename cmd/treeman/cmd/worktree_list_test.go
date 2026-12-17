@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -126,8 +126,8 @@ func TestWtListUnknownColumnNamesTheValidOnes(t *testing.T) {
 	if err == nil {
 		t.Fatal("unknown column must fail")
 	}
-	if clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
-		t.Errorf("exit code = %d, want %d (%v)", clierr.ExitCode(err), clierr.KindUsage.ExitCode(), err)
+	if cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
+		t.Errorf("exit code = %d, want %d (%v)", cli_err.ExitCode(err), cli_err.KindUsage.ExitCode(), err)
 	}
 	for _, want := range []string{"nope", "branch", "state", "ports", "age", "path", "slug", "id", "repo", "status", "size", "head", "visited"} {
 		if !strings.Contains(err.Error(), want) {

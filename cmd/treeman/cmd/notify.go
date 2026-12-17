@@ -10,7 +10,7 @@ import (
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/notify"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // NotifyCmd — `treeman notify …`. Houses helpers for the opt-in desktop
@@ -33,7 +33,7 @@ func NotifyCmd() *cli.Command {
 // Deliberately does NOT gate on `notifications.enabled` — the whole
 // point is to verify the backend before turning the feature on.
 func notifyTestCmd() *cli.Command {
-	return withExamples(withResult[cliout.Notification](&cli.Command{
+	return withExamples(withResult[cli_out.Notification](&cli.Command{
 		Name:  "test",
 		Usage: "Send a sample desktop notification",
 		Description: `Fires a single test banner through the configured (or
@@ -85,7 +85,7 @@ the opt-in. Use --backend to probe a specific sender.`,
 			}
 			out := ui.OutputFrom(ctx)
 			out.Success("sent a test notification via %s", displayBackend(backend))
-			return out.Result(cliout.Notification{Backend: displayBackend(backend)}, noText)
+			return out.Result(cli_out.Notification{Backend: displayBackend(backend)}, noText)
 		},
 	}), `treeman notify test`, `treeman notify test --backend notify-send`)
 }

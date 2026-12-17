@@ -10,37 +10,37 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/cmd/treeman/cmd"
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // codeMeanings says when each stable error code is returned.
-var codeMeanings = map[cliout.ErrorCode]string{
-	cliout.CodeUsage: "the command cannot run as given: an unknown flag (a removed spelling such as `--foreground` names its replacement), " +
+var codeMeanings = map[cli_out.ErrorCode]string{
+	cli_out.CodeUsage: "the command cannot run as given: an unknown flag (a removed spelling such as `--foreground` names its replacement), " +
 		"an extra or missing argument, `--timeout` without `--wait`, or a picker or confirmation without a terminal. " +
 		"Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature " +
 		"(`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal",
-	cliout.CodeNotFound:          "a name matches nothing: no such worktree (the message lists up to five close names), repo, generation or log",
-	cliout.CodeAmbiguous:         "a name matches several worktrees equally well; the message lists them",
-	cliout.CodeDaemonUnavailable: "the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon status --verbose`, `daemon reload`, `worktree sync`)",
-	cliout.CodeTimeout:           "a wait (`--wait --timeout`, `worktree wait --timeout`) gave up; the work may still be running",
-	cliout.CodeConflict: "a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, a worktree in use by another process " +
+	cli_out.CodeNotFound:          "a name matches nothing: no such worktree (the message lists up to five close names), repo, generation or log",
+	cli_out.CodeAmbiguous:         "a name matches several worktrees equally well; the message lists them",
+	cli_out.CodeDaemonUnavailable: "the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon status --verbose`, `daemon reload`, `worktree sync`)",
+	cli_out.CodeTimeout:           "a wait (`--wait --timeout`, `worktree wait --timeout`) gave up; the work may still be running",
+	cli_out.CodeConflict: "a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, a worktree in use by another process " +
 		"or the one you are in, a file `init` would overwrite, a repo with active worktrees",
-	cliout.CodeInterrupted: "SIGINT or SIGTERM stopped the command; a second signal stops it at once",
-	cliout.CodeFailed:      "the operation ran and failed: a hook exited non-zero, an engine refused",
+	cli_out.CodeInterrupted: "SIGINT or SIGTERM stopped the command; a second signal stops it at once",
+	cli_out.CodeFailed:      "the operation ran and failed: a hook exited non-zero, an engine refused",
 }
 
 // exitStatuses maps each stable error code to its process exit status.
-func exitStatuses() map[cliout.ErrorCode]int {
-	exits := map[cliout.ErrorCode]int{cliout.CodeFailed: clierr.ExitFailure}
-	for _, k := range clierr.Kinds() {
+func exitStatuses() map[cli_out.ErrorCode]int {
+	exits := map[cli_out.ErrorCode]int{cli_out.CodeFailed: cli_err.ExitFailure}
+	for _, k := range cli_err.Kinds() {
 		exits[k.Code()] = k.ExitCode()
 	}
 	return exits
 }
 
 // meaningOf is the documented meaning of code.
-func meaningOf(code cliout.ErrorCode) string {
+func meaningOf(code cli_out.ErrorCode) string {
 	meaning, ok := codeMeanings[code]
 	if !ok {
 		panic(fmt.Sprintf("error code %q has no documented meaning", code))
@@ -57,8 +57,8 @@ func exitCodesSection() string {
 	b.WriteString("| Exit | Code | Meaning |\n|---|---|---|\n")
 	b.WriteString("| 0 | | done — including informational results such as `daemon status` reporting the daemon down |\n")
 	exits := exitStatuses()
-	codes := slices.Clone(cliout.ErrorCodes)
-	slices.SortStableFunc(codes, func(a, b cliout.ErrorCode) int { return exits[a] - exits[b] })
+	codes := slices.Clone(cli_out.ErrorCodes)
+	slices.SortStableFunc(codes, func(a, b cli_out.ErrorCode) int { return exits[a] - exits[b] })
 	for _, code := range codes {
 		fmt.Fprintf(&b, "| %d | `%s` | %s |\n", exits[code], code, meaningOf(code))
 	}
@@ -124,12 +124,12 @@ JSON output are never coloured.
 func jsonReference(app *cli.Command) string {
 	var b strings.Builder
 	b.WriteString("# JSON output reference\n\n")
-	b.WriteString("Auto-generated from the `pkg/cliout` types the commands declare.\n")
+	b.WriteString("Auto-generated from the `pkg/cli_out` types the commands declare.\n")
 	b.WriteString("Run `just sync-docs` after changing a result to refresh. The\n")
 	b.WriteString("conventions are in [the output contract](cli.md#output-contract).\n\n")
 	b.WriteString("## Commands\n\n")
 	types := map[reflect.Type]bool{}
-	collectTypes(reflect.TypeFor[cliout.Error](), types)
+	collectTypes(reflect.TypeFor[cli_out.Error](), types)
 	walkResults(app, []string{app.Name}, func(path string, spec cmd.ResultSpec) {
 		fmt.Fprintf(&b, "### %s\n\n", path)
 		fmt.Fprintf(&b, "%s.\n\n", capitalize(typeName(spec.Document)))
@@ -169,7 +169,7 @@ func walkResults(c *cli.Command, parents []string, visit func(path string, spec 
 	}
 }
 
-var timeType = reflect.TypeFor[cliout.Time]()
+var timeType = reflect.TypeFor[cli_out.Time]()
 
 // collectTypes adds every named struct type reachable from t.
 func collectTypes(t reflect.Type, seen map[reflect.Type]bool) {

@@ -12,8 +12,8 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/shellenv/shellenvtest"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/shell_env/shell_env_test"
 	"github.com/stubbedev/treeman/internal/template"
 )
 
@@ -308,7 +308,7 @@ func TestRenderActionResolvesContainerRefKeys(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(body), &a); err != nil {
 		t.Fatal(err)
 	}
-	if got := containerip.FromRef(a.ContainerRef, 0).Network; got != "backend" {
+	if got := container_ip.FromRef(a.ContainerRef, 0).Network; got != "backend" {
 		t.Fatalf("container_network not carried into the lookup: %q", got)
 	}
 	got, err := renderAction(context.Background(), a, "/host/wt")
@@ -343,7 +343,7 @@ func TestRenderActionNoContainerPassesThrough(t *testing.T) {
 // TestBuildEnvUserPathWins asserts the user's PATH from inheritedEnv
 // keeps precedence — its directories lead the merged PATH, so their
 // version-manager shims (asdf, nvm, mise, …) resolve first. The
-// login-shell PATH is merged in after (see shellenv.CommandEnv), so the
+// login-shell PATH is merged in after (see shell_env.CommandEnv), so the
 // user's dirs stay at the front while the user's profile bin dirs are
 // still guaranteed present.
 func TestBuildEnvUserPathWins(t *testing.T) {
@@ -527,9 +527,9 @@ func indexOf(s, sub string) int {
 // for composer/php (#182).
 func TestRunHooksLoadDirenvEnvironment(t *testing.T) {
 	wt := t.TempDir()
-	tools := shellenvtest.FakeTool(t, "composer", "echo composer-from-flake\n")
+	tools := shell_env_test.FakeTool(t, "composer", "echo composer-from-flake\n")
 	env := emptyEnv()
-	env["PATH"] = shellenvtest.FlakeDirenv(t, tools) + ":" + env["PATH"]
+	env["PATH"] = shell_env_test.FlakeDirenv(t, tools) + ":" + env["PATH"]
 	entries := []config.Action{{Run: []string{"composer install"}}}
 	out, err := RunHooks(context.Background(), Setup, entries, linked(wt), env, true)
 	if err != nil {
@@ -546,7 +546,7 @@ func TestRunHooksLoadDirenvEnvironment(t *testing.T) {
 func TestRunHooksFailsWhenDirenvCannotLoad(t *testing.T) {
 	wt := t.TempDir()
 	env := emptyEnv()
-	env["PATH"] = shellenvtest.FakeDirenv(t, "echo '.envrc is blocked' >&2; exit 1\n") + ":" + env["PATH"]
+	env["PATH"] = shell_env_test.FakeDirenv(t, "echo '.envrc is blocked' >&2; exit 1\n") + ":" + env["PATH"]
 	entries := []config.Action{{Run: []string{"true"}}}
 	_, err := RunHooks(context.Background(), Setup, entries, linked(wt), env, true)
 	if err == nil || !strings.Contains(err.Error(), ".envrc is blocked") {

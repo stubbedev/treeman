@@ -20,7 +20,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/stubbedev/treeman/e2e/harness"
-	"github.com/stubbedev/treeman/internal/db/dumpload"
+	"github.com/stubbedev/treeman/internal/db/dump_load"
 )
 
 const mysqlDump = `-- MySQL dump
@@ -52,11 +52,11 @@ func TestWireLoadersFollowEachDialect(t *testing.T) {
 	dir := t.TempDir()
 
 	my := openReady(t, "mysql", "root:rootpw@tcp(127.0.0.1:13486)/?multiStatements=false")
-	strategy, err := dumpload.LoadMySQL(ctx, my, nil, "app", write(t, dir, "my.sql", mysqlDump))
+	strategy, err := dump_load.LoadMySQL(ctx, my, nil, "app", write(t, dir, "my.sql", mysqlDump))
 	if err != nil {
 		t.Fatalf("mysql wire load: %v", err)
 	}
-	if strategy != dumpload.StrategyWire {
+	if strategy != dump_load.StrategyWire {
 		t.Fatalf("mysql strategy = %s, want wire", strategy)
 	}
 	var s1, s2, s3 string
@@ -77,11 +77,11 @@ func TestWireLoadersFollowEachDialect(t *testing.T) {
 	}
 
 	pg := openReady(t, "pgx", "postgres://postgres:pgpw@127.0.0.1:15582/postgres?sslmode=disable")
-	strategy, err = dumpload.LoadPostgres(ctx, pg, nil, "postgres", write(t, dir, "pg.sql", postgresDump))
+	strategy, err = dump_load.LoadPostgres(ctx, pg, nil, "postgres", write(t, dir, "pg.sql", postgresDump))
 	if err != nil {
 		t.Fatalf("postgres wire load: %v", err)
 	}
-	if strategy != dumpload.StrategyWire {
+	if strategy != dump_load.StrategyWire {
 		t.Fatalf("postgres strategy = %s, want wire", strategy)
 	}
 	var rows, nulls, f int

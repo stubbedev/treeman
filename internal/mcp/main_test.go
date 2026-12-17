@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -23,7 +23,7 @@ func TestMain(m *testing.M) {
 }
 
 func runIsolated(m *testing.M) int {
-	dir, err := testsock.NewDir()
+	dir, err := test_socket.NewDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "create isolated test dir: %v\n", err)
 		return 1

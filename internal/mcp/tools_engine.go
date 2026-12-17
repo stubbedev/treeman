@@ -28,8 +28,8 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	dbes "github.com/stubbedev/treeman/internal/db/es"
 	"github.com/stubbedev/treeman/internal/db/ident"
 	dbmongo "github.com/stubbedev/treeman/internal/db/mongo"
@@ -461,7 +461,7 @@ func requireConnection(cfg *config.Config, fam engine.Family) error {
 	if fam == engine.FamilyS3 || fam == engine.FamilyFile {
 		return nil
 	}
-	if !engineconn.Configured(cfg, fam, "") {
+	if !engine_conn.Configured(cfg, fam, "") {
 		return fmt.Errorf("connections.%s is not configured for this repo", fam)
 	}
 	return nil
@@ -1946,9 +1946,9 @@ func engineLogsTool(
 	if lines > 5000 {
 		lines = 5000
 	}
-	opts := containerip.FromRef(*ref, 0)
+	opts := container_ip.FromRef(*ref, 0)
 	bin := opts.EngineBin()
-	id, err := containerip.ContainerID(ctx, opts)
+	id, err := container_ip.ContainerID(ctx, opts)
 	if err != nil {
 		return nil, engineLogsOut{}, fmt.Errorf("resolve container: %w", err)
 	}

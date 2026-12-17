@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -53,7 +53,7 @@ func resumeTeardown(ctx context.Context, st *State, row store.WorktreeRow) {
 			row.RepoID, row.ID, "", 0, map[string]string{"worktree_path": row.Path})
 		return
 	}
-	if err := TeardownWorktree(gitcmd.WithPath(ctx, env["PATH"]), st, row.RepoPath, row.Path, false, env); err != nil {
+	if err := TeardownWorktree(git_cmd.WithPath(ctx, env["PATH"]), st, row.RepoPath, row.Path, false, env); err != nil {
 		slog.Warn("resumed teardown failed", "wt", row.Path, "err", err)
 	}
 }

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 func TestConfirmWithoutTerminalNeedsYes(t *testing.T) {
@@ -14,7 +14,7 @@ func TestConfirmWithoutTerminalNeedsYes(t *testing.T) {
 	if ok {
 		t.Fatal("confirmed without a terminal and without --yes")
 	}
-	if clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
+	if cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
 		t.Fatalf("err = %v, want a usage error", err)
 	}
 	for _, want := range []string{"confirmation required; pass --yes", "drop it?", "a — dirty", "b — unpushed"} {
@@ -78,7 +78,7 @@ func TestRequireConfirmationRefusesADecline(t *testing.T) {
 	var out strings.Builder
 	env := promptEnv{in: strings.NewReader("n\n"), out: &out, terminal: true}
 	err := requireConfirmation(env, "drop it?", AnswerYes, nil)
-	if clierr.ExitCode(err) != clierr.KindConflict.ExitCode() || !strings.Contains(err.Error(), "drop it?") {
+	if cli_err.ExitCode(err) != cli_err.KindConflict.ExitCode() || !strings.Contains(err.Error(), "drop it?") {
 		t.Fatalf("err = %v, want a conflict naming the question", err)
 	}
 	env = promptEnv{in: strings.NewReader("y\n"), out: &out, terminal: true}

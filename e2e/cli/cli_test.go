@@ -33,7 +33,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 
 	"github.com/stubbedev/treeman/e2e/harness"
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 )
 
 func TestCLIEndToEnd(t *testing.T) {
@@ -74,7 +74,7 @@ func TestCLIEndToEnd(t *testing.T) {
 
 	// Per-test sockets + state so we don't collide with the
 	// developer's running daemon.
-	runtimeDir := testsock.Dir(t)
+	runtimeDir := test_socket.Dir(t)
 	stateDir := t.TempDir()
 	socket := filepath.Join(runtimeDir, "treeman.sock")
 	// Isolate the daemon's state DB. DefaultDBPath resolves to
@@ -299,7 +299,7 @@ func TestCLICreateStreamDiscipline(t *testing.T) {
 	buildBin(t, binDir, repoRoot, "treeman", "./cmd/treeman")
 
 	// Isolated runtime dir + state so the CLI never reaches another daemon.
-	t.Setenv("XDG_RUNTIME_DIR", testsock.Dir(t))
+	t.Setenv("XDG_RUNTIME_DIR", test_socket.Dir(t))
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))

@@ -14,10 +14,10 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/activation"
-	"github.com/stubbedev/treeman/internal/atomicfile"
+	"github.com/stubbedev/treeman/internal/atomic_file"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/procgroup"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/internal/proc_group"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 const (
@@ -158,7 +158,7 @@ type Service struct {
 	removed    bool
 
 	state             State
-	group             *procgroup.Group
+	group             *proc_group.Group
 	internalPort      uint16
 	gen               uint64
 	exitDone          chan struct{}
@@ -343,7 +343,7 @@ func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setu
 	if err != nil {
 		return err
 	}
-	g, err := procgroup.Start(procgroup.Spec{
+	g, err := proc_group.Start(proc_group.Spec{
 		Shell:  svc.spec.cfg.Run,
 		Dir:    svc.spec.dir,
 		Env:    env,
@@ -354,8 +354,8 @@ func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setu
 	if err != nil {
 		return fmt.Errorf("service %s: %w", svc.id, err)
 	}
-	startTime, probeErr := procgroup.StartTime(g.PID())
-	if probeErr != nil && !procgroup.ProcessGone(probeErr) {
+	startTime, probeErr := proc_group.StartTime(g.PID())
+	if probeErr != nil && !proc_group.ProcessGone(probeErr) {
 		s.abortLaunch(svc, g)
 		return fmt.Errorf("service %s: record its pidfile: %w", svc.id, probeErr)
 	}
@@ -376,11 +376,11 @@ func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setu
 	svc.crashed = false
 	svc.mu.Unlock()
 	s.emit(Event{Kind: EventStart, Service: svc.id, Setup: setup})
-	safego.Go(s.getLabels().Exit, svc.id, func() { s.waitExit(svc, g, gen, done) })
+	safe_go.Go(s.getLabels().Exit, svc.id, func() { s.waitExit(svc, g, gen, done) })
 	return nil
 }
 
-func (s *Set) abortLaunch(svc *Service, g *procgroup.Group) {
+func (s *Set) abortLaunch(svc *Service, g *proc_group.Group) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(svc.spec.cfg.Stop))
 	defer cancel()
 	_ = g.Stop(ctx, time.Duration(svc.spec.cfg.Stop))
@@ -421,7 +421,7 @@ func writePidfile(path string, pgid int, startTime uint64) error {
 		return fmt.Errorf("create pidfile dir: %w", err)
 	}
 	data := []byte(strconv.Itoa(pgid) + " " + strconv.FormatUint(startTime, 10) + "\n")
-	if err := atomicfile.Write(path, data, 0o644); err != nil {
+	if err := atomic_file.Write(path, data, 0o644); err != nil {
 		return fmt.Errorf("write pidfile %s: %w", path, err)
 	}
 	return nil
@@ -447,7 +447,7 @@ func readPidfile(path string) (pgid int, startTime uint64, err error) {
 	return pgid, startTime, nil
 }
 
-func (s *Set) waitExit(svc *Service, g *procgroup.Group, gen uint64, done chan struct{}) {
+func (s *Set) waitExit(svc *Service, g *proc_group.Group, gen uint64, done chan struct{}) {
 	code, waitErr := g.Wait()
 	_ = os.Remove(svc.spec.pidPath)
 	svc.mu.Lock()
@@ -504,7 +504,7 @@ func (s *Set) scheduleRestart(svc *Service, gen uint64) {
 	if n >= maxFailures {
 		svc.state = StateStopped
 		err := fmt.Errorf("service %s exited %d times within a minute; not restarting it", svc.id, n)
-		safego.Go(s.getLabels().Follower, svc.id, func() { s.emit(Event{Kind: EventError, Service: svc.id, Err: err}) })
+		safe_go.Go(s.getLabels().Follower, svc.id, func() { s.emit(Event{Kind: EventError, Service: svc.id, Err: err}) })
 		return
 	}
 	delay := min(restartBackoff<<(n-1), maxRestartBackoff)
@@ -513,7 +513,7 @@ func (s *Set) scheduleRestart(svc *Service, gen uint64) {
 	}
 	svc.state = StateFailed
 	svc.backoff = time.AfterFunc(delay, func() {
-		safego.Go(s.getLabels().Follower, svc.id, func() { s.fireRestart(svc) })
+		safe_go.Go(s.getLabels().Follower, svc.id, func() { s.fireRestart(svc) })
 	})
 }
 

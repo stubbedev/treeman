@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // awaitFinalize is `worktree wait --timeout timeout` on wt after anchor.
@@ -104,8 +104,8 @@ func TestPollFinalizeQuietPipedOutput(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "gave up waiting for the finalize of slug after 1s") {
 			t.Fatalf("want timeout error, got %v", err)
 		}
-		if code := clierr.Code(err); code != cliout.CodeTimeout {
-			t.Errorf("code = %q, want %q", code, cliout.CodeTimeout)
+		if code := cli_err.Code(err); code != cli_out.CodeTimeout {
+			t.Errorf("code = %q, want %q", code, cli_out.CodeTimeout)
 		}
 	})
 }

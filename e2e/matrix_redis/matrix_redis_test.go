@@ -22,7 +22,7 @@ import (
 	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
 	dbredis "github.com/stubbedev/treeman/internal/db/redis"
-	"github.com/stubbedev/treeman/internal/migrations/testfw"
+	"github.com/stubbedev/treeman/internal/migrations/test_framework"
 	"github.com/stubbedev/treeman/internal/resolve"
 )
 
@@ -72,9 +72,9 @@ func TestRedisClonesAuto(t *testing.T) {
 		}},
 	}
 	o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "redis", false)
-	want := int(testfw.DetectedCloneCount(wt))
+	want := int(test_framework.DetectedCloneCount(wt))
 	if want == 0 {
-		want = int(testfw.NumCPUs())
+		want = int(test_framework.NumCPUs())
 	}
 	if len(o.Clones) != want {
 		t.Fatalf("clones:auto produced %d clones, want %d (detector)", len(o.Clones), want)

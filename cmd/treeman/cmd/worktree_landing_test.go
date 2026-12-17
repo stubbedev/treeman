@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/rpctest"
+	"github.com/stubbedev/treeman/internal/rpc_test"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/pkg/rpc"
@@ -35,14 +35,14 @@ type landingFixture struct {
 	st             *store.Store
 	repo, wtPath   string
 	repoID, wtID   int64
-	daemon         *rpctest.RecordingDaemon
+	daemon         *rpc_test.RecordingDaemon
 	stdout, stderr string
 }
 
 func newLandingFixture(t *testing.T) *landingFixture {
 	t.Helper()
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
-	f := &landingFixture{repo: "/tmp/repo", wtPath: "/tmp/repo/.worktrees/feat", daemon: rpctest.Serve(t)}
+	f := &landingFixture{repo: "/tmp/repo", wtPath: "/tmp/repo/.worktrees/feat", daemon: rpc_test.Serve(t)}
 	st, err := openSharedStore(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestLandingStartsNoSetupWhenOneIsDueOrDone(t *testing.T) {
 func TestLandingStillPrintsThePathWhenTheDispatchFails(t *testing.T) {
 	f := newLandingFixture(t)
 	f.record(t, store.EvtWorktreeCreateDormant)
-	rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindError, Message: "daemon is shutting down"})
+	rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindError, Message: "daemon is shutting down"})
 	f.land(t)
 	if f.stdout != f.wtPath+"\n" {
 		t.Fatalf("stdout = %q, want the path despite the failed dispatch", f.stdout)

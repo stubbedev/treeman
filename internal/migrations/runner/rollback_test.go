@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/shellenv/shellenvtest"
+	"github.com/stubbedev/treeman/internal/shell_env/shell_env_test"
 	"github.com/stubbedev/treeman/internal/template"
 )
 
@@ -42,7 +42,7 @@ func TestRollbackStepsVisibleToCommand(t *testing.T) {
 
 // TestRollbackSharesMigratePathInjection proves the rollback command
 // runs with the exact same PATH as migrate — both flow through
-// runner.Run → shellenv.CommandEnv, which merges the daemon's login-shell
+// runner.Run → shell_env.CommandEnv, which merges the daemon's login-shell
 // PATH. Equal, non-empty PATH for both specs guards against rollback
 // ever bypassing that shared env injection.
 func TestRollbackSharesMigratePathInjection(t *testing.T) {
@@ -69,8 +69,8 @@ func TestRollbackSharesMigratePathInjection(t *testing.T) {
 // resolve a binary only the worktree's direnv environment provides, as
 // `use flake` does for php (#183).
 func TestMigrateAndRollbackLoadDirenvEnvironment(t *testing.T) {
-	tools := shellenvtest.FakeTool(t, "php", "echo php-from-flake\n")
-	env := map[string]string{"PATH": shellenvtest.FlakeDirenv(t, tools) + ":/usr/bin:/bin"}
+	tools := shell_env_test.FakeTool(t, "php", "echo php-from-flake\n")
+	env := map[string]string{"PATH": shell_env_test.FlakeDirenv(t, tools) + ":/usr/bin:/bin"}
 	for _, spec := range []Spec{
 		FromMigrate(config.Step{Run: "php artisan migrate"}),
 		FromRollback(config.Step{Run: "php artisan migrate:rollback"}, 1),

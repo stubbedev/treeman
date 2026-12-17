@@ -10,7 +10,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 )
 
 // The argument usages of commands that act on a worktree. Every such
@@ -66,12 +66,12 @@ func worktreeSelector(c *cli.Command) string {
 
 // cwdScope is the selector scope of the working directory, which the
 // global -C has already moved.
-func cwdScope(ctx context.Context, st *store.Store) (wt.Scope, error) {
+func cwdScope(ctx context.Context, st *store.Store) (worktree.Scope, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return wt.Scope{}, fmt.Errorf("resolve the current directory to name a worktree from: %w", err)
+		return worktree.Scope{}, fmt.Errorf("resolve the current directory to name a worktree from: %w", err)
 	}
-	return wt.ScopeAt(ctx, st, cwd)
+	return worktree.ScopeAt(ctx, st, cwd)
 }
 
 // targetWorktree resolves a worktree selector to its registered row.
@@ -80,22 +80,22 @@ func targetWorktree(ctx context.Context, st *store.Store, selector string) (stor
 	if err != nil {
 		return store.WorktreeRow{}, err
 	}
-	return wt.Resolve(ctx, st, scope, selector)
+	return worktree.Resolve(ctx, st, scope, selector)
 }
 
 // targetCheckout resolves a worktree selector to the checkout a command
 // acts on, which for a directory selector or "main" may not be
 // registered yet.
-func targetCheckout(ctx context.Context, selector string) (wt.Checkout, error) {
+func targetCheckout(ctx context.Context, selector string) (worktree.Checkout, error) {
 	st, err := openSharedStore(ctx)
 	if err != nil {
-		return wt.Checkout{}, err
+		return worktree.Checkout{}, err
 	}
 	scope, err := cwdScope(ctx, st)
 	if err != nil {
-		return wt.Checkout{}, err
+		return worktree.Checkout{}, err
 	}
-	return wt.ResolveCheckout(ctx, st, scope, selector)
+	return worktree.ResolveCheckout(ctx, st, scope, selector)
 }
 
 // completeWorktrees completes a [worktree] argument with the names of
@@ -112,7 +112,7 @@ func completeWorktrees(ctx context.Context, c *cli.Command) {
 		warnCompletion(err)
 		return
 	}
-	names, err := wt.Names(ctx, st, scope)
+	names, err := worktree.Names(ctx, st, scope)
 	if err != nil {
 		warnCompletion(err)
 		return

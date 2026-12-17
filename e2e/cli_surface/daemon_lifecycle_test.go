@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -116,7 +116,7 @@ func waitForPing(t *testing.T) rpc.Response {
 // sweep failed the first daemon's in-flight creates as "stale".
 func TestSecondDaemonRefusesSharedStore(t *testing.T) {
 	e := newEnv(t)
-	sock := testsock.Path(t, "treeman.sock")
+	sock := test_socket.Path(t, "treeman.sock")
 	spawnDaemon(t, e, sock)
 	t.Setenv("TREEMAN_SOCKET", sock)
 	waitForPing(t)
@@ -152,7 +152,7 @@ func TestDaemonStartStatusReloadStop(t *testing.T) {
 	binDir := sharedDaemonBinDir(t)
 	e := newEnv(t)
 
-	sock := testsock.Path(t, "treeman.sock")
+	sock := test_socket.Path(t, "treeman.sock")
 
 	// run with treemand on PATH + the pinned socket. The daemon
 	// (spawned by `daemon start` via exec.Command with inherited env)
@@ -245,7 +245,7 @@ func TestDoctorFixStartsDaemon(t *testing.T) {
 	binDir := sharedDaemonBinDir(t)
 	e := newEnv(t)
 
-	sock := testsock.Path(t, "treeman.sock")
+	sock := test_socket.Path(t, "treeman.sock")
 
 	run := func(args ...string) cliResult {
 		cmd := exec.Command(sharedBin(t), args...)

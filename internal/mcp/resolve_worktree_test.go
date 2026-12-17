@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/internal/fspath"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/fs_path"
 )
 
 func gitInitRepo(t *testing.T, dir string) {
@@ -27,7 +27,7 @@ func TestResolveWorktreeOverHTTPWithoutARootFailsInsteadOfUsingTheServerCwd(t *t
 }
 
 func TestResolveWorktreeResolvesAPathAgainstTheWorkspaceRoot(t *testing.T) {
-	root := fspath.Canonical(t.TempDir())
+	root := fs_path.Canonical(t.TempDir())
 	sub := filepath.Join(root, "sub")
 	gitInitRepo(t, sub)
 	ctx := withResolver(context.Background(), &reqResolver{httpMode: true, headerRoots: []string{root}})
@@ -44,7 +44,7 @@ func TestResolveWorktreeNeverReadsAnUnknownNameAsAPath(t *testing.T) {
 	root := t.TempDir()
 	gitInitRepo(t, root)
 	ctx := withResolver(context.Background(), &reqResolver{httpMode: true, headerRoots: []string{root}})
-	if wt, _, err := resolveWorktree(ctx, "not-created-yet"); clierr.ExitCode(err) != clierr.KindNotFound.ExitCode() {
+	if wt, _, err := resolveWorktree(ctx, "not-created-yet"); cli_err.ExitCode(err) != cli_err.KindNotFound.ExitCode() {
 		t.Fatalf("resolveWorktree(unknown name) = %q, %v; want a not-found error", wt, err)
 	}
 }
@@ -56,7 +56,7 @@ func TestSlugComputeTakesAPathThatNeedNotExist(t *testing.T) {
 	if err != nil || out.Slug == "" {
 		t.Fatalf("slug_compute for an unregistered path = %+v, %v; want a computed slug", out, err)
 	}
-	if want := filepath.Join(fspath.Canonical(root), "not-created-yet"); out.Path != want {
+	if want := filepath.Join(fs_path.Canonical(root), "not-created-yet"); out.Path != want {
 		t.Errorf("slug_compute path = %q, want %q", out.Path, want)
 	}
 	httpNoRoot := withResolver(context.Background(), &reqResolver{httpMode: true})

@@ -14,12 +14,12 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wtreg"
+	"github.com/stubbedev/treeman/internal/worktree_registry"
 )
 
 // Skip-reason codes emitted as `fetch:skip` events and stamped
@@ -198,9 +198,9 @@ func SyncRepo(ctx context.Context, st *State, r store.RepoRef, cfg *config.Confi
 		cfg = &c
 	}
 	// `--quiet` suppresses progress; stderr is captured into the
-	// gitcmd.Error on failure. `--prune` clears tombstoned remote
+	// git_cmd.Error on failure. `--prune` clears tombstoned remote
 	// branches so `git branch -r` doesn't accumulate ghosts.
-	if err := gitcmd.Run(ctx, r.Path, "fetch", "--all", "--prune", "--quiet"); err != nil {
+	if err := git_cmd.Run(ctx, r.Path, "fetch", "--all", "--prune", "--quiet"); err != nil {
 		failures := st.RecordSyncFailure(r.Path, backoffFor(st.SyncFailCount(r.Path)+1))
 		slog.Warn("auto_fetch fetch failed",
 			"repo", r.Path, "err", err,
@@ -217,7 +217,7 @@ func SyncRepo(ctx context.Context, st *State, r store.RepoRef, cfg *config.Confi
 	// Build the full set of worktrees to advance: main repo path
 	// first, then linked worktrees.
 	paths := []string{r.Path}
-	linked, err := wtreg.GitWorktreePaths(ctx, r.Path)
+	linked, err := worktree_registry.GitWorktreePaths(ctx, r.Path)
 	if err != nil {
 		slog.Warn("auto_fetch list linked worktrees", "repo", r.Path, "err", err)
 	} else {
@@ -296,7 +296,7 @@ type branchTrack struct {
 // state. The digest feeds the reaper gate: unchanged refs mean no
 // durable could have been orphaned since the last sweep.
 func branchTrackStates(ctx context.Context, repoRoot string) (map[string]branchTrack, string) {
-	out, err := gitcmd.Output(ctx, repoRoot, "for-each-ref",
+	out, err := git_cmd.Output(ctx, repoRoot, "for-each-ref",
 		"--format=%(refname:short)%09%(upstream:short)%09%(upstream:track,nobracket)", "refs/heads")
 	if err != nil {
 		slog.Warn("auto_fetch for-each-ref tracks", "repo", repoRoot, "err", err)
@@ -349,7 +349,7 @@ func syncWorktreeFromTracks(ctx context.Context, st *State, repoID int64, wtPath
 		emitSkip(ctx, st, repoID, wtPath, "", SyncSkipPathGone, err.Error())
 		return err
 	}
-	branch := gitenv.DetectBranch(ctx, wtPath)
+	branch := git_env.DetectBranch(ctx, wtPath)
 	if branch == "" {
 		emitSkip(ctx, st, repoID, wtPath, "", SyncSkipDetached, "detached HEAD or no branch")
 		return nil
@@ -394,7 +394,7 @@ func SyncWorktree(ctx context.Context, st *State, repoID int64, wtPath, mode str
 		return err
 	}
 	// Detached HEAD has no upstream — `symbolic-ref` exits non-zero.
-	head, err := gitcmd.String(ctx, wtPath, "symbolic-ref", "--quiet", "HEAD")
+	head, err := git_cmd.String(ctx, wtPath, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		emitSkip(ctx, st, repoID, wtPath, "", SyncSkipDetached, "detached HEAD or no branch")
 		return nil //nolint:nilerr // refusable precondition: not a sync candidate, not a failure
@@ -404,7 +404,7 @@ func SyncWorktree(ctx context.Context, st *State, repoID int64, wtPath, mode str
 
 	// `@{u}` resolves to the upstream-tracking ref. Missing upstream
 	// → exit 128 with "no upstream configured" on stderr.
-	if !gitcmd.Exists(ctx, wtPath, "@{u}") {
+	if !git_cmd.Exists(ctx, wtPath, "@{u}") {
 		emitSkip(ctx, st, repoID, wtPath, branch, SyncSkipNoUpstream, "no upstream configured")
 		return nil
 	}
@@ -425,7 +425,7 @@ func advanceFF(ctx context.Context, st *State, repoID int64, wtPath, branch stri
 	// stray untracked build artefact doesn't block a fast-forward.
 	// IsWorktreeClean runs without GIT_OPTIONAL_LOCKS so the refreshed
 	// index stat-cache persists instead of re-lstating per tick.
-	clean, err := gitenv.IsWorktreeClean(ctx, wtPath)
+	clean, err := git_env.IsWorktreeClean(ctx, wtPath)
 	if err != nil {
 		slog.Warn("auto_fetch status failed", "wt", wtPath, "err", err)
 		return err
@@ -437,8 +437,8 @@ func advanceFF(ctx context.Context, st *State, repoID int64, wtPath, branch stri
 
 	// merge --ff-only refuses (exit 128) when @{u} isn't a descendant
 	// of HEAD. That's the divergence case — we never resolve it.
-	if err := gitcmd.Run(ctx, wtPath, "merge", "--ff-only", "--quiet", "@{u}"); err != nil {
-		var ge *gitcmd.Error
+	if err := git_cmd.Run(ctx, wtPath, "merge", "--ff-only", "--quiet", "@{u}"); err != nil {
+		var ge *git_cmd.Error
 		if errors.As(err, &ge) && ge.ExitCode != 0 {
 			emitSkip(ctx, st, repoID, wtPath, branch, SyncSkipNonFF, "fast-forward refused (divergent)")
 			return nil
@@ -454,14 +454,14 @@ func advanceFF(ctx context.Context, st *State, repoID int64, wtPath, branch stri
 // shields a dirty tree (and restores it after); a conflict aborts the
 // rebase before any partial state can land.
 func advanceRebase(ctx context.Context, st *State, repoID int64, wtPath, branch string) error {
-	if err := gitcmd.Run(ctx, wtPath, "rebase", "--autostash", "--quiet", "@{u}"); err != nil {
+	if err := git_cmd.Run(ctx, wtPath, "rebase", "--autostash", "--quiet", "@{u}"); err != nil {
 		// Best effort abort. If --autostash got past initial checks
 		// and then hit a conflict, the worktree is in a half-rebased
 		// state until we unwind it. A failed abort is the worst case
 		// (half-rebased + we never noticed) — log loudly so the user
 		// sees something in `treemand` stderr and can `git rebase
 		// --abort` by hand.
-		if abortErr := gitcmd.Run(ctx, wtPath, "rebase", "--abort"); abortErr != nil {
+		if abortErr := git_cmd.Run(ctx, wtPath, "rebase", "--abort"); abortErr != nil {
 			slog.Error("auto_fetch rebase --abort failed; worktree may be half-rebased",
 				"wt", wtPath, "branch", branch, "abort_err", abortErr, "rebase_err", err)
 			_ = st.Store.WriteEvent(ctx, store.LevelError, store.EvtFetchRebaseError,

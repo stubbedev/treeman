@@ -9,15 +9,15 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
 // envLoadFailure builds the error chain a failed direnv load reaches the
 // pipeline through: hooks' "hook environment: %w", then
 // runTriggerActions' "<trigger>: %w".
-func envLoadFailure(failure shellenv.DirenvFailure) error {
-	de := &shellenv.DirenvError{
+func envLoadFailure(failure shell_env.DirenvFailure) error {
+	de := &shell_env.DirenvError{
 		Dir: "/wt", Bin: "/bin/direnv", Failure: failure,
 		Elapsed: 10 * time.Minute, Limit: 10 * time.Minute, Err: errors.New("signal: killed"),
 	}
@@ -27,7 +27,7 @@ func envLoadFailure(failure shellenv.DirenvFailure) error {
 // Regression for #198: a direnv load that died before any hook ran got
 // the hint about moving DB-touching hooks to ready.
 func TestBeforeEnginesFailureHintMatchesTheFailure(t *testing.T) {
-	envErr := setupFailure(envLoadFailure(shellenv.DirenvTimedOut)).Error()
+	envErr := setupFailure(envLoadFailure(shell_env.DirenvTimedOut)).Error()
 	if strings.Contains(envErr, "ready") || !strings.Contains(envErr, "before any setup step ran") {
 		t.Errorf("an env-load failure must say no hook ran, got %q", envErr)
 	}
@@ -38,7 +38,7 @@ func TestBeforeEnginesFailureHintMatchesTheFailure(t *testing.T) {
 }
 
 func TestCreateRetryForIsBounded(t *testing.T) {
-	timedOut := envLoadFailure(shellenv.DirenvTimedOut)
+	timedOut := envLoadFailure(shell_env.DirenvTimedOut)
 	r, ok := createRetryFor(timedOut, 0)
 	if !ok || r.Cause != store.RetryEnvLoadTimeout || r.Attempt != 0 {
 		t.Errorf("a timed-out env load must be retried, got %+v ok=%v", r, ok)
@@ -46,7 +46,7 @@ func TestCreateRetryForIsBounded(t *testing.T) {
 	if _, ok := createRetryFor(timedOut, createRetryAttempts); ok {
 		t.Errorf("the re-runs must stop after %d attempts", createRetryAttempts)
 	}
-	if _, ok := createRetryFor(envLoadFailure(shellenv.DirenvFailed), 0); ok {
+	if _, ok := createRetryFor(envLoadFailure(shell_env.DirenvFailed), 0); ok {
 		t.Error("a blocked or broken .envrc must not be retried")
 	}
 	if _, ok := createRetryFor(errors.New("migrate failed"), 0); ok {
@@ -80,7 +80,7 @@ func TestRecordFinalizeFailureTagsTransientFailures(t *testing.T) {
 
 	recordFinalizeFailure(ctx, st, &config.Config{}, finalizeFailure{
 		repoRoot: "/repo", wtRoot: "/repo/wt", repoID: repoID, wtID: wtID,
-		phase: store.FinalizeSetup, err: setupFailure(envLoadFailure(shellenv.DirenvTimedOut)),
+		phase: store.FinalizeSetup, err: setupFailure(envLoadFailure(shell_env.DirenvTimedOut)),
 	})
 
 	pending, err := st.Store.PendingCreateRetries(ctx)

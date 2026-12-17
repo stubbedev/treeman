@@ -24,13 +24,13 @@ import (
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/patcher"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/version"
 	"github.com/stubbedev/treeman/internal/watcher"
-	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -866,8 +866,8 @@ func startHeadWatcher(ctx context.Context, st *State, repoPath, wtPath string) e
 	// checkout` → prefetch starts within ~100ms instead of ~500ms
 	// perceived latency.
 	hw, err := NewHeadWatcher(wtPath, 100*time.Millisecond, func(_ context.Context, newRef string) {
-		rid := runid.New()
-		evCtx := runid.With(st.BgCtx, rid)
+		rid := run_id.New()
+		evCtx := run_id.With(st.BgCtx, rid)
 		_ = st.Store.WriteEvent(evCtx, store.LevelInfo, store.EvtWatchHead,
 			"HEAD → "+newRef,
 			repoID, 0, "", 0, map[string]string{
@@ -879,7 +879,7 @@ func startHeadWatcher(ctx context.Context, st *State, repoPath, wtPath string) e
 			return
 		}
 		safeGo(lblHeadFinalize, wtPath, func() {
-			if err := FinalizeWorktreeForHead(runid.With(st.BgCtx, rid), st, repoPath, wtPath, env); err != nil {
+			if err := FinalizeWorktreeForHead(run_id.With(st.BgCtx, rid), st, repoPath, wtPath, env); err != nil {
 				slog.Warn("head-triggered finalize", "wt", wtPath, "err", err)
 			}
 		})
@@ -892,7 +892,7 @@ func startHeadWatcher(ctx context.Context, st *State, repoPath, wtPath string) e
 			if err != nil || !cfg.AutoFetch.IsEnabled() {
 				return
 			}
-			_ = SyncWorktree(runid.With(st.BgCtx, rid), st, repoID, wtPath, cfg.AutoFetch.ResolvedMode())
+			_ = SyncWorktree(run_id.With(st.BgCtx, rid), st, repoID, wtPath, cfg.AutoFetch.ResolvedMode())
 		})
 	}, patchedIndexHook(wtPath, repoPath, &cfg))
 	if err != nil {
@@ -1021,8 +1021,8 @@ func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string)
 		// finalize fan-out that descend from it. The two safeGos use
 		// st.BgCtx (so they outlive the dispatcher), so we explicitly
 		// re-attach the id there too.
-		rid := runid.New()
-		evCtx := runid.With(ctx, rid)
+		rid := run_id.New()
+		evCtx := run_id.With(ctx, rid)
 		ids := make([]string, len(ev.Matches))
 		for i, m := range ev.Matches {
 			ids[i] = m.Store
@@ -1043,11 +1043,11 @@ func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string)
 		// Fire the change actions in parallel with the
 		// re-prep — both react to the same event independently.
 		safeGo(lblWatchActions, wtPath, func() {
-			fireOnFileChange(runid.With(st.BgCtx, rid), st, repoPath, wtPath, first.Store, ev.Path, first.Label, env)
+			fireOnFileChange(run_id.With(st.BgCtx, rid), st, repoPath, wtPath, first.Store, ev.Path, first.Label, env)
 		})
 		safeGo(lblWatchFinalize, wtPath, func() {
 			for _, m := range ev.Matches {
-				if err := FinalizeWorktreeForWatch(runid.With(st.BgCtx, rid), st, repoPath, wtPath, m.Store, env); err != nil {
+				if err := FinalizeWorktreeForWatch(run_id.With(st.BgCtx, rid), st, repoPath, wtPath, m.Store, env); err != nil {
 					slog.Warn("watcher-triggered finalize", "wt", wtPath, "store", m.Store, "err", err)
 				}
 			}
@@ -1066,7 +1066,7 @@ func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string)
 // can branch on the trigger details: TREEMAN_WATCH_PATH,
 // TREEMAN_WATCH_LABEL, TREEMAN_WATCH_ENGINE, TREEMAN_WATCH_DB_NAME.
 //
-// Main-wt aware: wt.ResolveIdentity must run BEFORE we read the
+// Main-wt aware: worktree.ResolveIdentity must run BEFORE we read the
 // owning store's name, otherwise the store's `main` name wouldn't be
 // in cfg yet and TREEMAN_WATCH_DB_NAME would resolve to the linked-wt
 // name's rendering. Same call also forces slug.ForMain + EnsureMainWorktree
@@ -1100,14 +1100,14 @@ func fireOnFileChange(
 		slog.Warn("change: ensure repo", "wt", wtPath, "repo", repoPath, "err", err)
 		return
 	}
-	id, err := wt.ResolveIdentity(ctx, st.Store, &cfg, repoPath, wtPath, detectBranch(wtPath), repoID)
+	id, err := worktree.ResolveIdentity(ctx, st.Store, &cfg, repoPath, wtPath, detectBranch(wtPath), repoID)
 	if err != nil {
 		slog.Warn("change: resolve identity", "wt", wtPath, "err", err)
 		return
 	}
 	sl := id.Slug
 	// Resolve the owning store's engine + rendered name so the hook
-	// can branch on engine without re-parsing config. wt.ResolveIdentity
+	// can branch on engine without re-parsing config. worktree.ResolveIdentity
 	// already applied Config.ForMain for the main worktree.
 	d, ok := cfg.Stores[storeID]
 	if !ok {

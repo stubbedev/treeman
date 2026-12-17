@@ -133,8 +133,6 @@ See also: `treeman worktree show`, `treeman shell-init`.
 
 ### `treeman worktree`
 
-Aliases: `wt`
-
 Manage worktrees and their lifecycle
 
 Examples:
@@ -1327,8 +1325,6 @@ See also: `treeman daemon install`.
 Maintain the worktree registry
 
 ### `treeman registry list`
-
-Aliases: `ls`
 
 List repos enrolled in the registry
 

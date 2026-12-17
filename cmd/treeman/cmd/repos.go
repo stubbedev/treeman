@@ -8,16 +8,15 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // RegistryListCmd — `treeman registry list` lists every repo enrolled in
 // the SQLite registry.
 func RegistryListCmd() *cli.Command {
-	return withSeeAlso(withExamples(withResult[[]cliout.Repo](&cli.Command{
-		Name:    "list",
-		Aliases: []string{"ls"},
-		Usage:   "List repos enrolled in the registry",
+	return withSeeAlso(withExamples(withResult[[]cli_out.Repo](&cli.Command{
+		Name:  "list",
+		Usage: "List repos enrolled in the registry",
 		Description: `Reads the SQLite registry directly (no daemon round-trip), so it
 works while the daemon is down. A repo is enrolled the first time
 treeman touches it (worktree create, db prepare, or daemon watch); drop one
@@ -32,7 +31,7 @@ with ` + "`treeman registry remove`" + `.`,
 				out.Info("no repos enrolled")
 				out.Hint("%s", "enroll one by running `treeman init` then `treeman db prepare` inside a repo")
 			}
-			docs := make([]cliout.Repo, len(rows))
+			docs := make([]cli_out.Repo, len(rows))
 			for i, r := range rows {
 				docs[i] = r.doc
 			}
@@ -44,7 +43,7 @@ with ` + "`treeman registry remove`" + `.`,
 // repoRow is one registered repo: its document, and the newest event
 // time the table renders as an age.
 type repoRow struct {
-	doc         cliout.Repo
+	doc         cli_out.Repo
 	lastEventMs int64
 }
 
@@ -82,8 +81,8 @@ func collectRepoRows(ctx context.Context) ([]repoRow, error) {
 			return nil, err
 		}
 		r.doc.MainEnrolled = mains > 0
-		r.doc.RegisteredAt = cliout.UnixMilli(registeredMs)
-		r.doc.LastEventAt = cliout.UnixMilli(r.lastEventMs)
+		r.doc.RegisteredAt = cli_out.UnixMilli(registeredMs)
+		r.doc.LastEventAt = cli_out.UnixMilli(r.lastEventMs)
 		out = append(out, r)
 	}
 	return out, rows.Err()

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/progress"
@@ -104,7 +104,7 @@ func sweepPrivateServers(ctx context.Context, s *store.Store) error {
 }
 
 func removeServingContainers(ctx context.Context, rows []store.EphemeralServer, serversDir string) error {
-	engines := map[string]bool{containerip.Opts{}.EngineBin(): true}
+	engines := map[string]bool{container_ip.Opts{}.EngineBin(): true}
 	for _, r := range rows {
 		engines[r.EngineBin] = true
 	}

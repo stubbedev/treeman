@@ -40,7 +40,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/template"
-	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
 )
 
 // reSectionHeader matches an INI/TOML `[section]` header at line start.
@@ -362,7 +362,7 @@ func restoreYAMLFromHead(content, headContent string, headVals map[string]string
 	// per key.
 	headRoot, headOK := yamlRootNode(headContent)
 	for _, k := range present {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			fallback = append(fallback, k)
 			continue
@@ -427,7 +427,7 @@ func yamlRootNode(doc string) (*yaml.Node, bool) {
 // content-line preserves indent depth. Empty + false when the terminal
 // isn't a scalar (mapping/sequence terminals are unsupported — they'd
 // require multi-line block detection).
-func yamlScalarLineBytesNode(doc string, root *yaml.Node, segs []yamlpatch.Segment) (string, int, int, bool) {
+func yamlScalarLineBytesNode(doc string, root *yaml.Node, segs []yaml_patch.Segment) (string, int, int, bool) {
 	n := root
 	for _, seg := range segs {
 		switch {
@@ -502,7 +502,7 @@ func lineByteRange(s string, line1 int) (int, int) {
 func restoreJSONFromHead(content, headContent string, headVals map[string]string, present []string) (string, error) {
 	fallback := []string{}
 	for _, k := range present {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			fallback = append(fallback, k)
 			continue
@@ -546,7 +546,7 @@ func restoreJSONFromHead(content, headContent string, headVals map[string]string
 // is "the value about to be emitted by Decoder.Token()". When the
 // stack depth equals len(segs) and every entry matches its
 // corresponding segment, the next token is the target value.
-func jsonValueRange(doc string, segs []yamlpatch.Segment) (int, int, bool) {
+func jsonValueRange(doc string, segs []yaml_patch.Segment) (int, int, bool) {
 	dec := json.NewDecoder(strings.NewReader(doc))
 	dec.UseNumber()
 	var stack []jsonStackEntry
@@ -597,7 +597,7 @@ type jsonStackEntry struct {
 
 // jsonStackMatches reports whether the current container stack exactly
 // corresponds to the requested path segments.
-func jsonStackMatches(stack []jsonStackEntry, segs []yamlpatch.Segment) bool {
+func jsonStackMatches(stack []jsonStackEntry, segs []yaml_patch.Segment) bool {
 	if len(stack) != len(segs) {
 		return false
 	}
@@ -636,7 +636,7 @@ func jsonAdvanceTop(stack []jsonStackEntry) {
 // jsonHandleDelim processes an open/close delimiter token, returning the
 // updated stack. ok is false when the document terminated at a container
 // (caller wanted a scalar) or the close delim has no matching open.
-func jsonHandleDelim(stack []jsonStackEntry, segs []yamlpatch.Segment, d json.Delim) ([]jsonStackEntry, bool) {
+func jsonHandleDelim(stack []jsonStackEntry, segs []yaml_patch.Segment, d json.Delim) ([]jsonStackEntry, bool) {
 	if d == '{' || d == '[' {
 		// Container opens. If we're at the target path, the
 		// requested leaf is a container — caller wanted a scalar
@@ -658,7 +658,7 @@ func jsonHandleDelim(stack []jsonStackEntry, segs []yamlpatch.Segment, d json.De
 
 // jsonValueBytes returns the literal byte slice (as a string) of the
 // JSON value at `segs` in `doc`. Thin wrapper over jsonValueRange.
-func jsonValueBytes(doc string, segs []yamlpatch.Segment) (string, bool) {
+func jsonValueBytes(doc string, segs []yaml_patch.Segment) (string, bool) {
 	s, e, ok := jsonValueRange(doc, segs)
 	if !ok {
 		return "", false
@@ -845,19 +845,19 @@ func applyYAMLContent(content string, pairs map[string]string) (string, error) {
 		return "", fmt.Errorf("yaml driver: parse: %w", err)
 	}
 	for _, k := range sortedKeys(pairs) {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return "", fmt.Errorf("yaml driver: path %q: %w", k, err)
 		}
-		newNode, err := yamlpatch.ValueToNode(pairs[k])
+		newNode, err := yaml_patch.ValueToNode(pairs[k])
 		if err != nil {
 			return "", fmt.Errorf("yaml driver: value for %q: %w", k, err)
 		}
-		if _, err := yamlpatch.Set(&doc, segs, newNode); err != nil {
+		if _, err := yaml_patch.Set(&doc, segs, newNode); err != nil {
 			return "", fmt.Errorf("yaml driver: set %q: %w", k, err)
 		}
 	}
-	body, err := yamlpatch.Marshal(&doc)
+	body, err := yaml_patch.Marshal(&doc)
 	if err != nil {
 		return "", fmt.Errorf("yaml driver: marshal: %w", err)
 	}
@@ -871,7 +871,7 @@ func extractYAML(content string, keys []string) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return nil, fmt.Errorf("yaml driver: path %q: %w", k, err)
 		}
@@ -886,7 +886,7 @@ func extractYAML(content string, keys []string) (map[string]string, error) {
 // scalar value if the path terminates at a yaml.ScalarNode. Returns
 // ("", false) for missing paths or non-scalar terminals — the clean
 // caller treats both as "no canonical override available".
-func yamlScalarAt(doc *yaml.Node, segs []yamlpatch.Segment) (string, bool) {
+func yamlScalarAt(doc *yaml.Node, segs []yaml_patch.Segment) (string, bool) {
 	n := doc
 	if n.Kind == yaml.DocumentNode && len(n.Content) > 0 {
 		n = n.Content[0]
@@ -940,7 +940,7 @@ func applyJSONMarshal(content string, pairs map[string]string) (string, error) {
 	}
 	root := doc
 	for _, k := range sortedKeys(pairs) {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return "", fmt.Errorf("json driver: path %q: %w", k, err)
 		}
@@ -963,7 +963,7 @@ func extractJSON(content string, keys []string) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return nil, fmt.Errorf("json driver: path %q: %w", k, err)
 		}
@@ -979,7 +979,7 @@ func extractJSON(content string, keys []string) (map[string]string, error) {
 // jsonScalar's "purely numeric strings → int64" rule round-trips
 // cleanly (apply writes 5432 → extract reads "5432" → apply writes
 // 5432 again).
-func scalarAtJSONPath(root any, segs []yamlpatch.Segment) (string, bool) {
+func scalarAtJSONPath(root any, segs []yaml_patch.Segment) (string, bool) {
 	cur := root
 	for _, seg := range segs {
 		switch v := cur.(type) {
@@ -1029,7 +1029,7 @@ func applyTOMLMarshal(content string, pairs map[string]string) (string, error) {
 	}
 	root := any(doc)
 	for _, k := range sortedKeys(pairs) {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return "", fmt.Errorf("toml driver: path %q: %w", k, err)
 		}
@@ -1053,7 +1053,7 @@ func extractTOML(content string, keys []string) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return nil, fmt.Errorf("toml driver: path %q: %w", k, err)
 		}
@@ -1153,13 +1153,13 @@ func removeYAMLContent(content string, keys []string) (string, error) {
 		return "", fmt.Errorf("yaml driver: parse: %w", err)
 	}
 	for _, k := range keys {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return "", fmt.Errorf("yaml driver: path %q: %w", k, err)
 		}
 		yamlDeleteAt(&doc, segs)
 	}
-	body, err := yamlpatch.Marshal(&doc)
+	body, err := yaml_patch.Marshal(&doc)
 	if err != nil {
 		return "", fmt.Errorf("yaml driver: marshal: %w", err)
 	}
@@ -1172,7 +1172,7 @@ func removeYAMLContent(content string, keys []string) (string, error) {
 // intermediate" semantics; removing a path that was never there is
 // the desired clean outcome for the "key absent from HEAD AND from
 // working" race.
-func yamlDeleteAt(doc *yaml.Node, segs []yamlpatch.Segment) {
+func yamlDeleteAt(doc *yaml.Node, segs []yaml_patch.Segment) {
 	if len(segs) == 0 {
 		return
 	}
@@ -1209,7 +1209,7 @@ func yamlDeleteAt(doc *yaml.Node, segs []yamlpatch.Segment) {
 // yamlWalkToParent descends n along all but the last path segment,
 // returning the parent node of the terminal segment. ok is false when
 // any intermediate segment is missing or the node kind doesn't match.
-func yamlWalkToParent(n *yaml.Node, segs []yamlpatch.Segment) (*yaml.Node, bool) {
+func yamlWalkToParent(n *yaml.Node, segs []yaml_patch.Segment) (*yaml.Node, bool) {
 	for i := 0; i < len(segs)-1; i++ {
 		seg := segs[i]
 		switch {
@@ -1244,7 +1244,7 @@ func removeJSONContent(content string, keys []string) (string, error) {
 		return "", fmt.Errorf("json driver: parse: %w", err)
 	}
 	for _, k := range keys {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return "", fmt.Errorf("json driver: path %q: %w", k, err)
 		}
@@ -1263,7 +1263,7 @@ func removeTOMLContent(content string, keys []string) (string, error) {
 		return "", fmt.Errorf("toml driver: parse: %w", err)
 	}
 	for _, k := range keys {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return "", fmt.Errorf("toml driver: path %q: %w", k, err)
 		}
@@ -1281,7 +1281,7 @@ func removeTOMLContent(content string, keys []string) (string, error) {
 // deleteJSONPath removes the terminal segment from a JSON / TOML
 // document. Shared by both drivers because go-toml/v2 decodes to
 // `map[string]any` / `[]any` — same shape as encoding/json.
-func deleteJSONPath(root any, segs []yamlpatch.Segment) {
+func deleteJSONPath(root any, segs []yaml_patch.Segment) {
 	if len(segs) == 0 {
 		return
 	}

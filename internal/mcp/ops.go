@@ -12,14 +12,14 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/fspath"
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/fs_path"
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/store"
-	wtpkg "github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 )
 
 // resolveRepo returns the absolute repo root for the current request.
@@ -40,13 +40,13 @@ func resolveRepo(ctx context.Context, override string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return gitenv.MainRoot(ctx, abs)
+		return git_env.MainRoot(ctx, abs)
 	}
 	dir, err := requestCwd(ctx)
 	if err != nil {
 		return "", err
 	}
-	return gitenv.MainRoot(ctx, dir)
+	return git_env.MainRoot(ctx, dir)
 }
 
 // requestCwd is the directory a bare (override-less) worktree/repo lookup
@@ -74,20 +74,20 @@ func requestCwd(ctx context.Context) (string, error) {
 // requestScope is the worktree-selector scope of a request: the
 // explicit repo (a tool's `repo` param) when given, else the request's
 // workspace root (requestCwd).
-func requestScope(ctx context.Context, st *store.Store, repoOverride string) (wtpkg.Scope, error) {
+func requestScope(ctx context.Context, st *store.Store, repoOverride string) (worktree.Scope, error) {
 	dir := repoOverride
 	if dir == "" {
 		cwd, err := requestCwd(ctx)
 		if err != nil {
-			return wtpkg.Scope{}, err
+			return worktree.Scope{}, err
 		}
 		dir = cwd
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return wtpkg.Scope{}, fmt.Errorf("resolve %s: %w", dir, err)
+		return worktree.Scope{}, fmt.Errorf("resolve %s: %w", dir, err)
 	}
-	return wtpkg.ScopeAt(ctx, st, abs)
+	return worktree.ScopeAt(ctx, st, abs)
 }
 
 // resolveWorktreeRow resolves a `worktree`/`name` argument, a worktree
@@ -97,7 +97,7 @@ func resolveWorktreeRow(ctx context.Context, st *store.Store, repoOverride, sele
 	if err != nil {
 		return store.WorktreeRow{}, err
 	}
-	return wtpkg.Resolve(ctx, st, scope, selector)
+	return worktree.Resolve(ctx, st, scope, selector)
 }
 
 // resolveWorktree maps a `worktree` argument, a worktree selector as the
@@ -120,25 +120,25 @@ func resolveWorktree(ctx context.Context, selector string) (wt, branch string, e
 
 // resolveCheckout resolves a worktree selector to the checkout it names,
 // from the repo when given, else from the request's workspace root.
-func resolveCheckout(ctx context.Context, st *store.Store, repoOverride, selector string) (wtpkg.Checkout, error) {
+func resolveCheckout(ctx context.Context, st *store.Store, repoOverride, selector string) (worktree.Checkout, error) {
 	scope, err := requestScope(ctx, st, repoOverride)
 	if err != nil {
-		return wtpkg.Checkout{}, fmt.Errorf("resolve worktree %q: %w", selector, err)
+		return worktree.Checkout{}, fmt.Errorf("resolve worktree %q: %w", selector, err)
 	}
-	return wtpkg.ResolveCheckout(ctx, st, scope, selector)
+	return worktree.ResolveCheckout(ctx, st, scope, selector)
 }
 
 // requestPath resolves a filesystem path argument against the request's
 // workspace root.
 func requestPath(ctx context.Context, path string) (string, error) {
 	if filepath.IsAbs(path) {
-		return fspath.Canonical(path), nil
+		return fs_path.Canonical(path), nil
 	}
 	cwd, err := requestCwd(ctx)
 	if err != nil {
 		return "", fmt.Errorf("resolve %q against the workspace root: %w", path, err)
 	}
-	return fspath.Canonical(filepath.Join(cwd, path)), nil
+	return fs_path.Canonical(filepath.Join(cwd, path)), nil
 }
 
 func detectBranch(worktree string) string {
@@ -196,7 +196,7 @@ type worktreeScope struct {
 	cfg          config.Config
 	st           *store.Store
 	repoID       int64
-	id           wtpkg.Identity
+	id           worktree.Identity
 }
 
 // runTrigger runs trigger's actions for the scope's worktree.
@@ -208,7 +208,7 @@ func (sc *worktreeScope) runTrigger(ctx context.Context, trigger hooks.Trigger, 
 	if trigger != hooks.Setup && len(entries) == 0 {
 		return hooks.RunOutcome{}, nil
 	}
-	hw, err := wtpkg.HookWorktree(ctx, sc.st, &sc.cfg, sc.repoRoot, sc.wt, sc.id)
+	hw, err := worktree.HookWorktree(ctx, sc.st, &sc.cfg, sc.repoRoot, sc.wt, sc.id)
 	if err != nil {
 		return hooks.RunOutcome{}, fmt.Errorf("%s: %w", trigger, err)
 	}
@@ -220,8 +220,8 @@ func (sc *worktreeScope) runTrigger(ctx context.Context, trigger hooks.Trigger, 
 	return out, err
 }
 
-func openWorktreeScope(ctx context.Context, worktree, repoOverride string) (*worktreeScope, error) {
-	wt, branch, err := resolveWorktree(ctx, worktree)
+func openWorktreeScope(ctx context.Context, selector, repoOverride string) (*worktreeScope, error) {
+	wt, branch, err := resolveWorktree(ctx, selector)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ func openWorktreeScope(ctx context.Context, worktree, repoOverride string) (*wor
 		_ = st.Close()
 		return nil, fmt.Errorf("register repo %s: %w", repoRoot, err)
 	}
-	id, err := wtpkg.ResolveIdentity(ctx, st, &cfg, repoRoot, wt, branch, repoID)
+	id, err := worktree.ResolveIdentity(ctx, st, &cfg, repoRoot, wt, branch, repoID)
 	if err != nil {
 		_ = st.Close()
 		return nil, err
@@ -254,7 +254,7 @@ func worktreeRepoRoot(ctx context.Context, wt, repoOverride string) (string, err
 	if repoOverride != "" {
 		return resolveRepo(ctx, repoOverride)
 	}
-	return gitenv.MainRoot(ctx, wt)
+	return git_env.MainRoot(ctx, wt)
 }
 
 // engineRun is what an MCP prepare or db_reset did: the per-database
@@ -291,7 +291,7 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) (engineRun, 
 	if queued, err := queueSetupIfDormant(ctx, sc); err != nil || queued {
 		return engineRun{SetupQueued: queued}, err
 	}
-	outs, err := prepare.Run(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shellenv.Inherited())
+	outs, err := prepare.Run(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shell_env.Inherited())
 	if err != nil {
 		return engineRun{Outcomes: outs}, err
 	}
@@ -307,7 +307,7 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) (engineRun, 
 // react to fresh data (cache flushes) must run here too. The first
 // failing trigger stops the rest.
 func runPostEngineHooks(ctx context.Context, sc *worktreeScope, triggers ...hooks.Trigger) error {
-	env := shellenv.Inherited()
+	env := shell_env.Inherited()
 	for _, trigger := range triggers {
 		if _, err := sc.runTrigger(ctx, trigger, env); err != nil {
 			return err
@@ -333,7 +333,7 @@ func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string
 	if queued, err := queueSetupIfDormant(ctx, sc); err != nil || queued {
 		return engineRun{SetupQueued: queued}, err
 	}
-	outs, err := prepare.ResetAndReseed(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shellenv.Inherited(),
+	outs, err := prepare.ResetAndReseed(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shell_env.Inherited(),
 		engineFilter, prepare.RunOptions{})
 	if err != nil {
 		return engineRun{Outcomes: outs}, err
@@ -423,7 +423,7 @@ func runHookPhase(ctx context.Context, trigger hooks.Trigger, worktree string, e
 		return hooks.RunOutcome{}, err
 	}
 	defer func() { _ = sc.st.Close() }()
-	env := shellenv.Inherited()
+	env := shell_env.Inherited()
 	maps.Copy(env, envOverrides)
 	return sc.runTrigger(ctx, trigger, env)
 }

@@ -5,10 +5,10 @@ import (
 	"fmt"
 
 	"github.com/stubbedev/treeman/internal/db/ident"
-	"github.com/stubbedev/treeman/internal/db/rowcount"
+	"github.com/stubbedev/treeman/internal/db/row_count"
 )
 
-// nonEmptyTables lists up to rowcount.SampleLimit of `db`'s base tables
+// nonEmptyTables lists up to row_count.SampleLimit of `db`'s base tables
 // — the ones information_schema estimates are smallest but non-empty.
 // Estimates only PICK the sample; exact counts decide.
 func (d *Driver) nonEmptyTables(ctx context.Context, db string) ([]string, error) {
@@ -16,7 +16,7 @@ func (d *Driver) nonEmptyTables(ctx context.Context, db string) ([]string, error
 		SELECT TABLE_NAME FROM information_schema.TABLES
 		WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' AND TABLE_ROWS > 0
 		ORDER BY TABLE_ROWS ASC
-		LIMIT ?`, db, rowcount.SampleLimit)
+		LIMIT ?`, db, row_count.SampleLimit)
 	if err != nil {
 		return nil, fmt.Errorf("row-count sample list %s: %w", db, err)
 	}
@@ -54,7 +54,7 @@ func (d *Driver) countOf(ctx context.Context, db, table string) (int64, error) {
 // the source's sample against the copy's; an empty map means "no table
 // the catalog believes non-empty" and is NOT a verification failure.
 func (d *Driver) RowCountSample(ctx context.Context, db string) (map[string]int64, error) {
-	return rowcount.Sample(ctx, d.nonEmptyTables, d.countOf, db)
+	return row_count.Sample(ctx, d.nonEmptyTables, d.countOf, db)
 }
 
 // RowCountsFor returns exact row counts for the NAMED tables in `db`.
@@ -64,5 +64,5 @@ func (d *Driver) RowCountsFor(ctx context.Context, db string, tables []string) (
 	if err := ident.ValidateMySQL(db); err != nil {
 		return nil, err
 	}
-	return rowcount.CountsFor(ctx, d.countOf, db, tables)
+	return row_count.CountsFor(ctx, d.countOf, db, tables)
 }

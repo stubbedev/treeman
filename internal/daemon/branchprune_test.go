@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 )
 
 // makeFeatureGone builds the shared fixture: a `feature` branch in `work`
@@ -65,7 +65,7 @@ func makeFeatureGone(t *testing.T, integrate string, stayOnFeature bool) string 
 }
 
 func featureExists(work string) bool {
-	return gitcmd.Exists(context.Background(), work, "refs/heads/feature")
+	return git_cmd.Exists(context.Background(), work, "refs/heads/feature")
 }
 
 func listed(xs []string, want string) bool {
@@ -105,7 +105,7 @@ func TestPruneGoneLocals_DeletesSquashMerged(t *testing.T) {
 	requireGitAutofetch(t)
 	ctx := context.Background()
 	work := makeFeatureGone(t, "squash", false)
-	if gitcmd.RunOptional(ctx, work, "merge-base", "--is-ancestor", "feature", "origin/main") == nil {
+	if git_cmd.RunOptional(ctx, work, "merge-base", "--is-ancestor", "feature", "origin/main") == nil {
 		t.Fatal("precondition: feature is an ancestor of origin/main — not exercising the squash path")
 	}
 	if !squashContained(ctx, work, "origin/main", "feature") {
@@ -206,14 +206,14 @@ func TestPruneGoneLocals_BatchedMultiSuspect(t *testing.T) {
 		if !listed(got, b) {
 			t.Errorf("pruneGoneLocals returned %v, want it to delete %q", got, b)
 		}
-		if gitcmd.Exists(ctx, work, "refs/heads/"+b) {
+		if git_cmd.Exists(ctx, work, "refs/heads/"+b) {
 			t.Errorf("%s ref still exists; expected it deleted", b)
 		}
 	}
 	if listed(got, "feature3") {
 		t.Errorf("pruneGoneLocals deleted unmerged \"feature3\" (returned %v)", got)
 	}
-	if !gitcmd.Exists(ctx, work, "refs/heads/feature3") {
+	if !git_cmd.Exists(ctx, work, "refs/heads/feature3") {
 		t.Error("feature3 ref was deleted; expected it kept")
 	}
 }

@@ -20,7 +20,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
 )
 
 // setJSONInPlace splices each present scalar value in place. Falls back
@@ -29,7 +29,7 @@ import (
 func setJSONInPlace(content string, pairs map[string]string) (string, bool, error) {
 	out := content
 	for _, k := range sortedKeys(pairs) {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return "", false, err
 		}

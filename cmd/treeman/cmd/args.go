@@ -6,7 +6,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 const argsMetadataKey = "treeman.args"
@@ -44,15 +44,15 @@ func (s argsSpec) validate(c *cli.Command) error {
 	if c.NArg() < s.min {
 		required := s.requiredUsage()
 		if s.min > 1 {
-			return clierr.Usagef("%s are required", required)
+			return cli_err.Usagef("%s are required", required)
 		}
-		return clierr.Usagef("%s is required", required)
+		return cli_err.Usagef("%s is required", required)
 	}
 	if s.max >= 0 && c.NArg() > s.max {
 		if s.max == 1 {
-			return clierr.Usagef("unexpected argument %q: %s takes one %s", c.Args().Get(1), c.FullName(), s.usage)
+			return cli_err.Usagef("unexpected argument %q: %s takes one %s", c.Args().Get(1), c.FullName(), s.usage)
 		}
-		return clierr.Usagef("unexpected argument %q: %s takes at most %d arguments (%s)",
+		return cli_err.Usagef("unexpected argument %q: %s takes at most %d arguments (%s)",
 			c.Args().Get(s.max), c.FullName(), s.max, s.usage)
 	}
 	return nil

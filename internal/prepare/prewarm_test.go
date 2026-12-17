@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
@@ -20,9 +20,9 @@ import (
 // place, so only the restorer's slot allocator can keep claims distinct
 // and bounded.
 type copyClaimConn struct {
-	engineconn.Conn // unused methods panic via the nil embed
-	mu              sync.Mutex
-	claimed         map[string]int // spare → times claimed
+	engine_conn.Conn // unused methods panic via the nil embed
+	mu               sync.Mutex
+	claimed          map[string]int // spare → times claimed
 }
 
 func (c *copyClaimConn) DropSnapshot(context.Context, string) error { return nil }
@@ -85,7 +85,7 @@ func TestSpareClaimRestoreDistinctBoundedSlots(t *testing.T) {
 }
 
 type replenishConn struct {
-	engineconn.Conn
+	engine_conn.Conn
 	mu         sync.Mutex
 	probeErr   map[string]error
 	spareErr   error
@@ -177,7 +177,7 @@ func TestReplenishSparesFillsMissingSlotsReapsExtrasAndKeepsGoingPastAFailedRest
 }
 
 type poolConn struct {
-	engineconn.Conn
+	engine_conn.Conn
 	mu       sync.Mutex
 	template string
 	spares   map[string]bool
@@ -241,7 +241,7 @@ type dialLog struct {
 }
 
 func (l *dialLog) connectTo(conns map[string]*poolConn) connectFunc {
-	return func(_ context.Context, _ *config.Config, _ engine.Family, name string) (engineconn.Conn, bool, error) {
+	return func(_ context.Context, _ *config.Config, _ engine.Family, name string) (engine_conn.Conn, bool, error) {
 		l.mu.Lock()
 		l.names = append(l.names, name)
 		l.mu.Unlock()

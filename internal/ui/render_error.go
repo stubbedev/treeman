@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // cmdHintRe finds a backticked shell command inside an error message —
@@ -46,7 +46,7 @@ func RenderError(w io.Writer, err error) {
 // RenderErrorJSON prints err to w as the one-line error document of
 // JSON mode, classified by its stable code.
 func RenderErrorJSON(w io.Writer, err error) {
-	b, merr := json.Marshal(cliout.Error{Error: cliout.ErrorBody{Code: clierr.Code(err), Message: err.Error()}})
+	b, merr := json.Marshal(cli_out.Error{Error: cli_out.ErrorBody{Code: cli_err.Code(err), Message: err.Error()}})
 	if merr != nil {
 		panic(fmt.Sprintf("encode the error document of %q: %v", err, merr))
 	}
@@ -56,7 +56,7 @@ func RenderErrorJSON(w io.Writer, err error) {
 // causes flattens err's Unwrap chain and Join trees (root-first,
 // without the top-level message itself), so `fmt.Errorf("finalize:
 // %w", cause)` renders cause and wrapper on separate lines. A wrapper
-// that only classifies its cause (clierr.Classify) has the cause's
+// that only classifies its cause (cli_err.Classify) has the cause's
 // message, which is not repeated.
 func causes(err error) []error {
 	var out []error

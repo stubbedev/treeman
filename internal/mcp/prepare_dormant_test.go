@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/rpctest"
+	"github.com/stubbedev/treeman/internal/rpc_test"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -33,7 +33,7 @@ func TestPrepareOfADormantWorktreeQueuesItsSetupOnTheDaemon(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	d := rpctest.Serve(t)
+	d := rpc_test.Serve(t)
 
 	run, err := runPrepare(context.Background(), wt, repo)
 	if err != nil {

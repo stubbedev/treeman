@@ -13,21 +13,21 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/reachability"
-	"github.com/stubbedev/treeman/internal/enginecleanup"
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/engine_cleanup"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/patcher"
 	"github.com/stubbedev/treeman/internal/ports"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/progress"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	setupPkg "github.com/stubbedev/treeman/internal/setup"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 const preemptWait = hooks.StopGrace + 20*time.Second
@@ -234,7 +234,7 @@ func setUpWorktree(
 // and patches.
 func FinalizeWorktreeForHead(ctx context.Context, st *State, repoPath, worktreePath string, inheritedEnv map[string]string) error {
 	ctx = withTrigger(ctx, trigger{Source: triggerHeadChange})
-	rerun := HeadRerun{RepoPath: repoPath, Env: inheritedEnv, RunID: runid.From(ctx)}
+	rerun := HeadRerun{RepoPath: repoPath, Env: inheritedEnv, RunID: run_id.From(ctx)}
 	return finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, false,
 		setupWhenDue, []hooks.Trigger{hooks.Checkout},
 		func(cancel context.CancelCauseFunc) bool {
@@ -312,7 +312,7 @@ func finalizeWorktree(
 	// reach here on st.BgCtx, which does NOT carry runOneTask's
 	// override, so re-pin from inheritedEnv (the CLI-captured env,
 	// rehydrated from the store on watcher-driven runs).
-	ctx = gitcmd.WithPath(ctx, inheritedEnv["PATH"])
+	ctx = git_cmd.WithPath(ctx, inheritedEnv["PATH"])
 
 	// Dedup against concurrent finalize attempts on the same wtPath
 	// — both the CLI's wt-create dispatch AND the lifecycle watcher
@@ -341,14 +341,14 @@ func finalizeWorktree(
 		return err
 	}
 
-	// Main-wt routing — see wt.ResolveIdentity for the
+	// Main-wt routing — see worktree.ResolveIdentity for the
 	// two-source-of-truth check (cfg.MainWorktree.Enabled OR an
 	// active is_main=1 row) that bridges the disable→reload race.
 	// Without that bridge, a HEAD-watcher firing finalize between
 	// `main disable` writing YAML and the reload soft-deleting the
 	// row would create a fresh path-hash-keyed DB and orphan every
 	// per-branch DB the main slug owns.
-	id, err := wt.ResolveIdentity(ctx, st.Store, &cfg, repoRoot, wtRoot, detectBranch(wtRoot), repoID)
+	id, err := worktree.ResolveIdentity(ctx, st.Store, &cfg, repoRoot, wtRoot, detectBranch(wtRoot), repoID)
 	if err != nil {
 		return err
 	}
@@ -570,7 +570,7 @@ func bringInWithEvents(
 	repoID, wtID int64,
 ) error {
 	// startEvt/pathEvt/endEvt are the copies:* or links:* event types;
-	// mode is the wt.BringInFilesReport verb (copy|link).
+	// mode is the worktree.BringInFilesReport verb (copy|link).
 	emit := func(startEvt, pathEvt, endEvt, mode string, paths []string) error {
 		if len(paths) == 0 {
 			return nil
@@ -579,7 +579,7 @@ func bringInWithEvents(
 		_ = st.Store.WriteEvent(ctx, store.LevelInfo, startEvt,
 			fmt.Sprintf("entries=%d", len(paths)),
 			repoID, wtID, "", 0, map[string]any{"entries": len(paths)})
-		results, brErr := wt.BringInFilesReport(ctx, repoRoot, wtRoot, paths, mode, nil)
+		results, brErr := worktree.BringInFilesReport(ctx, repoRoot, wtRoot, paths, mode, nil)
 		progress.Report(ctx)
 		var files, brought, skipped int
 		var bytes, totalMs int64
@@ -605,7 +605,7 @@ func bringInWithEvents(
 			})
 		return brErr
 	}
-	links, err := wt.LinkPaths(ctx, cfg, repoRoot, wtRoot)
+	links, err := worktree.LinkPaths(ctx, cfg, repoRoot, wtRoot)
 	if err != nil {
 		return err
 	}
@@ -730,7 +730,7 @@ func runFinalizeSetupPipeline(
 	inputsWatcher().ensure(ctx, st, repoRoot, wtRoot, repoID, wtID)
 	target := hookTarget{
 		cfg: cfg, repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID,
-		id:         wt.Identity{Slug: sl, WtID: wtID, IsMain: isMain},
+		id:         worktree.Identity{Slug: sl, WtID: wtID, IsMain: isMain},
 		forceSetup: lease.forceSetup,
 	}
 	if err := runTriggerActions(ctx, st, hooks.Setup, cfg, target, inheritedEnv); err != nil {
@@ -810,7 +810,7 @@ func finishDormant(ctx context.Context, st *State, repoID, wtID int64) error {
 		return err
 	}
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateDormant,
-		wt.DormantMessage, repoID, wtID, "", 0, triggerPayload(ctx))
+		worktree.DormantMessage, repoID, wtID, "", 0, triggerPayload(ctx))
 	return nil
 }
 
@@ -840,7 +840,7 @@ func beginFinalize(ctx context.Context, st *State, wtRoot string, claimed bool, 
 		releaseClaim(st, wtRoot)
 		return nil, unlessCancelled(ctx, err)
 	}
-	unlock, err := wtlock.Acquire(ctx, wtlock.Finalize, wtRoot, nil)
+	unlock, err := worktree_lock.Acquire(ctx, worktree_lock.Finalize, wtRoot, nil)
 	if err == nil {
 		return func() {
 			unlock()
@@ -921,7 +921,7 @@ func replayReruns(st *State, wtRoot string, q QueuedReruns) {
 			if st.IsTeardownInFlight(wtRoot) {
 				return
 			}
-			ctx := runid.With(st.BgCtx, q.Head.RunID)
+			ctx := run_id.With(st.BgCtx, q.Head.RunID)
 			if err := FinalizeWorktreeForHead(ctx, st, q.Head.RepoPath, wtRoot, q.Head.Env); err != nil {
 				slog.Warn("queued head-triggered finalize", "wt", wtRoot, "err", err)
 			}
@@ -931,7 +931,7 @@ func replayReruns(st *State, wtRoot string, q QueuedReruns) {
 			if st.IsTeardownInFlight(wtRoot) {
 				return
 			}
-			ctx := runid.With(st.BgCtx, r.RunID)
+			ctx := run_id.With(st.BgCtx, r.RunID)
 			if err := FinalizeWorktreeForWatch(ctx, st, r.RepoPath, wtRoot, r.Store, r.Env); err != nil {
 				slog.Warn("queued watcher-triggered finalize", "wt", wtRoot, "store", r.Store, "err", err)
 			}
@@ -1127,12 +1127,12 @@ func rePrepareForWatch(
 	// Same PATH pin as FinalizeWorktree — this watcher path re-applies
 	// patches (EnsureFilter → `git add --renormalize` → clean filter)
 	// and runs on st.BgCtx with no inherited override.
-	ctx = gitcmd.WithPath(ctx, inheritedEnv["PATH"])
+	ctx = git_cmd.WithPath(ctx, inheritedEnv["PATH"])
 	claimed := st.MarkFinalizeInFlightOrQueue(wtRoot, cancel, WatchRerun{
 		RepoPath: repoRoot,
 		Store:    storeID,
 		Env:      inheritedEnv,
-		RunID:    runid.From(ctx),
+		RunID:    run_id.From(ctx),
 	})
 	if !claimed {
 		slog.Info("watch re-prepare queued behind in-flight finalize", "wt", wtRoot, "store", storeID)
@@ -1163,7 +1163,7 @@ func rePrepareForWatch(
 	// this, a touch on a watched migration in the repo root would
 	// rebuild against a path-hash-keyed DB while the rest of the
 	// system addresses main_<branch>.
-	id, err := wt.ResolveIdentity(ctx, st.Store, &cfg, repoRoot, wtRoot, detectBranch(wtRoot), repoID)
+	id, err := worktree.ResolveIdentity(ctx, st.Store, &cfg, repoRoot, wtRoot, detectBranch(wtRoot), repoID)
 	if err != nil {
 		return err
 	}
@@ -1312,7 +1312,7 @@ func TeardownWorktree(
 				// RemoveWorktreeTree (not just pruneEmptyParentsBelow) so
 				// untracked bring-in / hook-generated leftovers don't strand
 				// and block the next create — see reap.go's fallback path.
-				wt.RemoveWorktreeTree(wtRoot, worktreesRootOf(cfg.Worktrees.Root, repoRoot))
+				worktree.RemoveWorktreeTree(wtRoot, worktreesRootOf(cfg.Worktrees.Root, repoRoot))
 			})
 		}
 		return nil
@@ -1396,7 +1396,7 @@ func teardownSetUpWorktree(ctx context.Context, st *State, req teardownRequest, 
 	row := req.row
 	target := hookTarget{
 		cfg: &cfg, repoRoot: req.repoRoot, wtRoot: req.wtRoot, repoID: req.repoID,
-		id: wt.Identity{Slug: slug.Slug{Value: row.Slug}, WtID: row.ID, Branch: row.Branch, IsMain: row.IsMain},
+		id: worktree.Identity{Slug: slug.Slug{Value: row.Slug}, WtID: row.ID, Branch: row.Branch, IsMain: row.IsMain},
 	}
 	if err := runTriggerActions(ctx, st, hooks.Delete, &cfg, target, inheritedEnv); err != nil {
 		slog.Warn("teardown hooks failed; teardown continues", "trigger", hooks.Delete, "wt", req.wtRoot, "err", err)
@@ -1409,8 +1409,8 @@ func teardownSetUpWorktree(ctx context.Context, st *State, req teardownRequest, 
 	})
 }
 
-func (r teardownRequest) cleanupTarget(env map[string]string) enginecleanup.Target {
-	return enginecleanup.Target{
+func (r teardownRequest) cleanupTarget(env map[string]string) engine_cleanup.Target {
+	return engine_cleanup.Target{
 		RepoRoot: r.repoRoot, WtPath: r.wtRoot, Slug: r.row.Slug,
 		RepoID: r.repoID, WtID: r.row.ID, IsMain: r.row.IsMain, Env: env,
 	}
@@ -1539,7 +1539,7 @@ type hookTarget struct {
 	cfg              *config.Config
 	repoRoot, wtRoot string
 	repoID           int64
-	id               wt.Identity
+	id               worktree.Identity
 	forceSetup       bool
 }
 
@@ -1547,7 +1547,7 @@ type hookTarget struct {
 // runs so an after-engines hook sees the private servers prepare just
 // started.
 func (t hookTarget) worktree(ctx context.Context, st *State) (hooks.Worktree, error) {
-	return wt.HookWorktree(ctx, st.Store, t.cfg, t.repoRoot, t.wtRoot, t.id)
+	return worktree.HookWorktree(ctx, st.Store, t.cfg, t.repoRoot, t.wtRoot, t.id)
 }
 
 // runTriggersActions runs each trigger's actions in order via
@@ -1631,7 +1631,7 @@ func runTriggerActions(
 // gitenv) and returns the branch name, empty when detached or
 // unreadable.
 func detectBranch(worktree string) string {
-	return gitenv.DetectBranch(context.Background(), worktree)
+	return git_env.DetectBranch(context.Background(), worktree)
 }
 
 // waitForCheckoutSettled blocks until every top-level entry recorded in

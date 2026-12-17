@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/internal/fspath"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/fs_path"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -29,7 +29,7 @@ func newGoCmdFixture(t *testing.T) goCmdFixture {
 	}
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
 	raw, _ := newGitRepo(t)
-	f := goCmdFixture{repo: fspath.Canonical(raw)}
+	f := goCmdFixture{repo: fs_path.Canonical(raw)}
 	goRunGit(t, f.repo, "worktree", "add", "-q", "-b", "feature/existing", filepath.Join(f.repo, ".worktrees", "existing"))
 	f.existing = filepath.Join(f.repo, ".worktrees", "existing")
 	ctx := context.Background()
@@ -148,8 +148,8 @@ func TestGoNoCreateUnknownExitsNotFoundAndCreatesNothing(t *testing.T) {
 	beforeRows := countWorktreeRows(t, f.st)
 
 	c, err := runGoCommand(t, ui.ModePlain, "--no-create", "feature/ghost")
-	if code := clierr.ExitCode(err); code != clierr.KindNotFound.ExitCode() {
-		t.Fatalf("exit = %d, want %d (err %v)", code, clierr.KindNotFound.ExitCode(), err)
+	if code := cli_err.ExitCode(err); code != cli_err.KindNotFound.ExitCode() {
+		t.Fatalf("exit = %d, want %d (err %v)", code, cli_err.KindNotFound.ExitCode(), err)
 	}
 	if c.stdout.String() != "" {
 		t.Errorf("stdout = %q, want empty on failure", c.stdout.String())
@@ -172,8 +172,8 @@ func TestGoRejectsExtraArgument(t *testing.T) {
 	f := newGoCmdFixture(t)
 	t.Chdir(f.repo)
 	_, err := runGoCommand(t, ui.ModePlain, "feature/existing", "extra")
-	if clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
-		t.Fatalf("err = %v (exit %d), want a usage error", err, clierr.ExitCode(err))
+	if cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
+		t.Fatalf("err = %v (exit %d), want a usage error", err, cli_err.ExitCode(err))
 	}
 }
 

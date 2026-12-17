@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
@@ -39,7 +39,7 @@ func EvictExcess(ctx context.Context, cfg *config.Config, st *store.Store, repoI
 		slog.Warn("snapshot eviction lookup", "repo_id", repoID, "err", err)
 		return
 	}
-	evictCandidates(ctx, newDropPool(cfg, st, engineconn.Connect), st, candidates, repoID, store.EvtSnapshotsEvictCap, "snapshot eviction",
+	evictCandidates(ctx, newDropPool(cfg, st, engine_conn.Connect), st, candidates, repoID, store.EvtSnapshotsEvictCap, "snapshot eviction",
 		func(c store.SnapshotEvictionCandidate) string {
 			return fmt.Sprintf("evicted %s (%s)", c.TemplateName, c.Engine)
 		})
@@ -122,7 +122,7 @@ func PurgeRepo(ctx context.Context, cfg *config.Config, st *store.Store, repoID 
 	if err != nil {
 		return 0, []error{err}
 	}
-	pool := newDropPool(cfg, st, engineconn.Connect)
+	pool := newDropPool(cfg, st, engine_conn.Connect)
 	defer pool.close()
 	rowCtx := context.WithoutCancel(ctx)
 	for _, c := range cands {
@@ -169,7 +169,7 @@ func SweepBySource(ctx context.Context, cfg *config.Config, st *store.Store) {
 		slog.Warn("snapshot source sweep query", "err", err)
 		return
 	}
-	evictCandidates(ctx, newDropPool(cfg, st, engineconn.Connect), st, cands, 0, store.EvtSnapshotsEvictSource, "snapshot source sweep",
+	evictCandidates(ctx, newDropPool(cfg, st, engine_conn.Connect), st, cands, 0, store.EvtSnapshotsEvictSource, "snapshot source sweep",
 		func(c store.SnapshotEvictionCandidate) string {
 			return fmt.Sprintf("evicted %s (over keep_per_source=%d)", c.TemplateName, keep)
 		})
@@ -179,7 +179,7 @@ func SweepBySource(ctx context.Context, cfg *config.Config, st *store.Store) {
 // eviction batch. `connect` is injectable so the reuse contract is
 // assertable without a live engine (#55). Named connections dial
 // separately from the singular block (#44).
-type connectFunc func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error)
+type connectFunc func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error)
 
 type templateRowDeleter interface {
 	DeleteMysqlTemplate(ctx context.Context, fingerprint string) error
@@ -192,7 +192,7 @@ type dropPool struct {
 	// mu guards conns: evictCandidates drops in parallel, and holding it
 	// across the dial keeps it to one connection per engine.
 	mu    sync.Mutex
-	conns map[connKey]engineconn.Conn
+	conns map[connKey]engine_conn.Conn
 }
 
 type connKey struct {
@@ -205,10 +205,10 @@ func newDropPool(
 	rows templateRowDeleter,
 	connect connectFunc,
 ) *dropPool {
-	return &dropPool{cfg: cfg, rows: rows, connect: connect, conns: map[connKey]engineconn.Conn{}}
+	return &dropPool{cfg: cfg, rows: rows, connect: connect, conns: map[connKey]engine_conn.Conn{}}
 }
 
-func (p *dropPool) get(ctx context.Context, fam engine.Family, name string) (engineconn.Conn, error) {
+func (p *dropPool) get(ctx context.Context, fam engine.Family, name string) (engine_conn.Conn, error) {
 	key := connKey{fam, name}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -265,7 +265,7 @@ func (p *dropPool) drop(ctx context.Context, c store.SnapshotEvictionCandidate) 
 // prefix drop of the template name. GC's single-candidate path, and
 // what MCP snapshots_drop uses.
 func DropTemplate(ctx context.Context, cfg *config.Config, rows templateRowDeleter, c store.SnapshotEvictionCandidate) error {
-	pool := newDropPool(cfg, rows, engineconn.Connect)
+	pool := newDropPool(cfg, rows, engine_conn.Connect)
 	defer pool.close()
 	return pool.drop(ctx, c)
 }
@@ -286,7 +286,7 @@ func SweepByAge(ctx context.Context, cfg *config.Config, st *store.Store) {
 		slog.Warn("snapshot age sweep query", "err", err)
 		return
 	}
-	evictCandidates(ctx, newDropPool(cfg, st, engineconn.Connect), st, cands, 0, store.EvtSnapshotsEvictAge, "snapshot age sweep",
+	evictCandidates(ctx, newDropPool(cfg, st, engine_conn.Connect), st, cands, 0, store.EvtSnapshotsEvictAge, "snapshot age sweep",
 		func(c store.SnapshotEvictionCandidate) string {
 			return fmt.Sprintf("evicted %s (older than %dd)", c.TemplateName, days)
 		})
@@ -361,7 +361,7 @@ func FindRowOrphans(ctx context.Context, cfg *config.Config, st *store.Store, re
 		return nil, []error{fmt.Errorf("list snapshots: %w", err)}
 	}
 	var orphans []PruneResult
-	conns := map[connKey]engineconn.Conn{}
+	conns := map[connKey]engine_conn.Conn{}
 	defer func() {
 		for _, c := range conns {
 			_ = c.Close()
@@ -378,7 +378,7 @@ func FindRowOrphans(ctx context.Context, cfg *config.Config, st *store.Store, re
 		key := connKey{fam, c.Connection}
 		conn, cached := conns[key]
 		if !cached {
-			cn, configured, cerr := engineconn.Connect(ctx, cfg, fam, c.Connection)
+			cn, configured, cerr := engine_conn.Connect(ctx, cfg, fam, c.Connection)
 			if !configured || cerr != nil {
 				// Unknown state — keep the rows rather than guess.
 				continue

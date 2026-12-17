@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -63,7 +63,7 @@ func TestEmitPhaseDone_WritesEventWithPhaseAndDuration(t *testing.T) {
 // payload picks it up via store.injectRunID. Acts as the integration
 // test for the auto-injection wired into WriteEvent.
 func TestEmitPhaseDone_RunIDInjectedFromCtx(t *testing.T) {
-	ctx := runid.With(context.Background(), "deadbeef")
+	ctx := run_id.With(context.Background(), "deadbeef")
 	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)

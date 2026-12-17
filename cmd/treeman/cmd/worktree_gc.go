@@ -14,13 +14,13 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // gcCacheDirNames are the heavyweight, regenerable directories
@@ -52,7 +52,7 @@ type gcCandidate struct {
 // worktrees: full teardown for branches already contained in the
 // default branch, cache-dir removal for stale-but-live ones.
 func WtGcCmd() *cli.Command {
-	return withSeeAlso(withExamples(withResult[cliout.Reclaim](&cli.Command{
+	return withSeeAlso(withExamples(withResult[cli_out.Reclaim](&cli.Command{
 		Name:  "gc",
 		Usage: "Reclaim disk from merged or stale worktrees",
 		Description: `Plans and executes a reclaim across every registered repo
@@ -120,7 +120,7 @@ func runWorktreeGc(ctx context.Context, c *cli.Command) error {
 	}
 	out := ui.OutputFrom(ctx)
 	dryRun := c.Bool("dry-run")
-	plan := cliout.Reclaim{DryRun: dryRun, Candidates: []cliout.ReclaimedSpace{}, Skipped: skipped}
+	plan := cli_out.Reclaim{DryRun: dryRun, Candidates: []cli_out.ReclaimedSpace{}, Skipped: skipped}
 	if len(cands) == 0 {
 		out.Info("nothing to reclaim (%d worktree(s) considered, %d skipped)", len(rows), skipped)
 		return out.Result(plan, noText)
@@ -155,14 +155,14 @@ func runWorktreeGc(ctx context.Context, c *cli.Command) error {
 }
 
 // JSON renders a candidate in its documented wire shape.
-func (c gcCandidate) JSON() cliout.ReclaimedSpace {
-	return cliout.ReclaimedSpace{
+func (c gcCandidate) JSON() cli_out.ReclaimedSpace {
+	return cli_out.ReclaimedSpace{
 		Action:       c.action,
 		Path:         c.row.Path,
-		Branch:       cliout.String(c.row.Branch),
+		Branch:       cli_out.String(c.row.Branch),
 		Reason:       c.reason,
 		Bytes:        c.bytes,
-		LastActiveAt: cliout.UnixMilli(c.lastEventMs),
+		LastActiveAt: cli_out.UnixMilli(c.lastEventMs),
 	}
 }
 
@@ -176,7 +176,7 @@ func gcSelectors(staleStr, mergedStr string, mergedSet bool) (stale time.Duratio
 	if staleStr != "" {
 		stale, err = parseDaysDuration(staleStr)
 		if err != nil {
-			return 0, false, "", clierr.Usagef("--stale: %v", err)
+			return 0, false, "", cli_err.Usagef("--stale: %v", err)
 		}
 	}
 	if mergedSet {
@@ -245,7 +245,7 @@ func gcPlan(ctx context.Context, st *store.Store, rows []store.WorktreeRow, opts
 		}
 		ref := opts.mergedRef
 		if ref == "" {
-			ref = "origin/" + wt.DetectDefaultBranch(ctx, repoPath)
+			ref = "origin/" + worktree.DetectDefaultBranch(ctx, repoPath)
 		}
 		set := mergedIntoRef(ctx, repoPath, ref)
 		mergedSets[repoPath] = set
@@ -355,7 +355,7 @@ func staleAge(c gcCandidate, now time.Time) time.Duration {
 // mergedIntoRef returns the set of local branches contained in ref, in
 // one fork.
 func mergedIntoRef(ctx context.Context, repoRoot, ref string) map[string]bool {
-	out, err := gitcmd.Output(ctx, repoRoot, "for-each-ref",
+	out, err := git_cmd.Output(ctx, repoRoot, "for-each-ref",
 		"--merged="+ref, "--format=%(refname:short)", "refs/heads")
 	if err != nil {
 		return map[string]bool{}
@@ -369,21 +369,21 @@ func mergedIntoRef(ctx context.Context, repoRoot, ref string) map[string]bool {
 	return set
 }
 
-// gcExecute runs the plan: deletes go through the normal wt.Delete
+// gcExecute runs the plan: deletes go through the normal worktree.Delete
 // teardown (hooks + databases + git worktree remove + registry row);
 // caches candidates just remove the regenerable dirs. It returns what
 // was reclaimed, and every failure.
-func gcExecute(ctx context.Context, cands []gcCandidate, w waitSpec) (cliout.Reclaim, error) {
+func gcExecute(ctx context.Context, cands []gcCandidate, w waitSpec) (cli_out.Reclaim, error) {
 	out := ui.OutputFrom(ctx)
-	done := cliout.Reclaim{Candidates: []cliout.ReclaimedSpace{}}
+	done := cli_out.Reclaim{Candidates: []cli_out.ReclaimedSpace{}}
 	var errs []error
 	for _, cand := range cands {
 		switch cand.action {
 		case "delete":
-			if err := teardown(ctx, wt.DeleteRequest{
+			if err := teardown(ctx, worktree.DeleteRequest{
 				RepoRoot: cand.repoPath,
 				WtPath:   cand.row.Path,
-				Env:      shellenv.Inherited(),
+				Env:      shell_env.Inherited(),
 			}, w); err != nil {
 				errs = append(errs, fmt.Errorf("delete %s: %w", cand.row.Path, err))
 				continue
@@ -392,7 +392,7 @@ func gcExecute(ctx context.Context, cands []gcCandidate, w waitSpec) (cliout.Rec
 			done.Candidates = append(done.Candidates, cand.JSON())
 			done.Bytes += cand.bytes
 		case "caches":
-			if err := wt.EnsureNotInUse(ctx, cand.row.Path); err != nil {
+			if err := worktree.EnsureNotInUse(ctx, cand.row.Path); err != nil {
 				errs = append(errs, fmt.Errorf("caches %s: %w", cand.row.Path, err))
 				continue
 			}

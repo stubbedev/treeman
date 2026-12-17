@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/gitenv"
-	"github.com/stubbedev/treeman/internal/wtreg"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/git_env"
+	"github.com/stubbedev/treeman/internal/worktree_registry"
 )
 
 // maxSquashScanCommits caps how far back of defRef history the squash-detection
@@ -61,7 +61,7 @@ func pruneGoneLocals(ctx context.Context, repoRoot string) []string {
 	}
 	defName := strings.TrimPrefix(defRef, "origin/")
 
-	out, err := gitcmd.Output(ctx, repoRoot, "for-each-ref",
+	out, err := git_cmd.Output(ctx, repoRoot, "for-each-ref",
 		"--format=%(refname:short)%09%(upstream:track)", "refs/heads/")
 	if err != nil {
 		slog.Warn("branch_prune list refs", "repo", repoRoot, "err", err)
@@ -107,7 +107,7 @@ func pruneGoneLocals(ctx context.Context, repoRoot string) []string {
 // -D (not -d) because containment is already proven against the default
 // branch — -d's merged-check is against HEAD, which may not be the default.
 func deleteGoneLocal(ctx context.Context, repoRoot, name string, deleted *[]string) {
-	if err := gitcmd.RunOptional(ctx, repoRoot, "branch", "-D", name); err != nil {
+	if err := git_cmd.RunOptional(ctx, repoRoot, "branch", "-D", name); err != nil {
 		slog.Warn("branch_prune delete", "repo", repoRoot, "branch", name, "err", err)
 		return
 	}
@@ -127,11 +127,11 @@ func defaultRemoteRef(ctx context.Context, repoRoot string) (string, bool) {
 			return "origin/" + ref, true
 		}
 	}
-	if s, err := gitcmd.String(ctx, repoRoot, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil && s != "" {
+	if s, err := git_cmd.String(ctx, repoRoot, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil && s != "" {
 		return s, true
 	}
 	for _, c := range []string{"origin/main", "origin/master"} {
-		if gitcmd.Exists(ctx, repoRoot, c) {
+		if git_cmd.Exists(ctx, repoRoot, c) {
 			return c, true
 		}
 	}
@@ -143,7 +143,7 @@ func defaultRemoteRef(ctx context.Context, repoRoot string) (string, bool) {
 // `merge-base --is-ancestor` per branch.
 func mergedBranchSet(ctx context.Context, repoRoot, ref string) map[string]struct{} {
 	set := map[string]struct{}{}
-	out, err := gitcmd.Output(ctx, repoRoot, "for-each-ref",
+	out, err := git_cmd.Output(ctx, repoRoot, "for-each-ref",
 		"--merged="+ref, "--format=%(refname:short)", "refs/heads")
 	if err != nil {
 		slog.Warn("branch_prune merged set", "repo", repoRoot, "ref", ref, "err", err)
@@ -164,15 +164,15 @@ func mergedBranchSet(ctx context.Context, repoRoot, ref string) map[string]struc
 // (wtreg) and each branch is a HEAD-file read.
 func checkedOutBranches(ctx context.Context, repoRoot string) map[string]struct{} {
 	set := map[string]struct{}{}
-	if b := gitenv.DetectBranch(ctx, repoRoot); b != "" {
+	if b := git_env.DetectBranch(ctx, repoRoot); b != "" {
 		set[b] = struct{}{}
 	}
-	paths, err := wtreg.GitWorktreePaths(ctx, repoRoot)
+	paths, err := worktree_registry.GitWorktreePaths(ctx, repoRoot)
 	if err != nil {
 		return set
 	}
 	for _, p := range paths {
-		if b := gitenv.DetectBranch(ctx, p); b != "" {
+		if b := git_env.DetectBranch(ctx, p); b != "" {
 			set[b] = struct{}{}
 		}
 	}
@@ -209,7 +209,7 @@ func squashMergedSuspects(ctx context.Context, repoRoot, defRef string, suspects
 	var cands []candidate
 	var bases []string
 	for _, name := range suspects {
-		base, err := gitcmd.String(ctx, repoRoot, "merge-base", defRef, name)
+		base, err := git_cmd.String(ctx, repoRoot, "merge-base", defRef, name)
 		if err != nil || base == "" {
 			continue
 		}
@@ -265,7 +265,7 @@ func squashContained(ctx context.Context, repoRoot, defRef, branch string) bool 
 // branch). Both sides of the comparison use `patch-id --stable`, so the match
 // is self-consistent regardless of git's default patch-id algorithm.
 func cumulativeDiffPatchID(ctx context.Context, repoRoot, base, branch string) string {
-	out, err := gitcmd.PipeOutput(ctx, repoRoot,
+	out, err := git_cmd.PipeOutput(ctx, repoRoot,
 		[]string{"diff", base, branch},
 		[]string{"patch-id", "--stable"})
 	if err != nil {
@@ -287,7 +287,7 @@ func defRefPatchIDIndex(ctx context.Context, repoRoot, defRef string, bases []st
 		// defRef's tip, so it stays inside this range.
 		logArgs = append(logArgs, "^"+oldest)
 	}
-	out, err := gitcmd.PipeOutput(ctx, repoRoot, logArgs, []string{"patch-id", "--stable"})
+	out, err := git_cmd.PipeOutput(ctx, repoRoot, logArgs, []string{"patch-id", "--stable"})
 	if err != nil {
 		slog.Warn("branch_prune patch-id index", "repo", repoRoot, "err", err)
 		return nil
@@ -307,7 +307,7 @@ func defRefPatchIDIndex(ctx context.Context, repoRoot, defRef string, bases []st
 // history. ok=false when it can't be computed, which the caller treats as
 // "don't risk the scan" and keeps the branch.
 func commitsBehind(ctx context.Context, repoRoot, base, defRef string) (int, bool) {
-	s, err := gitcmd.String(ctx, repoRoot, "rev-list", "--count", base+".."+defRef)
+	s, err := git_cmd.String(ctx, repoRoot, "rev-list", "--count", base+".."+defRef)
 	if err != nil {
 		return 0, false
 	}
@@ -330,7 +330,7 @@ func oldestCommonAncestor(ctx context.Context, repoRoot string, commits []string
 	case 1:
 		return commits[0]
 	}
-	s, err := gitcmd.String(ctx, repoRoot, append([]string{"merge-base"}, commits...)...)
+	s, err := git_cmd.String(ctx, repoRoot, append([]string{"merge-base"}, commits...)...)
 	if err != nil {
 		return ""
 	}

@@ -17,7 +17,7 @@ import (
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 const templateBuildPrefix = "."
@@ -50,7 +50,7 @@ func templateLockHeld(fingerprint string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	held, err := wtlock.Held(wtlock.EphemeralTemplate, dir)
+	held, err := worktree_lock.Held(worktree_lock.EphemeralTemplate, dir)
 	if err != nil {
 		return false, fmt.Errorf("probe the build lock of the mysql template datadir %s: %w", dir, err)
 	}
@@ -62,7 +62,7 @@ func tryLockTemplate(fingerprint string) (release func(), ok bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	release, ok, err = wtlock.TryAcquire(wtlock.EphemeralTemplate, dir)
+	release, ok, err = worktree_lock.TryAcquire(worktree_lock.EphemeralTemplate, dir)
 	if err != nil {
 		return nil, false, fmt.Errorf("lock the mysql template datadir %s: %w", dir, err)
 	}

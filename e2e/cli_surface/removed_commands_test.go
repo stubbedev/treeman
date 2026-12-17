@@ -6,17 +6,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/internal/treemanapp"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/treeman_app"
 )
 
 func TestRemovedCommandsNameTheirReplacement(t *testing.T) {
 	e := newEnv(t)
 	dir := t.TempDir()
-	for old, replacement := range treemanapp.RemovedCommands() {
+	for old, replacement := range treeman_app.RemovedCommands() {
 		t.Run(old, func(t *testing.T) {
 			res := e.run(t, dir, strings.Fields(old)...)
-			wantExit(t, res, clierr.KindUsage.ExitCode())
+			wantExit(t, res, cli_err.KindUsage.ExitCode())
 			if !strings.Contains(res.stderr, `"`+old+`"`) {
 				t.Errorf("stderr does not name the old command %q:\n%s", old, res.stderr)
 			}

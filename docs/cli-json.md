@@ -1,6 +1,6 @@
 # JSON output reference
 
-Auto-generated from the `pkg/cliout` types the commands declare.
+Auto-generated from the `pkg/cli_out` types the commands declare.
 Run `just sync-docs` after changing a result to refresh. The
 conventions are in [the output contract](cli.md#output-contract).
 

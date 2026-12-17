@@ -24,7 +24,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/daemonctl"
+	"github.com/stubbedev/treeman/internal/daemon_control"
 	"github.com/stubbedev/treeman/internal/ui"
 )
 
@@ -57,8 +57,8 @@ func sandbox(t *testing.T, names ...string) (home string, calls func() string) {
 func TestDaemonInstallSystemdWritesUnitAndEnables(t *testing.T) {
 	home, calls := sandbox(t, "systemctl")
 
-	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemonctl.InstallSystemd); err != nil {
-		t.Fatalf("daemonctl.InstallSystemd: %v", err)
+	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemon_control.InstallSystemd); err != nil {
+		t.Fatalf("daemon_control.InstallSystemd: %v", err)
 	}
 
 	unitPath := filepath.Join(home, ".config", "systemd", "user", "treemand.service")
@@ -101,8 +101,8 @@ func TestDaemonUninstallSystemdDisablesAndRemoves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemonctl.UninstallSystemd); err != nil {
-		t.Fatalf("daemonctl.UninstallSystemd: %v", err)
+	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemon_control.UninstallSystemd); err != nil {
+		t.Fatalf("daemon_control.UninstallSystemd: %v", err)
 	}
 	if _, err := os.Stat(unitPath); !os.IsNotExist(err) {
 		t.Errorf("unit file should have been removed, stat err = %v", err)
@@ -119,11 +119,11 @@ func TestDaemonUninstallSystemdDisablesAndRemoves(t *testing.T) {
 func TestDaemonInstallLaunchdWritesPlistAndBootstraps(t *testing.T) {
 	home, calls := sandbox(t, "launchctl")
 
-	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemonctl.InstallLaunchd); err != nil {
-		t.Fatalf("daemonctl.InstallLaunchd: %v", err)
+	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemon_control.InstallLaunchd); err != nil {
+		t.Fatalf("daemon_control.InstallLaunchd: %v", err)
 	}
 
-	plistPath := filepath.Join(home, "Library", "LaunchAgents", daemonctl.LaunchdLabel+".plist")
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", daemon_control.LaunchdLabel+".plist")
 	b, err := os.ReadFile(plistPath)
 	if err != nil {
 		t.Fatalf("plist not written: %v", err)
@@ -137,7 +137,7 @@ func TestDaemonInstallLaunchdWritesPlistAndBootstraps(t *testing.T) {
 		t.Fatalf("plist is not valid XML: %v\n%s", err, plist)
 	}
 	for _, want := range []string{
-		"<key>Label</key>", daemonctl.LaunchdLabel,
+		"<key>Label</key>", daemon_control.LaunchdLabel,
 		"<key>ProgramArguments</key>", "<key>RunAtLoad</key>",
 		"<key>KeepAlive</key>", "<key>SuccessfulExit</key>",
 		"<key>StandardOutPath</key>", "treemand.log",
@@ -153,7 +153,7 @@ func TestDaemonInstallLaunchdWritesPlistAndBootstraps(t *testing.T) {
 	if !strings.Contains(got, "launchctl bootstrap "+domain) {
 		t.Errorf("expected launchctl bootstrap %s, got:\n%s", domain, got)
 	}
-	if !strings.Contains(got, "launchctl enable "+domain+"/"+daemonctl.LaunchdLabel) {
+	if !strings.Contains(got, "launchctl enable "+domain+"/"+daemon_control.LaunchdLabel) {
 		t.Errorf("expected launchctl enable, got:\n%s", got)
 	}
 }
@@ -161,7 +161,7 @@ func TestDaemonInstallLaunchdWritesPlistAndBootstraps(t *testing.T) {
 func TestDaemonUninstallLaunchdBootsOutAndRemoves(t *testing.T) {
 	home, calls := sandbox(t, "launchctl")
 
-	plistPath := filepath.Join(home, "Library", "LaunchAgents", daemonctl.LaunchdLabel+".plist")
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", daemon_control.LaunchdLabel+".plist")
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +169,8 @@ func TestDaemonUninstallLaunchdBootsOutAndRemoves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemonctl.UninstallLaunchd); err != nil {
-		t.Fatalf("daemonctl.UninstallLaunchd: %v", err)
+	if err := reportDaemonUnit(newCapturedOutput(t, ui.ModeHuman).ctx, daemon_control.UninstallLaunchd); err != nil {
+		t.Fatalf("daemon_control.UninstallLaunchd: %v", err)
 	}
 	if _, err := os.Stat(plistPath); !os.IsNotExist(err) {
 		t.Errorf("plist should have been removed, stat err = %v", err)

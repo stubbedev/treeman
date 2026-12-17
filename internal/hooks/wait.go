@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/procgroup"
+	"github.com/stubbedev/treeman/internal/proc_group"
 	"github.com/stubbedev/treeman/internal/progress"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 const (
@@ -19,7 +19,7 @@ const (
 	StopGrace     = 10 * time.Second
 )
 
-func waitGroups(ctx context.Context, procs []*procgroup.Group, groups []GroupOutcome, afterExit func(idx int)) error {
+func waitGroups(ctx context.Context, procs []*proc_group.Group, groups []GroupOutcome, afterExit func(idx int)) error {
 	stop := reportWhileLogsGrow(ctx, groups)
 	defer stop()
 	var stopErr error
@@ -43,7 +43,7 @@ func waitGroups(ctx context.Context, procs []*procgroup.Group, groups []GroupOut
 	return errors.Join(fmt.Errorf("hooks stopped: %w", context.Cause(ctx)), stopErr)
 }
 
-func collectExit(g *procgroup.Group, group *GroupOutcome) {
+func collectExit(g *proc_group.Group, group *GroupOutcome) {
 	code, err := g.Wait()
 	if err != nil {
 		slog.Warn("hook group ended abnormally", "cmd", group.Command, "err", err)
@@ -51,7 +51,7 @@ func collectExit(g *procgroup.Group, group *GroupOutcome) {
 	group.ExitCode = code
 }
 
-func stopRunning(procs []*procgroup.Group, groups []GroupOutcome) error {
+func stopRunning(procs []*proc_group.Group, groups []GroupOutcome) error {
 	errs := make([]error, len(procs))
 	var wg sync.WaitGroup
 	for i, g := range procs {
@@ -75,7 +75,7 @@ func reportWhileLogsGrow(ctx context.Context, groups []GroupOutcome) (stop func(
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	sizes := make([]int64, len(groups))
-	safego.Go("hook:log-growth", "", func() {
+	safe_go.Go("hook:log-growth", "", func() {
 		defer close(finished)
 		ticker := time.NewTicker(logGrowthPoll)
 		defer ticker.Stop()

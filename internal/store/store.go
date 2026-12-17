@@ -22,8 +22,8 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/stubbedev/treeman/internal/runid"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/internal/run_id"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 //go:embed migrations/*.sql
@@ -208,7 +208,7 @@ func (s *Store) Go(label, detail string, fn func()) {
 	}
 	s.bgWG.Add(1)
 	s.bgMu.Unlock()
-	safego.Go(label, detail, func() {
+	safe_go.Go(label, detail, func() {
 		defer s.bgWG.Done()
 		fn()
 	})
@@ -372,7 +372,7 @@ func (s *Store) StartEventBatcher(ctx context.Context) {
 	s.batchDone = make(chan struct{})
 	s.batchActive = true
 	s.batchMu.Unlock()
-	safego.Go("store:event-batch", "", s.eventBatchLoop)
+	safe_go.Go("store:event-batch", "", s.eventBatchLoop)
 }
 
 // StopEventBatcher cancels the flusher and synchronously drains any
@@ -1567,7 +1567,7 @@ func (s *Store) WriteEvent(ctx context.Context,
 // anything else (rare) is wrapped under {run_id, payload}. The
 // run_id key is left alone if the caller already supplied one.
 func injectRunID(ctx context.Context, payload any) any {
-	id := runid.From(ctx)
+	id := run_id.From(ctx)
 	if id == "" {
 		return payload
 	}

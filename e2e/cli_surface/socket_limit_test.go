@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/sunpath"
+	"github.com/stubbedev/treeman/internal/sun_path"
 )
 
 func TestOverLongSocketPathFailsWithTheLimitAndTheFix(t *testing.T) {
 	e := newEnv(t)
-	sock := "/tmp/" + strings.Repeat("s", sunpath.Max)
+	sock := "/tmp/" + strings.Repeat("s", sun_path.Max)
 
 	daemon := daemonCommand(t, e, sock)
 	out, err := daemon.CombinedOutput()

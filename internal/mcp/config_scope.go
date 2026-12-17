@@ -15,7 +15,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
 )
 
 // resolveConfigTarget turns a config `scope` ("repo" — default — or
@@ -142,15 +142,15 @@ func configUnsetTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in configUn
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, configUnsetOut{}, fmt.Errorf("parse %s: %w", target, err)
 	}
-	segs, err := yamlpatch.ParsePath(in.Path)
+	segs, err := yaml_patch.ParsePath(in.Path)
 	if err != nil {
 		return nil, configUnsetOut{}, err
 	}
-	removed, err := yamlpatch.Unset(&doc, segs)
+	removed, err := yaml_patch.Unset(&doc, segs)
 	if err != nil {
 		return nil, configUnsetOut{}, err
 	}
-	body, err := yamlpatch.Marshal(&doc)
+	body, err := yaml_patch.Marshal(&doc)
 	if err != nil {
 		return nil, configUnsetOut{}, fmt.Errorf("encode yaml: %w", err)
 	}

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -169,7 +169,7 @@ func TestLogsWaitTool_TimesOutWhenNoMatch(t *testing.T) {
 // the tool input reaches store.EventFilter.RunID. Without this the
 // MCP+run_id feature is broken.
 func TestLogsWaitTool_RunIDFilterPlumbed(t *testing.T) {
-	ctx := runid.With(context.Background(), "abc12345")
+	ctx := run_id.With(context.Background(), "abc12345")
 	dbFile := filepath.Join(t.TempDir(), "t.db")
 	t.Setenv("TREEMAN_DB_PATH", dbFile)
 
@@ -221,7 +221,7 @@ func TestEventFilter_RunIDMatchesOnlyTaggedRows(t *testing.T) {
 	repoID, _ := s.EnsureRepo(ctx, "/r/foo", "foo")
 
 	// Tagged event: ctx carries run_id, store auto-injects it.
-	tagged := runid.With(ctx, "feedface")
+	tagged := run_id.With(ctx, "feedface")
 	_ = s.WriteEvent(tagged, store.LevelInfo, "tagged", "", repoID, 0, "", 0, nil)
 	// Untagged event: no ctx run_id.
 	_ = s.WriteEvent(ctx, store.LevelInfo, "untagged", "", repoID, 0, "", 0, nil)

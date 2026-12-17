@@ -9,8 +9,8 @@ import (
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 func newBrokenStoreFixture(t *testing.T) (st *store.Store, wtID int64) {
@@ -81,7 +81,7 @@ func TestWorktreeShowDoesNotReadHookRuns(t *testing.T) {
 func TestStoreStatusesFailWhenTheyCannotBeRead(t *testing.T) {
 	st, wtID := newBrokenStoreFixture(t)
 	ctx := context.Background()
-	view := wt.View{Worktree: cliout.Worktree{Stores: []cliout.Store{{ID: "app", Engine: "mysql", Name: "app_feat"}}}}
+	view := worktree.View{Worktree: cli_out.Worktree{Stores: []cli_out.Store{{ID: "app", Engine: "mysql", Name: "app_feat"}}}}
 	dropTable(t, st, "events")
 	if _, err := storeStatuses(ctx, st, wtID, view); err == nil {
 		t.Fatal("an unreadable event log must fail the store status, not print no builds")

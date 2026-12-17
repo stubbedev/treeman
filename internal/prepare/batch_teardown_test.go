@@ -10,14 +10,14 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 )
 
-// countingConn is a fake engineconn.Conn that counts dials at the
+// countingConn is a fake engine_conn.Conn that counts dials at the
 // connect-func level (the pool, not the conn, is under test) and
 // records every dropped name.
 type countingConn struct {
@@ -67,14 +67,14 @@ func TestBatchTeardownReusesConnections(t *testing.T) {
 			"postgres": {Engine: "postgres", Name: "app_{slug}"},
 		},
 	}
-	// Both engines count as configured: engineconn.Configured is
+	// Both engines count as configured: engine_conn.Configured is
 	// still consulted, so force it by declaring connections.
 	cfg.Connections.Mysql = &config.MysqlConn{Host: "127.0.0.1", Port: 3306}
 	cfg.Connections.Postgres = &config.PostgresConn{Host: "127.0.0.1", Port: 5432}
 
 	var dials atomic.Int64
 	dropped := &[]string{}
-	fakeConnect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	fakeConnect := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		dials.Add(1)
 		return countingConn{dropped: dropped}, true, nil
 	}
@@ -132,7 +132,7 @@ func TestBatchTeardownFailureIsolation(t *testing.T) {
 		Connections: config.ConnectionsConfig{Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 3306}},
 	}
 	dropped := &[]string{}
-	fakeConnect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	fakeConnect := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		return countingConn{dropped: dropped}, true, nil
 	}
 
@@ -160,7 +160,7 @@ func TestBatchTeardownReportsFailingSlugAndEngine(t *testing.T) {
 		Connections: config.ConnectionsConfig{Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 3306}},
 	}
 	server := newServer("app_a", "app_b", "app_c")
-	fakeConnect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	fakeConnect := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		return failingDropConn{serverConn: server, fail: "app_b"}, true, nil
 	}
 
@@ -197,7 +197,7 @@ func TestBatchTeardownDialsADownEngineOnce(t *testing.T) {
 	errDown := errors.New("connection refused")
 	dials := map[engine.Family]int{}
 	server := newServer("app_a", "app_b", "app_c")
-	fakeConnect := func(_ context.Context, _ *config.Config, fam engine.Family, _ string) (engineconn.Conn, bool, error) {
+	fakeConnect := func(_ context.Context, _ *config.Config, fam engine.Family, _ string) (engine_conn.Conn, bool, error) {
 		dials[fam]++
 		if fam == engine.FamilyMySQL {
 			return nil, true, errDown

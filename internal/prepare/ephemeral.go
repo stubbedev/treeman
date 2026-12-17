@@ -17,18 +17,18 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/db/dumpload"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/db/dump_load"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/migrations/runner"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 const ephemeralSlug = "treeman_ephemeral"
@@ -121,8 +121,8 @@ func buildPrivateTemplate(ctx context.Context, a ephemeralArgs) (Outcome, error)
 }
 
 func ephemeralSpec(ctx context.Context, shared *dbmysql.Driver, conn config.MysqlConn) (ephemeral.Spec, error) {
-	opts := containerip.FromRef(conn.ContainerRef, 0)
-	image, err := containerip.Image(ctx, opts)
+	opts := container_ip.FromRef(conn.ContainerRef, 0)
+	image, err := container_ip.Image(ctx, opts)
 	if err != nil {
 		return ephemeral.Spec{}, fmt.Errorf("read the image of the shared mysql container: %w", err)
 	}
@@ -177,7 +177,7 @@ func ensureTemplateDatadir(ctx context.Context, a ephemeralArgs, spec ephemeral.
 	if _, err := os.Stat(dir); err == nil {
 		return dir, a.st.TouchMysqlTemplate(ctx, fingerprint, a.repoID)
 	}
-	unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, dir, nil)
+	unlock, err := worktree_lock.Acquire(ctx, worktree_lock.EphemeralTemplate, dir, nil)
 	if err != nil {
 		return "", fmt.Errorf("wait for the ephemeral template build of %s: %w", dir, err)
 	}
@@ -199,7 +199,7 @@ func ensureTemplateDatadir(ctx context.Context, a ephemeralArgs, spec ephemeral.
 	a.event(ctx, store.LevelInfo, store.EvtEphemeralTemplateStart,
 		fmt.Sprintf("engine=%s source=%s fingerprint=%s base=%s", a.d.Engine, a.sourceDB, fingerprint, baseName(base)),
 		map[string]string{"fingerprint": fingerprint, "base": base})
-	tmp, err := snapshot.TemplateBuildDir(fingerprint, runid.New())
+	tmp, err := snapshot.TemplateBuildDir(fingerprint, run_id.New())
 	if err != nil {
 		return "", err
 	}
@@ -246,7 +246,7 @@ func pinTemplateDatadir(ctx context.Context, fingerprint string) (dir string, un
 		return "", nil, err
 	}
 	unpin = snapshot.Pin(fingerprint)
-	unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, dir, nil)
+	unlock, err := worktree_lock.Acquire(ctx, worktree_lock.EphemeralTemplate, dir, nil)
 	if err != nil {
 		unpin()
 		return "", nil, fmt.Errorf("wait for a sweep of the ancestor datadir %s: %w", dir, err)
@@ -337,7 +337,7 @@ func loadTemplateSource(ctx context.Context, a ephemeralArgs, drv *dbmysql.Drive
 		return err
 	}
 	for _, dr := range dumps {
-		if _, err := dumpload.LoadMySQL(ctx, drv.DB, conn, source, dr.Path); err != nil {
+		if _, err := dump_load.LoadMySQL(ctx, drv.DB, conn, source, dr.Path); err != nil {
 			return fmt.Errorf("load dump %s: %w", dr.Path, err)
 		}
 	}

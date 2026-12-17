@@ -1,7 +1,7 @@
 // Command treeman-gen-docs walks the urfave/cli v3 command tree
 // declared by treeman.App() and emits a markdown CLI reference to
 // `docs/cli.md`, and the JSON every command prints with --json, from
-// the pkg/cliout types the commands declare, to `docs/cli-json.md`.
+// the pkg/cli_out types the commands declare, to `docs/cli-json.md`.
 // Wired into `just sync-docs` so PRs catch doc drift.
 //
 // The output is intentionally human-curated-looking (collapsible
@@ -19,7 +19,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/cmd/treeman/cmd"
-	"github.com/stubbedev/treeman/internal/treemanapp"
+	"github.com/stubbedev/treeman/internal/treeman_app"
 )
 
 // shellIntegrationSection is appended to docs/cli.md so the
@@ -105,7 +105,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: treeman-gen-docs <cli.md> <cli-json.md>")
 		os.Exit(2)
 	}
-	app := treemanapp.New()
+	app := treeman_app.New()
 	var b strings.Builder
 	b.WriteString("# CLI reference\n\n")
 	b.WriteString("Auto-generated from the `treeman` binary's command tree.\n")

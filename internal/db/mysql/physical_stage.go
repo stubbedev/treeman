@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/ident"
 )
 
@@ -76,8 +76,8 @@ func (d *Driver) resolveStageTarget(ctx context.Context, template string) (
 	if d.cfg.Container == "" && d.cfg.ComposeService == "" {
 		return "", "", "", "", nil, &physicalSkippedError{reason: "no ContainerRef on connections.mysql"}, nil
 	}
-	opts := containerip.FromRef(d.cfg.ContainerRef, 0)
-	cid, cerr := containerip.ContainerID(ctx, opts)
+	opts := container_ip.FromRef(d.cfg.ContainerRef, 0)
+	cid, cerr := container_ip.ContainerID(ctx, opts)
 	if cerr != nil {
 		return "", "", "", "", nil, &physicalSkippedError{reason: "container not resolvable: " + cerr.Error()}, nil
 	}
@@ -390,14 +390,14 @@ func (d *Driver) dropStage(ctx context.Context, template string) error {
 	if d.cfg.Container == "" && d.cfg.ComposeService == "" {
 		return nil
 	}
-	opts := containerip.FromRef(d.cfg.ContainerRef, 0)
+	opts := container_ip.FromRef(d.cfg.ContainerRef, 0)
 	engineBin := opts.EngineBin()
 	if _, err := exec.LookPath(engineBin); errors.Is(err, exec.ErrNotFound) {
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("remove the tablespace stage of %s: look up %s: %w", template, engineBin, err)
 	}
-	cid, err := containerip.ContainerID(ctx, opts)
+	cid, err := container_ip.ContainerID(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("remove the tablespace stage of %s: resolve the mysql container: %w", template, err)
 	}

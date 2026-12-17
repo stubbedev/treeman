@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/fakeserver"
+	"github.com/stubbedev/treeman/internal/db/fake_server"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 )
 
@@ -50,13 +50,13 @@ func TestConnectClassifiesPingFailures(t *testing.T) {
 		handle func(net.Conn)
 		reason reachability.Reason
 	}{
-		{"connection dropped", fakeserver.Close, reachability.HandshakeDropped},
+		{"connection dropped", fake_server.Close, reachability.HandshakeDropped},
 		{"loading the dataset", replyWith("-LOADING Redis is loading the dataset in memory\r\n"), reachability.Starting},
 		{"authentication required", replyWith("-NOAUTH Authentication required.\r\n"), 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			host, port := fakeserver.Start(t, tc.handle)
+			host, port := fake_server.Start(t, tc.handle)
 			url := "redis://" + net.JoinHostPort(host, strconv.Itoa(int(port))) + "/0?max_retries=-1&protocol=2"
 			_, err := Connect(t.Context(), config.RedisConn{URL: url})
 			if err == nil {

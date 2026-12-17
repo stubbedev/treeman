@@ -10,7 +10,7 @@ import (
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 type lockFixture struct {
@@ -60,7 +60,7 @@ func newLockFixture(t *testing.T) lockFixture {
 // the lock is released, and returns op's error once it is.
 func waitsForPrepareLock(t *testing.T, f lockFixture, op func() error) error {
 	t.Helper()
-	release, err := wtlock.Acquire(context.Background(), wtlock.Prepare, f.wt, nil)
+	release, err := worktree_lock.Acquire(context.Background(), worktree_lock.Prepare, f.wt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,10 +5,10 @@ import (
 	"fmt"
 
 	"github.com/stubbedev/treeman/internal/db/ident"
-	"github.com/stubbedev/treeman/internal/db/rowcount"
+	"github.com/stubbedev/treeman/internal/db/row_count"
 )
 
-// nonEmptyTables lists up to rowcount.SampleLimit of `db`'s tables —
+// nonEmptyTables lists up to row_count.SampleLimit of `db`'s tables —
 // the ones pg_class estimates (reltuples) are smallest but non-empty.
 // Estimates only PICK the sample; exact counts decide.
 func (d *Driver) nonEmptyTables(ctx context.Context, db string) ([]string, error) {
@@ -17,7 +17,7 @@ func (d *Driver) nonEmptyTables(ctx context.Context, db string) ([]string, error
 		JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = $1 AND c.relkind = 'r' AND c.reltuples > 0
 		ORDER BY c.reltuples ASC
-		LIMIT $2`, db, rowcount.SampleLimit)
+		LIMIT $2`, db, row_count.SampleLimit)
 	if err != nil {
 		return nil, fmt.Errorf("row-count sample list %s: %w", db, err)
 	}
@@ -59,7 +59,7 @@ func (d *Driver) RowCountSample(ctx context.Context, db string) (map[string]int6
 	if err := ident.ValidatePostgres(db); err != nil {
 		return nil, err
 	}
-	return rowcount.Sample(ctx, d.nonEmptyTables, d.countOf, db)
+	return row_count.Sample(ctx, d.nonEmptyTables, d.countOf, db)
 }
 
 // RowCountsFor returns exact row counts for the NAMED tables in `db`.
@@ -69,5 +69,5 @@ func (d *Driver) RowCountsFor(ctx context.Context, db string, tables []string) (
 	if err := ident.ValidatePostgres(db); err != nil {
 		return nil, err
 	}
-	return rowcount.CountsFor(ctx, d.countOf, db, tables)
+	return row_count.CountsFor(ctx, d.countOf, db, tables)
 }

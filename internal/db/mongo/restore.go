@@ -17,8 +17,8 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/db/dumpload"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/db/dump_load"
 )
 
 // Restore loads a `mongodump --archive` archive into `targetDB`. It
@@ -40,18 +40,18 @@ import (
 // path FAILURES (CLI ran but exited non-zero) are downgraded to a
 // warn log + fall-through, so a dev box missing mongorestore can
 // never block a cold build.
-func Restore(ctx context.Context, conn *config.MongoConn, targetDB, sourceDB, dumpPath string) (dumpload.LoadStrategy, error) {
+func Restore(ctx context.Context, conn *config.MongoConn, targetDB, sourceDB, dumpPath string) (dump_load.LoadStrategy, error) {
 	if ok, err := tryDockerExecMongoRestore(ctx, conn, targetDB, sourceDB, dumpPath); ok {
-		return dumpload.StrategyDockerExec, nil
+		return dump_load.StrategyDockerExec, nil
 	} else if err != nil {
 		slog.Warn("mongo restore fast path (docker exec) failed; falling through", "error", err)
 	}
 	if ok, err := tryNativeCLIMongoRestore(ctx, conn, targetDB, sourceDB, dumpPath); ok {
-		return dumpload.StrategyNativeCLI, nil
+		return dump_load.StrategyNativeCLI, nil
 	} else if err != nil {
 		slog.Warn("mongo restore fast path (native CLI) failed; falling through", "error", err)
 	}
-	return dumpload.StrategyWire, restoreViaDriver(ctx, conn, targetDB, sourceDB, dumpPath)
+	return dump_load.StrategyWire, restoreViaDriver(ctx, conn, targetDB, sourceDB, dumpPath)
 }
 
 // tryDockerExecMongoRestore runs mongorestore INSIDE the engine
@@ -62,8 +62,8 @@ func tryDockerExecMongoRestore(ctx context.Context, conn *config.MongoConn, targ
 	if conn == nil || (conn.Container == "" && conn.ComposeService == "") {
 		return false, nil
 	}
-	opts := containerip.FromRef(conn.ContainerRef, 0)
-	cid, cerr := containerip.ContainerID(ctx, opts)
+	opts := container_ip.FromRef(conn.ContainerRef, 0)
+	cid, cerr := container_ip.ContainerID(ctx, opts)
 	if cerr != nil {
 		return false, nil
 	}
@@ -83,12 +83,12 @@ func tryDockerExecMongoRestore(ctx context.Context, conn *config.MongoConn, targ
 	if sourceDB != "" && sourceDB != targetDB {
 		args = append(args, "--nsFrom="+sourceDB+".*", "--nsTo="+targetDB+".*")
 	}
-	rc, format, oerr := dumpload.OpenDump(dumpPath)
+	rc, format, oerr := dump_load.OpenDump(dumpPath)
 	if oerr != nil {
 		return false, oerr
 	}
 	defer func() { _ = rc.Close() }()
-	if format == dumpload.FormatGzip {
+	if format == dump_load.FormatGzip {
 		args = append(args, "--gzip")
 	}
 	cmd := exec.CommandContext(ctx, engineBin, args...)
@@ -119,16 +119,16 @@ func tryNativeCLIMongoRestore(ctx context.Context, conn *config.MongoConn, targe
 	if sourceDB != "" && sourceDB != targetDB {
 		args = append(args, "--nsFrom="+sourceDB+".*", "--nsTo="+targetDB+".*")
 	}
-	rc, format, err := dumpload.OpenDump(dumpPath)
+	rc, format, err := dump_load.OpenDump(dumpPath)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = rc.Close() }()
 	var cmd *exec.Cmd
 	switch format {
-	case dumpload.FormatNone:
+	case dump_load.FormatNone:
 		cmd = exec.CommandContext(ctx, "mongorestore", append(args, "--archive="+dumpPath)...)
-	case dumpload.FormatGzip:
+	case dump_load.FormatGzip:
 		// mongorestore handles gzip natively — let it do the work.
 		cmd = exec.CommandContext(ctx, "mongorestore", append(args, "--archive="+dumpPath, "--gzip")...)
 	default:
@@ -159,7 +159,7 @@ const restoreBatchSize = 500
 // restoreViaDriver is the pure-Go wire-protocol fallback. It parses
 // the `mongodump --archive` stream itself and loads every doc via the
 // official mongo Go driver, which speaks the same BSON wire protocol
-// the CLI does. Compression is auto-detected via dumpload.OpenDump.
+// the CLI does. Compression is auto-detected via dump_load.OpenDump.
 //
 // Semantics (mirroring `mongorestore --drop` where possible):
 //   - Docs batch-insert into `_tmload_<coll>` staging collections; on
@@ -185,7 +185,7 @@ func restoreViaDriver(ctx context.Context, conn *config.MongoConn, targetDB, sou
 	}
 	defer func() { _ = client.Disconnect(ctx) }()
 
-	rc, _, err := dumpload.OpenDump(dumpPath)
+	rc, _, err := dump_load.OpenDump(dumpPath)
 	if err != nil {
 		return err
 	}

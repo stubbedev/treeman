@@ -9,9 +9,9 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -24,7 +24,7 @@ import (
 const syncStatusFlagName = "status"
 
 func SyncCmd() *cli.Command {
-	cmd := withResult[cliout.Sync](&cli.Command{
+	cmd := withResult[cli_out.Sync](&cli.Command{
 		Name:  "sync",
 		Usage: "Fetch and advance worktrees to upstream",
 		Flags: []cli.Flag{
@@ -55,10 +55,10 @@ func SyncCmd() *cli.Command {
 			for _, e := range resp.SyncErrors {
 				out.Warn("%s", e)
 			}
-			doc := cliout.Sync{Repos: rpc.SyncReposJSON(resp.SyncedRepos), Errors: cliout.Strings(resp.SyncErrors)}
+			doc := cli_out.Sync{Repos: rpc.SyncReposJSON(resp.SyncedRepos), Errors: cli_out.Strings(resp.SyncErrors)}
 			return out.Result(doc, func(w io.Writer) { renderSyncStatuses(out, w, resp.SyncedRepos) })
 		},
-	}, variant[[]cliout.SyncRepo](syncStatusFlagName))
+	}, variant[[]cli_out.SyncRepo](syncStatusFlagName))
 	return withSeeAlso(withExamples(withArgs(cmd, optionalPathSpec),
 		`treeman worktree sync`,
 		`treeman worktree sync --all`,
@@ -73,7 +73,7 @@ func SyncCmd() *cli.Command {
 func resolveSyncTarget(path string, all bool) (string, error) {
 	switch {
 	case path != "" && all:
-		return "", clierr.Usagef("--all and a path (%s) are mutually exclusive", path)
+		return "", cli_err.Usagef("--all and a path (%s) are mutually exclusive", path)
 	case all:
 		return "", nil
 	case path != "":

@@ -9,7 +9,7 @@ import (
 
 	ini "gopkg.in/ini.v1"
 
-	"github.com/stubbedev/treeman/internal/atomicfile"
+	"github.com/stubbedev/treeman/internal/atomic_file"
 )
 
 // PatchTOMLFile sets each (dotted-path, value) pair inside the TOML
@@ -38,7 +38,7 @@ func PatchTOMLFile(path string, pairs map[string]string) (Outcome, error) {
 	if !changed {
 		return Unchanged, nil
 	}
-	if err := atomicfile.Write(path, []byte(out), 0o644); err != nil {
+	if err := atomic_file.Write(path, []byte(out), 0o644); err != nil {
 		return Updated, err
 	}
 	return Updated, nil
@@ -84,7 +84,7 @@ func PatchINIFile(path string, pairs map[string]string) (Outcome, error) {
 	if !changed {
 		return Unchanged, nil
 	}
-	if err := atomicfile.Write(path, []byte(out), 0o644); err != nil {
+	if err := atomic_file.Write(path, []byte(out), 0o644); err != nil {
 		return Updated, err
 	}
 	return Updated, nil

@@ -14,13 +14,13 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -42,7 +42,7 @@ func ServiceCmd() *cli.Command {
 }
 
 func serviceListCmd() *cli.Command {
-	return withSeeAlso(withExamples(withArgs(withResult[[]cliout.ServiceStatus](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[[]cli_out.ServiceStatus](&cli.Command{
 		Name:          "ls",
 		Usage:         "List services and their state",
 		ShellComplete: completeWorktrees,
@@ -53,7 +53,7 @@ func serviceListCmd() *cli.Command {
 			selector := worktreeArgSpec.first(c)
 			all := c.Bool("all")
 			if all && selector != "" {
-				return clierr.Usagef("--all and a worktree argument are mutually exclusive")
+				return cli_err.Usagef("--all and a worktree argument are mutually exclusive")
 			}
 			req := rpc.Request{Method: rpc.MethodServiceList, ServiceList: &rpc.ServiceListArgs{}}
 			if !all {
@@ -90,7 +90,7 @@ func serviceRestartCmd() *cli.Command {
 }
 
 func serviceActionCmd(name, usage, label string) *cli.Command {
-	return withSeeAlso(withExamples(withArgs(withResult[[]cliout.ServiceStatus](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[[]cli_out.ServiceStatus](&cli.Command{
 		Name:          name,
 		Usage:         usage,
 		ShellComplete: completeServiceNames,
@@ -143,11 +143,11 @@ func serviceLogsCmd() *cli.Command {
 		Action: func(ctx context.Context, c *cli.Command) error {
 			name := c.Args().First()
 			if !config.ServiceIDPattern.MatchString(name) {
-				return clierr.Usagef("invalid service name %q", name)
+				return cli_err.Usagef("invalid service name %q", name)
 			}
 			selector := serviceLogsSpec.at(c, 1)
 			if n := c.Int("n"); n < 0 {
-				return clierr.Usagef("--n must be zero or positive, got %d", n)
+				return cli_err.Usagef("--n must be zero or positive, got %d", n)
 			}
 			st, err := openSharedStore(ctx)
 			if err != nil {
@@ -166,7 +166,7 @@ func serviceLogsCmd() *cli.Command {
 				return err
 			}
 			if _, ok := cfg.Services[name]; !ok {
-				return clierr.Classify(clierr.KindNotFound, fmt.Errorf("unknown service %q in %s", name, row.Path))
+				return cli_err.Classify(cli_err.KindNotFound, fmt.Errorf("unknown service %q in %s", name, row.Path))
 			}
 			logPath := services.LogPath(row.ID, name)
 			out := ui.OutputFrom(ctx)
@@ -174,7 +174,7 @@ func serviceLogsCmd() *cli.Command {
 				lines, err := services.TailLines(logPath, c.Int("n"))
 				if err != nil {
 					if errors.Is(err, os.ErrNotExist) {
-						return clierr.Classify(clierr.KindNotFound,
+						return cli_err.Classify(cli_err.KindNotFound,
 							fmt.Errorf("no log file for service %q in %s at %s", name, row.Path, logPath))
 					}
 					return fmt.Errorf("logs of service %s in %s: %w", name, row.Path, err)
@@ -195,7 +195,7 @@ func serviceLogsCmd() *cli.Command {
 var serviceOpenSpec = argsSpec{usage: "[name] " + worktreeArgUsage, max: 2}
 
 func serviceOpenCmd() *cli.Command {
-	return withSeeAlso(withExamples(withArgs(withResult[cliout.ServiceURL](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[cli_out.ServiceURL](&cli.Command{
 		Name:          "open",
 		Usage:         "Print the URL of a service",
 		ShellComplete: completeServiceNames,
@@ -232,7 +232,7 @@ func serviceOpenCmd() *cli.Command {
 				return err
 			}
 			url := fmt.Sprintf("http://localhost:%d", chosen.Port)
-			doc := cliout.ServiceURL{Worktree: row.Path, Service: chosen.Name, URL: url}
+			doc := cli_out.ServiceURL{Worktree: row.Path, Service: chosen.Name, URL: url}
 			out := ui.OutputFrom(ctx)
 			return out.Result(doc, func(w io.Writer) { _, _ = fmt.Fprintln(w, url) })
 		},
@@ -250,7 +250,7 @@ func chooseServiceToOpen(statuses []rpc.ServiceStatus, name, worktree string) (r
 			}
 			return s, nil
 		}
-		return rpc.ServiceStatus{}, clierr.Classify(clierr.KindNotFound,
+		return rpc.ServiceStatus{}, cli_err.Classify(cli_err.KindNotFound,
 			fmt.Errorf("unknown service %q in %s", name, worktree))
 	}
 	for _, s := range statuses {
@@ -258,7 +258,7 @@ func chooseServiceToOpen(statuses []rpc.ServiceStatus, name, worktree string) (r
 			return s, nil
 		}
 	}
-	return rpc.ServiceStatus{}, clierr.Classify(clierr.KindNotFound,
+	return rpc.ServiceStatus{}, cli_err.Classify(cli_err.KindNotFound,
 		fmt.Errorf("no service with a port is declared in %s", worktree))
 }
 
@@ -352,7 +352,7 @@ func completeServiceNames(ctx context.Context, c *cli.Command) {
 	}
 }
 
-func renderServiceTable(out *ui.Output, statuses []cliout.ServiceStatus, all bool) {
+func renderServiceTable(out *ui.Output, statuses []cli_out.ServiceStatus, all bool) {
 	if len(statuses) == 0 {
 		return
 	}
@@ -385,7 +385,7 @@ func optionalIntCell(v *int64) string {
 	return strconv.FormatInt(*v, 10)
 }
 
-func serviceSinceCell(t *cliout.Time) string {
+func serviceSinceCell(t *cli_out.Time) string {
 	if t == nil {
 		return "—"
 	}
@@ -499,7 +499,7 @@ func followServiceLog(ctx context.Context, w io.Writer, path string, initial int
 		return err
 	}
 	if l.f == nil {
-		return clierr.Classify(clierr.KindNotFound, fmt.Errorf("no log at %s", path))
+		return cli_err.Classify(cli_err.KindNotFound, fmt.Errorf("no log at %s", path))
 	}
 	if err := l.printInitial(initial); err != nil {
 		return err

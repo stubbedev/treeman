@@ -7,9 +7,9 @@ import (
 	"slices"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -22,7 +22,7 @@ func PurgeMainDatabases(
 	st *store.Store,
 	slots *CloneSlots,
 ) (int, error) {
-	return purgeMainDatabasesVia(ctx, cfg, repoRoot, repoID, st, engineconn.Connect, slots)
+	return purgeMainDatabasesVia(ctx, cfg, repoRoot, repoID, st, engine_conn.Connect, slots)
 }
 
 func purgeMainDatabasesVia(
@@ -34,11 +34,11 @@ func purgeMainDatabasesVia(
 	connect connectFunc,
 	slots *CloneSlots,
 ) (int, error) {
-	branches, err := gitcmd.LocalBranches(ctx, repoRoot)
+	branches, err := git_cmd.LocalBranches(ctx, repoRoot)
 	if err != nil {
 		return 0, fmt.Errorf("purge main databases of %s: %w", repoRoot, err)
 	}
-	if current := gitenv.DetectBranch(ctx, repoRoot); current != "" {
+	if current := git_env.DetectBranch(ctx, repoRoot); current != "" {
 		branches[current] = struct{}{}
 	}
 	cfg = cfg.ForMain()

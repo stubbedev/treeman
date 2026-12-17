@@ -10,7 +10,7 @@ import (
 
 	"github.com/mattn/go-isatty"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 // Answer is what a confirmation means when the user just presses Enter.
@@ -75,7 +75,7 @@ func requireConfirmation(env promptEnv, question string, def Answer, details []s
 		return err
 	}
 	if !confirmed {
-		return clierr.Classify(clierr.KindConflict, fmt.Errorf("declined: %s", question))
+		return cli_err.Classify(cli_err.KindConflict, fmt.Errorf("declined: %s", question))
 	}
 	return nil
 }
@@ -92,7 +92,7 @@ func confirm(env promptEnv, question string, def Answer, details []string) (bool
 		for _, d := range details {
 			b.WriteString("\n  " + d)
 		}
-		return false, clierr.Usagef("%s", b.String())
+		return false, cli_err.Usagef("%s", b.String())
 	}
 	writeDetails(env.out, details)
 	_, _ = fmt.Fprint(env.out, Yellow(SymWarn)+" "+question+" "+choices(def)+": ")

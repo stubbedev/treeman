@@ -16,11 +16,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/internal/sunpath"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/sun_path"
 
-	"github.com/stubbedev/treeman/pkg/cliout"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/pkg/cli_out"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 // ErrDaemonUnreachable wraps a dial failure — the daemon socket could
@@ -31,13 +31,13 @@ import (
 // the daemon's writer. Only the former is safe to retry locally. It
 // carries the daemon_unavailable code, so a command that fails with it
 // exits with that code's status.
-var ErrDaemonUnreachable error = &CodedError{Code: cliout.CodeDaemonUnavailable, Message: "daemon unreachable"}
+var ErrDaemonUnreachable error = &CodedError{Code: cli_out.CodeDaemonUnavailable, Message: "daemon unreachable"}
 
 // CodedError is a failure with its stable error code, as treemand
 // reports it over the socket, so the class of a failure survives the
 // process boundary.
 type CodedError struct {
-	Code    cliout.ErrorCode
+	Code    cli_out.ErrorCode
 	Message string
 }
 
@@ -46,7 +46,7 @@ func (e *CodedError) Error() string {
 }
 
 // ErrorCode is the stable error code of e.
-func (e *CodedError) ErrorCode() cliout.ErrorCode {
+func (e *CodedError) ErrorCode() cli_out.ErrorCode {
 	return e.Code
 }
 
@@ -127,11 +127,11 @@ func (e *SocketPathTooLongError) Error() string {
 func (e *SocketPathTooLongError) Unwrap() error { return e.Err }
 
 func (e *SocketPathTooLongError) Remedy() string {
-	return fmt.Sprintf("%s (at most %d bytes)", e.Fix, sunpath.Max)
+	return fmt.Sprintf("%s (at most %d bytes)", e.Fix, sun_path.Max)
 }
 
 func checkedSocketPath(path, fix string) (string, error) {
-	if err := sunpath.Check(path); err != nil {
+	if err := sun_path.Check(path); err != nil {
 		return "", &SocketPathTooLongError{Err: err, Fix: fix}
 	}
 	return path, nil
@@ -571,11 +571,11 @@ func CurrentRequester() *Requester {
 // PayloadJSON carries the task-specific structured result (e.g. prepare
 // outcomes) for callers that asked for --json.
 type TaskResult struct {
-	Type        string           `json:"type"`
-	OK          bool             `json:"ok"`
-	Message     string           `json:"message,omitempty"`
-	Code        cliout.ErrorCode `json:"code,omitempty"`
-	PayloadJSON string           `json:"payload_json,omitempty"`
+	Type        string            `json:"type"`
+	OK          bool              `json:"ok"`
+	Message     string            `json:"message,omitempty"`
+	Code        cli_out.ErrorCode `json:"code,omitempty"`
+	PayloadJSON string            `json:"payload_json,omitempty"`
 }
 
 // ─────────────────────────── Response ───────────────────────────
@@ -600,7 +600,7 @@ func (r Response) Failure() error {
 // code so the receiving CLI exits with the same status as it would for
 // err in-process.
 func ErrorResponse(err error) Response {
-	return Response{Kind: KindError, Message: err.Error(), Code: clierr.Code(err)}
+	return Response{Kind: KindError, Message: err.Error(), Code: cli_err.Code(err)}
 }
 
 // Response kinds. Wire shape: {"kind": "ok", ...}.
@@ -661,8 +661,8 @@ type Response struct {
 	// per matching event.
 	Event *EventEnvelope `json:"event,omitempty"`
 	// Error
-	Message string           `json:"message,omitempty"`
-	Code    cliout.ErrorCode `json:"code,omitempty"`
+	Message string            `json:"message,omitempty"`
+	Code    cli_out.ErrorCode `json:"code,omitempty"`
 }
 
 // DaemonStateSnapshot is the rich runtime view returned by
@@ -758,12 +758,12 @@ func SubscribeEvents(ctx context.Context, args EventSubscribeArgs) (<-chan Event
 		_ = conn.Close()
 	}
 
-	safego.Go("rpc:subscribe:closer", "", func() {
+	safe_go.Go("rpc:subscribe:closer", "", func() {
 		<-subCtx.Done()
 		_ = conn.Close()
 	})
 
-	safego.Go("rpc:subscribe:read", "", func() {
+	safe_go.Go("rpc:subscribe:read", "", func() {
 		defer close(out)
 		defer cancel()
 		for {

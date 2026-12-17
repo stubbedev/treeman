@@ -731,7 +731,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Enabled toggles main-wt enrollment for this repo. Default false\n— every existing install sees zero behaviour change until the\nflag is set. Once true, the daemon ensures a worktrees row with\nis_main=1 exists for the repo, spawns the per-wt HEAD + file\nwatchers against the repo root, and re-runs prepare on every\nbranch switch."
+          "description": "Enabled toggles main-worktree enrollment for this repo. Default false\n— every existing install sees zero behaviour change until the\nflag is set. Once true, the daemon ensures a worktrees row with\nis_main=1 exists for the repo, spawns the per-worktree HEAD + file\nwatchers against the repo root, and re-runs prepare on every\nbranch switch."
         }
       },
       "additionalProperties": false,
@@ -1617,7 +1617,7 @@
         "pattern": "^[a-z][a-z0-9_]*$"
       },
       "type": "object",
-      "description": "Ports declares per-worktree port slots. Each entry is a named\nslot with a port range; treeman allocates a free port per slot\nat `worktree create` time and exposes it via the `{port.\u003cslot\u003e}`\ntemplate token (usable in `files.\u003cpath\u003e.set` values and step\n`env` values) and the TREEMAN_PORT_\u003cSLOT\u003e variable of hooks.\nPersisted in SQLite so the assignment survives across daemon\nrestarts; freed on `worktree delete`.\n\nUse slot names that match the role they fill in your app (e.g.\n`octane`, `webpack`, `reverb`) — the name shows up in every\n`{port.\u003cslot\u003e}` reference and in `wt show` output. A slot name\nmatches ^[a-z][a-z0-9_]*$, like a store id."
+      "description": "Ports declares per-worktree port slots. Each entry is a named\nslot with a port range; treeman allocates a free port per slot\nat `worktree create` time and exposes it via the `{port.\u003cslot\u003e}`\ntemplate token (usable in `files.\u003cpath\u003e.set` values and step\n`env` values) and the TREEMAN_PORT_\u003cSLOT\u003e variable of hooks.\nPersisted in SQLite so the assignment survives across daemon\nrestarts; freed on `worktree delete`.\n\nUse slot names that match the role they fill in your app (e.g.\n`octane`, `webpack`, `reverb`) — the name shows up in every\n`{port.\u003cslot\u003e}` reference and in `worktree show` output. A slot name\nmatches ^[a-z][a-z0-9_]*$, like a store id."
     },
     "services": {
       "additionalProperties": {

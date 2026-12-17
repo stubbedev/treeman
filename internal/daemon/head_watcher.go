@@ -12,7 +12,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/git_env"
 )
 
 // HeadWatcher tails `.git/HEAD` (resolved through the gitlink for
@@ -50,7 +50,7 @@ const indexName = "index"
 // gitlink case where `.git` is a regular file pointing at
 // `<common-dir>/worktrees/<name>/`).
 func resolveHeadPath(worktreePath string) (string, error) {
-	return gitenv.HeadPath(worktreePath)
+	return git_env.HeadPath(worktreePath)
 }
 
 // NewHeadWatcher constructs a HeadWatcher. onIndex, when non-nil, runs

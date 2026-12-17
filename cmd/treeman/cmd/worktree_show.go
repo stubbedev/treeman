@@ -14,19 +14,19 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 const worktreeFieldLabelWidth = 10
 
 func wtShow() *cli.Command {
-	return withSeeAlso(withExamples(withArgs(withResult[cliout.Worktree](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[cli_out.Worktree](&cli.Command{
 		Name:          "show",
 		Usage:         "Show a worktree's identity, ports and stores",
 		Description:   "Defaults to the worktree containing the current directory.",
@@ -51,7 +51,7 @@ func showWorktree(ctx context.Context, target string) error {
 	if err != nil {
 		return err
 	}
-	view, err := wt.ViewOf(ctx, st, row.ID)
+	view, err := worktree.ViewOf(ctx, st, row.ID)
 	if err != nil {
 		return err
 	}
@@ -67,13 +67,13 @@ func showWorktree(ctx context.Context, target string) error {
 	if out.Mode() == ui.ModeJSON {
 		return out.JSON(view.Worktree)
 	}
-	selector := cmp.Or(target, wt.SelectorCwd)
+	selector := cmp.Or(target, worktree.SelectorCwd)
 	return out.Result(view.Worktree, func(w io.Writer) {
 		_, _ = io.WriteString(w, renderWorktreeCard(view, selector, out.Mode(), time.Now()))
 	})
 }
 
-func listWorktreeServices(ctx context.Context, wtPath string) ([]cliout.ServiceStatus, string, error) {
+func listWorktreeServices(ctx context.Context, wtPath string) ([]cli_out.ServiceStatus, string, error) {
 	resp, err := rpc.Call(ctx, rpc.Request{
 		Method:      rpc.MethodServiceList,
 		ServiceList: &rpc.ServiceListArgs{WorktreePath: wtPath},
@@ -93,7 +93,7 @@ func listWorktreeServices(ctx context.Context, wtPath string) ([]cliout.ServiceS
 	return rpc.ServiceStatusesJSON(resp.Services), "", nil
 }
 
-func renderWorktreeCard(view wt.View, selector string, mode ui.Mode, now time.Time) string {
+func renderWorktreeCard(view worktree.View, selector string, mode ui.Mode, now time.Time) string {
 	style := func(fn func(string) string) func(string) string {
 		if mode == ui.ModeHuman {
 			return fn
@@ -171,7 +171,7 @@ func writeField(b *strings.Builder, dim func(string) string, label, value string
 	fmt.Fprintf(b, "  %s%s\n", dim(padRight(label, worktreeFieldLabelWidth)), value)
 }
 
-func worktreeSetupLine(view wt.View, now time.Time) string {
+func worktreeSetupLine(view worktree.View, now time.Time) string {
 	if view.Worktree.State == store.StateDormant {
 		if view.CreatedAtMs == 0 {
 			return "dormant"
@@ -225,7 +225,7 @@ func writeWorktreePorts(b *strings.Builder, dim func(string) string, ports map[s
 	}
 }
 
-func writeWorktreeStores(b *strings.Builder, dim func(string) string, view wt.View) {
+func writeWorktreeStores(b *strings.Builder, dim func(string) string, view worktree.View) {
 	stores := view.Worktree.Stores
 	if len(stores) == 0 {
 		return
@@ -250,7 +250,7 @@ func writeWorktreeStores(b *strings.Builder, dim func(string) string, view wt.Vi
 	}
 }
 
-func writeWorktreeServices(b *strings.Builder, dim func(string) string, view wt.View, mode ui.Mode) {
+func writeWorktreeServices(b *strings.Builder, dim func(string) string, view worktree.View, mode ui.Mode) {
 	if view.ServicesNote != "" {
 		writeField(b, dim, "services", view.ServicesNote)
 		return
@@ -288,7 +288,7 @@ func writeWorktreeServices(b *strings.Builder, dim func(string) string, view wt.
 	}
 }
 
-func worktreeStoreDetail(s cliout.Store, d wt.StoreDetail) []string {
+func worktreeStoreDetail(s cli_out.Store, d worktree.StoreDetail) []string {
 	scope := "per worktree"
 	if s.Scope == "branch" {
 		scope = "per branch"
@@ -310,31 +310,31 @@ func worktreeStoreDetail(s cliout.Store, d wt.StoreDetail) []string {
 	return parts
 }
 
-type worktreeFieldAccessor func(view wt.View, field string) (string, bool)
+type worktreeFieldAccessor func(view worktree.View, field string) (string, bool)
 
 var worktreeGetFields = map[string]worktreeFieldAccessor{
-	"path": func(v wt.View, _ string) (string, bool) {
+	"path": func(v worktree.View, _ string) (string, bool) {
 		return v.Worktree.Path, true
 	},
-	"branch": func(v wt.View, _ string) (string, bool) {
+	"branch": func(v worktree.View, _ string) (string, bool) {
 		if v.Worktree.Branch == nil {
 			return "", false
 		}
 		return *v.Worktree.Branch, true
 	},
-	"slug": func(v wt.View, _ string) (string, bool) {
+	"slug": func(v worktree.View, _ string) (string, bool) {
 		return v.Worktree.Slug, true
 	},
-	"id": func(v wt.View, _ string) (string, bool) {
+	"id": func(v worktree.View, _ string) (string, bool) {
 		return strconv.FormatInt(v.Worktree.ID, 10), true
 	},
-	"state": func(v wt.View, _ string) (string, bool) {
+	"state": func(v worktree.View, _ string) (string, bool) {
 		return v.Worktree.State, true
 	},
-	"repo": func(v wt.View, _ string) (string, bool) {
+	"repo": func(v worktree.View, _ string) (string, bool) {
 		return v.Worktree.Repo, true
 	},
-	"port.<slot>": func(v wt.View, field string) (string, bool) {
+	"port.<slot>": func(v worktree.View, field string) (string, bool) {
 		slot, ok := strings.CutPrefix(field, "port.")
 		if !ok {
 			return "", false
@@ -345,7 +345,7 @@ var worktreeGetFields = map[string]worktreeFieldAccessor{
 		}
 		return strconv.Itoa(int(port)), true
 	},
-	"url.<slot>": func(v wt.View, field string) (string, bool) {
+	"url.<slot>": func(v worktree.View, field string) (string, bool) {
 		slot, ok := strings.CutPrefix(field, "url.")
 		if !ok {
 			return "", false
@@ -356,7 +356,7 @@ var worktreeGetFields = map[string]worktreeFieldAccessor{
 		}
 		return fmt.Sprintf("http://localhost:%d", port), true
 	},
-	"store.<id>.name": func(v wt.View, field string) (string, bool) {
+	"store.<id>.name": func(v worktree.View, field string) (string, bool) {
 		id := strings.TrimSuffix(strings.TrimPrefix(field, "store."), ".name")
 		for _, s := range v.Worktree.Stores {
 			if s.ID == id {
@@ -365,7 +365,7 @@ var worktreeGetFields = map[string]worktreeFieldAccessor{
 		}
 		return "", false
 	},
-	"store.<id>.host": func(v wt.View, field string) (string, bool) {
+	"store.<id>.host": func(v worktree.View, field string) (string, bool) {
 		id := strings.TrimSuffix(strings.TrimPrefix(field, "store."), ".host")
 		for _, s := range v.Worktree.Stores {
 			if s.ID == id && s.Host != nil {
@@ -374,7 +374,7 @@ var worktreeGetFields = map[string]worktreeFieldAccessor{
 		}
 		return "", false
 	},
-	"store.<id>.port": func(v wt.View, field string) (string, bool) {
+	"store.<id>.port": func(v worktree.View, field string) (string, bool) {
 		id := strings.TrimSuffix(strings.TrimPrefix(field, "store."), ".port")
 		for _, s := range v.Worktree.Stores {
 			if s.ID == id && s.Port != nil {
@@ -419,7 +419,7 @@ func worktreeFieldTemplates() []string {
 	return out
 }
 
-func worktreeFieldNames(view wt.View) []string {
+func worktreeFieldNames(view worktree.View) []string {
 	var out []string
 	for pattern := range worktreeGetFields {
 		_, _, hasPlaceholder := fieldPatternParts(pattern)
@@ -457,7 +457,7 @@ func worktreeFieldNames(view wt.View) []string {
 
 func wtGet() *cli.Command {
 	description := "Fields:\n  " + strings.Join(worktreeFieldTemplates(), "\n  ")
-	return withSeeAlso(withExamples(withArgs(withResult[[]cliout.WorktreeField](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[[]cli_out.WorktreeField](&cli.Command{
 		Name:          "get",
 		Usage:         "Print one or more facts about a worktree",
 		Description:   description,
@@ -467,7 +467,7 @@ func wtGet() *cli.Command {
 			fields, selector := splitGetArgs(args)
 			for _, field := range fields {
 				if !isWorktreeFieldSyntax(field) {
-					return clierr.Classify(clierr.KindNotFound, fmt.Errorf(
+					return cli_err.Classify(cli_err.KindNotFound, fmt.Errorf(
 						"field %q does not exist; valid fields: %s",
 						field, strings.Join(worktreeFieldTemplates(), ", "),
 					))
@@ -482,11 +482,11 @@ func wtGet() *cli.Command {
 			if err != nil {
 				return err
 			}
-			view, err := wt.ViewOf(ctx, st, row.ID)
+			view, err := worktree.ViewOf(ctx, st, row.ID)
 			if err != nil {
 				return err
 			}
-			values := make([]cliout.WorktreeField, len(fields))
+			values := make([]cli_out.WorktreeField, len(fields))
 			for i, field := range fields {
 				access, ok := worktreeFieldAccessorFor(field)
 				if !ok {
@@ -496,7 +496,7 @@ func wtGet() *cli.Command {
 				if !ok {
 					return unknownFieldError(view, field)
 				}
-				values[i] = cliout.WorktreeField{Name: field, Value: value}
+				values[i] = cli_out.WorktreeField{Name: field, Value: value}
 			}
 			out := ui.OutputFrom(ctx)
 			return out.Result(values, func(w io.Writer) {
@@ -528,8 +528,8 @@ func isWorktreeFieldSyntax(arg string) bool {
 	return strings.HasPrefix(arg, "port.") || strings.HasPrefix(arg, "url.") || strings.HasPrefix(arg, "store.")
 }
 
-func unknownFieldError(view wt.View, field string) error {
-	return clierr.Classify(clierr.KindNotFound, fmt.Errorf(
+func unknownFieldError(view worktree.View, field string) error {
+	return cli_err.Classify(cli_err.KindNotFound, fmt.Errorf(
 		"field %q does not exist on worktree %s; valid fields: %s",
 		field, view.Worktree.Slug, strings.Join(worktreeFieldNames(view), ", "),
 	))
@@ -546,7 +546,7 @@ func completeWorktreeGet(ctx context.Context, c *cli.Command) {
 		warnCompletion(err)
 		return
 	}
-	view, err := wt.ViewOf(ctx, st, row.ID)
+	view, err := worktree.ViewOf(ctx, st, row.ID)
 	if err != nil {
 		warnCompletion(err)
 		return
@@ -578,7 +578,7 @@ func wtEnv() *cli.Command {
 			if err != nil {
 				return err
 			}
-			view, err := wt.ViewOf(ctx, st, row.ID)
+			view, err := worktree.ViewOf(ctx, st, row.ID)
 			if err != nil {
 				return err
 			}
@@ -632,7 +632,7 @@ func shellQuoteEnvValue(value string) string {
 // the way to wait for work another process started. The exit code is
 // that of --wait: 0 on success, 1 on failure, 5 on --timeout.
 func wtWait() *cli.Command {
-	cmd := withResult[cliout.Worktree](&cli.Command{
+	cmd := withResult[cli_out.Worktree](&cli.Command{
 		Name:  "wait",
 		Usage: "Wait for a worktree's finalize to finish",
 		Description: `Returns when the worktree's newest finalize ends, printing the
@@ -706,11 +706,11 @@ func loadWorktreeRow(ctx context.Context, st *store.Store, selector string) (wor
 	if err != nil {
 		return worktreeRow{}, err
 	}
-	wt := worktreeRow{ID: row.ID, Slug: row.Slug, Branch: row.Branch, Path: row.Path}
-	if err := st.DB.QueryRowContext(ctx, `SELECT created_at FROM worktrees WHERE id = ?`, row.ID).Scan(&wt.CreatedAt); err != nil {
+	loaded := worktreeRow{ID: row.ID, Slug: row.Slug, Branch: row.Branch, Path: row.Path}
+	if err := st.DB.QueryRowContext(ctx, `SELECT created_at FROM worktrees WHERE id = ?`, row.ID).Scan(&loaded.CreatedAt); err != nil {
 		return worktreeRow{}, fmt.Errorf("read the creation time of worktree #%d: %w", row.ID, err)
 	}
-	return wt, nil
+	return loaded, nil
 }
 
 // finalizeFailed reports whether ev is a failed finalize.

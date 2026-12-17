@@ -15,7 +15,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 )
 
@@ -50,7 +50,7 @@ func Connect(ctx context.Context, cfg config.MongoConn) (*Driver, error) {
 		}
 		return adapter.Await(ctx, func(ctx context.Context) (*Driver, error) { return dial(ctx, cfg, cfg.URI, host) })
 	}
-	opts := containerip.FromRef(cfg.ContainerRef, containerip.URIPort(cfg.URI, 27017))
+	opts := container_ip.FromRef(cfg.ContainerRef, container_ip.URIPort(cfg.URI, 27017))
 	return adapter.ConnectURL(ctx, "mongodb", opts, cfg.URI, func(ctx context.Context, uri, addr string) (*Driver, error) {
 		return dial(ctx, cfg, uri, addr)
 	})

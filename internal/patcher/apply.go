@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/envfile"
+	"github.com/stubbedev/treeman/internal/env_file"
 	"github.com/stubbedev/treeman/internal/template"
 )
 
@@ -144,7 +144,7 @@ func renderTemplates(file string, raw map[string]string, tplCtx template.Context
 		// {key} rendering first, then ${VAR} env interpolation — the
 		// escape hatch for per-machine values (absolute paths,
 		// usernames, local ports outside ports:) (#78).
-		out[k] = envfile.ExpandVars(s, nil)
+		out[k] = env_file.ExpandVars(s, nil)
 	}
 	return out, nil
 }

@@ -21,7 +21,7 @@ import (
 	dbredis "github.com/stubbedev/treeman/internal/db/redis"
 	dbs3 "github.com/stubbedev/treeman/internal/db/s3"
 	"github.com/stubbedev/treeman/internal/engine"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/migrations/runner"
 	"github.com/stubbedev/treeman/internal/progress"
 	"github.com/stubbedev/treeman/internal/slug"
@@ -1338,12 +1338,12 @@ func (a branchScopedArgs) defaultBranch(ctx context.Context, mainPath string) st
 	if mainPath == "" {
 		return ""
 	}
-	ref, err := gitcmd.String(ctx, mainPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+	ref, err := git_cmd.String(ctx, mainPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
 	if err != nil || ref == "" {
 		return ""
 	}
-	def := gitcmd.StripRemotePrefix(ctx, mainPath, ref)
-	if def == "" || !gitcmd.Exists(ctx, mainPath, "refs/heads/"+def) {
+	def := git_cmd.StripRemotePrefix(ctx, mainPath, ref)
+	if def == "" || !git_cmd.Exists(ctx, mainPath, "refs/heads/"+def) {
 		return ""
 	}
 	return def
@@ -2140,7 +2140,7 @@ func BranchScopedStatus(
 	if !cfg.HasPerBranchStore() {
 		return out, nil
 	}
-	heads, err := gitcmd.LocalBranches(ctx, repoRoot)
+	heads, err := git_cmd.LocalBranches(ctx, repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("inspect the branch-scoped databases of %s: %w", repoRoot, err)
 	}

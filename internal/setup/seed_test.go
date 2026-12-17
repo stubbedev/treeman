@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -139,7 +139,7 @@ func TestSeedCopiesExactDonorOutputsAndEmitsEvent(t *testing.T) {
 	writeSeedTree(t, donorRoot, "vendor/a.txt", "alpha")
 	writeSeedTree(t, donorRoot, "vendor/sub/b.txt", "beta")
 
-	ctx := runid.With(f.ctx, "seedrun1")
+	ctx := run_id.With(f.ctx, "seedrun1")
 	donor, files, err := seed(ctx, f.st, f.repoID, f.target, "composer", f.step, "hash1", nil, supportedProbe())
 	if err != nil {
 		t.Fatal(err)
@@ -375,7 +375,7 @@ func TestSeedCancelledCopyLeavesNoOutputOrTemp(t *testing.T) {
 		writeSeedTree(t, donorRoot, fmt.Sprintf("vendor/d%d/f%d.txt", i%20, i), "payload")
 	}
 
-	ctx, cancel := context.WithCancel(runid.With(f.ctx, "cancelrun"))
+	ctx, cancel := context.WithCancel(run_id.With(f.ctx, "cancelrun"))
 	defer cancel()
 	tmp := filepath.Join(f.target, "vendor.tmp-cancelrun")
 	done := make(chan struct{})

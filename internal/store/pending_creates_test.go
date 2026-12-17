@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/db/restore_stage"
 	"github.com/stubbedev/treeman/internal/engine"
 )
 
@@ -163,7 +163,7 @@ func TestARestoreStageStaysPendingUntilItIsDropped(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	ledger := st.RestoreStageLedger(engine.FamilyMySQL)
-	kept, dropped := restorestage.New(time.Now()), restorestage.New(time.Now())
+	kept, dropped := restore_stage.New(time.Now()), restore_stage.New(time.Now())
 	settleKept, err := ledger(ctx, kept)
 	if err != nil {
 		t.Fatal(err)

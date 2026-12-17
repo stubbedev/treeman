@@ -27,7 +27,7 @@ import (
 
 	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/migrations/testfw"
+	"github.com/stubbedev/treeman/internal/migrations/test_framework"
 )
 
 const mysqlAddr = "127.0.0.1:13340"
@@ -96,9 +96,9 @@ func runAutoCase(t *testing.T, prefix string, markers map[string]string) {
 	outs := env.RunPrepare(t, cfg)
 	o := harness.AssertOutcome(t, outs, "mysql", false)
 
-	want := int(testfw.DetectedCloneCount(wt))
+	want := int(test_framework.DetectedCloneCount(wt))
 	if want == 0 {
-		want = int(testfw.NumCPUs()) // matches resolveCloneNames' fallback
+		want = int(test_framework.NumCPUs()) // matches resolveCloneNames' fallback
 	}
 	if len(o.Clones) != want {
 		t.Fatalf("clones: auto produced %d clones, want %d (detector count)", len(o.Clones), want)

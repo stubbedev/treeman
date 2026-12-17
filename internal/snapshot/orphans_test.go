@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -281,7 +281,7 @@ func TestLegacyDropLeavesATemplateWhoseCreateStartsAfterTheAudit(t *testing.T) {
 	ctx := context.Background()
 	const tpl = "_tm_acacacacacacacac"
 	dropped := &[]string{}
-	connect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	connect := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		return namespaceConn{mu: &sync.Mutex{}, dropped: dropped}, true, nil
 	}
 	orphans, err := listLegacyOrphans(ctx, namespaceConn{listed: []string{tpl}}, engine.FamilyMySQL, map[string]bool{})
@@ -321,7 +321,7 @@ func TestSparesOnANamedConnectionAreCountedAndDroppedWithTheirTemplate(t *testin
 	spares := []string{SpareName(tpl, 1), SpareName(tpl, 2)}
 	dropped := &[]string{}
 	probes := 0
-	connect := func(_ context.Context, _ *config.Config, _ engine.Family, name string) (engineconn.Conn, bool, error) {
+	connect := func(_ context.Context, _ *config.Config, _ engine.Family, name string) (engine_conn.Conn, bool, error) {
 		if name != replica {
 			return nil, false, nil
 		}

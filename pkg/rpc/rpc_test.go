@@ -9,13 +9,13 @@ import (
 	"os"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 )
 
 func serveOnce(t *testing.T, resp Response) <-chan Request {
 	t.Helper()
 	received := make(chan Request, 1)
-	sock := testsock.Path(t, "rpc.sock")
+	sock := test_socket.Path(t, "rpc.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

@@ -19,9 +19,9 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/cmd/treeman/cmd"
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/internal/treemanapp"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/treeman_app"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // contractCase is a command that runs without side effects against the
@@ -145,7 +145,7 @@ func contractCases(hookRunID int64) []contractCase {
 // it streams JSON Lines.
 func declaredResult(t *testing.T, args []string) (path string, document reflect.Type, stream bool) {
 	t.Helper()
-	c := treemanapp.New()
+	c := treeman_app.New()
 	path = "treeman"
 	for _, a := range args {
 		sub := findSubcommand(c, a)
@@ -209,7 +209,7 @@ func assertNoJSONOnStderr(t *testing.T, stderr string) {
 
 // TestJSONResultsMatchTheirSchema runs every side-effect-free command
 // with --json: stdout is one document (JSON Lines where the command
-// streams) valid against the schema of the pkg/cliout type it declares,
+// streams) valid against the schema of the pkg/cli_out type it declares,
 // and stderr carries no JSON. Every command that declares a result is
 // either in the table or named as having side effects, so a new one
 // cannot be left out unnoticed.
@@ -250,7 +250,7 @@ func TestJSONResultsMatchTheirSchema(t *testing.T) {
 			walk(sub, path+" "+sub.Name)
 		}
 	}
-	walk(treemanapp.New(), "treeman")
+	walk(treeman_app.New(), "treeman")
 }
 
 // TestPipedOutputIsPlain runs the same table with stdout to a pipe and
@@ -288,8 +288,8 @@ func TestCreateJSONReturnsTheWorktree(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("worktree create --json: exit %d\nstdout:\n%s\nstderr:\n%s", exitCode(res.err), res.stdout, res.stderr)
 	}
-	validateDocument(t, reflect.TypeFor[cliout.Worktree](), []byte(res.stdout))
-	var wt cliout.Worktree
+	validateDocument(t, reflect.TypeFor[cli_out.Worktree](), []byte(res.stdout))
+	var wt cli_out.Worktree
 	if err := json.Unmarshal([]byte(res.stdout), &wt); err != nil {
 		t.Fatal(err)
 	}
@@ -314,8 +314,8 @@ func TestJSONErrorIsOneLineOnStderr(t *testing.T) {
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			res := e.run(t, repo, args...)
-			if code := exitCode(res.err); code != clierr.KindNotFound.ExitCode() {
-				t.Fatalf("exit = %d, want %d\nstderr:\n%s", code, clierr.KindNotFound.ExitCode(), res.stderr)
+			if code := exitCode(res.err); code != cli_err.KindNotFound.ExitCode() {
+				t.Fatalf("exit = %d, want %d\nstderr:\n%s", code, cli_err.KindNotFound.ExitCode(), res.stderr)
 			}
 			if res.stdout != "" {
 				t.Errorf("stdout must stay empty on failure, got:\n%s", res.stdout)
@@ -324,13 +324,13 @@ func TestJSONErrorIsOneLineOnStderr(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("stderr must be one line, got %d:\n%s", len(lines), res.stderr)
 			}
-			validateDocument(t, reflect.TypeFor[cliout.Error](), []byte(lines[0]))
-			var got cliout.Error
+			validateDocument(t, reflect.TypeFor[cli_out.Error](), []byte(lines[0]))
+			var got cli_out.Error
 			if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
 				t.Fatal(err)
 			}
-			if got.Error.Code != cliout.CodeNotFound || !strings.Contains(got.Error.Message, "no-such-worktree") {
-				t.Errorf("error = %+v, want code %q naming the selector", got.Error, cliout.CodeNotFound)
+			if got.Error.Code != cli_out.CodeNotFound || !strings.Contains(got.Error.Message, "no-such-worktree") {
+				t.Errorf("error = %+v, want code %q naming the selector", got.Error, cli_out.CodeNotFound)
 			}
 		})
 	}
@@ -341,15 +341,15 @@ func TestJSONErrorIsOneLineOnStderr(t *testing.T) {
 func TestUsageErrorIsJSONToo(t *testing.T) {
 	e := newEnv(t)
 	res := e.run(t, e.home, "--json", "worktree", "list", "--no-such-flag")
-	if code := exitCode(res.err); code != clierr.KindUsage.ExitCode() {
-		t.Fatalf("exit = %d, want %d\nstderr:\n%s", code, clierr.KindUsage.ExitCode(), res.stderr)
+	if code := exitCode(res.err); code != cli_err.KindUsage.ExitCode() {
+		t.Fatalf("exit = %d, want %d\nstderr:\n%s", code, cli_err.KindUsage.ExitCode(), res.stderr)
 	}
-	var got cliout.Error
+	var got cli_out.Error
 	if err := json.Unmarshal([]byte(strings.TrimSpace(res.stderr)), &got); err != nil {
 		t.Fatalf("stderr is not one JSON error: %v\n%s", err, res.stderr)
 	}
-	if got.Error.Code != cliout.CodeUsage {
-		t.Errorf("code = %q, want %q", got.Error.Code, cliout.CodeUsage)
+	if got.Error.Code != cli_out.CodeUsage {
+		t.Errorf("code = %q, want %q", got.Error.Code, cli_out.CodeUsage)
 	}
 	if res.stdout != "" {
 		t.Errorf("stdout must stay empty, got %q", res.stdout)

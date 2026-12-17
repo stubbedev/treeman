@@ -11,11 +11,11 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/cmd/treeman/cmd"
-	"github.com/stubbedev/treeman/internal/treemanapp"
+	"github.com/stubbedev/treeman/internal/treeman_app"
 )
 
 func TestCommandHelpIsComplete(t *testing.T) {
-	root := treemanapp.New()
+	root := treeman_app.New()
 	checkFlags := func(path string, c *cli.Command) {
 		for _, f := range c.Flags {
 			type docFlag interface{ GetUsage() string }

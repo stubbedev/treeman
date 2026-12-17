@@ -8,7 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 // key builds a KeyMsg the model's Update understands. Multi-char
@@ -398,8 +398,8 @@ func TestNotInteractiveIsAUsageError(t *testing.T) {
 		if err.Error() != tc.want {
 			t.Errorf("notInteractive(%q) = %q, want %q", tc.argument, err, tc.want)
 		}
-		if clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
-			t.Errorf("notInteractive(%q) exit code = %d, want the usage code", tc.argument, clierr.ExitCode(err))
+		if cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
+			t.Errorf("notInteractive(%q) exit code = %d, want the usage code", tc.argument, cli_err.ExitCode(err))
 		}
 	}
 }

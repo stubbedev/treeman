@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -88,8 +88,8 @@ func TestConfigMigrateDefaultAndCheckExitCodes(t *testing.T) {
 	if err == nil {
 		t.Fatalf("--check with changes must fail\nstdout:\n%s", c.stdout.String())
 	}
-	if code := clierr.ExitCode(err); code != clierr.ExitFailure {
-		t.Errorf("--check exit code = %d, want %d (%v)", code, clierr.ExitFailure, err)
+	if code := cli_err.ExitCode(err); code != cli_err.ExitFailure {
+		t.Errorf("--check exit code = %d, want %d (%v)", code, cli_err.ExitFailure, err)
 	}
 	if !strings.Contains(c.stdout.String(), "--- a/.treeman.yaml") {
 		t.Errorf("--check should still print the diff:\n%s", c.stdout.String())
@@ -100,8 +100,8 @@ func TestConfigMigrateDefaultAndCheckExitCodes(t *testing.T) {
 	}
 
 	c, err = runConfigMigrateCommand(t, "--write", "--check")
-	if err == nil || clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
-		t.Errorf("--write --check: err=%v code=%d, want usage error %d", err, clierr.ExitCode(err), clierr.KindUsage.ExitCode())
+	if err == nil || cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
+		t.Errorf("--write --check: err=%v code=%d, want usage error %d", err, cli_err.ExitCode(err), cli_err.KindUsage.ExitCode())
 	}
 	if c.stdout.Len() != 0 {
 		t.Errorf("usage error wrote stdout: %s", c.stdout.String())

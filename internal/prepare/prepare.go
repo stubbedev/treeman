@@ -32,11 +32,11 @@ import (
 	"lukechampine.com/blake3"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/db/dumpload"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/db/dump_load"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	dbes "github.com/stubbedev/treeman/internal/db/es"
-	dbfile "github.com/stubbedev/treeman/internal/db/filedb"
+	dbfile "github.com/stubbedev/treeman/internal/db/file_db"
 	dbmongo "github.com/stubbedev/treeman/internal/db/mongo"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
 	dbpostgres "github.com/stubbedev/treeman/internal/db/postgres"
@@ -45,14 +45,14 @@ import (
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/migrations/runner"
-	"github.com/stubbedev/treeman/internal/migrations/testfw"
+	"github.com/stubbedev/treeman/internal/migrations/test_framework"
 	"github.com/stubbedev/treeman/internal/progress"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 // runnerLogPath builds the disk path the runner should tee
@@ -823,10 +823,10 @@ func lockPrepare(
 	worktreePath string,
 	repoID, worktreeID int64,
 ) (context.Context, func(), error) {
-	if runid.From(ctx) == "" {
-		ctx = runid.With(ctx, runid.New())
+	if run_id.From(ctx) == "" {
+		ctx = run_id.With(ctx, run_id.New())
 	}
-	unlock, err := wtlock.Acquire(ctx, wtlock.Prepare, worktreePath, func() {
+	unlock, err := worktree_lock.Acquire(ctx, worktree_lock.Prepare, worktreePath, func() {
 		if st != nil {
 			_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtPrepareWait,
 				"another prepare of this worktree is running; waiting for it to finish",
@@ -1094,7 +1094,7 @@ func servedStore(ctx context.Context, name string, configured template.Server, r
 // the configured host and port, or for a container connection the
 // container's published port, else its network IP.
 func dialedServer(ctx context.Context, srv template.Server, ref config.ContainerRef) (template.Server, error) {
-	addr, err := containerip.ResolveAddr(ctx, containerip.FromRef(ref, srv.Port))
+	addr, err := container_ip.ResolveAddr(ctx, container_ip.FromRef(ref, srv.Port))
 	if err != nil {
 		return srv, fmt.Errorf("resolve the address of the container behind %s:%d: %w", srv.Host, srv.Port, err)
 	}
@@ -1283,7 +1283,7 @@ func prepareMySQL(
 			st: st, repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv,
 			eng: &branchEngine{drv: mysqlNS{drv}, scope: scopeName, engine: "mysql", connection: d.Connection},
 			loadDump: func(ctx context.Context, active string, dump dumpFile) error {
-				_, e := dumpload.LoadMySQL(ctx, drv.DB, mysqlConn, active, dump.Path)
+				_, e := dump_load.LoadMySQL(ctx, drv.DB, mysqlConn, active, dump.Path)
 				return e
 			},
 		})
@@ -1325,7 +1325,7 @@ func prepareMySQL(
 	// With a spare pool configured (#53), restores first claim a
 	// pre-warmed spare via a physical clone of the spare — no logical
 	// dump load — before falling back to the staged restore.
-	restore := restoreFor(d.Engine, engineconn.NewMySQLConn(drv), drv.SnapshotRestoreStaged,
+	restore := restoreFor(d.Engine, engine_conn.NewMySQLConn(drv), drv.SnapshotRestoreStaged,
 		st, repoID, worktreeID, d)
 	out, done, flight, err := cacheHitGeneric(
 		ctx,
@@ -1834,7 +1834,7 @@ func mysqlColdBuildSteps(
 	}
 	for i, dr := range dumps {
 		stepStart := time.Now()
-		strategy, err := dumpload.LoadMySQL(ctx, drv.DB, mc, sourceDB, dr.Path)
+		strategy, err := dump_load.LoadMySQL(ctx, drv.DB, mc, sourceDB, dr.Path)
 		if err != nil {
 			return fmt.Errorf("load dump %s: %w", dr.Path, err)
 		}
@@ -2948,7 +2948,7 @@ func preparePostgres(
 					return e
 				}
 				defer func() { _ = scoped.Close() }()
-				_, e = dumpload.LoadPostgres(ctx, scoped, pgConn, active, dump.Path)
+				_, e = dump_load.LoadPostgres(ctx, scoped, pgConn, active, dump.Path)
 				return e
 			},
 		})
@@ -2977,7 +2977,7 @@ func preparePostgres(
 	// pool configured, restores (source + fanout clones alike) first try
 	// to claim a pre-warmed spare via rename before paying a full
 	// `CREATE DATABASE … TEMPLATE`.
-	restore := restoreFor(d.Engine, engineconn.NewPostgresConn(drv), drv.SnapshotRestore,
+	restore := restoreFor(d.Engine, engine_conn.NewPostgresConn(drv), drv.SnapshotRestore,
 		st, repoID, worktreeID, d)
 	out, done, flight, err := cacheHitGeneric(
 		ctx,
@@ -3121,7 +3121,7 @@ func postgresColdBuildSteps(
 		}
 		for i, dr := range dumps {
 			stepStart := time.Now()
-			strategy, lerr := dumpload.LoadPostgres(ctx, scoped, pc, sourceDB, dr.Path)
+			strategy, lerr := dump_load.LoadPostgres(ctx, scoped, pc, sourceDB, dr.Path)
 			if lerr != nil {
 				_ = scoped.Close()
 				return fmt.Errorf("load dump %s: %w", dr.Path, lerr)
@@ -4628,9 +4628,9 @@ func WorkerCount(w *config.WorkersSpec, repoRoot string) uint32 {
 	if !w.Count.Auto {
 		return w.Count.Fixed
 	}
-	n := testfw.DetectedCloneCount(repoRoot)
+	n := test_framework.DetectedCloneCount(repoRoot)
 	if n == 0 {
-		n = testfw.NumCPUs()
+		n = test_framework.NumCPUs()
 	}
 	return min(n, config.MaxTestClones)
 }
@@ -4748,7 +4748,7 @@ type teardownConnKey struct {
 }
 
 type pooledConn struct {
-	conn engineconn.Conn
+	conn engine_conn.Conn
 	err  error
 }
 
@@ -4758,7 +4758,7 @@ func (p connPool) get(
 	fam engine.Family,
 	name string,
 	connect connectFunc,
-) (engineconn.Conn, error) {
+) (engine_conn.Conn, error) {
 	key := teardownConnKey{fam, name}
 	if c, ok := p[key]; ok {
 		return c.conn, c.err
@@ -4791,7 +4791,7 @@ func teardownWorktreePath(ctx context.Context, st *store.Store, worktreeID int64
 	return p, nil
 }
 
-type connectFunc func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error)
+type connectFunc func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error)
 
 type batchTeardown struct {
 	cfg                *config.Config
@@ -4852,7 +4852,7 @@ func (b *batchTeardown) database(ctx context.Context, d config.StoreConfig, sl s
 		return teardownBranchScoped(ctx, b.cfg, d, slug.Slug{Value: sl}, b.repoID, b.worktreeID, b.st)
 	}
 	fam, ok := engine.Canonical(d.Engine)
-	if !ok || !engineconn.Configured(b.cfg, fam, d.Connection) {
+	if !ok || !engine_conn.Configured(b.cfg, fam, d.Connection) {
 		return nil
 	}
 	target, err := teardownTarget(b.cfg, b.wtPath, d, fam, tplCtx)
@@ -4902,14 +4902,14 @@ func teardownOne(
 	}
 	// Engine isn't wired up — nothing was ever created. Silent skip,
 	// matching the prepare side.
-	if !engineconn.Configured(cfg, fam, d.Connection) {
+	if !engine_conn.Configured(cfg, fam, d.Connection) {
 		return nil
 	}
 	target, err := teardownTarget(cfg, wtPath, d, fam, tplCtx)
 	if err != nil {
 		return err
 	}
-	conn, _, err := engineconn.Connect(ctx, cfg, fam, d.Connection)
+	conn, _, err := engine_conn.Connect(ctx, cfg, fam, d.Connection)
 	if err != nil {
 		return err
 	}

@@ -13,8 +13,8 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -22,7 +22,7 @@ import (
 // into on stdout and nothing else, creating the worktree when nothing
 // matches and the argument is a valid branch name.
 func GoCmd() *cli.Command {
-	cmd := withResult[cliout.Destination](&cli.Command{
+	cmd := withResult[cli_out.Destination](&cli.Command{
 		Name:          "go",
 		Usage:         "Print a worktree directory, creating it if needed",
 		ShellComplete: completeWorktrees,
@@ -117,7 +117,7 @@ func goTo(ctx context.Context, selector string, opts goOptions) error {
 	if err != nil {
 		return err
 	}
-	row, err := wt.Resolve(ctx, st, scope, selector)
+	row, err := worktree.Resolve(ctx, st, scope, selector)
 	if err == nil {
 		repoRoot, err := st.RepoPath(ctx, row.RepoID)
 		if err != nil {
@@ -125,10 +125,10 @@ func goTo(ctx context.Context, selector string, opts goOptions) error {
 		}
 		return landExistingWith(ctx, repoRoot, row.Path, opts.wait)
 	}
-	if _, ok := errors.AsType[*wt.NoMatchError](err); !ok {
+	if _, ok := errors.AsType[*worktree.NoMatchError](err); !ok {
 		return err
 	}
-	if scope.RepoRoot == "" || !wt.IsNameSelector(selector) {
+	if scope.RepoRoot == "" || !worktree.IsNameSelector(selector) {
 		return err
 	}
 	resolveErr := err
@@ -146,7 +146,7 @@ func goTo(ctx context.Context, selector string, opts goOptions) error {
 	if err != nil {
 		return err
 	}
-	fsCandidate := filepath.Join(wt.WorktreesRoot(cfg, scope.RepoRoot), selector)
+	fsCandidate := filepath.Join(worktree.WorktreesRoot(cfg, scope.RepoRoot), selector)
 	if isGitWorktreeDir(ctx, scope.RepoRoot, fsCandidate) {
 		return landExistingWith(ctx, scope.RepoRoot, fsCandidate, opts.wait)
 	}
@@ -154,7 +154,7 @@ func goTo(ctx context.Context, selector string, opts goOptions) error {
 }
 
 func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpts) error {
-	if opts.from == "" && !wt.RefExistsLocal(ctx, repoRoot, branch) && wt.RefExistsRemote(ctx, repoRoot, branch) {
+	if opts.from == "" && !worktree.RefExistsLocal(ctx, repoRoot, branch) && worktree.RefExistsRemote(ctx, repoRoot, branch) {
 		opts.from = branch
 	}
 	path, err := spawnWorktree(ctx, repoRoot,
@@ -167,7 +167,7 @@ func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpt
 }
 
 func printDestination(ctx context.Context, path string) error {
-	return ui.OutputFrom(ctx).Result(cliout.Destination{Path: path}, func(w io.Writer) { printLines(w, []string{path}) })
+	return ui.OutputFrom(ctx).Result(cli_out.Destination{Path: path}, func(w io.Writer) { printLines(w, []string{path}) })
 }
 
 func landExisting(ctx context.Context, repoRoot, path string) error {
@@ -238,7 +238,7 @@ func setupDueOnLanding(setUp bool, state string) bool {
 }
 
 func setUpInBackground(ctx context.Context, repoRoot, path string) {
-	resp, err := wt.CallWithStart(ctx, rpc.Plan(false, rpc.One(finalizeTask(repoRoot, path))))
+	resp, err := worktree.CallWithStart(ctx, rpc.Plan(false, rpc.One(finalizeTask(repoRoot, path))))
 	if err == nil {
 		err = resp.Failure()
 	}

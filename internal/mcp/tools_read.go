@@ -12,19 +12,19 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/daemonctl"
+	"github.com/stubbedev/treeman/internal/daemon_control"
 	"github.com/stubbedev/treeman/internal/doctor"
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
-	"github.com/stubbedev/treeman/internal/migrations/testfw"
+	"github.com/stubbedev/treeman/internal/migrations/test_framework"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/schema"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
-	wtpkg "github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -442,7 +442,7 @@ type worktreeListIn struct {
 	Limit int    `json:"limit,omitempty" jsonschema:"max rows returned (default 200, max 1000)"`
 }
 type worktreeListOut struct {
-	Worktrees []cliout.Worktree `json:"worktrees"`
+	Worktrees []cli_out.Worktree `json:"worktrees"`
 }
 
 func worktreeListTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktreeListIn) (*mcpsdk.CallToolResult, worktreeListOut, error) {
@@ -490,7 +490,7 @@ func worktreeListTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktre
 	if err := rows.Err(); err != nil {
 		return nil, worktreeListOut{}, err
 	}
-	objs, err := wtpkg.Objects(ctx, st, ids)
+	objs, err := worktree.Objects(ctx, st, ids)
 	if err != nil {
 		return nil, worktreeListOut{}, err
 	}
@@ -502,20 +502,20 @@ type worktreeShowIn struct {
 	Name string `json:"name,omitempty" jsonschema:"slug, branch, or basename of the worktree; omit to resolve the worktree containing the current directory"`
 }
 
-func worktreeShowTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktreeShowIn) (*mcpsdk.CallToolResult, cliout.Worktree, error) {
+func worktreeShowTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktreeShowIn) (*mcpsdk.CallToolResult, cli_out.Worktree, error) {
 	st, err := openStore(ctx)
 	if err != nil {
-		return nil, cliout.Worktree{}, err
+		return nil, cli_out.Worktree{}, err
 	}
 	defer func() { _ = st.Close() }()
 
 	row, err := resolveWorktreeRow(ctx, st, in.Repo, in.Name)
 	if err != nil {
-		return nil, cliout.Worktree{}, err
+		return nil, cli_out.Worktree{}, err
 	}
-	view, err := wtpkg.ViewOf(ctx, st, row.ID)
+	view, err := worktree.ViewOf(ctx, st, row.ID)
 	if err != nil {
-		return nil, cliout.Worktree{}, err
+		return nil, cli_out.Worktree{}, err
 	}
 	return nil, view.Worktree, nil
 }
@@ -557,7 +557,7 @@ type logsQueryIn struct {
 	Limit       int      `json:"limit,omitempty"        jsonschema:"default 50, max 1000"`
 }
 type logsQueryOut struct {
-	Events []cliout.Event `json:"events"`
+	Events []cli_out.Event `json:"events"`
 }
 
 func clampLogLimit(limit int) int {
@@ -702,7 +702,7 @@ type logsHooksIn struct {
 	Limit    int    `json:"limit,omitempty"    jsonschema:"default 50"`
 }
 type logsHooksOut struct {
-	Runs []cliout.HookRun `json:"runs"`
+	Runs []cli_out.HookRun `json:"runs"`
 }
 
 func logsHooksTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in logsHooksIn) (*mcpsdk.CallToolResult, logsHooksOut, error) {
@@ -737,10 +737,10 @@ type fwDetectIn struct {
 	Repo string `json:"repo,omitempty"`
 }
 type fwDetectOut struct {
-	Repo            string           `json:"repo"`
-	Migration       []framework.Spec `json:"migration"`
-	Test            []testfw.Spec    `json:"test"`
-	AutoCloneTarget uint32           `json:"auto_clone_target"`
+	Repo            string                `json:"repo"`
+	Migration       []framework.Spec      `json:"migration"`
+	Test            []test_framework.Spec `json:"test"`
+	AutoCloneTarget uint32                `json:"auto_clone_target"`
 }
 
 func fwDetectTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in fwDetectIn) (*mcpsdk.CallToolResult, fwDetectOut, error) {
@@ -755,8 +755,8 @@ func fwDetectTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in fwDetectIn)
 	return nil, fwDetectOut{
 		Repo:            repoRoot,
 		Migration:       framework.RegistryFor(&cfg).DetectAll(repoRoot),
-		Test:            testfw.DetectAll(repoRoot),
-		AutoCloneTarget: testfw.DetectedCloneCount(repoRoot),
+		Test:            test_framework.DetectAll(repoRoot),
+		AutoCloneTarget: test_framework.DetectedCloneCount(repoRoot),
 	}, nil
 }
 
@@ -782,7 +782,7 @@ func slugComputeTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in slugComp
 		return nil, slugComputeOut{}, err
 	}
 	defer func() { _ = st.Close() }()
-	sl, err := wtpkg.RegisteredSlug(ctx, st, wt)
+	sl, err := worktree.RegisteredSlug(ctx, st, wt)
 	if err != nil {
 		return nil, slugComputeOut{}, err
 	}
@@ -801,8 +801,8 @@ func slugComputeTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in slugComp
 }
 
 func redisDBRangeOf(ctx context.Context, wt string) (slug.RedisDBRange, error) {
-	repoRoot, err := gitenv.MainRoot(ctx, wt)
-	if errors.Is(err, gitenv.ErrNoMainRoot) {
+	repoRoot, err := git_env.MainRoot(ctx, wt)
+	if errors.Is(err, git_env.ErrNoMainRoot) {
 		return slug.DefaultRedisDBRange(), nil
 	}
 	if err != nil {
@@ -918,9 +918,9 @@ type daemonStateIn struct{}
 // daemonStateOut wraps the RPC payload so JSON shape stays stable when
 // the rpc package adds fields later.
 type daemonStateOut struct {
-	Status string              `json:"status"          jsonschema:"running|not-running"`
-	State  *cliout.DaemonState `json:"state,omitempty"`
-	Error  string              `json:"error,omitempty"`
+	Status string               `json:"status"          jsonschema:"running|not-running"`
+	State  *cli_out.DaemonState `json:"state,omitempty"`
+	Error  string               `json:"error,omitempty"`
 }
 
 func daemonStateTool(ctx context.Context, _ *mcpsdk.CallToolRequest, _ daemonStateIn) (*mcpsdk.CallToolResult, daemonStateOut, error) {
@@ -953,7 +953,7 @@ func daemonStatusTool(
 	ctx context.Context,
 	_ *mcpsdk.CallToolRequest,
 	_ daemonStatusIn,
-) (*mcpsdk.CallToolResult, cliout.DaemonStatus, error) {
-	status, err := daemonctl.Status(ctx)
+) (*mcpsdk.CallToolResult, cli_out.DaemonStatus, error) {
+	status, err := daemon_control.Status(ctx)
 	return nil, status, err
 }

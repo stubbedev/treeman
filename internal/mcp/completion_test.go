@@ -7,7 +7,7 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -29,7 +29,7 @@ func seedStoreForCompletion(t *testing.T) string {
 	_, _ = s.EnsureWorktree(ctx, repoID, "/r/foo/.wt/main", "main", "main")
 	// Seed an event with a run_id payload so recentRunIDCompletions
 	// has something to extract.
-	ctxRid := runid.With(ctx, "abc12345")
+	ctxRid := run_id.With(ctx, "abc12345")
 	_ = s.WriteEvent(ctxRid, store.LevelInfo, "test_evt", "msg",
 		repoID, 0, "", 0, map[string]string{"k": "v"})
 	_ = s.RecordSnapshot(ctx, store.SnapshotRecord{

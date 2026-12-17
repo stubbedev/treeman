@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -78,7 +78,7 @@ func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates, n
 			audit.Settled = append(audit.Settled, r)
 			continue
 		}
-		if !engineconn.Configured(cfg, r.Engine, r.Connection) {
+		if !engine_conn.Configured(cfg, r.Engine, r.Connection) {
 			continue
 		}
 		inFlight, err := st.PendingCreateInFlight(r, now)
@@ -93,7 +93,7 @@ func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates, n
 		groups[k] = append(groups[k], r)
 	}
 	for _, k := range sortedConnKeys(groups) {
-		conn, _, err := engineconn.Connect(ctx, cfg, k.fam, k.name)
+		conn, _, err := engine_conn.Connect(ctx, cfg, k.fam, k.name)
 		if err != nil {
 			return audit, fmt.Errorf("connect %s %q to probe its pending templates: %w", k.fam, k.name, err)
 		}
@@ -106,7 +106,7 @@ func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates, n
 	return audit, nil
 }
 
-func auditPending(ctx context.Context, conn engineconn.Conn, k connKey, pending []store.PendingCreateRow, audit *OrphanAudit) error {
+func auditPending(ctx context.Context, conn engine_conn.Conn, k connKey, pending []store.PendingCreateRow, audit *OrphanAudit) error {
 	names := make([]string, len(pending))
 	for i, p := range pending {
 		names[i] = p.Name
@@ -129,9 +129,9 @@ func auditPending(ctx context.Context, conn engineconn.Conn, k connKey, pending 
 	return nil
 }
 
-func existing(ctx context.Context, conn engineconn.Conn, names []string) (map[string]bool, error) {
+func existing(ctx context.Context, conn engine_conn.Conn, names []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(names))
-	if prober, ok := conn.(engineconn.NameProber); ok {
+	if prober, ok := conn.(engine_conn.NameProber); ok {
 		found, err := prober.ExistingNames(ctx, names)
 		if err != nil {
 			return nil, err
@@ -188,10 +188,10 @@ func FindLegacyOrphans(ctx context.Context, cfg *config.Config, st templateNames
 	}
 	var audit OrphanAudit
 	for _, fam := range legacyFamilies {
-		if !engineconn.Configured(cfg, fam, "") {
+		if !engine_conn.Configured(cfg, fam, "") {
 			continue
 		}
-		conn, _, err := engineconn.Connect(ctx, cfg, fam, "")
+		conn, _, err := engine_conn.Connect(ctx, cfg, fam, "")
 		if err != nil {
 			return audit, fmt.Errorf("connect %s: %w", fam, err)
 		}
@@ -215,7 +215,7 @@ func withPending(known map[string]bool, pending []store.PendingCreateRow, fam en
 	return out
 }
 
-func listLegacyOrphans(ctx context.Context, conn engineconn.Conn, fam engine.Family, known map[string]bool) ([]Orphan, error) {
+func listLegacyOrphans(ctx context.Context, conn engine_conn.Conn, fam engine.Family, known map[string]bool) ([]Orphan, error) {
 	prefix, re := "_tm_", nameScopedTemplate
 	switch fam {
 	case engine.FamilyES:
@@ -254,7 +254,7 @@ func listLegacyOrphans(ctx context.Context, conn engineconn.Conn, fam engine.Fam
 }
 
 func DropOrphans(ctx context.Context, cfg *config.Config, st orphanClaimer, audit OrphanAudit) (dropped int, errs []error) {
-	return dropOrphans(ctx, cfg, engineconn.Connect, st, audit)
+	return dropOrphans(ctx, cfg, engine_conn.Connect, st, audit)
 }
 
 func dropOrphans(
@@ -264,7 +264,7 @@ func dropOrphans(
 	st orphanClaimer,
 	audit OrphanAudit,
 ) (dropped int, errs []error) {
-	conns := map[connKey]engineconn.Conn{}
+	conns := map[connKey]engine_conn.Conn{}
 	defer func() {
 		for _, c := range conns {
 			_ = c.Close()
@@ -299,7 +299,7 @@ func dropOrphans(
 	return dropped, errs
 }
 
-func dropOrphan(ctx context.Context, conn engineconn.Conn, st orphanClaimer, auditedAt time.Time, o Orphan) (bool, error) {
+func dropOrphan(ctx context.Context, conn engine_conn.Conn, st orphanClaimer, auditedAt time.Time, o Orphan) (bool, error) {
 	drop := func(ctx context.Context) error {
 		if err := conn.DropSnapshot(ctx, o.Name); err != nil {
 			return fmt.Errorf("drop %s %s: %w", o.Family, o.Name, err)
@@ -326,7 +326,7 @@ func dropOrphan(ctx context.Context, conn engineconn.Conn, st orphanClaimer, aud
 func settleNothing(context.Context) error { return nil }
 
 func SpareCounts(ctx context.Context, cfg *config.Config, templates []store.SnapshotEvictionCandidate) (map[string]int, error) {
-	return spareCounts(ctx, cfg, engineconn.Connect, templates)
+	return spareCounts(ctx, cfg, engine_conn.Connect, templates)
 }
 
 func spareCounts(
@@ -362,7 +362,7 @@ func countSpares(ctx context.Context, cfg *config.Config, connect connectFunc, k
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	prober, ok := conn.(engineconn.NameProber)
+	prober, ok := conn.(engine_conn.NameProber)
 	if !ok {
 		return fmt.Errorf("%s: the connection cannot probe spares by name", k.fam)
 	}

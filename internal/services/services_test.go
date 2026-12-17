@@ -21,7 +21,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/activation"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/procgroup"
+	"github.com/stubbedev/treeman/internal/proc_group"
 )
 
 func TestServiceHelperProcess(t *testing.T) {
@@ -579,7 +579,7 @@ func TestPidfileLifecycleAndRestartAfterCrash(t *testing.T) {
 	if pgid != pid {
 		t.Fatalf("pidfile pgid = %d; want running pid %d", pgid, pid)
 	}
-	startGot, err := procgroup.StartTime(pgid)
+	startGot, err := proc_group.StartTime(pgid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,7 +715,7 @@ func TestSweepOrphansKillsOnlyAMatchingStartTime(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	matching, err := procgroup.Start(procgroup.Spec{Shell: "sleep 300", Dir: root, Env: os.Environ()})
+	matching, err := proc_group.Start(proc_group.Spec{Shell: "sleep 300", Dir: root, Env: os.Environ()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +724,7 @@ func TestSweepOrphansKillsOnlyAMatchingStartTime(t *testing.T) {
 		defer cancel()
 		_ = matching.Stop(ctx, 100*time.Millisecond)
 	})
-	other, err := procgroup.Start(procgroup.Spec{Shell: "sleep 300", Dir: root, Env: os.Environ()})
+	other, err := proc_group.Start(proc_group.Spec{Shell: "sleep 300", Dir: root, Env: os.Environ()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -733,11 +733,11 @@ func TestSweepOrphansKillsOnlyAMatchingStartTime(t *testing.T) {
 		defer cancel()
 		_ = other.Stop(ctx, 100*time.Millisecond)
 	})
-	startMatching, err := procgroup.StartTime(matching.PID())
+	startMatching, err := proc_group.StartTime(matching.PID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	startOther, err := procgroup.StartTime(other.PID())
+	startOther, err := proc_group.StartTime(other.PID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,8 +752,8 @@ func TestSweepOrphansKillsOnlyAMatchingStartTime(t *testing.T) {
 	if err := sweepOrphans(t.Context(), root, 2*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the matching orphan to die", func() bool { return !procgroup.Alive(matching.PID()) })
-	if !procgroup.Alive(other.PID()) {
+	waitFor(t, "the matching orphan to die", func() bool { return !proc_group.Alive(matching.PID()) })
+	if !proc_group.Alive(other.PID()) {
 		t.Fatal("the sweep killed a process whose start time did not match")
 	}
 	for _, path := range []string{matchPath, otherPath} {
@@ -770,7 +770,7 @@ func TestSweepOrphansKillsAGroupThatIgnoresTermAfterTheGrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := filepath.Join(root, "ready")
-	group, err := procgroup.Start(procgroup.Spec{Shell: "trap '' TERM; touch " + ready + "; sleep 300", Dir: root, Env: os.Environ()})
+	group, err := proc_group.Start(proc_group.Spec{Shell: "trap '' TERM; touch " + ready + "; sleep 300", Dir: root, Env: os.Environ()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,7 +783,7 @@ func TestSweepOrphansKillsAGroupThatIgnoresTermAfterTheGrace(t *testing.T) {
 		_, err := os.Stat(ready)
 		return err == nil
 	})
-	start, err := procgroup.StartTime(group.PID())
+	start, err := proc_group.StartTime(group.PID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +798,7 @@ func TestSweepOrphansKillsAGroupThatIgnoresTermAfterTheGrace(t *testing.T) {
 	if elapsed := time.Since(started); elapsed < 140*time.Millisecond {
 		t.Fatalf("the sweep returned after %s, before the grace period", elapsed)
 	}
-	waitFor(t, "the stubborn group to die", func() bool { return !procgroup.Alive(group.PID()) })
+	waitFor(t, "the stubborn group to die", func() bool { return !proc_group.Alive(group.PID()) })
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("pidfile not removed, stat err = %v", err)
 	}

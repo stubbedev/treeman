@@ -13,22 +13,22 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/stubbedev/treeman/internal/atomicfile"
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/atomic_file"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/internal/wtreg"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/internal/worktree_registry"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 // handleRunPlan executes a submitted plan. The daemon is the sole
@@ -45,21 +45,21 @@ func handleRunPlan(ctx context.Context, st *State, req rpc.Request) rpc.Response
 	args := *req.RunPlan
 	id := args.RunID
 	if id == "" {
-		id = runid.New()
+		id = run_id.New()
 	}
 	requested := trigger{Source: triggerRPC, RequestedBy: args.Requester}
 
 	if args.Wait {
-		results := ExecutePlan(withTrigger(runid.With(ctx, id), requested), st, args.Groups)
+		results := ExecutePlan(withTrigger(run_id.With(ctx, id), requested), st, args.Groups)
 		st.Store.FlushEvents(ctx)
 		return rpc.Response{Kind: rpc.KindPlanResult, TaskResults: results}
 	}
 
-	if err := announceQueuedFinalizes(withTrigger(runid.With(ctx, id), requested), st, args.Groups); err != nil {
+	if err := announceQueuedFinalizes(withTrigger(run_id.With(ctx, id), requested), st, args.Groups); err != nil {
 		return rpc.ErrorResponse(fmt.Errorf("run_plan: %w", err))
 	}
 	safeGo(lblPlanRun, "", func() {
-		bg := withTrigger(runid.With(st.BgCtx, id), requested)
+		bg := withTrigger(run_id.With(st.BgCtx, id), requested)
 		_ = st.Store.WriteEvent(bg, store.LevelInfo, store.EvtPlanStart, "plan beginning", 0, 0, "", 0, triggerPayload(bg))
 		results := ExecutePlan(bg, st, args.Groups)
 		if msg := firstFailure(results); msg != "" {
@@ -139,7 +139,7 @@ func ExecutePlan(ctx context.Context, st *State, groups [][]rpc.Task) []rpc.Task
 				res := rpc.TaskResult{Type: task.Type, OK: err == nil, PayloadJSON: string(payload)}
 				if err != nil {
 					res.Message = err.Error()
-					res.Code = clierr.Code(err)
+					res.Code = cli_err.Code(err)
 				}
 				laneResults[i] = append(laneResults[i], res)
 				if err != nil {
@@ -206,11 +206,11 @@ func runOneTask(ctx context.Context, st *State, task rpc.Task) (json.RawMessage,
 	if !ok {
 		return nil, fmt.Errorf("run_plan: unknown task %q", task.Type)
 	}
-	ctx = gitcmd.WithPath(ctx, task.InheritedEnv["PATH"])
+	ctx = git_cmd.WithPath(ctx, task.InheritedEnv["PATH"])
 	// A panicking task must surface as a failed result: recovered only
 	// at the lane goroutine it produced no result at all, and the plan
 	// reported success.
-	return safego.Run(lblPlanTask, task.Type, func() (json.RawMessage, error) {
+	return safe_go.Run(lblPlanTask, task.Type, func() (json.RawMessage, error) {
 		return run(ctx, st, task)
 	})
 }
@@ -248,7 +248,7 @@ func resolveTaskIdentity(ctx context.Context, st *State, repoPath, wtPath string
 	if err != nil {
 		return taskIdentity{}, err
 	}
-	id, err := wt.ResolveIdentity(ctx, st.Store, &cfg, repoPath, wtPath, detectBranch(wtPath), repoID)
+	id, err := worktree.ResolveIdentity(ctx, st.Store, &cfg, repoPath, wtPath, detectBranch(wtPath), repoID)
 	if err != nil {
 		return taskIdentity{}, err
 	}
@@ -258,7 +258,7 @@ func resolveTaskIdentity(ctx context.Context, st *State, repoPath, wtPath string
 func (id *taskIdentity) hookTarget(task rpc.Task) hookTarget {
 	return hookTarget{
 		cfg: &id.cfg, repoRoot: task.RepoPath, wtRoot: task.WorktreePath, repoID: id.repoID,
-		id: wt.Identity{Slug: id.sl, WtID: id.wtID, IsMain: id.isMain},
+		id: worktree.Identity{Slug: id.sl, WtID: id.wtID, IsMain: id.isMain},
 	}
 }
 
@@ -292,14 +292,14 @@ func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		return nil, err
 	}
 	st.restartServices(ctx, task.WorktreePath)
-	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
+	return json.Marshal(cli_out.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
 }
 
 func setUpResult(err error) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(cliout.Preparation{Outcomes: []cliout.PrepareOutcome{}, SetUp: true})
+	return json.Marshal(cli_out.Preparation{Outcomes: []cli_out.PrepareOutcome{}, SetUp: true})
 }
 
 // lockedPrepare runs prepare.RunFiltered for a task under the worktree's
@@ -334,7 +334,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		return nil, err
 	}
 	st.restartServices(ctx, task.WorktreePath)
-	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
+	return json.Marshal(cli_out.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
 }
 
 func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
@@ -350,7 +350,7 @@ func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(cliout.BranchSaves{Saved: prepare.SavesJSON(saves)})
+	return json.Marshal(cli_out.BranchSaves{Saved: prepare.SavesJSON(saves)})
 }
 
 func runTaskHookRun(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
@@ -403,7 +403,7 @@ func runTaskSnapshotsPurge(ctx context.Context, st *State, task rpc.Task) (json.
 		slog.Warn("snapshots purge", "repo", task.RepoPath, "err", e)
 		msgs = append(msgs, e.Error())
 	}
-	payload, mErr := json.Marshal(cliout.SnapshotsPurge{Repo: task.RepoPath, Dropped: dropped, Errors: msgs})
+	payload, mErr := json.Marshal(cli_out.SnapshotsPurge{Repo: task.RepoPath, Dropped: dropped, Errors: msgs})
 	if mErr != nil {
 		return nil, mErr
 	}
@@ -428,7 +428,7 @@ func runTaskSnapshotsPrune(ctx context.Context, st *State, task rpc.Task) (json.
 	for i, p := range pruned {
 		templates[i] = p.Template
 	}
-	payload, mErr := json.Marshal(cliout.SnapshotsPrune{Repo: task.RepoPath, Pruned: templates, Errors: msgs})
+	payload, mErr := json.Marshal(cli_out.SnapshotsPrune{Repo: task.RepoPath, Pruned: templates, Errors: msgs})
 	if mErr != nil {
 		return nil, mErr
 	}
@@ -470,7 +470,7 @@ func runTaskWorktreeRegister(ctx context.Context, st *State, task rpc.Task) (jso
 		}
 		adopt = &sl
 	}
-	res, err := wtreg.Register(ctx, st.Store, task.RepoPath, task.WorktreePath, branch, adopt)
+	res, err := worktree_registry.Register(ctx, st.Store, task.RepoPath, task.WorktreePath, branch, adopt)
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +487,7 @@ func runTaskWorktreeUnregister(ctx context.Context, st *State, task rpc.Task) (j
 	if err := st.Store.MarkWorktreeDeleted(ctx, id); err != nil {
 		return nil, err
 	}
-	return json.Marshal(cliout.Unregistration{WorktreeID: id, Path: task.WorktreePath})
+	return json.Marshal(cli_out.Unregistration{WorktreeID: id, Path: task.WorktreePath})
 }
 
 func runTaskLogsPurge(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
@@ -532,11 +532,11 @@ func runTaskLogsPurge(ctx context.Context, st *State, task rpc.Task) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(cliout.LogsPurge{RowsRemoved: n})
+	return json.Marshal(cli_out.LogsPurge{RowsRemoved: n})
 }
 
 func runTaskRegistryRepair(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
-	res, err := wtreg.Repair(ctx, st.Store, task.RepoPath, detectBranch)
+	res, err := worktree_registry.Repair(ctx, st.Store, task.RepoPath, detectBranch)
 	if err != nil {
 		return nil, err
 	}
@@ -564,7 +564,7 @@ func runTaskConfigWrite(ctx context.Context, st *State, task rpc.Task) (json.Raw
 			return nil, fmt.Errorf("config_write: snapshot the current %s into config history (nothing written): %w", path, err)
 		}
 	}
-	if err := atomicfile.Write(path, body, 0o600); err != nil {
+	if err := atomic_file.Write(path, body, 0o600); err != nil {
 		return nil, err
 	}
 	if st.ConfigReloader != nil && task.RepoPath != "" {
@@ -575,15 +575,15 @@ func runTaskConfigWrite(ctx context.Context, st *State, task rpc.Task) (json.Raw
 
 // waitedCreateStatus reports how a create whose tail ran inline ended:
 // set up, or dormant until its setup is asked for.
-func waitedCreateStatus(ctx context.Context, st *State, wtID int64) (wt.CreateStatus, error) {
+func waitedCreateStatus(ctx context.Context, st *State, wtID int64) (worktree.CreateStatus, error) {
 	setUp, err := st.Store.WorktreeSetUp(ctx, wtID)
 	if err != nil {
 		return "", fmt.Errorf("read whether the created worktree %d is set up: %w", wtID, err)
 	}
 	if setUp {
-		return wt.CreatedReady, nil
+		return worktree.CreatedReady, nil
 	}
-	return wt.CreatedDormant, nil
+	return worktree.CreatedDormant, nil
 }
 
 // runTaskWorktreeCreate performs the git-front of worktree creation
@@ -598,7 +598,7 @@ func waitedCreateStatus(ctx context.Context, st *State, wtID int64) (wt.CreateSt
 // FinalizeWorktree records the failure event itself either way.
 func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
 	args := rpc.WorktreeCreateArgsOf(task)
-	req := wt.CreateRequest{
+	req := worktree.CreateRequest{
 		RepoRoot:    task.RepoPath,
 		Branch:      args.Branch,
 		From:        args.From,
@@ -609,7 +609,7 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 		Env:         task.InheritedEnv,
 	}
 	unmark := st.MarkCreateInFlight(req.RepoRoot)
-	res, tail, err := wt.CreateInStore(ctx, req, st.Store, nil)
+	res, tail, err := worktree.CreateInStore(ctx, req, st.Store, nil)
 	unmark()
 	if err != nil {
 		return nil, err
@@ -620,7 +620,7 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 	repoRoot, wtPath, env := req.RepoRoot, res.WtPath, req.Env
 	runTail := func(ctx context.Context) error {
 		if tail.Refresh != nil {
-			if err := tail.Refresh.Apply(gitcmd.WithPath(ctx, env["PATH"]), repoRoot, wtPath); err != nil {
+			if err := tail.Refresh.Apply(git_cmd.WithPath(ctx, env["PATH"]), repoRoot, wtPath); err != nil {
 				slog.Warn("create base refresh", "wt", wtPath, "err", err)
 			}
 		}
@@ -644,13 +644,13 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 		return json.Marshal(res)
 	}
 	safeGo(lblWorktreeFinalize, "", func() {
-		bg := inheritTrigger(runid.With(st.BgCtx, runid.New()), ctx)
+		bg := inheritTrigger(run_id.With(st.BgCtx, run_id.New()), ctx)
 		if err := runTail(bg); err != nil {
 			slog.Warn("create finalize", "wt", wtPath, "err", err)
 		}
 	})
 	if tail.Finalize {
-		res.Status = wt.CreatedQueued
+		res.Status = worktree.CreatedQueued
 	}
 	return json.Marshal(res)
 }

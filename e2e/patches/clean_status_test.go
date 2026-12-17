@@ -25,7 +25,7 @@ import (
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/template"
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 )
 
 func TestCleanFilterKeepsGitStatusClean(t *testing.T) {
@@ -51,7 +51,7 @@ func TestCleanFilterKeepsGitStatusClean(t *testing.T) {
 	// Isolate the store the filter opens for its template context, and
 	// the global config, away from the developer's real ones.
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
-	t.Setenv("TREEMAN_SOCKET", testsock.Path(t, "tm.sock"))
+	t.Setenv("TREEMAN_SOCKET", test_socket.Path(t, "tm.sock"))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	// One repo, six committed files (each in its HEAD/placeholder form),

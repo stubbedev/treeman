@@ -1,0 +1,237 @@
+package worktree
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bmatcuk/doublestar/v4"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/fs_clone"
+	"github.com/stubbedev/treeman/internal/progress"
+)
+
+// BringInResult is the per-entry outcome of a BringInFiles pass: one
+// per configured `paths` entry, aggregated across any glob matches.
+// Callers (the daemon finalize) use it to emit per-stage observability
+// events (which entry, how big, how long) without coupling this
+// package to the event store.
+type BringInResult struct {
+	Rel        string // the configured links/copies entry
+	Mode       string // "link" | "copy"
+	Matches    int    // sources the entry resolved to
+	Brought    int    // sources actually linked/copied (dst created)
+	Skipped    int    // sources skipped because dst already existed
+	Missing    int    // non-glob sources that did not exist
+	Files      int    // regular files written (copy mode) / symlinks made
+	Bytes      int64  // bytes copied (copy mode)
+	DurationMs int64
+}
+
+// BringInFiles is the fire-and-forget form of BringInFilesReport: it
+// performs the same work and discards the per-entry report. Retained
+// for callers (CLI sync path, tests) that don't emit events.
+func BringInFiles(ctx context.Context, repoRoot, wtPath string, paths []string, mode string, sink Sink) error {
+	_, err := BringInFilesReport(ctx, repoRoot, wtPath, paths, mode, sink)
+	return err
+}
+
+// BringInFilesReport brings each entry in `paths` from repoRoot into
+// wtPath via either symlink (mode="link") or recursive copy
+// (mode="copy"), returning a per-entry BringInResult so callers can
+// surface timing + volume in the event log. Glob meta-characters
+// (`*?[{` plus `**` recursion) expand against repoRoot via doublestar.
+// Idempotent — if the destination already exists the entry is skipped.
+// Missing non-glob sources are reported via the sink as warnings;
+// missing glob expansions are silent. On error the partial report up
+// to and including the failing entry is returned alongside the error.
+//
+// ctx cancellation is honored between entries and (for copy mode) between
+// files — a concurrent teardown that cancels an in-flight create finalize
+// stops the recursive copy promptly instead of running it to completion
+// and resurrecting a dir the teardown just removed.
+//
+// Entries run concurrently (bounded by bringInEntryFanout): a small
+// `copies:` entry no longer waits behind a multi-second node_modules/
+// copy. Each copy entry still fans its own files across copyFanout
+// workers, so total file-copy concurrency is bounded by the product;
+// both caps are modest because bring-in is small-file syscall-bound, not
+// bandwidth-bound. results[i] keeps input order. On error the first
+// error is returned with the partial report; a failing entry cancels the
+// shared ctx so queued entries stop early (their slot stays the
+// pre-seeded zero-result, which sums to nothing for the caller).
+func BringInFilesReport(ctx context.Context, repoRoot, wtPath string, paths []string, mode string, sink Sink) ([]BringInResult, error) {
+	if sink == nil {
+		sink = NoopSink{}
+	}
+	results := make([]BringInResult, len(paths))
+	for i, rel := range paths {
+		results[i] = BringInResult{Rel: rel, Mode: mode}
+	}
+	var (
+		mu          sync.Mutex
+		broughtRels []string
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(bringInEntryFanout())
+	for i, rel := range paths {
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			res, rels, err := bringInOneEntry(gctx, repoRoot, wtPath, rel, mode, sink)
+			results[i] = res
+			progress.Report(gctx)
+			if len(rels) > 0 {
+				mu.Lock()
+				broughtRels = append(broughtRels, rels...)
+				mu.Unlock()
+			}
+			return err
+		})
+	}
+	brErr := g.Wait()
+
+	// Best-effort: hide the brought-in paths from git so the worktree never
+	// reads as dirty. A failure here must not fail the bring-in. Run even on
+	// brErr so partially-brought entries still get excluded.
+	if err := ensureRepoExcludes(repoRoot, broughtRels); err != nil {
+		sink.Warn("could not update git exclude for brought-in files: %v", err)
+	}
+
+	return results, brErr
+}
+
+// bringInEntryFanout bounds how many links/copies entries are brought in
+// concurrently. Kept small (it multiplies with copyFanout for copy mode)
+// and floored at 2 so single-entry configs see no overhead.
+func bringInEntryFanout() int {
+	n := runtime.NumCPU() / 4
+	switch {
+	case n < 2:
+		return 2
+	case n > 4:
+		return 4
+	default:
+		return n
+	}
+}
+
+// bringInOneEntry brings a single configured `rel` entry into wtPath,
+// expanding glob meta against repoRoot. Returns its BringInResult, the
+// repo-relative paths it touched (for git exclude — collected whether
+// newly brought or already present, both read as untracked), and the
+// first error. On error the partial result up to the failing source is
+// returned alongside it.
+func bringInOneEntry(ctx context.Context, repoRoot, wtPath, rel, mode string, sink Sink) (BringInResult, []string, error) {
+	res := BringInResult{Rel: rel, Mode: mode}
+	start := time.Now()
+	var broughtRels []string
+	var matches []string
+	if config.HasGlobMeta(rel) {
+		// doublestar (not stdlib filepath.Glob) so `**` matches
+		// zero-or-more path segments and `{a,b}` alternation works,
+		// matching the semantics documented for links/copies globs.
+		m, _ := doublestar.FilepathGlob(filepath.Join(repoRoot, rel))
+		matches = m
+	} else {
+		matches = []string{filepath.Join(repoRoot, rel)}
+	}
+	res.Matches = len(matches)
+	for _, src := range matches {
+		info, err := os.Stat(src)
+		if err != nil {
+			if !config.HasGlobMeta(rel) {
+				sink.Warn("%s source missing, skipping: %s", mode, src)
+				res.Missing++
+			}
+			continue
+		}
+		relToRepo, err := filepath.Rel(repoRoot, src)
+		if err != nil {
+			relToRepo = filepath.Base(src)
+		}
+		// Keep it out of git status whether we create it now or it
+		// already exists from a prior run — both would show as untracked.
+		broughtRels = append(broughtRels, relToRepo)
+		dst := filepath.Join(wtPath, relToRepo)
+		if _, err := os.Stat(dst); err == nil {
+			res.Skipped++
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			res.DurationMs = time.Since(start).Milliseconds()
+			return res, broughtRels, fmt.Errorf("mkdir %s: %w", filepath.Dir(dst), err)
+		}
+		switch mode {
+		case "link":
+			if err := os.Symlink(src, dst); err != nil {
+				// Concurrent entries (now parallel) can race to the same
+				// dst when configs overlap (e.g. `vendor` + `vendor/foo`)
+				// — the loser sees EEXIST. Treat as the skip the prior
+				// stat check would have produced, not a hard error.
+				if os.IsExist(err) {
+					res.Skipped++
+					continue
+				}
+				res.DurationMs = time.Since(start).Milliseconds()
+				return res, broughtRels, fmt.Errorf("symlink %s → %s: %w", dst, src, err)
+			}
+			res.Brought++
+			res.Files++
+		case "copy":
+			files, bytes, err := fs_clone.CopyTree(ctx, src, dst, info)
+			res.Files += files
+			res.Bytes += bytes
+			if err != nil {
+				res.DurationMs = time.Since(start).Milliseconds()
+				return res, broughtRels, fmt.Errorf("copy %s → %s: %w", src, dst, err)
+			}
+			res.Brought++
+		}
+	}
+	res.DurationMs = time.Since(start).Milliseconds()
+	return res, broughtRels, nil
+}
+
+// underRoot reports whether path sits strictly under root — not root
+// itself, not an escape via "..", and neither side empty.
+func underRoot(path, root string) bool {
+	if path == "" || root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != "." && rel != "" && !strings.HasPrefix(rel, "..")
+}
+
+// RemoveWorktreeTree deletes the worktree directory at wtPath plus any
+// now-empty parent directories up to (but not including) wtRoot.
+//
+// `git worktree remove` drops the tracked tree and admin files, but
+// untracked copies/links bring-in (node_modules, vendored dirs, nested
+// git repos) survives even with --force — a non-empty leftover then
+// blocks the next create at the same path with "destination path
+// already exists". RemoveAll clears it; the parent walk reaps the empty
+// feature/ scaffolding dirs git leaves behind.
+//
+// Guarded to paths strictly under wtRoot, so a bad wtPath (repo root,
+// "", or anything outside the worktrees root) is a no-op. Best-effort:
+// any rmdir error stops the parent walk.
+func RemoveWorktreeTree(wtPath, wtRoot string) {
+	if !underRoot(wtPath, wtRoot) {
+		return
+	}
+	_ = os.RemoveAll(wtPath)
+	for parent := filepath.Dir(wtPath); underRoot(parent, wtRoot); parent = filepath.Dir(parent) {
+		if err := os.Remove(parent); err != nil {
+			return
+		}
+	}
+}

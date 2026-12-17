@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -21,7 +21,7 @@ func RemovableRepo(ctx context.Context, st *store.Store, repoPath string, force 
 		return 0, fmt.Errorf("look up the registry id of %s: %w", repoPath, err)
 	}
 	if repoID == 0 {
-		return 0, clierr.Classify(clierr.KindNotFound, fmt.Errorf("repo not enrolled: %s", repoPath))
+		return 0, cli_err.Classify(cli_err.KindNotFound, fmt.Errorf("repo not enrolled: %s", repoPath))
 	}
 	if force {
 		return repoID, nil
@@ -31,7 +31,7 @@ func RemovableRepo(ctx context.Context, st *store.Store, repoPath string, force 
 		return 0, fmt.Errorf("count the active worktrees of %s: %w", repoPath, err)
 	}
 	if n > 0 {
-		return 0, clierr.Classify(clierr.KindConflict, fmt.Errorf(
+		return 0, cli_err.Classify(cli_err.KindConflict, fmt.Errorf(
 			"repo has %d active worktree(s); run `treeman worktree delete` first or re-run with --force", n))
 	}
 	return repoID, nil

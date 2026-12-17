@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -84,13 +84,13 @@ func TestFinalizeUnderOnUseLeavesTheWorktreeDormant(t *testing.T) {
 	}
 	assertSetupRan(t, st, wtPath, wtID, false)
 	last := assertWorktreeState(t, st, wtID, store.StateDormant)
-	if last.EventType != store.EvtWorktreeCreateDormant || last.Message != wt.DormantMessage {
+	if last.EventType != store.EvtWorktreeCreateDormant || last.Message != worktree.DormantMessage {
 		t.Fatalf(
 			"last lifecycle event = %s %q, want %s %q",
 			last.EventType,
 			last.Message,
 			store.EvtWorktreeCreateDormant,
-			wt.DormantMessage,
+			worktree.DormantMessage,
 		)
 	}
 	evs, err := st.Store.QueryEvents(t.Context(), store.EventFilter{
@@ -178,11 +178,11 @@ func TestWaitedCreateReportsHowItsTailEnded(t *testing.T) {
 		name  string
 		setup string
 		now   bool
-		want  wt.CreateStatus
+		want  worktree.CreateStatus
 	}{
-		{name: "on-use", setup: "on-use", want: wt.CreatedDormant},
-		{name: "on-use with --setup", setup: "on-use", now: true, want: wt.CreatedReady},
-		{name: "on-create", setup: "on-create", want: wt.CreatedReady},
+		{name: "on-use", setup: "on-use", want: worktree.CreatedDormant},
+		{name: "on-use with --setup", setup: "on-use", now: true, want: worktree.CreatedReady},
+		{name: "on-create", setup: "on-create", want: worktree.CreatedReady},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, repo, _, _ := newDormantWorktree(t, tc.setup)
@@ -191,7 +191,7 @@ func TestWaitedCreateReportsHowItsTailEnded(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var res wt.CreateResult
+			var res worktree.CreateResult
 			if err := json.Unmarshal(out, &res); err != nil {
 				t.Fatal(err)
 			}
@@ -199,7 +199,7 @@ func TestWaitedCreateReportsHowItsTailEnded(t *testing.T) {
 				t.Fatalf("create status = %q, want %q", res.Status, tc.want)
 			}
 			_, err = os.Stat(filepath.Join(res.WtPath, dormantHookWitness))
-			if ranHooks := err == nil; ranHooks != (tc.want == wt.CreatedReady) {
+			if ranHooks := err == nil; ranHooks != (tc.want == worktree.CreatedReady) {
 				t.Fatalf("setup ran = %v for a %q create (stat err %v)", ranHooks, tc.want, err)
 			}
 		})

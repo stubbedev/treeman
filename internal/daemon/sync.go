@@ -9,11 +9,11 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wtreg"
+	"github.com/stubbedev/treeman/internal/worktree_registry"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -78,7 +78,7 @@ func SyncNow(ctx context.Context, st *State, target string) ([]rpc.SyncRepoStatu
 				return nil
 			}
 			// Targeted worktree: run fetch once, advance only the named wt.
-			if err := gitcmd.Run(gctx, r.Path, "fetch", "--all", "--prune", "--quiet"); err != nil {
+			if err := git_cmd.Run(gctx, r.Path, "fetch", "--all", "--prune", "--quiet"); err != nil {
 				st.RecordSyncFailure(r.Path, backoffFor(st.SyncFailCount(r.Path)+1))
 				errs[i] = fmt.Sprintf("%s: fetch: %v", r.Path, err)
 				return nil
@@ -211,7 +211,7 @@ func SyncStatusSnapshot(ctx context.Context, st *State, repoFilter string) ([]rp
 		}
 
 		paths := []string{r.Path}
-		linked, err := wtreg.GitWorktreePaths(ctx, r.Path)
+		linked, err := worktree_registry.GitWorktreePaths(ctx, r.Path)
 		if err != nil {
 			return nil, fmt.Errorf("sync status of %s: list its worktrees: %w", r.Path, err)
 		}
@@ -244,13 +244,13 @@ func worktreeSyncStatus(ctx context.Context, st *State, wtPath string) rpc.SyncW
 		Path:           wtPath,
 		LastSkipReason: st.SyncLastSkip(wtPath),
 	}
-	if head, err := gitcmd.String(ctx, wtPath, "symbolic-ref", "--quiet", "HEAD"); err == nil {
+	if head, err := git_cmd.String(ctx, wtPath, "symbolic-ref", "--quiet", "HEAD"); err == nil {
 		out.Branch = strings.TrimSpace(strings.TrimPrefix(head, "refs/heads/"))
 	}
 	// `git rev-list --count --left-right HEAD...@{u}` emits one line
 	// "ahead<tab>behind". Errors here typically mean no upstream — we
 	// leave the counts at zero and let LastSkipReason explain.
-	out2, err := gitcmd.Output(ctx, wtPath, "rev-list", "--count", "--left-right", "HEAD...@{u}")
+	out2, err := git_cmd.Output(ctx, wtPath, "rev-list", "--count", "--left-right", "HEAD...@{u}")
 	if err == nil {
 		fields := strings.Fields(strings.TrimSpace(string(out2)))
 		if len(fields) == 2 {
@@ -267,7 +267,7 @@ func worktreeSyncStatus(ctx context.Context, st *State, wtPath string) rpc.SyncW
 	// IsWorktreeClean runs without GIT_OPTIONAL_LOCKS so the refreshed
 	// index stat-cache persists — repeated probes don't re-lstat the
 	// whole tracked tree.
-	if clean, err := gitenv.IsWorktreeClean(ctx, wtPath); err == nil {
+	if clean, err := git_env.IsWorktreeClean(ctx, wtPath); err == nil {
 		out.Dirty = !clean
 	}
 	return out

@@ -13,15 +13,15 @@ import (
 	"github.com/urfave/cli/v3"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/stubbedev/treeman/internal/atomicfile"
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/atomic_file"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 func configMigrate() *cli.Command {
-	return withResult[cliout.ConfigMigration](&cli.Command{
+	return withResult[cli_out.ConfigMigration](&cli.Command{
 		Name:      "migrate",
 		Usage:     "convert an old config to the current format (comments, key order and anchors preserved)",
 		ArgsUsage: "[file...]",
@@ -56,7 +56,7 @@ type migrateTarget struct {
 
 func runConfigMigrate(ctx context.Context, args []string, write, check bool) error {
 	if write && check {
-		return clierr.Usagef("--write and --check are mutually exclusive")
+		return cli_err.Usagef("--write and --check are mutually exclusive")
 	}
 	paths, repoRoot, err := discoverMigratePaths(args)
 	if err != nil {
@@ -76,7 +76,7 @@ func runConfigMigrate(ctx context.Context, args []string, write, check bool) err
 	if err != nil {
 		return fmt.Errorf("migrate config: %w", err)
 	}
-	doc := cliout.ConfigMigration{Files: make([]cliout.ConfigMigrateFile, len(migrated))}
+	doc := cli_out.ConfigMigration{Files: make([]cli_out.ConfigMigrateFile, len(migrated))}
 	var diffs strings.Builder
 	for i, mf := range migrated {
 		t := &targets[i]
@@ -88,7 +88,7 @@ func runConfigMigrate(ctx context.Context, args []string, write, check bool) err
 			t.diff = unifiedDiff(t.display, t.oldBody, t.newBody)
 			diffs.WriteString(t.diff)
 		}
-		doc.Files[i] = cliout.ConfigMigrateFile{
+		doc.Files[i] = cli_out.ConfigMigrateFile{
 			File:     t.display,
 			Changed:  t.changed,
 			Diff:     t.diff,
@@ -150,7 +150,7 @@ func writeMigratedTargets(ctx context.Context, repoRoot string, targets []migrat
 		if _, err := st.SnapshotConfig(ctx, histRoot, t.path, t.oldBody); err != nil {
 			return fmt.Errorf("snapshot %s before migrating it: %w", t.path, err)
 		}
-		if err := atomicfile.Write(t.path, t.newBody, 0o644); err != nil {
+		if err := atomic_file.Write(t.path, t.newBody, 0o644); err != nil {
 			return fmt.Errorf("write migrated %s: %w", t.path, err)
 		}
 		t.written = true

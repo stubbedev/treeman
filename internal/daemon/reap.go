@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 )
 
 // reapWorkers is how many top-level trash entries parallelRemoveAll
@@ -93,7 +93,7 @@ func removeWorktreeViaTrash(
 	// "destination path already exists". Nuke them — mirrors the CLI
 	// inlineTeardown path. Guarded to paths under worktreesRoot, so the
 	// cross-FS case (wtRoot outside the worktrees root) is a safe no-op.
-	wt.RemoveWorktreeTree(wtRoot, worktreesRoot)
+	worktree.RemoveWorktreeTree(wtRoot, worktreesRoot)
 	return "", nil
 }
 

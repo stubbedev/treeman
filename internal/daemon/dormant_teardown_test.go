@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 )
 
 var engineTeardownEvents = []string{
@@ -74,7 +74,7 @@ func assertNoEngineTeardown(t *testing.T, st *State, repoID, wtID int64, hookMar
 
 func TestTeardownOfDormantWorktreeSkipsSlotHooksAndEngines(t *testing.T) {
 	hookMarker := filepath.Join(t.TempDir(), "delete-hook-ran")
-	st, repo, wt := newUnregisteredWorktreeWithConfig(t, engineAndHookConfig(t, testsock.ClosedLoopbackPort(t), hookMarker))
+	st, repo, wt := newUnregisteredWorktreeWithConfig(t, engineAndHookConfig(t, test_socket.ClosedLoopbackPort(t), hookMarker))
 	wtID := registerWorktree(t, st, repo, wt)
 	repoID, err := st.Store.LookupRepoID(t.Context(), repo)
 	if err != nil {
@@ -145,7 +145,7 @@ func TestOrphanTeardownOfDormantWorktreeSkipsSlotHooksAndEngines(t *testing.T) {
 	st := newTestState(t)
 	repo := t.TempDir()
 	hookMarker := filepath.Join(t.TempDir(), "delete-hook-ran")
-	writeRepoConfig(t, repo, engineAndHookConfig(t, testsock.ClosedLoopbackPort(t), hookMarker))
+	writeRepoConfig(t, repo, engineAndHookConfig(t, test_socket.ClosedLoopbackPort(t), hookMarker))
 	wt := filepath.Join(repo, "gone")
 	wtID := registerWorktree(t, st, repo, wt)
 	repoID, err := st.Store.LookupRepoID(t.Context(), repo)

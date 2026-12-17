@@ -10,7 +10,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -52,7 +52,7 @@ func TestWaitFrom(t *testing.T) {
 	for _, tc := range cases {
 		got, err := parseWait(t, tc.args...)
 		if tc.usage {
-			if clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
+			if cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
 				t.Errorf("%v: err = %v, want a usage error", tc.args, err)
 			}
 			continue
@@ -69,7 +69,7 @@ func TestAwaitTimesOut(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	if clierr.ExitCode(err) != clierr.KindTimeout.ExitCode() {
+	if cli_err.ExitCode(err) != cli_err.KindTimeout.ExitCode() {
 		t.Fatalf("err = %v, want a timeout", err)
 	}
 	if !strings.Contains(err.Error(), "the finalize of x") || !strings.Contains(err.Error(), "may still be running") {
@@ -85,7 +85,7 @@ func TestAwaitKeepsOtherOutcomes(t *testing.T) {
 		"x",
 		func(context.Context) error { return failed },
 	); !errors.Is(err, failed) ||
-		clierr.ExitCode(err) != clierr.ExitFailure {
+		cli_err.ExitCode(err) != cli_err.ExitFailure {
 		t.Errorf("a failure within the timeout must stay a failure, got %v", err)
 	}
 	if err := w.await(t.Context(), "x", func(context.Context) error { return nil }); err != nil {
@@ -94,7 +94,7 @@ func TestAwaitKeepsOtherOutcomes(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	err := w.await(ctx, "x", func(ctx context.Context) error { return ctx.Err() })
-	if kind, ok := clierr.KindOf(err); ok && kind == clierr.KindTimeout {
+	if kind, ok := cli_err.KindOf(err); ok && kind == cli_err.KindTimeout {
 		t.Errorf("an interrupted wait is not a timeout: %v", err)
 	}
 }

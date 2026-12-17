@@ -6,7 +6,7 @@ import (
 	"time"
 
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
-	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/db/restore_stage"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -28,7 +28,7 @@ func TestReapLeavesAStageWhoseRestoreBeginsAfterTheListing(t *testing.T) {
 	p := store.PendingCreate{
 		Kind:   store.PendingRestoreStage,
 		Engine: engine.FamilyMySQL,
-		Name:   restorestage.New(time.Now()).Base(),
+		Name:   restore_stage.New(time.Now()).Base(),
 	}
 	writeAheadStale(t, st, p)
 	var end func()

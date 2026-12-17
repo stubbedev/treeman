@@ -15,12 +15,12 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // LogsCmd — `treeman logs [tail|grep|hooks|purge]` queries the SQLite
@@ -29,7 +29,7 @@ import (
 // without a subcommand is `logs tail`.
 func LogsCmd() *cli.Command {
 	tail := logsTail()
-	return withSeeAlso(withExamples(withResult[[]cliout.Event](&cli.Command{
+	return withSeeAlso(withExamples(withResult[[]cli_out.Event](&cli.Command{
 		Name:  "logs",
 		Usage: "Query the event log (defaults to tail)",
 		Flags: tail.Flags,
@@ -39,7 +39,7 @@ func LogsCmd() *cli.Command {
 					c.CommandNotFound(ctx, c, c.Args().First())
 					return nil
 				}
-				return clierr.Usagef("unknown command %q for `%s`", c.Args().First(), c.FullName())
+				return cli_err.Usagef("unknown command %q for `%s`", c.Args().First(), c.FullName())
 			}
 			return tail.Action(ctx, c)
 		},
@@ -49,7 +49,7 @@ func LogsCmd() *cli.Command {
 			logsHooks(),
 			logsPurge(),
 		},
-	}, streamOf[cliout.Event](followFlagName)),
+	}, streamOf[cli_out.Event](followFlagName)),
 		`treeman logs`, `treeman logs --follow`,
 	), "treeman logs tail", "treeman logs grep", "treeman logs hooks")
 }
@@ -93,7 +93,7 @@ func eventTypeFilterFlag() cli.Flag {
 const followFlagName = "follow"
 
 func logsTail() *cli.Command {
-	return withSeeAlso(withExamples(withResult[[]cliout.Event](&cli.Command{
+	return withSeeAlso(withExamples(withResult[[]cli_out.Event](&cli.Command{
 		Name:  "tail",
 		Usage: "Print recent events, streaming with --follow",
 		Description: `--json prints the events as one array; with --follow it prints one
@@ -129,7 +129,7 @@ through $PAGER (default: less -FRX) when stdout is a terminal.`,
 				return pageIf(ctx, c, func(out *ui.Output) error { return printEvents(out, style, rows) })
 			}
 			if c.Bool(pagerFlagName) {
-				return clierr.Usagef(
+				return cli_err.Usagef(
 					"--%s and --%s cannot be combined: a pager never sees the end of a stream",
 					followFlagName,
 					pagerFlagName,
@@ -144,7 +144,7 @@ through $PAGER (default: less -FRX) when stdout is a terminal.`,
 			}
 			return followLoop(ctx, out, st, f, lastID, style)
 		},
-	}, streamOf[cliout.Event](followFlagName)),
+	}, streamOf[cli_out.Event](followFlagName)),
 		`treeman logs`,
 		`treeman logs --follow`,
 		`treeman logs -w PROJ-1234 --level warn --level error`,
@@ -178,7 +178,7 @@ func printStreamedEvent(out *ui.Output, style eventStyle, e store.Event) error {
 }
 
 func logsGrep() *cli.Command {
-	cmd := withResult[[]cliout.Event](&cli.Command{
+	cmd := withResult[[]cli_out.Event](&cli.Command{
 		Name:  "grep",
 		Usage: "Search events whose message matches a pattern",
 		Flags: append(logsFilterFlags(),
@@ -203,7 +203,7 @@ func logsGrep() *cli.Command {
 			if useRegex {
 				re, err = regexp.Compile(pattern)
 				if err != nil {
-					return clierr.Usagef("invalid regex %q: %v", pattern, err)
+					return cli_err.Usagef("invalid regex %q: %v", pattern, err)
 				}
 			} else {
 				// Push the substring into SQL so we don't drag the
@@ -258,7 +258,7 @@ var logsGrepSpec = argsSpec{usage: "<pattern>", min: 1, max: 1}
 const hookShowFlagName = "show"
 
 func logsHooks() *cli.Command {
-	cmd := withResult[[]cliout.HookRun](&cli.Command{
+	cmd := withResult[[]cli_out.HookRun](&cli.Command{
 		Name:          "hooks",
 		Usage:         "Show recent hook runs for a worktree",
 		ShellComplete: completeWorktrees,
@@ -311,7 +311,7 @@ included, so the original terminal colors round-trip.`,
 				return out.Result(store.HookRunsJSON(runs), func(io.Writer) { renderHookRunsTable(out, runs, all) })
 			})
 		},
-	}, variant[[]cliout.HookLogChunk](hookShowFlagName))
+	}, variant[[]cli_out.HookLogChunk](hookShowFlagName))
 	return withSeeAlso(withExamples(withArgs(cmd, worktreeArgSpec),
 		`treeman logs hooks`,
 		`treeman logs hooks PROJ-1234`,
@@ -336,7 +336,7 @@ func resolveHooksScope(ctx context.Context, st *store.Store, c *cli.Command, all
 	if all {
 		return 0, "", nil
 	}
-	row, err := targetWorktree(ctx, st, wt.SelectorCwd)
+	row, err := targetWorktree(ctx, st, worktree.SelectorCwd)
 	if err != nil {
 		return 0, "", fmt.Errorf("%w (pass --all to span every worktree)", err)
 	}
@@ -406,7 +406,7 @@ func renderHookLog(ctx context.Context, c *cli.Command, st *store.Store, id int6
 		return err
 	}
 	if len(chunks) == 0 {
-		return clierr.Classify(clierr.KindNotFound, fmt.Errorf("no captured log for hook_run id=%d", id))
+		return cli_err.Classify(cli_err.KindNotFound, fmt.Errorf("no captured log for hook_run id=%d", id))
 	}
 	// Interactive viewer (--view): the whole captured log in a
 	// scroll/search viewport (#65).
@@ -489,8 +489,8 @@ func buildFilterWithScope(ctx context.Context, c *cli.Command) (filterScope, err
 		return scope, err
 	}
 	scope.Filter.RepoID = where.RepoID
-	row, err := wt.Resolve(ctx, st, where, wt.SelectorCwd)
-	if kind, ok := clierr.KindOf(err); ok && kind == clierr.KindNotFound {
+	row, err := worktree.Resolve(ctx, st, where, worktree.SelectorCwd)
+	if kind, ok := cli_err.KindOf(err); ok && kind == cli_err.KindNotFound {
 		return scope, nil
 	}
 	if err != nil {

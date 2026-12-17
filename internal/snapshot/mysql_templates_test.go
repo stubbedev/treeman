@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 func openIsolatedStore(t *testing.T) (*store.Store, int64) {
@@ -141,7 +141,7 @@ func TestPinnedAndLockedTemplatesSurviveASweep(t *testing.T) {
 	pinned := builtTemplate(t, st, repoID, "pinnedfp", now)
 	locked := builtTemplate(t, st, repoID, "lockedfp", now)
 	defer Pin("pinnedfp")()
-	unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, locked, nil)
+	unlock, err := worktree_lock.Acquire(ctx, worktree_lock.EphemeralTemplate, locked, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestPurgeKeepsPinnedAndLockedTemplatesAndReportsThem(t *testing.T) {
 	locked := builtTemplate(t, st, repoID, "lockedfp", now)
 	free := builtTemplate(t, st, repoID, "freefp", now)
 	defer Pin("pinnedfp")()
-	unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, locked, nil)
+	unlock, err := worktree_lock.Acquire(ctx, worktree_lock.EphemeralTemplate, locked, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestASweepThatLockedBeforeTheBuilderPinnedKeepsTheTemplate(t *testing.T) {
 	defer unpin()
 	builderLocked := make(chan func())
 	go func() {
-		unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, dir, nil)
+		unlock, err := worktree_lock.Acquire(ctx, worktree_lock.EphemeralTemplate, dir, nil)
 		if err != nil {
 			t.Error(err)
 			close(builderLocked)
@@ -312,7 +312,7 @@ func TestBootSweepLeavesABuildInProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := wtlock.Acquire(ctx, wtlock.EphemeralTemplate, target, nil)
+	unlock, err := worktree_lock.Acquire(ctx, worktree_lock.EphemeralTemplate, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestEvictingASnapshotRemovesItsTemplateDatadirAndRow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	fake := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	fake := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		return countingDropConn{mu: &sync.Mutex{}, dropped: &[]string{}}, true, nil
 	}
 	evictCandidates(ctx, newDropPool(&config.Config{}, st, fake), st, []store.SnapshotEvictionCandidate{

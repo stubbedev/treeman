@@ -16,24 +16,24 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/stubbedev/treeman/internal/atomicfile"
+	"github.com/stubbedev/treeman/internal/atomic_file"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/daemonctl"
+	"github.com/stubbedev/treeman/internal/daemon_control"
 	"github.com/stubbedev/treeman/internal/hooks"
-	"github.com/stubbedev/treeman/internal/initgen"
+	"github.com/stubbedev/treeman/internal/init_gen"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/ports"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/schema"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/internal/wtreg"
-	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/internal/worktree_registry"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -359,7 +359,7 @@ func atomicWrite(repoRoot, path string, data []byte) error {
 			return err
 		}
 	}
-	return atomicfile.Write(path, data, 0o600)
+	return atomic_file.Write(path, data, 0o600)
 }
 
 func snapshotConfig(ctx context.Context, repoRoot, path string, prev []byte) error {
@@ -392,7 +392,7 @@ type initOut struct {
 
 func initRepoTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in initIn) (*mcpsdk.CallToolResult, initOut, error) {
 	if in.Global {
-		target, created, body, err := initgen.WriteGlobalYAML(in.Force)
+		target, created, body, err := init_gen.WriteGlobalYAML(in.Force)
 		if err != nil {
 			return nil, initOut{}, err
 		}
@@ -413,12 +413,12 @@ func initRepoTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in initIn) (*m
 	if err != nil {
 		return nil, initOut{}, fmt.Errorf("resolve repo: %w", err)
 	}
-	reg, err := initgen.ScaffoldRegistry()
+	reg, err := init_gen.ScaffoldRegistry()
 	if err != nil {
 		return nil, initOut{}, err
 	}
 	detected := reg.DetectAll(repoRoot)
-	target, created, body, err := initgen.WriteYAML(repoRoot, in.Force, detected)
+	target, created, body, err := init_gen.WriteYAML(repoRoot, in.Force, detected)
 	if err != nil {
 		return nil, initOut{}, err
 	}
@@ -535,7 +535,7 @@ func registryRegisterTool(
 		return nil, registryRegisterOut{}, err
 	}
 	defer func() { _ = st.Close() }()
-	res, err := wtreg.Register(ctx, st, repoRoot, wt, branch, adopt)
+	res, err := worktree_registry.Register(ctx, st, repoRoot, wt, branch, adopt)
 	if err != nil {
 		return nil, registryRegisterOut{}, err
 	}
@@ -697,17 +697,17 @@ func registryRepairTool(
 	ctx context.Context,
 	_ *mcpsdk.CallToolRequest,
 	in registryRepairIn,
-) (*mcpsdk.CallToolResult, wtreg.RepairResult, error) {
+) (*mcpsdk.CallToolResult, worktree_registry.RepairResult, error) {
 	repoRoot, err := resolveRepo(ctx, in.Repo)
 	if err != nil {
-		return nil, wtreg.RepairResult{}, err
+		return nil, worktree_registry.RepairResult{}, err
 	}
 	st, err := openStore(ctx)
 	if err != nil {
-		return nil, wtreg.RepairResult{}, err
+		return nil, worktree_registry.RepairResult{}, err
 	}
 	defer func() { _ = st.Close() }()
-	res, err := wtreg.Repair(ctx, st, repoRoot, detectBranch)
+	res, err := worktree_registry.Repair(ctx, st, repoRoot, detectBranch)
 	if err == nil && (len(res.Registered) > 0 || len(res.Unregistered) > 0) {
 		writeMCPEvent(context.Background(), store.EvtMCPRegistryRepair,
 			fmt.Sprintf("repaired %d registered, %d unregistered", len(res.Registered), len(res.Unregistered)),
@@ -956,13 +956,13 @@ func worktreeCreateTool(
 	ctx context.Context,
 	_ *mcpsdk.CallToolRequest,
 	in worktreeCreateIn,
-) (*mcpsdk.CallToolResult, wt.CreateResult, error) {
+) (*mcpsdk.CallToolResult, worktree.CreateResult, error) {
 	if in.Branch == "" {
-		return nil, wt.CreateResult{}, errors.New("branch is required")
+		return nil, worktree.CreateResult{}, errors.New("branch is required")
 	}
 	repoRoot, err := resolveRepo(ctx, in.Repo)
 	if err != nil {
-		return nil, wt.CreateResult{}, fmt.Errorf("resolve repo: %w", err)
+		return nil, worktree.CreateResult{}, fmt.Errorf("resolve repo: %w", err)
 	}
 	task := rpc.WorktreeCreateArgs{
 		Branch:      in.Branch,
@@ -972,7 +972,7 @@ func worktreeCreateTool(
 		SkipHooks:   in.SkipHooks,
 		SkipPrepare: in.SkipPrepare,
 		Setup:       in.Setup,
-	}.Task(repoRoot, shellenv.Inherited())
+	}.Task(repoRoot, shell_env.Inherited())
 	res, err := dispatchCreatePlan(ctx, task)
 	return nil, res, err
 }
@@ -980,17 +980,17 @@ func worktreeCreateTool(
 // dispatchCreatePlan submits a worktree_create plan (result mode) to the
 // daemon — the sole mutator — starting it once on connection failure,
 // and parses the returned CreateResult.
-func dispatchCreatePlan(ctx context.Context, task rpc.Task) (wt.CreateResult, error) {
+func dispatchCreatePlan(ctx context.Context, task rpc.Task) (worktree.CreateResult, error) {
 	resp := submitMCPPlan(ctx, rpc.Plan(true, rpc.One(task)))
 	if err := resp.Failure(); err != nil {
-		return wt.CreateResult{}, fmt.Errorf("create: %w", err)
+		return worktree.CreateResult{}, fmt.Errorf("create: %w", err)
 	}
 	if len(resp.TaskResults) == 0 {
-		return wt.CreateResult{}, errors.New("no task result")
+		return worktree.CreateResult{}, errors.New("no task result")
 	}
-	var res wt.CreateResult
+	var res worktree.CreateResult
 	if err := json.Unmarshal([]byte(resp.TaskResults[0].PayloadJSON), &res); err != nil {
-		return wt.CreateResult{}, err
+		return worktree.CreateResult{}, err
 	}
 	return res, nil
 }
@@ -1004,21 +1004,21 @@ type worktreeDeleteIn struct {
 }
 
 // worktreeDeleteResult is the structured response. When DryRun=true the
-// `dry_run`/`would_drop` fields are populated and the wt.* fields stay
+// `dry_run`/`would_drop` fields are populated and the worktree.* fields stay
 // zero (no teardown ran). Refused is set when elicitation returned
 // decline/cancel.
 //
-// wt.DeleteResult fields are promoted explicitly rather than embedded
-// so a future field add on wt.DeleteResult cannot silently collide
+// worktree.DeleteResult fields are promoted explicitly rather than embedded
+// so a future field add on worktree.DeleteResult cannot silently collide
 // with `dry_run` / `refused` / `would_*`.
 type worktreeDeleteResult struct {
-	WtPath          string              `json:"wt_path,omitempty"`
-	Status          wt.DeleteStatus     `json:"status,omitempty"`
-	LogPath         string              `json:"log_path,omitempty"`
-	DryRun          bool                `json:"dry_run,omitempty"`
-	WouldDropDBs    []worktreeDropEntry `json:"would_drop_dbs,omitempty"`
-	WouldRemovePath string              `json:"would_remove_path,omitempty"`
-	Refused         string              `json:"refused,omitempty"           jsonschema:"set when elicitation refused — value is the reason (declined|cancelled|...)"`
+	WtPath          string                `json:"wt_path,omitempty"`
+	Status          worktree.DeleteStatus `json:"status,omitempty"`
+	LogPath         string                `json:"log_path,omitempty"`
+	DryRun          bool                  `json:"dry_run,omitempty"`
+	WouldDropDBs    []worktreeDropEntry   `json:"would_drop_dbs,omitempty"`
+	WouldRemovePath string                `json:"would_remove_path,omitempty"`
+	Refused         string                `json:"refused,omitempty"           jsonschema:"set when elicitation refused — value is the reason (declined|cancelled|...)"`
 }
 
 type worktreeDropEntry struct {
@@ -1056,11 +1056,11 @@ func worktreeDeleteTool(
 		fmt.Sprintf("Delete worktree %s? This drops its databases + removes the on-disk path.", target.Path)); ask != nil || refused != "" {
 		return ask, worktreeDeleteResult{Refused: refused}, nil
 	}
-	res, err := wt.Delete(ctx, wt.DeleteRequest{
+	res, err := worktree.Delete(ctx, worktree.DeleteRequest{
 		RepoRoot: target.RepoRoot,
 		WtPath:   target.Path,
 		Force:    in.Force,
-	}, wt.NoopSink{})
+	}, worktree.NoopSink{})
 	return nil, worktreeDeleteResult{
 		WtPath:  res.WtPath,
 		Status:  res.Status,
@@ -1087,13 +1087,13 @@ func daemonControlTool(
 ) (*mcpsdk.CallToolResult, daemonControlOut, error) {
 	switch in.Action {
 	case "start":
-		pid, err := daemonctl.Start(ctx)
+		pid, err := daemon_control.Start(ctx)
 		if err != nil {
 			return nil, daemonControlOut{}, err
 		}
 		return nil, daemonControlOut{Action: "start", PID: pid}, nil
 	case "stop":
-		if err := daemonctl.Stop(ctx); err != nil {
+		if err := daemon_control.Stop(ctx); err != nil {
 			return nil, daemonControlOut{}, err
 		}
 		return nil, daemonControlOut{Action: "stop"}, nil
@@ -1114,13 +1114,13 @@ func daemonControlTool(
 		}
 		return nil, daemonControlOut{Action: "reload", Detail: detail}, nil
 	case "install":
-		msg, err := daemonctl.Install(ctx)
+		msg, err := daemon_control.Install(ctx)
 		if err != nil {
 			return nil, daemonControlOut{}, err
 		}
 		return nil, daemonControlOut{Action: "install", Detail: msg}, nil
 	case "uninstall":
-		msg, err := daemonctl.Uninstall(ctx)
+		msg, err := daemon_control.Uninstall(ctx)
 		if err != nil {
 			return nil, daemonControlOut{}, err
 		}
@@ -1194,7 +1194,7 @@ func configSetTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in configSetI
 	if err != nil {
 		return nil, configSetOut{}, err
 	}
-	segs, err := yamlpatch.ParsePath(in.Path)
+	segs, err := yaml_patch.ParsePath(in.Path)
 	if err != nil {
 		return nil, configSetOut{}, err
 	}
@@ -1203,15 +1203,15 @@ func configSetTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in configSetI
 			return nil, configSetOut{}, err
 		}
 	}
-	newNode, err := yamlpatch.ValueToNode(in.Value)
+	newNode, err := yaml_patch.ValueToNode(in.Value)
 	if err != nil {
 		return nil, configSetOut{}, fmt.Errorf("encode value: %w", err)
 	}
-	prev, err := yamlpatch.Set(&doc, segs, newNode)
+	prev, err := yaml_patch.Set(&doc, segs, newNode)
 	if err != nil {
 		return nil, configSetOut{}, err
 	}
-	body, err := yamlpatch.Marshal(&doc)
+	body, err := yaml_patch.Marshal(&doc)
 	if err != nil {
 		return nil, configSetOut{}, fmt.Errorf("encode yaml: %w", err)
 	}
@@ -1364,7 +1364,7 @@ func worktreeRepairTool(
 		out.Actions = append(out.Actions, repairAction{Action: "registry", Status: "fail", Detail: "load config: " + err.Error()})
 		return nil, out, nil
 	}
-	id, err := wt.ResolveIdentity(ctx, st, &cfg, repoRoot, wtPath, branch, repoID)
+	id, err := worktree.ResolveIdentity(ctx, st, &cfg, repoRoot, wtPath, branch, repoID)
 	if err != nil {
 		out.Actions = append(out.Actions, repairAction{Action: "registry", Status: "fail", Detail: "resolve identity: " + err.Error()})
 		return nil, out, nil
@@ -1440,7 +1440,7 @@ func repairPorts(ctx context.Context, st *store.Store, cfg *config.Config, repoI
 // finalize inline (a synchronous in-process cold build could block
 // the MCP tool call for minutes). Caller can follow with prepare_run.
 func repairFinalize(ctx context.Context, repoRoot, wtPath string) repairAction {
-	queued := wt.DispatchFinalize(ctx, repoRoot, wtPath, shellenv.Inherited(), wt.NoopSink{})
+	queued := worktree.DispatchFinalize(ctx, repoRoot, wtPath, shell_env.Inherited(), worktree.NoopSink{})
 	if !queued {
 		return repairAction{
 			Action: "finalize",
@@ -1521,7 +1521,7 @@ func countCascadedRows(ctx context.Context, repoRoot string) (map[string]int, er
 // Errors only on unresolvable target / repo; engine misconfiguration
 // produces an empty-name entry rather than failing the plan (the
 // agent should see "drop X but engine Y not configured" as data).
-func planWorktreeDelete(ctx context.Context, st *store.Store, target wt.Checkout) (worktreeDeleteResult, error) {
+func planWorktreeDelete(ctx context.Context, st *store.Store, target worktree.Checkout) (worktreeDeleteResult, error) {
 	out := worktreeDeleteResult{DryRun: true}
 	repoRoot, wtPath := target.RepoRoot, target.Path
 	out.WouldRemovePath = wtPath
@@ -1534,7 +1534,7 @@ func planWorktreeDelete(ctx context.Context, st *store.Store, target wt.Checkout
 	if err != nil {
 		return out, fmt.Errorf("register repo %s: %w", repoRoot, err)
 	}
-	id, err := wt.ResolveIdentity(ctx, st, &cfg, repoRoot, wtPath, branch, repoID)
+	id, err := worktree.ResolveIdentity(ctx, st, &cfg, repoRoot, wtPath, branch, repoID)
 	if err != nil {
 		return out, fmt.Errorf("resolve identity: %w", err)
 	}

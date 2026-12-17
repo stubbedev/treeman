@@ -21,7 +21,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/ident"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
@@ -52,7 +52,7 @@ func Connect(ctx context.Context, cfg config.PostgresConn) (*Driver, error) {
 	if strings.HasPrefix(cfg.Host, "/") {
 		return adapter.Await(ctx, func(ctx context.Context) (*Driver, error) { return dial(ctx, cfg, cfg.Host) })
 	}
-	return adapter.Connect(ctx, "postgres", containerip.FromRef(cfg.ContainerRef, cfg.Port), cfg.Host, cfg.Port,
+	return adapter.Connect(ctx, "postgres", container_ip.FromRef(cfg.ContainerRef, cfg.Port), cfg.Host, cfg.Port,
 		func(ctx context.Context, host string, port uint16) (*Driver, error) {
 			c := cfg
 			c.Host, c.Port = host, port

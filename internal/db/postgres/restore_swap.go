@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/stubbedev/treeman/internal/db/ident"
-	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/db/restore_stage"
 )
 
 const (
@@ -96,12 +96,12 @@ func (d *Driver) dropDatabases(ctx context.Context, names ...string) error {
 // behind. It never fails the restore that runs it: a leftover that
 // cannot be dropped is logged and retried by the next restore.
 func (d *Driver) reapStaleRestoreStages(ctx context.Context, now time.Time) {
-	names, err := d.ListMatching(ctx, restorestage.Prefix)
+	names, err := d.ListMatching(ctx, restore_stage.Prefix)
 	if err != nil {
-		slog.Warn("postgres: list leftover restore stages", "prefix", restorestage.Prefix, "err", err)
+		slog.Warn("postgres: list leftover restore stages", "prefix", restore_stage.Prefix, "err", err)
 		return
 	}
-	stale := restorestage.Stale(names, now)
+	stale := restore_stage.Stale(names, now)
 	if len(stale) == 0 {
 		return
 	}
@@ -112,10 +112,10 @@ func (d *Driver) reapStaleRestoreStages(ctx context.Context, now time.Time) {
 
 // beginRestoreStage reaps the stages crashed runs left behind and
 // returns the names for a new one.
-func (d *Driver) beginRestoreStage(ctx context.Context) restorestage.Stage {
+func (d *Driver) beginRestoreStage(ctx context.Context) restore_stage.Stage {
 	now := time.Now()
 	d.reapStaleRestoreStages(ctx, now)
-	return restorestage.New(now)
+	return restore_stage.New(now)
 }
 
 // dropRestoreStage drops the named stage databases even when ctx is

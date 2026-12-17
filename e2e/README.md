@@ -63,7 +63,7 @@ Each suite binds a unique port inside the sandbox (13306–15562, 16380,
 | `teardown/` | `TeardownWorktree` drops source + clones, **preserves** the cached template |
 | `retention/` | `CapPerRepo: 3` inline LRU eviction — building 5 snapshots evicts the 2 oldest, keeps 3 newest |
 | `patches/` | All 6 patch drivers (dotenv / phpunit / yaml / json / toml / ini) rewrite + preserve unrelated keys |
-| `cli/` | Full `treeman` CLI binary → `treemand` socket RPC → real `git worktree add` → Links + Copies + Patches + engine prepare + `wt delete` end-to-end |
+| `cli/` | Full `treeman` CLI binary → `treemand` socket RPC → real `git worktree add` → Links + Copies + Patches + engine prepare + `worktree delete` end-to-end |
 | `extras/` | `Dump.Optional` skip, required-dump clean error, `Fanout` cap, `Action.Container` exec wrap inside container, `change match: [list]` filter |
 | `mongo_dump/` | Real `mongodump --archive` (uncompressed + gzip) → treeman's `mongorestore` path with `dump.source_db` rename |
 | `misc/` | Reachability probe failure produces a clean, engine-tagged error |

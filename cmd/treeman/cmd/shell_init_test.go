@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 func TestShellInitPrintsTheContribShim(t *testing.T) {
@@ -46,8 +46,8 @@ func TestShellInitRejectsMissingAndUnknownShell(t *testing.T) {
 		cmd.Writer = w
 		cmd.ErrWriter = w
 		err := cmd.Run(t.Context(), args)
-		if clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
-			t.Errorf("%v: err = %v (exit %d), want a usage error", args, err, clierr.ExitCode(err))
+		if cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
+			t.Errorf("%v: err = %v (exit %d), want a usage error", args, err, cli_err.ExitCode(err))
 		}
 	}
 }

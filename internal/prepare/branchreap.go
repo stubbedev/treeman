@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -178,7 +178,7 @@ func ReapOrphanDurables(ctx context.Context, cfg *config.Config, st *store.Store
 	if len(durables) == 0 {
 		return
 	}
-	live, err := gitcmd.LocalBranches(ctx, repoRoot)
+	live, err := git_cmd.LocalBranches(ctx, repoRoot)
 	if err != nil {
 		slog.Warn("reap orphan durables: list branches", "repo_id", repoID, "err", err)
 		return

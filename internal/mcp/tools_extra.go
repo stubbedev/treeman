@@ -16,15 +16,15 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
-	wtpkg "github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -43,9 +43,9 @@ type logsWaitIn struct {
 }
 
 type logsWaitOut struct {
-	Events   []cliout.Event `json:"events"`
-	TimedOut bool           `json:"timed_out"`
-	Anchor   int64          `json:"anchor_id" jsonschema:"highest event id at the moment the wait started; only events newer than this count"`
+	Events   []cli_out.Event `json:"events"`
+	TimedOut bool            `json:"timed_out"`
+	Anchor   int64           `json:"anchor_id" jsonschema:"highest event id at the moment the wait started; only events newer than this count"`
 }
 
 // logsWaitTool blocks until min_count new events match the filter, or
@@ -165,11 +165,11 @@ type logsSubscribeIn struct {
 // records whether events came via daemon push or a polling fallback —
 // useful for debugging "did my streaming actually stream".
 type logsSubscribeOut struct {
-	Events        []cliout.Event `json:"events"`
-	TimedOut      bool           `json:"timed_out"`
-	Anchor        int64          `json:"anchor_id"          jsonschema:"highest event id at the moment the subscription started"`
-	Notifications int            `json:"notifications_sent" jsonschema:"how many notifications were dispatched to the session"`
-	Mode          string         `json:"mode"               jsonschema:"push (daemon streaming) | poll (sqlite fallback when daemon unreachable)"`
+	Events        []cli_out.Event `json:"events"`
+	TimedOut      bool            `json:"timed_out"`
+	Anchor        int64           `json:"anchor_id"          jsonschema:"highest event id at the moment the subscription started"`
+	Notifications int             `json:"notifications_sent" jsonschema:"how many notifications were dispatched to the session"`
+	Mode          string          `json:"mode"               jsonschema:"push (daemon streaming) | poll (sqlite fallback when daemon unreachable)"`
 }
 
 // logsSubscribeTool blocks until min_count new events match the filter
@@ -518,15 +518,15 @@ func collectRepoBranches(ctx context.Context, repo string, limit int) (branchesL
 	if err != nil {
 		return branchesListOut{}, err
 	}
-	local, err := gitcmd.LocalBranches(ctx, repoRoot)
+	local, err := git_cmd.LocalBranches(ctx, repoRoot)
 	if err != nil {
 		return branchesListOut{}, err
 	}
-	remote, err := gitcmd.String(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin")
+	remote, err := git_cmd.String(ctx, repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin")
 	if err != nil {
 		return branchesListOut{}, fmt.Errorf("list remote branches: %w", err)
 	}
-	current, _ := gitcmd.String(ctx, repoRoot, "symbolic-ref", "--short", "HEAD")
+	current, _ := git_cmd.String(ctx, repoRoot, "symbolic-ref", "--short", "HEAD")
 	current = strings.TrimSpace(current)
 
 	branchToWtDir, err := branchOccupancyFromStore(ctx, repoRoot)
@@ -834,7 +834,7 @@ func probeEngineVersion(ctx context.Context, cfg *config.Config, eng string) (st
 	if !ok {
 		return "", fmt.Errorf("probe engine version: unknown engine %q", eng)
 	}
-	conn, configured, err := engineconn.Connect(ctx, cfg, fam, "")
+	conn, configured, err := engine_conn.Connect(ctx, cfg, fam, "")
 	if err != nil {
 		return "", fmt.Errorf("connect to %s to probe its version: %w", eng, err)
 	}
@@ -946,12 +946,12 @@ func planWorktreeIdentity(
 	st *store.Store,
 	cfg *config.Config,
 	repoRoot, wt string,
-) (wtpkg.Identity, error) {
+) (worktree.Identity, error) {
 	repoID, err := st.LookupRepoID(ctx, repoRoot)
 	if err != nil {
-		return wtpkg.Identity{}, fmt.Errorf("look up repo %s: %w", repoRoot, err)
+		return worktree.Identity{}, fmt.Errorf("look up repo %s: %w", repoRoot, err)
 	}
-	return wtpkg.PlanIdentity(ctx, st, cfg, repoRoot, wt, detectBranch(wt), repoID)
+	return worktree.PlanIdentity(ctx, st, cfg, repoRoot, wt, detectBranch(wt), repoID)
 }
 
 // planOneStore renders the dry-run plan for one configured store.

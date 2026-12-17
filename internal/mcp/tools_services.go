@@ -8,7 +8,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/treeman/internal/services"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -52,7 +52,7 @@ type serviceListIn struct {
 }
 
 type serviceListOut struct {
-	Services []cliout.ServiceStatus `json:"services"`
+	Services []cli_out.ServiceStatus `json:"services"`
 }
 
 func serviceListTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in serviceListIn) (*mcpsdk.CallToolResult, serviceListOut, error) {
@@ -96,7 +96,7 @@ type serviceActionIn struct {
 }
 
 type serviceActionOut struct {
-	Services []cliout.ServiceStatus `json:"services"`
+	Services []cli_out.ServiceStatus `json:"services"`
 }
 
 func serviceUpTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in serviceActionIn) (*mcpsdk.CallToolResult, serviceActionOut, error) {

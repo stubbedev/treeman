@@ -13,7 +13,7 @@ import (
 	"github.com/stubbedev/treeman/internal/setup"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
-	wtpkg "github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 )
 
 func TestHookToolRejectsTriggersThatCannotRunOnDemand(t *testing.T) {
@@ -75,7 +75,7 @@ func TestMCPHookRunSetupIgnoresRecordedHashes(t *testing.T) {
 	}
 	sc := &worktreeScope{
 		wt: root, repoRoot: root, cfg: cfg, st: st, repoID: repoID,
-		id: wtpkg.Identity{Slug: slug.Slug{Value: "slug"}, WtID: wtID},
+		id: worktree.Identity{Slug: slug.Slug{Value: "slug"}, WtID: wtID},
 	}
 	for i := 1; i <= 2; i++ {
 		env := map[string]string{"PATH": os.Getenv("PATH")}

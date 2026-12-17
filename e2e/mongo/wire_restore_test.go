@@ -18,7 +18,7 @@ import (
 
 	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/dumpload"
+	"github.com/stubbedev/treeman/internal/db/dump_load"
 	dbmongo "github.com/stubbedev/treeman/internal/db/mongo"
 )
 
@@ -64,8 +64,8 @@ func TestWireRestoreFidelityAndAtomicity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("wire restore: %v", err)
 	}
-	if strategy != dumpload.StrategyWire {
-		t.Fatalf("strategy = %s, want %s (fast paths must be unavailable)", strategy, dumpload.StrategyWire)
+	if strategy != dump_load.StrategyWire {
+		t.Fatalf("strategy = %s, want %s (fast paths must be unavailable)", strategy, dump_load.StrategyWire)
 	}
 	n, err := target.Collection("users").CountDocuments(ctx, bson.D{})
 	if err != nil || n != 3 {

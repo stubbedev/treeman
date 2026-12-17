@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/gitx"
+	"github.com/stubbedev/treeman/internal/git_workflow"
 )
 
 func newGitRepo(t *testing.T) (string, func(args ...string) string) {
@@ -92,9 +92,9 @@ func TestStageRowsSeesEveryChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []gitx.StageRow{
-		{Kind: gitx.StageModified, Path: "f"},
-		{Kind: gitx.StageAdded, Path: "a b.txt"},
+	want := []git_workflow.StageRow{
+		{Kind: git_workflow.StageModified, Path: "f"},
+		{Kind: git_workflow.StageAdded, Path: "a b.txt"},
 	}
 	if !slices.Equal(rows, want) {
 		t.Errorf("stageRows = %+v, want %+v", rows, want)

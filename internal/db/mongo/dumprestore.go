@@ -19,7 +19,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 )
 
 // errCloneToolsUnavailable signals that the dump/restore preconditions
@@ -155,8 +155,8 @@ func (d *Driver) resolveContainer(ctx context.Context) (cid, engineBin string, e
 	if d.cfg.Container == "" && d.cfg.ComposeService == "" {
 		return "", "", fmt.Errorf("%w: no ContainerRef on connections.mongodb", errCloneToolsUnavailable)
 	}
-	opts := containerip.FromRef(d.cfg.ContainerRef, 0)
-	cid, cerr := containerip.ContainerID(ctx, opts)
+	opts := container_ip.FromRef(d.cfg.ContainerRef, 0)
+	cid, cerr := container_ip.ContainerID(ctx, opts)
 	if cerr != nil {
 		return "", "", fmt.Errorf("%w: container not resolvable: %w", errCloneToolsUnavailable, cerr)
 	}
@@ -183,7 +183,7 @@ func (d *Driver) dumpToolsAvailable(ctx context.Context, engineBin, cid string) 
 // internal port, by the ContainerRef convention). Credentials and other
 // URI options are preserved.
 func (d *Driver) inContainerURI() string {
-	return containerip.RewriteHostPortInURIWithPort(d.cfg.URI, "127.0.0.1", containerip.URIPort(d.cfg.URI, 27017))
+	return container_ip.RewriteHostPortInURIWithPort(d.cfg.URI, "127.0.0.1", container_ip.URIPort(d.cfg.URI, 27017))
 }
 
 // shQuote single-quote-escapes a string for safe use inside `sh -c`.

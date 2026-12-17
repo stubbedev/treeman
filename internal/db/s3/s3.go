@@ -34,7 +34,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 )
 
 // Driver wraps an aws-sdk-go-v2 S3 client. Buckets are addressed by
@@ -61,7 +61,7 @@ func Connect(ctx context.Context, cfg config.S3Conn) (*Driver, error) {
 	endpoint := cfg.Endpoint
 	if endpoint != "" {
 		resolved, err := adapter.ConnectURL(ctx, "s3",
-			containerip.FromRef(cfg.ContainerRef, containerip.URIPort(endpoint, 9000)), endpoint,
+			container_ip.FromRef(cfg.ContainerRef, container_ip.URIPort(endpoint, 9000)), endpoint,
 			func(_ context.Context, uri, _ string) (string, error) { return uri, nil })
 		if err != nil {
 			return nil, err

@@ -1,30 +1,30 @@
 package prepare
 
-import "github.com/stubbedev/treeman/pkg/cliout"
+import "github.com/stubbedev/treeman/pkg/cli_out"
 
 // JSON renders o in its documented wire shape.
-func (o Outcome) JSON() cliout.PrepareOutcome {
+func (o Outcome) JSON() cli_out.PrepareOutcome {
 	skipped := ""
 	if o.Skipped {
 		skipped = o.SkipReason
 	}
-	return cliout.PrepareOutcome{
+	return cli_out.PrepareOutcome{
 		Engine:          o.Engine,
 		SourceDB:        o.SourceDB,
-		Template:        cliout.String(o.TemplateName),
-		Fingerprint:     cliout.String(o.Fingerprint),
+		Template:        cli_out.String(o.TemplateName),
+		Fingerprint:     cli_out.String(o.Fingerprint),
 		CacheHit:        o.CacheHit,
-		IncrementalBase: cliout.String(o.IncrementalBase),
-		Clones:          cliout.Strings(o.Clones),
-		Decision:        cliout.String(o.Decision),
-		Skipped:         cliout.String(skipped),
-		PrivateTemplate: cliout.String(o.PrivateTemplate),
+		IncrementalBase: cli_out.String(o.IncrementalBase),
+		Clones:          cli_out.Strings(o.Clones),
+		Decision:        cli_out.String(o.Decision),
+		Skipped:         cli_out.String(skipped),
+		PrivateTemplate: cli_out.String(o.PrivateTemplate),
 	}
 }
 
 // OutcomesJSON renders outcomes in their wire shape.
-func OutcomesJSON(outcomes []Outcome) []cliout.PrepareOutcome {
-	out := make([]cliout.PrepareOutcome, len(outcomes))
+func OutcomesJSON(outcomes []Outcome) []cli_out.PrepareOutcome {
+	out := make([]cli_out.PrepareOutcome, len(outcomes))
 	for i, o := range outcomes {
 		out[i] = o.JSON()
 	}
@@ -32,20 +32,20 @@ func OutcomesJSON(outcomes []Outcome) []cliout.PrepareOutcome {
 }
 
 // JSON renders s in its documented wire shape.
-func (s BranchScopedSave) JSON() cliout.BranchSave {
-	return cliout.BranchSave{
+func (s BranchScopedSave) JSON() cli_out.BranchSave {
+	return cli_out.BranchSave{
 		Store:   s.Store,
 		Engine:  s.Engine,
 		Active:  s.Active,
-		Branch:  cliout.String(s.Branch),
-		Durable: cliout.String(s.Durable),
-		Skipped: cliout.String(s.Skipped),
+		Branch:  cli_out.String(s.Branch),
+		Durable: cli_out.String(s.Durable),
+		Skipped: cli_out.String(s.Skipped),
 	}
 }
 
 // SavesJSON renders saves in their wire shape.
-func SavesJSON(saves []BranchScopedSave) []cliout.BranchSave {
-	out := make([]cliout.BranchSave, len(saves))
+func SavesJSON(saves []BranchScopedSave) []cli_out.BranchSave {
+	out := make([]cli_out.BranchSave, len(saves))
 	for i, s := range saves {
 		out[i] = s.JSON()
 	}

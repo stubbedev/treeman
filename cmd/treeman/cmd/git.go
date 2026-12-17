@@ -16,10 +16,10 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/gitenv"
-	"github.com/stubbedev/treeman/internal/gitx"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/git_env"
+	"github.com/stubbedev/treeman/internal/git_workflow"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -70,11 +70,11 @@ func gitWorkdir() (string, error) {
 // detached HEAD. It asks git rather than reading <dir>/.git/HEAD,
 // which exists only at the worktree root.
 func currentBranch(ctx context.Context, dir string) (string, error) {
-	out, err := gitcmd.String(ctx, dir, "symbolic-ref", "--short", "-q", "HEAD")
+	out, err := git_cmd.String(ctx, dir, "symbolic-ref", "--short", "-q", "HEAD")
 	if err == nil {
 		return out, nil
 	}
-	if ge, ok := errors.AsType[*gitcmd.Error](err); ok && ge.ExitCode == 1 {
+	if ge, ok := errors.AsType[*git_cmd.Error](err); ok && ge.ExitCode == 1 {
 		return "", nil
 	}
 	return "", fmt.Errorf("read current branch in %s: %w", dir, err)
@@ -82,7 +82,7 @@ func currentBranch(ctx context.Context, dir string) (string, error) {
 
 // std wires a git subprocess to the terminal.
 func runGit(ctx context.Context, dir string, args ...string) error {
-	return gitcmd.RunInteractive(ctx, dir, os.Stdin, os.Stdout, os.Stderr, args...)
+	return git_cmd.RunInteractive(ctx, dir, os.Stdin, os.Stdout, os.Stderr, args...)
 }
 
 // gitCommit — `treeman git commit` (was gcm). Prompts for a message,
@@ -102,12 +102,12 @@ func gitCommit() *cli.Command {
 			if err != nil {
 				return err
 			}
-			prefix := gitx.TicketPrefix(branch)
+			prefix := git_workflow.TicketPrefix(branch)
 
 			// No terminal (script / agent): the args ARE the message —
 			// commit directly, same ticket-prefix treatment, no TUI.
 			if !tui.Interactive() && len(messageWords) > 0 {
-				return runGit(ctx, dir, "commit", "-m", gitx.ApplyTicketPrefix(strings.Join(messageWords, " "), prefix))
+				return runGit(ctx, dir, "commit", "-m", git_workflow.ApplyTicketPrefix(strings.Join(messageWords, " "), prefix))
 			}
 
 			label := "commit message"
@@ -133,7 +133,7 @@ func gitCommit() *cli.Command {
 			if msg == "" && !editor {
 				return nil // empty message, no editor → abort quietly
 			}
-			final := gitx.ApplyTicketPrefix(msg, prefix)
+			final := git_workflow.ApplyTicketPrefix(msg, prefix)
 
 			args := []string{"commit"}
 			if editor {
@@ -173,13 +173,13 @@ func gitPush() *cli.Command {
 			if branch == "" {
 				return errors.New("detached HEAD; nothing to push")
 			}
-			if reason := gitx.ProtectedPush(branch, gpProtectedGlobs(ctx, dir)); reason != "" {
+			if reason := git_workflow.ProtectedPush(branch, gpProtectedGlobs(ctx, dir)); reason != "" {
 				if err := ui.RequireConfirmation("Push: "+reason+" — continue?", ui.AnswerYes); err != nil {
 					return err
 				}
 			}
 			// Divergence: upstream ahead → push will be rejected without --force.
-			if n, _ := gitcmd.String(ctx, dir, "rev-list", "--count", "HEAD..@{u}"); n != "" && n != "0" {
+			if n, _ := git_cmd.String(ctx, dir, "rev-list", "--count", "HEAD..@{u}"); n != "" && n != "0" {
 				if err := ui.RequireConfirmation(
 					fmt.Sprintf("Push: upstream is ahead by %s commit(s) — continue?", n),
 					ui.AnswerYes,
@@ -195,7 +195,7 @@ func gitPush() *cli.Command {
 // gpProtectedGlobs reads repo-local `gp.protected` globs (repeatable
 // via `git config --add gp.protected '<glob>'`).
 func gpProtectedGlobs(ctx context.Context, dir string) []string {
-	out, err := gitcmd.String(ctx, dir, "config", "--get-all", "gp.protected")
+	out, err := git_cmd.String(ctx, dir, "config", "--get-all", "gp.protected")
 	if err != nil || out == "" {
 		return nil
 	}
@@ -223,7 +223,7 @@ func gitAdd() *cli.Command {
 			// Stage from the worktree root: `git status --porcelain` paths
 			// are repo-root-relative, so `git add` must run there to resolve
 			// them (a subdir cwd would misinterpret them).
-			dir, err := gitenv.WorktreeTop(ctx, base)
+			dir, err := git_env.WorktreeTop(ctx, base)
 			if err != nil {
 				return err
 			}
@@ -258,7 +258,7 @@ func gitAdd() *cli.Command {
 			for _, idx := range res.Indices {
 				r := rows[idx]
 				switch r.Kind {
-				case gitx.StageModified:
+				case git_workflow.StageModified:
 					if err := runGit(ctx, dir, "add", "-p", r.Path); err != nil {
 						return err
 					}
@@ -281,7 +281,7 @@ var gitAddSpec = argsSpec{usage: "[paths to pre-stage...]", max: -1}
 
 // sortStageRows orders rows by kind marker then path — the stable
 // A/D/M grouping the zsh stager showed.
-func sortStageRows(rows []gitx.StageRow) {
+func sortStageRows(rows []git_workflow.StageRow) {
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].Kind != rows[j].Kind {
 			return rows[i].Kind < rows[j].Kind
@@ -292,19 +292,19 @@ func sortStageRows(rows []gitx.StageRow) {
 
 // stageRows lists the worktree's stageable changes, untracked
 // directories expanded into their files.
-func stageRows(ctx context.Context, dir string) ([]gitx.StageRow, error) {
-	out, err := gitcmd.Output(ctx, dir, "status", "--porcelain", "-z")
+func stageRows(ctx context.Context, dir string) ([]git_workflow.StageRow, error) {
+	out, err := git_cmd.Output(ctx, dir, "status", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}
-	return expandStageRows(dir, gitx.StageRows(string(out))), nil
+	return expandStageRows(dir, git_workflow.StageRows(string(out))), nil
 }
 
 // expandStageRows walks untracked directories into their contained
 // files so each is an individually-stageable row (zsh globbed
 // `${dir}**/*`).
-func expandStageRows(dir string, rows []gitx.StageRow) []gitx.StageRow {
-	var out []gitx.StageRow
+func expandStageRows(dir string, rows []git_workflow.StageRow) []git_workflow.StageRow {
+	var out []git_workflow.StageRow
 	for _, r := range rows {
 		if !r.ExpandDir {
 			out = append(out, r)
@@ -316,7 +316,7 @@ func expandStageRows(dir string, rows []gitx.StageRow) []gitx.StageRow {
 				return nil //nolint:nilerr // skip unreadable entries, keep walking
 			}
 			if rel, err := filepath.Rel(dir, p); err == nil {
-				out = append(out, gitx.StageRow{Kind: gitx.StageAdded, Path: rel})
+				out = append(out, git_workflow.StageRow{Kind: git_workflow.StageAdded, Path: rel})
 			}
 			return nil
 		})
@@ -353,7 +353,7 @@ func gitDiff() *cli.Command {
 			}
 			if target == "" {
 				if c.Bool("patch") {
-					return clierr.Usagef("--patch needs a comparison branch (pass one or use --pick)")
+					return cli_err.Usagef("--patch needs a comparison branch (pass one or use --pick)")
 				}
 				// plain working-tree diff; git pages itself
 				return runGit(ctx, dir, "diff")
@@ -361,8 +361,8 @@ func gitDiff() *cli.Command {
 			// A typed-new picker entry (or a typo) isn't a ref — catch it
 			// here instead of surfacing git's raw revision error. Prefer
 			// the local ref; fall back to origin/<target> (remote-only).
-			if !gitcmd.Exists(ctx, dir, target) {
-				if !gitcmd.Exists(ctx, dir, "origin/"+target) {
+			if !git_cmd.Exists(ctx, dir, target) {
+				if !git_cmd.Exists(ctx, dir, "origin/"+target) {
 					return fmt.Errorf("no branch %q", target)
 				}
 				target = "origin/" + target
@@ -374,11 +374,11 @@ func gitDiff() *cli.Command {
 			cur = cmp.Or(cur, "HEAD")
 			spec := cur + "..." + target
 			if c.Bool("patch") {
-				out, err := gitcmd.Output(ctx, dir, "diff", spec)
+				out, err := git_cmd.Output(ctx, dir, "diff", spec)
 				if err != nil {
 					return err
 				}
-				name := gitx.PatchFilename(cur, target)
+				name := git_workflow.PatchFilename(cur, target)
 				if err := os.WriteFile(filepath.Join(dir, name), out, 0o644); err != nil {
 					return err
 				}
@@ -431,7 +431,7 @@ func gitPull() *cli.Command {
 			}
 			if c.Bool("base") {
 				if c.Bool("all") || c.Bool("pick") {
-					return clierr.Usagef("--base cannot be combined with --all or --pick")
+					return cli_err.Usagef("--base cannot be combined with --all or --pick")
 				}
 				base, err := currentBranchBase(ctx, dir)
 				if err != nil {
@@ -452,8 +452,8 @@ func gitPull() *cli.Command {
 				return err
 			}
 			if branch != "" {
-				if gitcmd.RunOptional(ctx, dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}") != nil {
-					_ = gitcmd.Run(ctx, dir, "branch", "--set-upstream-to=origin/"+branch)
+				if git_cmd.RunOptional(ctx, dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}") != nil {
+					_ = git_cmd.Run(ctx, dir, "branch", "--set-upstream-to=origin/"+branch)
 				}
 			}
 			if c.Bool("all") {
@@ -472,7 +472,7 @@ func currentBranchBase(ctx context.Context, dir string) (string, error) {
 	if branch == "" {
 		return "", errors.New("detached HEAD: no current branch to resolve a base branch for")
 	}
-	base := gitcmd.ResolveBranchBase(ctx, dir, branch)
+	base := git_cmd.ResolveBranchBase(ctx, dir, branch)
 	if base == "" {
 		return "", fmt.Errorf(
 			"no base branch known for %q: it has no recorded treeman base and no upstream other than itself (use --pick)",
@@ -518,7 +518,7 @@ func gitStash() *cli.Command {
 					if err != nil {
 						return err
 					}
-					list, _ := gitcmd.String(ctx, dir, "stash", "list")
+					list, _ := git_cmd.String(ctx, dir, "stash", "list")
 					if strings.TrimSpace(list) == "" {
 						ui.OutputFrom(ctx).Info("No stashes found.")
 						return nil
@@ -546,7 +546,7 @@ func gitStash() *cli.Command {
 					if err != nil {
 						return err
 					}
-					list, _ := gitcmd.String(ctx, dir, "stash", "list")
+					list, _ := git_cmd.String(ctx, dir, "stash", "list")
 					if strings.TrimSpace(list) == "" {
 						ui.OutputFrom(ctx).Info("Stash is empty.")
 						return nil
@@ -587,12 +587,12 @@ func gitWipe() *cli.Command {
 				if err := ui.RequireConfirmation("Wipe working changes + entire stash stack?", ui.AnswerYes); err != nil {
 					return err
 				}
-				if err := gitcmd.Run(ctx, dir, "stash", "push", "-u"); err != nil {
+				if err := git_cmd.Run(ctx, dir, "stash", "push", "-u"); err != nil {
 					return err
 				}
-				return gitcmd.Run(ctx, dir, "stash", "clear")
+				return git_cmd.Run(ctx, dir, "stash", "clear")
 			}
-			dirty, err := gitenv.HasWorkingTreeChanges(ctx, dir)
+			dirty, err := git_env.HasWorkingTreeChanges(ctx, dir)
 			if err != nil {
 				return err
 			}
@@ -619,7 +619,7 @@ func wipeChanges(ctx context.Context, dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := gitcmd.Run(ctx, dir, "stash", "push", "-u"); err != nil {
+	if err := git_cmd.Run(ctx, dir, "stash", "push", "-u"); err != nil {
 		return false, err
 	}
 	after, err := stashTip(ctx, dir)
@@ -629,15 +629,15 @@ func wipeChanges(ctx context.Context, dir string) (bool, error) {
 	if after == before {
 		return false, nil
 	}
-	return true, gitcmd.Run(ctx, dir, "stash", "drop", "--quiet", "stash@{0}")
+	return true, git_cmd.Run(ctx, dir, "stash", "drop", "--quiet", "stash@{0}")
 }
 
 func stashTip(ctx context.Context, dir string) (string, error) {
-	out, err := gitcmd.String(ctx, dir, "rev-parse", "--verify", "--quiet", "refs/stash")
+	out, err := git_cmd.String(ctx, dir, "rev-parse", "--verify", "--quiet", "refs/stash")
 	if err == nil {
 		return out, nil
 	}
-	if ge, ok := errors.AsType[*gitcmd.Error](err); ok && ge.ExitCode == 1 {
+	if ge, ok := errors.AsType[*git_cmd.Error](err); ok && ge.ExitCode == 1 {
 		return "", nil
 	}
 	return "", fmt.Errorf("read stash tip in %s: %w", dir, err)
@@ -660,7 +660,7 @@ func gitLog() *cli.Command {
 			if err != nil {
 				return err
 			}
-			out, err := gitcmd.String(ctx, dir, "log", "--oneline", "--no-color",
+			out, err := git_cmd.String(ctx, dir, "log", "--oneline", "--no-color",
 				"-n", strconv.Itoa(c.Int("limit")))
 			if err != nil {
 				return err

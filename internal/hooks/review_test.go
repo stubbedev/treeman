@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/procgroup"
+	"github.com/stubbedev/treeman/internal/proc_group"
 	"github.com/stubbedev/treeman/internal/template"
 )
 
@@ -29,7 +29,7 @@ func TestRunHooksStopsStartedGroupsWhenALaterSpawnFails(t *testing.T) {
 	if len(out.Groups) != 1 || !out.Groups[0].Cancelled {
 		t.Fatalf("groups = %+v, want the started group stopped", out.Groups)
 	}
-	if procgroup.Alive(out.Groups[0].PID) {
+	if proc_group.Alive(out.Groups[0].PID) {
 		t.Fatalf("the started group %d survived the failed spawn", out.Groups[0].PID)
 	}
 }

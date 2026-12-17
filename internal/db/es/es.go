@@ -18,7 +18,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 )
 
@@ -47,7 +47,7 @@ func escSeg(s string) string { return url.PathEscape(s) }
 func Connect(ctx context.Context, cfg config.EsConn) (*Driver, error) {
 	ctx, cancel := context.WithTimeout(ctx, reachability.StartupWait)
 	defer cancel()
-	opts := containerip.FromRef(cfg.ContainerRef, containerip.URIPort(cfg.URL, 9200))
+	opts := container_ip.FromRef(cfg.ContainerRef, container_ip.URIPort(cfg.URL, 9200))
 	return adapter.ConnectURL(ctx, "elasticsearch", opts, cfg.URL, func(ctx context.Context, url, _ string) (*Driver, error) {
 		d, err := newDriver(cfg, url)
 		if err != nil {

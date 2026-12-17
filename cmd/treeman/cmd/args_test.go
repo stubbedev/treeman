@@ -7,7 +7,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 func runSpecCommand(t *testing.T, spec argsSpec, args ...string) (string, error) {
@@ -65,8 +65,8 @@ func TestArgsSpecSetsArgsUsageAndValidatesCount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := runSpecCommand(t, tc.spec, tc.args...)
 			if tc.usageErr {
-				if clierr.ExitCode(err) != clierr.KindUsage.ExitCode() {
-					t.Fatalf("err = %v (exit %d), want a usage error", err, clierr.ExitCode(err))
+				if cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
+					t.Fatalf("err = %v (exit %d), want a usage error", err, cli_err.ExitCode(err))
 				}
 				if !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)

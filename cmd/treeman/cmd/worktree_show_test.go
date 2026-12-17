@@ -13,16 +13,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/ports"
-	"github.com/stubbedev/treeman/internal/rpctest"
+	"github.com/stubbedev/treeman/internal/rpc_test"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -122,7 +122,7 @@ func newShowFixture(t *testing.T) (repo, wtPath string, wtID int64) {
 type shownWorktree struct {
 	repo, wtPath string
 	wtID         int64
-	obj          cliout.Worktree
+	obj          cli_out.Worktree
 }
 
 func shownWorktreeJSONFromCwd(t *testing.T) shownWorktree {
@@ -133,7 +133,7 @@ func shownWorktreeJSONFromCwd(t *testing.T) shownWorktree {
 	if err := showWorktree(c.ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	var obj cliout.Worktree
+	var obj cli_out.Worktree
 	if err := json.Unmarshal(c.stdout.Bytes(), &obj); err != nil {
 		t.Fatalf("decode show JSON: %v\n%s", err, c.stdout.String())
 	}
@@ -175,23 +175,23 @@ func TestWorktreeShowJSONStoresAndPorts(t *testing.T) {
 
 func TestRenderWorktreeCardGolden(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	setupView := wt.View{
-		Worktree: cliout.Worktree{
+	setupView := worktree.View{
+		Worktree: cli_out.Worktree{
 			ID:     12,
 			Slug:   "wt_2a24b326",
-			Branch: cliout.String("feature/checkout-redesign"),
+			Branch: cli_out.String("feature/checkout-redesign"),
 			Path:   "/src/app/.worktrees/feature/checkout-redesign",
 			Repo:   "/src/app",
 			State:  "ready",
 			Ports:  map[string]uint16{"web": 8001, "assets": 3001},
-			Stores: []cliout.Store{
+			Stores: []cli_out.Store{
 				{
 					ID: "app", Engine: "mysql", Name: "app_wt_2a24b326", Scope: "branch", Server: "shared",
-					Host: cliout.String("127.0.0.1"), Port: cliout.Int64(3306),
+					Host: cli_out.String("127.0.0.1"), Port: cli_out.Int64(3306),
 				},
 				{
 					ID: "test", Engine: "mysql", Name: "app_testing_wt_2a24b326", Scope: "worktree", Server: "private",
-					Host: cliout.String("127.0.0.1"), Port: cliout.Int64(13306),
+					Host: cli_out.String("127.0.0.1"), Port: cli_out.Int64(13306),
 				},
 				{ID: "search", Engine: "elasticsearch", Name: "idx_wt_2a24b326", Scope: "branch", Server: "shared"},
 			},
@@ -199,17 +199,17 @@ func TestRenderWorktreeCardGolden(t *testing.T) {
 		StateLabel:  "ready",
 		CreatedAtMs: now.Add(-5 * time.Hour).UnixMilli(),
 		SetupAtMs:   now.Add(-2 * time.Hour).UnixMilli(),
-		StoreDetails: map[string]wt.StoreDetail{
+		StoreDetails: map[string]worktree.StoreDetail{
 			"app":    {ActiveBranch: "feature/checkout-redesign"},
 			"test":   {Workers: 8, PrivatePort: 13306, PrivatePortSet: true},
 			"search": {},
 		},
 	}
-	dormantView := wt.View{
-		Worktree: cliout.Worktree{
+	dormantView := worktree.View{
+		Worktree: cli_out.Worktree{
 			ID:     13,
 			Slug:   "wt_2a24b327",
-			Branch: cliout.String("feature/dormant"),
+			Branch: cli_out.String("feature/dormant"),
 			Path:   "/src/app/.worktrees/feature/dormant",
 			Repo:   "/src/app",
 			State:  "dormant",
@@ -217,25 +217,25 @@ func TestRenderWorktreeCardGolden(t *testing.T) {
 		StateLabel:  "dormant",
 		CreatedAtMs: now.Add(-5 * time.Minute).UnixMilli(),
 	}
-	failedView := wt.View{
-		Worktree: cliout.Worktree{
+	failedView := worktree.View{
+		Worktree: cli_out.Worktree{
 			ID:          14,
 			Slug:        "wt_2a24b328",
-			Branch:      cliout.String("feature/broken"),
+			Branch:      cli_out.String("feature/broken"),
 			Path:        "/src/app/.worktrees/feature/broken",
 			Repo:        "/src/app",
 			State:       "error",
-			StateDetail: cliout.String("before-engines: hook exited 4"),
+			StateDetail: cli_out.String("before-engines: hook exited 4"),
 		},
 		StateLabel:  "error",
 		CreatedAtMs: now.Add(-3 * time.Hour).UnixMilli(),
 		SetupAtMs:   now.Add(-3 * time.Hour).UnixMilli(),
 	}
-	mainView := wt.View{
-		Worktree: cliout.Worktree{
+	mainView := worktree.View{
+		Worktree: cli_out.Worktree{
 			ID:     1,
 			Slug:   "main_develop_43d264f7",
-			Branch: cliout.String("develop"),
+			Branch: cli_out.String("develop"),
 			Path:   "/src/app",
 			Repo:   "/src/app",
 			IsMain: true,
@@ -248,7 +248,7 @@ func TestRenderWorktreeCardGolden(t *testing.T) {
 	}
 	cases := []struct {
 		name string
-		view wt.View
+		view worktree.View
 		want string
 	}{
 		{
@@ -318,11 +318,11 @@ func TestRenderWorktreeCardGolden(t *testing.T) {
 
 func TestWorktreeCardMainEnrollment(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	view := wt.View{
-		Worktree: cliout.Worktree{
+	view := worktree.View{
+		Worktree: cli_out.Worktree{
 			ID:     1,
 			Slug:   "main_main",
-			Branch: cliout.String("main"),
+			Branch: cli_out.String("main"),
 			Path:   "/src/app",
 			Repo:   "/src/app",
 			IsMain: true,
@@ -340,19 +340,19 @@ func TestWorktreeCardMainEnrollment(t *testing.T) {
 }
 
 func TestWorktreeGetFields(t *testing.T) {
-	view := wt.View{
-		Worktree: cliout.Worktree{
+	view := worktree.View{
+		Worktree: cli_out.Worktree{
 			ID:     12,
 			Slug:   "wt_2a24b326",
-			Branch: cliout.String("feature/x"),
+			Branch: cli_out.String("feature/x"),
 			Path:   "/src/app/.worktrees/feature-x",
 			Repo:   "/src/app",
 			State:  "ready",
 			Ports:  map[string]uint16{"web": 8001, "assets": 3001},
-			Stores: []cliout.Store{
+			Stores: []cli_out.Store{
 				{
 					ID: "app", Engine: "mysql", Name: "app_wt_2a24b326", Scope: "worktree", Server: "shared",
-					Host: cliout.String("127.0.0.1"), Port: cliout.Int64(3306),
+					Host: cli_out.String("127.0.0.1"), Port: cli_out.Int64(3306),
 				},
 				{ID: "cache", Engine: "redis", Name: "cache:wt_2a24b326:", Scope: "worktree", Server: "shared"},
 			},
@@ -396,7 +396,7 @@ func TestWorktreeGetFields(t *testing.T) {
 		}
 	}
 	err := unknownFieldError(view, "nonsense")
-	if code := clierr.ExitCode(err); code != clierr.KindNotFound.ExitCode() {
+	if code := cli_err.ExitCode(err); code != cli_err.KindNotFound.ExitCode() {
 		t.Fatalf("unknown field exit = %d, want 4", code)
 	}
 	for _, wantPart := range []string{"valid fields", "path", "port.web", "store.app.name"} {
@@ -494,7 +494,7 @@ func TestStoreStatusesUsesTheNewestBuildPerStore(t *testing.T) {
 			"engine": "mysql", "source_db": "test_slug",
 			"fingerprint": "inc-fp", "cache_hit": "false", "incremental": "true", "duration_ms": "1500",
 		})
-	view := wt.View{Worktree: cliout.Worktree{Stores: []cliout.Store{
+	view := worktree.View{Worktree: cli_out.Worktree{Stores: []cli_out.Store{
 		{ID: "app", Engine: "mysql", Name: "app_slug", Scope: "worktree", Server: "shared"},
 		{ID: "test", Engine: "mysql", Name: "test_slug", Scope: "worktree", Server: "shared"},
 		{ID: "empty", Engine: "mysql", Name: "empty_slug", Scope: "worktree", Server: "shared"},
@@ -520,11 +520,11 @@ func TestStoreStatusesUsesTheNewestBuildPerStore(t *testing.T) {
 }
 
 func TestWorktreeGetUnknownFieldExitCode(t *testing.T) {
-	view := wt.View{Worktree: cliout.Worktree{Slug: "slug"}}
+	view := worktree.View{Worktree: cli_out.Worktree{Slug: "slug"}}
 	err := unknownFieldError(view, "port.web")
-	var coded clierr.Coded
-	if !errors.As(err, &coded) || coded.ErrorCode() != cliout.CodeNotFound || clierr.ExitCode(err) != 4 {
-		t.Fatalf("unknown field error = %v, code %v", err, clierr.ExitCode(err))
+	var coded cli_err.Coded
+	if !errors.As(err, &coded) || coded.ErrorCode() != cli_out.CodeNotFound || cli_err.ExitCode(err) != 4 {
+		t.Fatalf("unknown field error = %v, code %v", err, cli_err.ExitCode(err))
 	}
 }
 
@@ -549,7 +549,7 @@ func TestWorktreeHeaderShowsMainWorktreePorts(t *testing.T) {
 	if _, err := ports.New().Allocate(ctx, st, cfg, repoID, mainID); err != nil {
 		t.Fatal(err)
 	}
-	view, err := wt.ViewOf(ctx, st, mainID)
+	view, err := worktree.ViewOf(ctx, st, mainID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +562,7 @@ func TestWorktreeHeaderShowsMainWorktreePorts(t *testing.T) {
 func TestWorktreeShowServicesBlockAndJSON(t *testing.T) {
 	_, wtPath, _ := newShowFixture(t)
 	t.Chdir(wtPath)
-	rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{{
+	rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{{
 		Worktree: wtPath, Slug: "wt_2a24b326", Name: "web", State: "running", Port: 18001,
 	}}})
 	c := newCapturedOutput(t, ui.ModePlain)
@@ -579,7 +579,7 @@ func TestWorktreeShowServicesBlockAndJSON(t *testing.T) {
 	if err := showWorktree(c2.ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	var obj cliout.Worktree
+	var obj cli_out.Worktree
 	if err := json.Unmarshal(c2.stdout.Bytes(), &obj); err != nil {
 		t.Fatal(err)
 	}

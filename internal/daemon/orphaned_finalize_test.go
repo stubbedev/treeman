@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 const orphanWt = "/repo/wt"
@@ -30,7 +30,7 @@ func openFinalize(t *testing.T, st *State, eventType string) int64 {
 
 func holdFinalizeLock(t *testing.T) {
 	t.Helper()
-	release, err := wtlock.Acquire(context.Background(), wtlock.Finalize, orphanWt, nil)
+	release, err := worktree_lock.Acquire(context.Background(), worktree_lock.Finalize, orphanWt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

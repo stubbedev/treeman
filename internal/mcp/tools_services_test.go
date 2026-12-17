@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/rpctest"
+	"github.com/stubbedev/treeman/internal/rpc_test"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
@@ -50,7 +50,7 @@ func TestServiceListToolRelaysToDaemon(t *testing.T) {
 		Port: 8001, PID: 42, StartedAtMs: time.Now().UnixMilli(), LogPath: logPath,
 	}
 	_ = wtID
-	daemon := rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{status}})
+	daemon := rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{status}})
 	_, out, err := serviceListTool(context.Background(), nil, serviceListIn{})
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestServiceListToolRelaysToDaemon(t *testing.T) {
 		t.Fatalf("requests = %+v", reqs)
 	}
 
-	daemon2 := rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{status}})
+	daemon2 := rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{status}})
 	_, logs, err := serviceLogsTool(context.Background(), nil, serviceLogsIn{Service: "web", Lines: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func TestServiceListToolRelaysToDaemon(t *testing.T) {
 		t.Fatalf("service_logs requests = %+v", reqs)
 	}
 
-	daemon3 := rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{status}})
+	daemon3 := rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{status}})
 	_, up, err := serviceUpTool(context.Background(), nil, serviceActionIn{Names: []string{"web"}})
 	if err != nil {
 		t.Fatal(err)

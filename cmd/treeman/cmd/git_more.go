@@ -10,16 +10,16 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/gitenv"
-	"github.com/stubbedev/treeman/internal/gitx"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/git_env"
+	"github.com/stubbedev/treeman/internal/git_workflow"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
 )
 
 // runGitEnv runs a terminal-wired git command with extra env entries.
 func runGitEnv(ctx context.Context, dir string, env []string, args ...string) error {
-	return gitcmd.RunInteractiveEnv(ctx, dir, env, os.Stdin, os.Stdout, os.Stderr, args...)
+	return git_cmd.RunInteractiveEnv(ctx, dir, env, os.Stdin, os.Stdout, os.Stderr, args...)
 }
 
 // gitAmend — `treeman git amend`. Amend the last commit; --no-edit
@@ -56,7 +56,7 @@ func gitUndo() *cli.Command {
 			if err != nil {
 				return err
 			}
-			subject, _ := gitcmd.String(ctx, dir, "log", "-1", "--format=%h %s")
+			subject, _ := git_cmd.String(ctx, dir, "log", "-1", "--format=%h %s")
 			if err := runGit(ctx, dir, "reset", "--soft", "HEAD~1"); err != nil {
 				return err
 			}
@@ -80,7 +80,7 @@ func gitDiscard() *cli.Command {
 			if err != nil {
 				return err
 			}
-			dir, err := gitenv.WorktreeTop(ctx, base) // porcelain paths are root-relative
+			dir, err := git_env.WorktreeTop(ctx, base) // porcelain paths are root-relative
 			if err != nil {
 				return err
 			}
@@ -119,12 +119,12 @@ func gitDiscard() *cli.Command {
 			for _, idx := range res.Indices {
 				r := rows[idx]
 				switch r.Kind {
-				case gitx.StageAdded: // untracked → remove from disk
+				case git_workflow.StageAdded: // untracked → remove from disk
 					if err := os.RemoveAll(filepath.Join(dir, r.Path)); err != nil {
 						ui.OutputFrom(ctx).Warn("rm %s: %v", r.Path, err)
 					}
 				default: // StageModified, StageDeleted → restore from index
-					if err := gitcmd.Run(ctx, dir, "restore", "--", r.Path); err != nil {
+					if err := git_cmd.Run(ctx, dir, "restore", "--", r.Path); err != nil {
 						ui.OutputFrom(ctx).Warn("restore %s: %v", r.Path, err)
 					}
 				}
@@ -187,7 +187,7 @@ func gitBranchDelete() *cli.Command {
 			for _, idx := range res.Indices {
 				// -D (force): the user explicitly picked these, and the
 				// (merged) marker already flags the unmerged ones.
-				if err := gitcmd.Run(ctx, dir, "branch", "-D", names[idx]); err != nil {
+				if err := git_cmd.Run(ctx, dir, "branch", "-D", names[idx]); err != nil {
 					ui.OutputFrom(ctx).Warn("delete %s: %v", names[idx], err)
 				} else {
 					ui.OutputFrom(ctx).Success("deleted %s", names[idx])
@@ -246,7 +246,7 @@ func gitFixup() *cli.Command {
 			if err != nil {
 				return err
 			}
-			out, err := gitcmd.String(ctx, dir, "log", "--oneline", "-n", "50", "--no-color")
+			out, err := git_cmd.String(ctx, dir, "log", "--oneline", "-n", "50", "--no-color")
 			if err != nil || strings.TrimSpace(out) == "" {
 				return errors.New("no commits to fix up")
 			}
@@ -282,7 +282,7 @@ func gitFixup() *cli.Command {
 // mergedBranches returns the set of local branches already merged into
 // the current HEAD (safe to delete).
 func mergedBranches(ctx context.Context, dir string) map[string]bool {
-	out, err := gitcmd.String(ctx, dir, "branch", "--merged", "--format=%(refname:short)")
+	out, err := git_cmd.String(ctx, dir, "branch", "--merged", "--format=%(refname:short)")
 	if err != nil {
 		return nil
 	}

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/fakeserver"
+	"github.com/stubbedev/treeman/internal/db/fake_server"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 )
 
@@ -49,14 +49,14 @@ func TestConnectClassifiesHandshakeFailures(t *testing.T) {
 		handle func(net.Conn)
 		reason reachability.Reason
 	}{
-		{"handshake dropped", fakeserver.Close, reachability.HandshakeDropped},
+		{"handshake dropped", fake_server.Close, reachability.HandshakeDropped},
 		{"starting up", answerStartupWith(sqlstateCannotConnectNow, "the database system is starting up"), reachability.Starting},
 		{"authentication failed", answerStartupWith("28P01", "password authentication failed for user \"app\""), 0},
 		{"unknown database", answerStartupWith("3D000", "database \"postgres\" does not exist"), 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			host, port := fakeserver.Start(t, tc.handle)
+			host, port := fake_server.Start(t, tc.handle)
 			_, err := Connect(context.Background(), config.PostgresConn{Host: host, Port: port, User: "app"})
 			if err == nil {
 				t.Fatal("Connect succeeded against a server that never completes the handshake")

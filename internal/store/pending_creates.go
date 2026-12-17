@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/db/restore_stage"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/flock"
 	"github.com/stubbedev/treeman/internal/progress"
@@ -208,8 +208,8 @@ func (s *Store) pendingCreatedAt(ctx context.Context, p PendingCreate) (createdA
 	}
 }
 
-func (s *Store) RestoreStageLedger(fam engine.Family) restorestage.Ledger {
-	return func(ctx context.Context, stage restorestage.Stage) (restorestage.Settle, error) {
+func (s *Store) RestoreStageLedger(fam engine.Family) restore_stage.Ledger {
+	return func(ctx context.Context, stage restore_stage.Stage) (restore_stage.Settle, error) {
 		p := PendingCreate{Kind: PendingRestoreStage, Engine: fam, Name: stage.Base()}
 		end, err := s.BeginPendingCreate(ctx, p)
 		if err != nil {

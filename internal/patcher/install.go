@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stubbedev/treeman/internal/atomicfile"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/atomic_file"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 )
 
 // FilterName is the git filter identifier wired into `.git/config`
@@ -65,7 +65,7 @@ func EnsureFilter(ctx context.Context, worktreePath string, files []string) erro
 	// Both dirs come from ONE rev-parse: this function runs on every
 	// watcher-driven re-prepare and every git subprocess is latency
 	// that the patched files spend looking modified in `git status`.
-	dirs, err := gitcmd.String(ctx, worktreePath, "rev-parse", "--git-common-dir", "--git-dir")
+	dirs, err := git_cmd.String(ctx, worktreePath, "rev-parse", "--git-common-dir", "--git-dir")
 	if err != nil {
 		return fmt.Errorf("rev-parse --git-common-dir --git-dir: %w", err)
 	}
@@ -108,7 +108,7 @@ func EnsureFilter(ctx context.Context, worktreePath string, files []string) erro
 		// Best-effort legacy migration. Failure is not fatal — the
 		// worst case is the file stays pinned and the user clears it
 		// manually.
-		_, _ = gitcmd.OutputRW(ctx, worktreePath, false,
+		_, _ = git_cmd.OutputRW(ctx, worktreePath, false,
 			append([]string{"update-index", "--no-skip-worktree", "--"}, pinned...)...)
 	}
 
@@ -147,24 +147,24 @@ func EnsureFilter(ctx context.Context, worktreePath string, files []string) erro
 	// "nothing poisoned", so it costs two subprocesses regardless of how
 	// many files are patched, and the per-file walk below only runs when
 	// that batch diff reports a difference.
-	if _, err := gitcmd.OutputRW(ctx, worktreePath, false,
+	if _, err := git_cmd.OutputRW(ctx, worktreePath, false,
 		append([]string{"add", "--renormalize", "--"}, tracked...)...); err != nil {
 		return nil //nolint:nilerr // best-effort: gitignored / filter unreachable — nothing staged
 	}
 	if err := DetachIndexStat(ctx, worktreePath, tracked); err != nil {
 		return err
 	}
-	if err := gitcmd.RunOptional(ctx, worktreePath, append(
+	if err := git_cmd.RunOptional(ctx, worktreePath, append(
 		[]string{"diff", "--cached", "--quiet", "HEAD", "--"}, tracked...)...); err == nil {
 		return nil
 	}
 	var poisoned []string
 	for _, f := range tracked {
-		if err := gitcmd.RunOptional(ctx, worktreePath, "diff", "--cached", "--quiet", "HEAD", "--", f); err != nil {
+		if err := git_cmd.RunOptional(ctx, worktreePath, "diff", "--cached", "--quiet", "HEAD", "--", f); err != nil {
 			// Staged content differs from HEAD: the clean filter is not
 			// projecting patched keys back. Unstage so the index never
 			// carries per-worktree values.
-			_, _ = gitcmd.OutputRW(ctx, worktreePath, false, "reset", "-q", "HEAD", "--", f)
+			_, _ = git_cmd.OutputRW(ctx, worktreePath, false, "reset", "-q", "HEAD", "--", f)
 			poisoned = append(poisoned, f)
 		}
 	}
@@ -212,7 +212,7 @@ func ensureGitConfig(ctx context.Context, worktreePath string) error {
 	// an already-wired worktree is the common case, and three `git
 	// config` writes there are three subprocesses of pure latency.
 	have := map[string]string{}
-	if out, err := gitcmd.Output(
+	if out, err := git_cmd.Output(
 		ctx,
 		worktreePath,
 		"config",
@@ -231,7 +231,7 @@ func ensureGitConfig(ctx context.Context, worktreePath string) error {
 		if have[kv[0]] == kv[1] {
 			continue
 		}
-		if _, err := gitcmd.OutputRW(ctx, worktreePath, false, "config", "--local", kv[0], kv[1]); err != nil {
+		if _, err := git_cmd.OutputRW(ctx, worktreePath, false, "config", "--local", kv[0], kv[1]); err != nil {
 			return fmt.Errorf("git config %s=%s: %w", kv[0], kv[1], err)
 		}
 	}
@@ -248,7 +248,7 @@ func DetachIndexStat(ctx context.Context, worktreePath string, files []string) e
 	if len(files) == 0 {
 		return nil
 	}
-	out, err := gitcmd.Output(ctx, worktreePath, append([]string{"ls-files", "--debug", "-z", "--"}, files...)...)
+	out, err := git_cmd.Output(ctx, worktreePath, append([]string{"ls-files", "--debug", "-z", "--"}, files...)...)
 	if err != nil {
 		return fmt.Errorf("read index stat data for %s: %w", strings.Join(files, ", "), err)
 	}
@@ -272,7 +272,7 @@ func DetachIndexStat(ctx context.Context, worktreePath string, files []string) e
 		if !known || cur != ino {
 			continue
 		}
-		if err := atomicfile.Refresh(path); err != nil {
+		if err := atomic_file.Refresh(path); err != nil {
 			return fmt.Errorf("move patched file %s to a fresh inode: %w", f, err)
 		}
 	}
@@ -340,7 +340,7 @@ func absUnder(worktreePath, dir string) string {
 // The -v tag is `S` (or any lowercase letter) when skip-worktree is set;
 // untracked paths are simply absent from the output.
 func indexTags(ctx context.Context, worktreePath string, files []string) (tracked, pinned []string) {
-	out, err := gitcmd.Output(ctx, worktreePath,
+	out, err := git_cmd.Output(ctx, worktreePath,
 		append([]string{"ls-files", "-v", "-z", "--"}, files...)...)
 	if err != nil {
 		return nil, nil

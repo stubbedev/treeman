@@ -13,7 +13,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/engine"
-	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
 )
 
 // MigrateDatabase is one old `databases[]` entry as later token and
@@ -174,7 +174,7 @@ func renderMigrated(docs []*migrateDoc) ([]MigratedFile, error) {
 	for i, d := range docs {
 		body := d.body
 		if d.mutated {
-			b, err := yamlpatch.Marshal(&d.doc)
+			b, err := yaml_patch.Marshal(&d.doc)
 			if err != nil {
 				return nil, fmt.Errorf("encode %s: %w", d.path, err)
 			}

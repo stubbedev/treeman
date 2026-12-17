@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 )
 
 // setupPortsRepo builds the treeman binary, isolates state, and lays
@@ -38,7 +38,7 @@ func setupPortsRepo(t *testing.T) (binDir, repoRoot string) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
-	t.Setenv("TREEMAN_SOCKET", testsock.Path(t, "tm.sock"))
+	t.Setenv("TREEMAN_SOCKET", test_socket.Path(t, "tm.sock"))
 
 	repoRoot = filepath.Join(t.TempDir(), "main")
 	if err := os.MkdirAll(repoRoot, 0o755); err != nil {

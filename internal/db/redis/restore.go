@@ -14,8 +14,8 @@ import (
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/db/dumpload"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/db/dump_load"
 )
 
 // Restore loads a RESP-encoded dump (the format `redis-cli --pipe`
@@ -41,18 +41,18 @@ import (
 // Returns the strategy that actually ran. Fast-path FAILURES (CLI ran
 // but exited non-zero) are downgraded to a warn log + fall-through, so
 // a dev box missing redis-cli can never block a cold build.
-func (d *Driver) Restore(ctx context.Context, conn *config.RedisConn, targetPrefix, dumpPath string) (dumpload.LoadStrategy, error) {
+func (d *Driver) Restore(ctx context.Context, conn *config.RedisConn, targetPrefix, dumpPath string) (dump_load.LoadStrategy, error) {
 	if ok, err := tryDockerExecRedisCLI(ctx, conn, targetPrefix, dumpPath); ok {
-		return dumpload.StrategyDockerExec, nil
+		return dump_load.StrategyDockerExec, nil
 	} else if err != nil {
 		slog.Warn("redis restore fast path (docker exec) failed; falling through", "error", err)
 	}
 	if ok, err := tryNativeCLIRedisCLI(ctx, conn, targetPrefix, dumpPath); ok {
-		return dumpload.StrategyNativeCLI, nil
+		return dump_load.StrategyNativeCLI, nil
 	} else if err != nil {
 		slog.Warn("redis restore fast path (native CLI) failed; falling through", "error", err)
 	}
-	return dumpload.StrategyWire, d.restoreViaDriver(ctx, targetPrefix, dumpPath)
+	return dump_load.StrategyWire, d.restoreViaDriver(ctx, targetPrefix, dumpPath)
 }
 
 // tryDockerExecRedisCLI runs `<engine> exec -i CID redis-cli --pipe`,
@@ -61,8 +61,8 @@ func tryDockerExecRedisCLI(ctx context.Context, conn *config.RedisConn, targetPr
 	if conn == nil || (conn.Container == "" && conn.ComposeService == "") {
 		return false, nil
 	}
-	opts := containerip.FromRef(conn.ContainerRef, 0)
-	cid, cerr := containerip.ContainerID(ctx, opts)
+	opts := container_ip.FromRef(conn.ContainerRef, 0)
+	cid, cerr := container_ip.ContainerID(ctx, opts)
 	if cerr != nil {
 		return false, nil //nolint:nilerr // container not resolvable; fall through
 	}
@@ -174,7 +174,7 @@ func (d *Driver) restoreViaDriver(ctx context.Context, targetPrefix, dumpPath st
 // embedded at dump-generation time. The targetPrefix arg is retained
 // for signature symmetry with the other engines' readers but ignored.
 func readDump(dumpPath, _ string) ([]byte, error) {
-	rc, _, err := dumpload.OpenDump(dumpPath)
+	rc, _, err := dump_load.OpenDump(dumpPath)
 	if err != nil {
 		return nil, err
 	}

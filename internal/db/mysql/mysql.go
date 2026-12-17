@@ -25,10 +25,10 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/ident"
 	"github.com/stubbedev/treeman/internal/db/reachability"
-	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/db/restore_stage"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 )
 
@@ -77,10 +77,10 @@ type Driver struct {
 	// outlives DB. See background_drops.go.
 	drops *backgroundDrops
 
-	stageLedger restorestage.Ledger
+	stageLedger restore_stage.Ledger
 }
 
-func (d *Driver) RecordStagesIn(ledger restorestage.Ledger) {
+func (d *Driver) RecordStagesIn(ledger restore_stage.Ledger) {
 	d.stageLedger = ledger
 }
 
@@ -138,7 +138,7 @@ func Connect(ctx context.Context, cfg config.MysqlConn) (*Driver, error) {
 			return dial(ctx, cfg, cfg.Host, envMinBytes)
 		})
 	}
-	return adapter.Connect(ctx, "mysql", containerip.FromRef(cfg.ContainerRef, cfg.Port), cfg.Host, cfg.Port,
+	return adapter.Connect(ctx, "mysql", container_ip.FromRef(cfg.ContainerRef, cfg.Port), cfg.Host, cfg.Port,
 		func(ctx context.Context, host string, port uint16) (*Driver, error) {
 			c := cfg
 			c.Host, c.Port = host, port

@@ -22,11 +22,11 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/procgroup"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/proc_group"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/template"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 // Worktree is the worktree a trigger's hooks run for: the repo's main
@@ -223,8 +223,8 @@ func (l launch) spawnAndWait(ctx context.Context) (RunOutcome, error) {
 	})
 }
 
-func (l launch) spawnAll(ctx context.Context, env []string, out *RunOutcome) ([]*procgroup.Group, error) {
-	procs := make([]*procgroup.Group, 0, len(l.entries))
+func (l launch) spawnAll(ctx context.Context, env []string, out *RunOutcome) ([]*proc_group.Group, error) {
+	procs := make([]*proc_group.Group, 0, len(l.entries))
 	for _, entry := range l.entries {
 		if len(entry.Action.Run) == 0 {
 			continue
@@ -249,7 +249,7 @@ func (l launch) spawnAll(ctx context.Context, env []string, out *RunOutcome) ([]
 	return procs, nil
 }
 
-func abandon(procs []*procgroup.Group, groups []GroupOutcome) error {
+func abandon(procs []*proc_group.Group, groups []GroupOutcome) error {
 	stopErr := stopRunning(procs, groups)
 	for i, g := range procs {
 		collectExit(g, &groups[i])
@@ -336,9 +336,9 @@ func renderAction(ctx context.Context, a config.Action, defaultCwd string) (stri
 		}
 		return config.ChainCommands(steps), nil
 	}
-	opts := containerip.FromRef(a.ContainerRef, 0)
+	opts := container_ip.FromRef(a.ContainerRef, 0)
 	engine := opts.EngineBin()
-	id, err := containerip.ContainerID(ctx, opts)
+	id, err := container_ip.ContainerID(ctx, opts)
 	if err != nil {
 		return "", fmt.Errorf("action container resolve: %w", err)
 	}
@@ -379,18 +379,18 @@ func shellSingleQuote(s string) string {
 	return b.String()
 }
 
-func spawnDetached(cmdStr, cwd, logPath string, env []string, wait bool) (*procgroup.Group, error) {
+func spawnDetached(cmdStr, cwd, logPath string, env []string, wait bool) (*proc_group.Group, error) {
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("open hook log %s: %w", logPath, err)
 	}
 	defer func() { _ = logFile.Close() }()
-	g, err := procgroup.Start(procgroup.Spec{Shell: cmdStr, Dir: cwd, Env: env, Stdout: logFile, Stderr: logFile})
+	g, err := proc_group.Start(proc_group.Spec{Shell: cmdStr, Dir: cwd, Env: env, Stdout: logFile, Stderr: logFile})
 	if err != nil {
 		return nil, fmt.Errorf("run hook: %w", err)
 	}
 	if !wait {
-		safego.Go("hook:reap", "", func() {
+		safe_go.Go("hook:reap", "", func() {
 			code, err := g.Wait()
 			if err != nil {
 				slog.Warn("background hook ended abnormally", "cmd", cmdStr, "err", err)
@@ -405,7 +405,7 @@ func spawnDetached(cmdStr, cwd, logPath string, env []string, wait bool) (*procg
 }
 
 // buildEnv assembles the env shipped to every hook subprocess of one
-// phase: shellenv.CommandEnv for cwd (the user's terminal env, including
+// phase: shell_env.CommandEnv for cwd (the user's terminal env, including
 // cwd's direnv environment), overlaid with the treeman scoping vars,
 // which always win: TREEMAN_MAIN_ROOT, _WORKTREE, _SLUG, _IS_MAIN,
 // TREEMAN_PORT_<SLOT> for every allocated port slot, and
@@ -418,12 +418,12 @@ func spawnDetached(cmdStr, cwd, logPath string, env []string, wait bool) (*procg
 // root for the lifecycle-orphan flow, where wt.Path is the deleted
 // path, still surfaced so user scripts can reference it.
 func buildEnv(ctx context.Context, inheritedEnv map[string]string, cwd string, wt Worktree) ([]string, error) {
-	merged, err := shellenv.CommandEnv(ctx, inheritedEnv, cwd)
+	merged, err := shell_env.CommandEnv(ctx, inheritedEnv, cwd)
 	if err != nil {
 		return nil, fmt.Errorf("hook environment: %w", err)
 	}
 	maps.Copy(merged, WorktreeEnv(wt))
-	return shellenv.Flatten(merged), nil
+	return shell_env.Flatten(merged), nil
 }
 
 // WorktreeEnv is the TREEMAN_* environment every hook, service and

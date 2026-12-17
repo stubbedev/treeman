@@ -21,8 +21,8 @@ import (
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/envfile"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/env_file"
 )
 
 // Source labels the provenance of a resolved connection.
@@ -110,7 +110,7 @@ func Resolve(cfg *config.Config, repoRoot string) Resolved {
 
 // resolveRoots resolves against env_sources layered across several
 // roots: earlier roots are the base, later roots override (per-file
-// last-wins, see envfile.ReadLayered). Lets a worktree's own env files
+// last-wins, see env_file.ReadLayered). Lets a worktree's own env files
 // shadow the main checkout's while the main files fill any gap — a
 // fresh worktree's `.env` copy only lands mid-finalize
 // (files copies), so resolving against the worktree root alone
@@ -189,7 +189,7 @@ func fillMysqlPasswordFromContainerEnv(m *config.MysqlConn) {
 	if m == nil || m.Password != "" || (m.Container == "" && m.ComposeService == "") {
 		return
 	}
-	env, _ := containerip.EnvLookup(context.Background(), containerip.FromRef(m.ContainerRef, 0))
+	env, _ := container_ip.EnvLookup(context.Background(), container_ip.FromRef(m.ContainerRef, 0))
 	for _, k := range []string{"MYSQL_ROOT_PASSWORD", "MARIADB_ROOT_PASSWORD", "MYSQL_PASSWORD"} {
 		if v, ok := env[k]; ok && nonEmpty(v) {
 			m.Password = v
@@ -202,7 +202,7 @@ func fillPostgresPasswordFromContainerEnv(p *config.PostgresConn) {
 	if p == nil || p.Password != "" || (p.Container == "" && p.ComposeService == "") {
 		return
 	}
-	env, _ := containerip.EnvLookup(context.Background(), containerip.FromRef(p.ContainerRef, 0))
+	env, _ := container_ip.EnvLookup(context.Background(), container_ip.FromRef(p.ContainerRef, 0))
 	for _, k := range []string{"POSTGRES_PASSWORD", "POSTGRESQL_PASSWORD"} {
 		if v, ok := env[k]; ok && nonEmpty(v) {
 			p.Password = v
@@ -227,14 +227,14 @@ func fillS3FromContainerEnv(s *config.S3Conn) {
 	if s == nil || (s.Container == "" && s.ComposeService == "") {
 		return
 	}
-	env, _ := containerip.EnvLookup(context.Background(), containerip.FromRef(s.ContainerRef, 0))
+	env, _ := container_ip.EnvLookup(context.Background(), container_ip.FromRef(s.ContainerRef, 0))
 	fillS3KeysFromEnv(s, env)
 }
 
 // fillS3KeysFromEnv sets each empty key from the first well-known
 // variable env carries a value for.
 func fillS3KeysFromEnv(s *config.S3Conn, env map[string]string) {
-	vars := envfile.EnvFile{Vars: env}
+	vars := env_file.EnvFile{Vars: env}
 	if s.AccessKey == "" {
 		s.AccessKey = firstEnv(vars, s3AccessKeyEnv...)
 	}
@@ -251,8 +251,8 @@ func fillS3KeysFromEnv(s *config.S3Conn, env map[string]string) {
 // tailored to the detected framework. Relative entries resolve
 // against each root; absolute entries are honoured as-is and read
 // once regardless of root count.
-func loadRepoEnvRoots(roots []string, sources []string) envfile.EnvFile {
-	return envfile.ReadLayered(envSourcePaths(roots, sources))
+func loadRepoEnvRoots(roots []string, sources []string) env_file.EnvFile {
+	return env_file.ReadLayered(envSourcePaths(roots, sources))
 }
 
 // envSourcePaths expands the env_sources list across every root in
@@ -285,7 +285,7 @@ func envSourcePaths(roots []string, sources []string) []string {
 
 // ─────────────────────────── mysql ───────────────────────────
 
-func resolveMysql(cfg *config.Config, env envfile.EnvFile) *resolvedConn[config.MysqlConn] {
+func resolveMysql(cfg *config.Config, env env_file.EnvFile) *resolvedConn[config.MysqlConn] {
 	if cfg.Connections.Mysql != nil {
 		m := *cfg.Connections.Mysql
 		m.Password = resolveMysqlPassword(env, m.Password)
@@ -334,7 +334,7 @@ func resolveMysql(cfg *config.Config, env envfile.EnvFile) *resolvedConn[config.
 // connection, overlaying SPRING_DATASOURCE_PASSWORD/USERNAME and any
 // URL-embedded password. Returns ok=false when the env var is absent or
 // the JDBC engine is not a MySQL dialect.
-func springMysql(env envfile.EnvFile) (config.MysqlConn, bool) {
+func springMysql(env env_file.EnvFile) (config.MysqlConn, bool) {
 	v, ok := env.Get("SPRING_DATASOURCE_URL")
 	if !ok {
 		return config.MysqlConn{}, false
@@ -353,7 +353,7 @@ func springMysql(env envfile.EnvFile) (config.MysqlConn, bool) {
 	return m, true
 }
 
-func resolveMysqlPassword(env envfile.EnvFile, configured string) string {
+func resolveMysqlPassword(env env_file.EnvFile, configured string) string {
 	if v := resolvePasswordValue(env, configured); v != "" {
 		return v
 	}
@@ -367,7 +367,7 @@ func resolveMysqlPassword(env envfile.EnvFile, configured string) string {
 
 // ─────────────────────────── postgres ───────────────────────────
 
-func resolvePostgres(cfg *config.Config, env envfile.EnvFile) *resolvedConn[config.PostgresConn] {
+func resolvePostgres(cfg *config.Config, env env_file.EnvFile) *resolvedConn[config.PostgresConn] {
 	if cfg.Connections.Postgres != nil {
 		p := *cfg.Connections.Postgres
 		p.Password = resolvePostgresPassword(env, p.Password)
@@ -397,7 +397,7 @@ func resolvePostgres(cfg *config.Config, env envfile.EnvFile) *resolvedConn[conf
 // connection, overlaying SPRING_DATASOURCE_PASSWORD/USERNAME and any
 // URL-embedded password. Returns ok=false when the env var is absent or
 // the JDBC engine is not a Postgres dialect.
-func springPostgres(env envfile.EnvFile) (config.PostgresConn, bool) {
+func springPostgres(env env_file.EnvFile) (config.PostgresConn, bool) {
 	v, ok := env.Get("SPRING_DATASOURCE_URL")
 	if !ok {
 		return config.PostgresConn{}, false
@@ -416,7 +416,7 @@ func springPostgres(env envfile.EnvFile) (config.PostgresConn, bool) {
 	return p, true
 }
 
-func resolvePostgresPassword(env envfile.EnvFile, configured string) string {
+func resolvePostgresPassword(env env_file.EnvFile, configured string) string {
 	if v := resolvePasswordValue(env, configured); v != "" {
 		return v
 	}
@@ -440,7 +440,7 @@ func resolvePostgresPassword(env envfile.EnvFile, configured string) string {
 // Empty input returns empty. Literal values (anything not matching
 // the ref grammar) pass through unchanged — including literals that
 // start with `$` but aren't a valid ref form (e.g. `$pass#word`).
-func resolvePasswordValue(env envfile.EnvFile, configured string) string {
+func resolvePasswordValue(env env_file.EnvFile, configured string) string {
 	if configured == "" {
 		return ""
 	}
@@ -496,7 +496,7 @@ func isIdent(s string) bool {
 
 // ─────────────────────────── mongo ───────────────────────────
 
-func resolveMongodb(cfg *config.Config, env envfile.EnvFile) *resolvedConn[config.MongoConn] {
+func resolveMongodb(cfg *config.Config, env env_file.EnvFile) *resolvedConn[config.MongoConn] {
 	if cfg.Connections.Mongodb != nil {
 		m := *cfg.Connections.Mongodb
 		// Whole-field `$NAME` ref, same contract as S3 fields.
@@ -539,7 +539,7 @@ func resolveMongodb(cfg *config.Config, env envfile.EnvFile) *resolvedConn[confi
 
 // ─────────────────────────── redis ───────────────────────────
 
-func resolveRedis(cfg *config.Config, env envfile.EnvFile) *resolvedConn[config.RedisConn] {
+func resolveRedis(cfg *config.Config, env env_file.EnvFile) *resolvedConn[config.RedisConn] {
 	if cfg.Connections.Redis != nil {
 		r := *cfg.Connections.Redis
 		r.URL = resolvePasswordValue(env, r.URL)
@@ -573,7 +573,7 @@ func resolveRedis(cfg *config.Config, env envfile.EnvFile) *resolvedConn[config.
 
 // ─────────────────────────── elasticsearch ───────────────────────────
 
-func resolveElasticsearch(cfg *config.Config, env envfile.EnvFile) *resolvedConn[config.EsConn] {
+func resolveElasticsearch(cfg *config.Config, env env_file.EnvFile) *resolvedConn[config.EsConn] {
 	if cfg.Connections.Elasticsearch != nil {
 		e := *cfg.Connections.Elasticsearch
 		e.URL = resolvePasswordValue(env, e.URL)
@@ -615,7 +615,7 @@ func resolveElasticsearch(cfg *config.Config, env envfile.EnvFile) *resolvedConn
 // as `$NAME` / `${NAME}` refs. Unlike the SQL engines, S3 has no
 // widely-used env-derived DSN convention (`S3_URL` etc.) — the
 // connection is YAML-only.
-func resolveS3(cfg *config.Config, env envfile.EnvFile) *resolvedConn[config.S3Conn] {
+func resolveS3(cfg *config.Config, env env_file.EnvFile) *resolvedConn[config.S3Conn] {
 	if cfg.Connections.S3 == nil {
 		return nil
 	}
@@ -660,7 +660,7 @@ func normalizeEngineScheme(s string) string {
 	return ""
 }
 
-func pickURL(env envfile.EnvFile, primary string, engines []string) (*url.URL, Source, bool) {
+func pickURL(env env_file.EnvFile, primary string, engines []string) (*url.URL, Source, bool) {
 	// Primary key in env-file.
 	if v, ok := env.Get(primary); ok {
 		if u, err := url.Parse(v); err == nil && containsString(engines, normalizeEngineScheme(u.Scheme)) {
@@ -760,7 +760,7 @@ func urlPassword(u *url.URL) (string, bool) {
 // springPassword resolves the password for a Spring datasource: an
 // explicit SPRING_DATASOURCE_PASSWORD wins, otherwise fall back to any
 // password embedded in the JDBC URL.
-func springPassword(env envfile.EnvFile, u *url.URL) (string, bool) {
+func springPassword(env env_file.EnvFile, u *url.URL) (string, bool) {
 	if pwd, ok := env.Get("SPRING_DATASOURCE_PASSWORD"); ok && nonEmpty(pwd) {
 		return pwd, true
 	}
@@ -769,7 +769,7 @@ func springPassword(env envfile.EnvFile, u *url.URL) (string, bool) {
 
 // firstEnv returns the first of keys env sets to a value — skipping
 // empty ones and Laravel's literal `null`.
-func firstEnv(env envfile.EnvFile, keys ...string) string {
+func firstEnv(env env_file.EnvFile, keys ...string) string {
 	for _, k := range keys {
 		if v, ok := env.Get(k); ok && nonEmpty(v) {
 			return v
@@ -778,14 +778,14 @@ func firstEnv(env envfile.EnvFile, keys ...string) string {
 	return ""
 }
 
-func firstEnvOr(env envfile.EnvFile, fallback string, keys ...string) string {
+func firstEnvOr(env env_file.EnvFile, fallback string, keys ...string) string {
 	if v := firstEnv(env, keys...); v != "" {
 		return v
 	}
 	return fallback
 }
 
-func envOr(env envfile.EnvFile, key, fallback string) string {
+func envOr(env env_file.EnvFile, key, fallback string) string {
 	if v, ok := env.Get(key); ok && v != "" {
 		return v
 	}
@@ -796,7 +796,7 @@ func containsString(haystack []string, needle string) bool {
 	return slices.Contains(haystack, needle)
 }
 
-func repoSrc(env envfile.EnvFile) Source {
+func repoSrc(env env_file.EnvFile) Source {
 	if env.Source != "" {
 		return Source{Kind: SourceRepoEnvFile, Label: env.Source}
 	}

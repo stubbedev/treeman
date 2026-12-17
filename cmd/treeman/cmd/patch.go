@@ -9,10 +9,10 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/fspath"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/fs_path"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/patcher"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
@@ -47,7 +47,7 @@ func PatchFilterCmd() *cli.Command {
 			mode := patchFilterSpec.at(c, 0)
 			relPath := patchFilterSpec.at(c, 1)
 			if mode != "clean" && mode != "smudge" {
-				return clierr.Usagef("patch-filter: mode must be clean or smudge (got %q)", mode)
+				return cli_err.Usagef("patch-filter: mode must be clean or smudge (got %q)", mode)
 			}
 			return runPatchFilter(ctx, mode, relPath, os.Stdin, os.Stdout)
 		},
@@ -80,7 +80,7 @@ func runPatchFilter(ctx context.Context, mode, relPath string, in io.Reader, out
 	if err != nil {
 		return unchanged("resolve the worktree", err)
 	}
-	worktreePath := fspath.Canonical(cwd)
+	worktreePath := fs_path.Canonical(cwd)
 	repoRoot, err := DiscoverRepoRoot(worktreePath)
 	if err != nil {
 		return unchanged("resolve the repo of "+worktreePath, err)
@@ -118,7 +118,7 @@ func runPatchFilter(ctx context.Context, mode, relPath string, in io.Reader, out
 		_, err = out.Write([]byte(result))
 		return err
 	case "clean":
-		headContent, _ := gitcmd.String(ctx, worktreePath, "show", "HEAD:"+relPath)
+		headContent, _ := git_cmd.String(ctx, worktreePath, "show", "HEAD:"+relPath)
 		result, err := patcher.Clean(patch, string(body), headContent)
 		if err != nil {
 			return passthrough(out, body)
@@ -152,7 +152,7 @@ func findPatchEntry(patches []config.PatchRule, relPath string) (config.PatchRul
 // canonical `.env` belongs to the developer), so the filter must
 // also no-op when invoked from the main worktree.
 func isMainWorktreePath(repoRoot, worktreePath string) bool {
-	return fspath.Canonical(repoRoot) == fspath.Canonical(worktreePath)
+	return fs_path.Canonical(repoRoot) == fs_path.Canonical(worktreePath)
 }
 
 func buildTemplateContext(ctx context.Context, cfg *config.Config, repoRoot, worktreePath string) (template.Context, error) {

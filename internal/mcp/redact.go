@@ -8,7 +8,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
 )
 
 // Everything an MCP client reads is forwarded to an LLM, so credentials
@@ -144,7 +144,7 @@ func redactYAML(body []byte) (string, error) {
 		return "", fmt.Errorf("parse yaml: %w", err)
 	}
 	redactNode(&doc, "")
-	out, err := yamlpatch.Marshal(&doc)
+	out, err := yaml_patch.Marshal(&doc)
 	if err != nil {
 		return "", err
 	}

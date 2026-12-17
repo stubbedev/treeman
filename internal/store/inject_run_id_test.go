@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 )
 
 func TestInjectRunID_NoRunIDOnCtx_PassthroughUnchanged(t *testing.T) {
@@ -17,7 +17,7 @@ func TestInjectRunID_NoRunIDOnCtx_PassthroughUnchanged(t *testing.T) {
 }
 
 func TestInjectRunID_NilPayloadBecomesMap(t *testing.T) {
-	ctx := runid.With(context.Background(), "abc12345")
+	ctx := run_id.With(context.Background(), "abc12345")
 	got := injectRunID(ctx, nil)
 	m, ok := got.(map[string]string)
 	if !ok {
@@ -29,7 +29,7 @@ func TestInjectRunID_NilPayloadBecomesMap(t *testing.T) {
 }
 
 func TestInjectRunID_StringMapGetsRunIDAdded(t *testing.T) {
-	ctx := runid.With(context.Background(), "abc12345")
+	ctx := run_id.With(context.Background(), "abc12345")
 	in := map[string]string{"engine": "mysql"}
 	got := injectRunID(ctx, in)
 	m, ok := got.(map[string]string)
@@ -42,7 +42,7 @@ func TestInjectRunID_StringMapGetsRunIDAdded(t *testing.T) {
 }
 
 func TestInjectRunID_AnyMapGetsRunIDAdded(t *testing.T) {
-	ctx := runid.With(context.Background(), "abc12345")
+	ctx := run_id.With(context.Background(), "abc12345")
 	in := map[string]any{"clones": 4}
 	got := injectRunID(ctx, in)
 	m, ok := got.(map[string]any)
@@ -58,7 +58,7 @@ func TestInjectRunID_ExistingRunIDPreserved(t *testing.T) {
 	// If a call site has already stamped its own run_id, the
 	// auto-injection must not clobber it. Lets the dispatch layer
 	// override what the ctx says when needed.
-	ctx := runid.With(context.Background(), "fromctx0")
+	ctx := run_id.With(context.Background(), "fromctx0")
 	in := map[string]string{"run_id": "explicit"}
 	got, ok := injectRunID(ctx, in).(map[string]string)
 	if !ok {
@@ -70,7 +70,7 @@ func TestInjectRunID_ExistingRunIDPreserved(t *testing.T) {
 }
 
 func TestInjectRunID_NonMapPayloadGetsWrapped(t *testing.T) {
-	ctx := runid.With(context.Background(), "abc12345")
+	ctx := run_id.With(context.Background(), "abc12345")
 	got := injectRunID(ctx, []string{"a", "b"})
 	m, ok := got.(map[string]any)
 	if !ok {
@@ -90,7 +90,7 @@ func TestInjectRunID_NonMapPayloadGetsWrapped(t *testing.T) {
 // entry in nil map". Callers that build their payload conditionally
 // (daemon.hookSummary.emit) pass exactly this on their empty path.
 func TestInjectRunID_TypedNilAnyMapDoesNotPanic(t *testing.T) {
-	ctx := runid.With(context.Background(), "abc12345")
+	ctx := run_id.With(context.Background(), "abc12345")
 	var in map[string]any
 	got := injectRunID(ctx, in)
 	m, ok := got.(map[string]string)
@@ -103,7 +103,7 @@ func TestInjectRunID_TypedNilAnyMapDoesNotPanic(t *testing.T) {
 }
 
 func TestInjectRunID_TypedNilStringMapDoesNotPanic(t *testing.T) {
-	ctx := runid.With(context.Background(), "abc12345")
+	ctx := run_id.With(context.Background(), "abc12345")
 	var in map[string]string
 	got := injectRunID(ctx, in)
 	m, ok := got.(map[string]string)

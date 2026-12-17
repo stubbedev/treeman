@@ -22,7 +22,7 @@ import (
 	_ "github.com/stubbedev/treeman/e2e/harness"
 
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 )
 
 type fixture struct {
@@ -217,7 +217,7 @@ func setup(t *testing.T) *fixture {
 		bin:      binPath,
 		dbPath:   dbPath,
 		homeDir:  homeDir,
-		socket:   testsock.Path(t, "tm.sock"),
+		socket:   test_socket.Path(t, "tm.sock"),
 		repo1Dir: repo1,
 		repo2Dir: repo2,
 		wt1aPath: wt1a,

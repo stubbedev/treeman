@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/fsclone"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/fs_clone"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -28,7 +28,7 @@ func Seed(
 	hash string,
 	busy func(path string) bool,
 ) (donor string, files int, err error) {
-	return seed(ctx, st, repoID, wtRoot, step, spec, hash, busy, fsclone.Supported)
+	return seed(ctx, st, repoID, wtRoot, step, spec, hash, busy, fs_clone.Supported)
 }
 
 func seed(
@@ -65,9 +65,9 @@ func seed(
 	if err != nil {
 		return "", 0, fmt.Errorf("seed setup step %s: %w", step, err)
 	}
-	rid := runid.From(ctx)
+	rid := run_id.From(ctx)
 	if rid == "" {
-		rid = runid.New()
+		rid = run_id.New()
 	}
 	started := time.Now()
 	copied, err := copyOutputs(ctx, chosen.row.Path, wtRoot, step, spec.Outputs, rid)
@@ -263,7 +263,7 @@ func copyOutputs(
 		if err := os.MkdirAll(filepath.Dir(tmp), 0o755); err != nil {
 			return total, fmt.Errorf("create the parent of %s: %w", tmp, err)
 		}
-		files, _, err := fsclone.CopyTree(ctx, src, tmp, info)
+		files, _, err := fs_clone.CopyTree(ctx, src, tmp, info)
 		if err != nil {
 			_ = os.RemoveAll(tmp)
 			return total, fmt.Errorf("copy output %q from %s to %s: %w", out, src, tmp, err)

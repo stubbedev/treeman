@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/ident"
 )
 
@@ -75,8 +75,8 @@ func (d *Driver) tryPhysicalSnapshotCreate(ctx context.Context, source, template
 	if d.cfg.Container == "" && d.cfg.ComposeService == "" {
 		return false, &physicalSkippedError{reason: "no ContainerRef on connections.mysql"}
 	}
-	opts := containerip.FromRef(d.cfg.ContainerRef, 0)
-	cid, err := containerip.ContainerID(ctx, opts)
+	opts := container_ip.FromRef(d.cfg.ContainerRef, 0)
+	cid, err := container_ip.ContainerID(ctx, opts)
 	if err != nil {
 		return false, &physicalSkippedError{reason: "container not resolvable: " + err.Error()}
 	}

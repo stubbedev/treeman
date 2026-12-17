@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/sunpath"
+	"github.com/stubbedev/treeman/internal/sun_path"
 )
 
 func TestSocketPathRejectsPathsOverTheSunPathLimit(t *testing.T) {
-	long := "/tmp/" + strings.Repeat("d", sunpath.Max)
+	long := "/tmp/" + strings.Repeat("d", sun_path.Max)
 	for _, tc := range []struct {
 		name, fix string
 		env       map[string]string
@@ -25,11 +25,11 @@ func TestSocketPathRejectsPathsOverTheSunPathLimit(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			path, err := SocketPath()
-			var tooLong *sunpath.TooLongError
+			var tooLong *sun_path.TooLongError
 			if !errors.As(err, &tooLong) {
 				t.Fatalf("SocketPath() = %q, %v; want a sun_path TooLongError", path, err)
 			}
-			for _, want := range []string{tooLong.Path, strconv.Itoa(len(tooLong.Path)) + " bytes", strconv.Itoa(sunpath.Max), tc.fix} {
+			for _, want := range []string{tooLong.Path, strconv.Itoa(len(tooLong.Path)) + " bytes", strconv.Itoa(sun_path.Max), tc.fix} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not mention %q", err, want)
 				}
@@ -46,7 +46,7 @@ func TestSocketPathRejectsPathsOverTheSunPathLimit(t *testing.T) {
 }
 
 func TestSocketPathAcceptsAPathAtTheLimit(t *testing.T) {
-	p := "/" + strings.Repeat("s", sunpath.Max-1)
+	p := "/" + strings.Repeat("s", sun_path.Max-1)
 	t.Setenv(SocketEnv, p)
 	if got, err := SocketPath(); err != nil || got != p {
 		t.Fatalf("SocketPath() = %q, %v; want the %d-byte path accepted", got, err, len(p))

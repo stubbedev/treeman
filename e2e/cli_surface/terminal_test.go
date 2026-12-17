@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 // runAtTerminal runs treeman on a pseudo-terminal through util-linux
@@ -67,7 +67,7 @@ func TestDeclinedBatchDeleteAtATerminal(t *testing.T) {
 	f := newNoTerminalFixture(t, e)
 
 	out, code := runAtTerminal(t, e, f.repo, "n\n", "worktree", "delete", "feature/clean", "feature/dirty")
-	if want := clierr.KindConflict.ExitCode(); code != want {
+	if want := cli_err.KindConflict.ExitCode(); code != want {
 		t.Fatalf("exit = %d, want %d\n%s", code, want, out)
 	}
 	for _, want := range []string{

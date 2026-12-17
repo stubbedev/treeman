@@ -16,19 +16,19 @@ import (
 	"github.com/urfave/cli/v3"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/stubbedev/treeman/internal/atomicfile"
+	"github.com/stubbedev/treeman/internal/atomic_file"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/daemon"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wtreg"
-	"github.com/stubbedev/treeman/internal/yamlpatch"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/worktree_registry"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -40,7 +40,7 @@ func RegistryCmd() *cli.Command {
 		Usage: "Maintain the worktree registry",
 		Commands: []*cli.Command{
 			RegistryListCmd(),
-			withSeeAlso(withExamples(withResult[cliout.RegistryRepair](&cli.Command{
+			withSeeAlso(withExamples(withResult[cli_out.RegistryRepair](&cli.Command{
 				Name:  "repair",
 				Usage: "Reconcile the registry with git worktrees",
 				Action: func(ctx context.Context, c *cli.Command) error {
@@ -48,10 +48,10 @@ func RegistryCmd() *cli.Command {
 					if err != nil {
 						return err
 					}
-					if err := gitcmd.Run(ctx, repoRoot, "worktree", "prune"); err != nil {
+					if err := git_cmd.Run(ctx, repoRoot, "worktree", "prune"); err != nil {
 						return fmt.Errorf("prune stale git worktree entries of %s: %w", repoRoot, err)
 					}
-					var res wtreg.RepairResult
+					var res worktree_registry.RepairResult
 					if err := taskResult(ctx, rpc.Task{Type: rpc.TaskRegistryRepair, RepoPath: repoRoot}, &res); err != nil {
 						return err
 					}
@@ -83,7 +83,7 @@ func RegistryCmd() *cli.Command {
 
 // registryRegister returns `treeman registry register [path]`.
 func registryRegister() *cli.Command {
-	cmd := withResult[cliout.Worktree](&cli.Command{
+	cmd := withResult[cli_out.Worktree](&cli.Command{
 		Name:  "register",
 		Usage: "Register an existing worktree checkout",
 		Flags: []cli.Flag{
@@ -121,7 +121,7 @@ func registryRegister() *cli.Command {
 				Type: rpc.TaskWorktreeRegister, RepoPath: repoRoot, WorktreePath: path,
 				Params: params,
 			}
-			var r wtreg.RegisterResult
+			var r worktree_registry.RegisterResult
 			if err := taskResult(ctx, task, &r); err != nil {
 				return err
 			}
@@ -139,7 +139,7 @@ func registryRegister() *cli.Command {
 
 // registryUnregister returns `treeman registry unregister [path]`.
 func registryUnregister() *cli.Command {
-	cmd := withResult[cliout.Unregistration](&cli.Command{
+	cmd := withResult[cli_out.Unregistration](&cli.Command{
 		Name:  "unregister",
 		Usage: "Mark a worktree deleted in the registry",
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -152,7 +152,7 @@ func registryUnregister() *cli.Command {
 				return err
 			}
 			task := rpc.Task{Type: rpc.TaskWorktreeUnregister, WorktreePath: path}
-			var r cliout.Unregistration
+			var r cli_out.Unregistration
 			if err := taskResult(ctx, task, &r); err != nil {
 				return err
 			}
@@ -177,7 +177,7 @@ func registryUnregister() *cli.Command {
 // direct SQLite manipulation and any stale watchers will be GC'd at
 // the next daemon restart.
 func registryRemove() *cli.Command {
-	cmd := withResult[cliout.RegistryRemoval](&cli.Command{
+	cmd := withResult[cli_out.RegistryRemoval](&cli.Command{
 		Name:  "remove",
 		Usage: "Remove a repo from the registry",
 		Description: `Refuses by default when any worktree row under the repo is still
@@ -234,7 +234,7 @@ external resources.`,
 func printRegistryRemoval(ctx context.Context, repoRoot, via string) error {
 	out := ui.OutputFrom(ctx)
 	out.Success("removed %s from registry (%s)", repoRoot, via)
-	return out.Result(cliout.RegistryRemoval{Repo: repoRoot}, noText)
+	return out.Result(cli_out.RegistryRemoval{Repo: repoRoot}, noText)
 }
 
 func registryRemoveViaDaemon(ctx context.Context, repoRoot string, force bool) (bool, error) {
@@ -273,13 +273,13 @@ func SnapshotsCmd() *cli.Command {
 		Name:  "snapshots",
 		Usage: "Inspect or purge cached templates",
 		Commands: []*cli.Command{
-			withSeeAlso(withExamples(withResult[cliout.Snapshots](&cli.Command{
+			withSeeAlso(withExamples(withResult[cli_out.Snapshots](&cli.Command{
 				Name:   "list",
 				Usage:  "List cached snapshots for this repo",
 				Action: snapshotsListAction,
 			}), `treeman snapshots list`), "treeman snapshots prune", "treeman snapshots purge"),
 			snapshotsPruneCmd(),
-			withSeeAlso(withExamples(withResult[cliout.SnapshotsPurge](&cli.Command{
+			withSeeAlso(withExamples(withResult[cli_out.SnapshotsPurge](&cli.Command{
 				Name:  "purge",
 				Usage: "Drop every cached snapshot for this repo",
 				Flags: waitFlags(),
@@ -294,9 +294,9 @@ func SnapshotsCmd() *cli.Command {
 					}
 					task := rpc.Task{
 						Type: rpc.TaskSnapshotsPurge, RepoPath: repoRoot,
-						InheritedEnv: shellenv.Inherited(),
+						InheritedEnv: shell_env.Inherited(),
 					}
-					return runResultTask[cliout.SnapshotsPurge](ctx, task, wait, "snapshots purge")
+					return runResultTask[cli_out.SnapshotsPurge](ctx, task, wait, "snapshots purge")
 				},
 			}), `treeman snapshots purge --wait`), "treeman snapshots list", "treeman snapshots prune"),
 		},
@@ -318,7 +318,7 @@ func snapshotsListAction(ctx context.Context, _ *cli.Command) error {
 	if err != nil {
 		return fmt.Errorf("look up repo %s: %w", repoRoot, err)
 	}
-	doc := cliout.Snapshots{Repo: repoRoot, Snapshots: []cliout.Snapshot{}, MysqlTemplates: []cliout.MysqlTemplate{}}
+	doc := cli_out.Snapshots{Repo: repoRoot, Snapshots: []cli_out.Snapshot{}, MysqlTemplates: []cli_out.MysqlTemplate{}}
 	if repoID == 0 {
 		out.Info("no snapshots recorded for %s", repoRoot)
 		return out.Result(doc, noText)
@@ -339,9 +339,9 @@ func snapshotsListAction(ctx context.Context, _ *cli.Command) error {
 		return err
 	}
 	for _, sc := range cands {
-		snap := cliout.Snapshot{
+		snap := cli_out.Snapshot{
 			Engine: sc.Engine, Template: sc.TemplateName, SourceDB: sc.SourceDB,
-			Fingerprint: sc.Fingerprint, Connection: cliout.String(sc.Connection),
+			Fingerprint: sc.Fingerprint, Connection: cli_out.String(sc.Connection),
 		}
 		if n, ok := spares[sc.TemplateName]; ok {
 			snap.Spares = &n
@@ -349,10 +349,10 @@ func snapshotsListAction(ctx context.Context, _ *cli.Command) error {
 		doc.Snapshots = append(doc.Snapshots, snap)
 	}
 	for _, tpl := range templates {
-		doc.MysqlTemplates = append(doc.MysqlTemplates, cliout.MysqlTemplate{
+		doc.MysqlTemplates = append(doc.MysqlTemplates, cli_out.MysqlTemplate{
 			Fingerprint: tpl.Fingerprint,
-			CreatedAt:   cliout.UnixMilli(tpl.CreatedAt),
-			LastUsedAt:  cliout.UnixMilli(tpl.LastUsedAt),
+			CreatedAt:   cli_out.UnixMilli(tpl.CreatedAt),
+			LastUsedAt:  cli_out.UnixMilli(tpl.LastUsedAt),
 			Bytes:       tpl.SizeBytes,
 		})
 	}
@@ -374,7 +374,7 @@ func snapshotSpares(ctx context.Context, repoRoot string, cands []store.Snapshot
 	return snapshot.SpareCounts(ctx, &cfg, cands)
 }
 
-func renderSnapshotTable(out *ui.Output, snaps []cliout.Snapshot) {
+func renderSnapshotTable(out *ui.Output, snaps []cli_out.Snapshot) {
 	if len(snaps) == 0 {
 		return
 	}
@@ -424,7 +424,7 @@ func mysqlTemplateRows(ctx context.Context, st *store.Store, repoID int64) ([]my
 // snapshotsPruneCmd is registered as a subcommand of `treeman
 // snapshots`. Extracted so SnapshotsCmd stays readable.
 func snapshotsPruneCmd() *cli.Command {
-	cmd := withResult[cliout.SnapshotsPrune](&cli.Command{
+	cmd := withResult[cli_out.SnapshotsPrune](&cli.Command{
 		Name:  "prune",
 		Usage: "Delete snapshot rows for missing templates",
 		Flags: waitFlags(),
@@ -439,9 +439,9 @@ func snapshotsPruneCmd() *cli.Command {
 			}
 			task := rpc.Task{
 				Type: rpc.TaskSnapshotsPrune, RepoPath: repoRoot,
-				InheritedEnv: shellenv.Inherited(),
+				InheritedEnv: shell_env.Inherited(),
 			}
-			return runResultTask[cliout.SnapshotsPrune](ctx, task, wait, "snapshots prune")
+			return runResultTask[cli_out.SnapshotsPrune](ctx, task, wait, "snapshots prune")
 		},
 	})
 	return withSeeAlso(
@@ -454,7 +454,7 @@ func snapshotsPruneCmd() *cli.Command {
 // logsPurge is registered as a subcommand of `treeman logs`. Lives
 // here so the read-only logs file stays focused on query paths.
 func logsPurge() *cli.Command {
-	cmd := withResult[cliout.LogsPurge](&cli.Command{
+	cmd := withResult[cli_out.LogsPurge](&cli.Command{
 		Name:  "purge",
 		Usage: "Delete event-log rows by filter",
 		Description: `At least one filter must be supplied so an unfiltered call can
@@ -506,7 +506,7 @@ never wipe the whole table.`,
 				}
 				params[rpc.ParamWorktreeID] = strconv.FormatInt(row.ID, 10)
 			}
-			var r cliout.LogsPurge
+			var r cli_out.LogsPurge
 			if err := taskResult(ctx, rpc.Task{Type: rpc.TaskLogsPurge, Params: params}, &r); err != nil {
 				return err
 			}
@@ -525,7 +525,7 @@ never wipe the whole table.`,
 // configSet returns the `treeman config set` subcommand. Wired into
 // ConfigCmd by misc.go.
 func configSet() *cli.Command {
-	cmd := withResult[cliout.ConfigChange](&cli.Command{
+	cmd := withResult[cli_out.ConfigChange](&cli.Command{
 		Name:  "set",
 		Usage: "Set a config field by dotted path",
 		Description: `<value> is parsed as JSON when possible (so 30, true, "x", ["a","b"] all
@@ -551,7 +551,7 @@ work) and falls back to a literal string otherwise.`,
 			if err != nil {
 				return fmt.Errorf("decode the previous value of %s: %w", path, err)
 			}
-			change := cliout.ConfigChange{File: p, Scope: layer, Key: path, Previous: previous, Value: value}
+			change := cli_out.ConfigChange{File: p, Scope: layer, Key: path, Previous: previous, Value: value}
 			if err := reportConfigChange(ui.OutputFrom(ctx), change); err != nil {
 				return err
 			}
@@ -568,7 +568,7 @@ work) and falls back to a literal string otherwise.`,
 var configSetSpec = argsSpec{usage: "<path> <value>", min: 2, max: 2}
 
 // reportConfigChange says on stderr what a config set changed.
-func reportConfigChange(out *ui.Output, change cliout.ConfigChange) error {
+func reportConfigChange(out *ui.Output, change cli_out.ConfigChange) error {
 	value, err := json.Marshal(change.Value)
 	if err != nil {
 		return fmt.Errorf("encode the new value of %s: %w", change.Key, err)
@@ -605,7 +605,7 @@ func applyConfigSet(p, layer, path, rawValue string) (body []byte, prev *yaml.No
 	if doc.Kind == 0 {
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
 	}
-	segs, err := yamlpatch.ParsePath(path)
+	segs, err := yaml_patch.ParsePath(path)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -617,15 +617,15 @@ func applyConfigSet(p, layer, path, rawValue string) (body []byte, prev *yaml.No
 	if err := json.Unmarshal([]byte(rawValue), &value); err != nil {
 		value = rawValue
 	}
-	newNode, err := yamlpatch.ValueToNode(value)
+	newNode, err := yaml_patch.ValueToNode(value)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("encode value: %w", err)
 	}
-	prev, err = yamlpatch.Set(&doc, segs, newNode)
+	prev, err = yaml_patch.Set(&doc, segs, newNode)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	body, err = yamlpatch.Marshal(&doc)
+	body, err = yaml_patch.Marshal(&doc)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("encode yaml: %w", err)
 	}
@@ -689,7 +689,7 @@ func persistConfigBody(ctx context.Context, histRoot, path string, body []byte, 
 			return err
 		}
 	}
-	return atomicfile.Write(path, body, 0o600)
+	return atomic_file.Write(path, body, 0o600)
 }
 
 func snapshotConfig(ctx context.Context, histRoot, path string, prev []byte) error {

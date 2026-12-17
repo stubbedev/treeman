@@ -12,7 +12,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
@@ -229,7 +229,7 @@ func TestAdoptLegacyTestClonesRecordsTheMainWorktreesPerBranchClones(t *testing.
 		"m_"+other, "m_"+other+"_test_1",
 		"m_gone_test_1",
 	)
-	connect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	connect := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		return srv, true, nil
 	}
 

@@ -21,7 +21,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/mattn/go-isatty"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/ui"
 )
 
@@ -141,9 +141,9 @@ func requireTerminalFor(argument string) error {
 // terminal when the picker stands in for no argument.
 func notInteractive(argument string) error {
 	if argument == "" {
-		return clierr.Usagef("needs a terminal")
+		return cli_err.Usagef("needs a terminal")
 	}
-	return clierr.Usagef("%s is required when not running in a terminal", argument)
+	return cli_err.Usagef("%s is required when not running in a terminal", argument)
 }
 
 // Select runs a single-select picker and returns the chosen item's

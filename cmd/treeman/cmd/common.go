@@ -11,8 +11,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -38,19 +38,19 @@ func needsTerminal(c *cli.Command) *cli.Command {
 }
 
 // DiscoverRepoRoot returns the MAIN repo root for `start`. When
-// `start` is inside a linked worktree, `gitenv.MainRoot` resolves
+// `start` is inside a linked worktree, `git_env.MainRoot` resolves
 // the gitlink → `<main>/.git` → `<main>`, so callers always see
 // the checkout that owns `.treeman.yaml` and the seed dump.
 func DiscoverRepoRoot(start string) (string, error) {
 	// MainRoot is a fast local git probe with no upstream deadline; the
 	// CLI helper chain has no ctx to thread without cascading through the
 	// whole cmd tree, so Background is used here.
-	root, err := gitenv.MainRoot(context.Background(), start)
+	root, err := git_env.MainRoot(context.Background(), start)
 	if err != nil {
 		// The common way to land here is running treeman outside any
 		// git repo — say so plainly instead of a bare git error, and
 		// point at the doc that records the git-only boundary (#106).
-		return "", clierr.Classify(clierr.KindNotFound, fmt.Errorf(
+		return "", cli_err.Classify(cli_err.KindNotFound, fmt.Errorf(
 			"discover repo root from %s: %w — treeman only runs inside a git repository (it manages git worktrees; see docs/internals.md, \"Scope and non-goals\")",
 			start,
 			err,

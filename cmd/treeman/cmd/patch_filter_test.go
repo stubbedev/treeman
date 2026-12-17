@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/fspath"
+	"github.com/stubbedev/treeman/internal/fs_path"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -47,11 +47,11 @@ func TestPatchFilterLeavesTheFileUnpatchedAndWarnsWhenTheRegistryIsUnreadable(t 
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	repoID, err := st.EnsureRepo(ctx, fspath.Canonical(repo), "repo")
+	repoID, err := st.EnsureRepo(ctx, fs_path.Canonical(repo), "repo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.EnsureWorktree(ctx, repoID, fspath.Canonical(wt), "ticket-42", "feat"); err != nil {
+	if _, err := st.EnsureWorktree(ctx, repoID, fs_path.Canonical(wt), "ticket-42", "feat"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.DB.ExecContext(ctx, "DROP TABLE worktree_ports"); err != nil {

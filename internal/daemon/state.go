@@ -13,7 +13,7 @@ import (
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 // State holds everything the RPC dispatch needs: the SQLite store,
@@ -616,10 +616,10 @@ const (
 )
 
 // safeGo runs fn in a daemon goroutine with panic recovery (delegates
-// to safego.Go). label is an lbl* constant; detail is the worktree/repo
+// to safe_go.Go). label is an lbl* constant; detail is the worktree/repo
 // path the goroutine acts on ("" when process-wide).
 func safeGo(label, detail string, fn func()) {
-	safego.Go(label, detail, fn)
+	safe_go.Go(label, detail, fn)
 }
 
 // withRepoTeardown runs fn holding the per-repo teardown mutex, which

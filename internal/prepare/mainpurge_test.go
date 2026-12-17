@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
@@ -73,7 +73,7 @@ func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T
 		engine.FamilyPostgres: newServer(names...),
 	}
 	var dials atomic.Int64
-	fakeConnect := func(_ context.Context, _ *config.Config, fam engine.Family, _ string) (engineconn.Conn, bool, error) {
+	fakeConnect := func(_ context.Context, _ *config.Config, fam engine.Family, _ string) (engine_conn.Conn, bool, error) {
 		dials.Add(1)
 		if fam == engine.FamilyMySQL {
 			return failingDropConn{serverConn: servers[fam], fail: failingDB}, true, nil

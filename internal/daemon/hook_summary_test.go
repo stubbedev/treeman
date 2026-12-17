@@ -10,7 +10,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/hooks"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -175,7 +175,7 @@ func TestHookSummaryCleanRetry(t *testing.T) {
 func TestHookSummaryEmitWithoutWarnings(t *testing.T) {
 	st, cleanup := setup(t)
 	defer cleanup()
-	ctx := runid.With(context.Background(), "run12345")
+	ctx := run_id.With(context.Background(), "run12345")
 	repoID, err := st.Store.EnsureRepo(ctx, t.TempDir(), "repo")
 	if err != nil {
 		t.Fatal(err)

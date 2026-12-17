@@ -11,10 +11,10 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/fsclone"
+	"github.com/stubbedev/treeman/internal/fs_clone"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -210,7 +210,7 @@ func TestHookSummaryRecordsASetupRunThatExecutedAStep(t *testing.T) {
 	ctx := t.Context()
 	summary := &hooks.Summary{}
 	ctx = context.WithValue(ctx, hookSummaryKey{}, summary)
-	ctx = runid.With(ctx, "run12345")
+	ctx = run_id.With(ctx, "run12345")
 	row, err := st.Store.EnsureRepo(ctx, repo, "repo")
 	if err != nil {
 		t.Fatal(err)
@@ -266,7 +266,7 @@ setup:
 	target := filepath.Join(repo, ".worktrees", "target")
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "donor-branch", donor, "main")
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "target-branch", target, "main")
-	if !fsclone.Supported(donor, target) {
+	if !fs_clone.Supported(donor, target) {
 		t.Skip("filesystem does not support reflinks between worktrees")
 	}
 	st := newTestState(t)

@@ -11,27 +11,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/rpctest"
+	"github.com/stubbedev/treeman/internal/rpc_test"
 	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
-func serviceStatusList(at time.Time) []cliout.ServiceStatus {
+func serviceStatusList(at time.Time) []cli_out.ServiceStatus {
 	port := int64(8001)
 	internal := int64(45001)
 	pid := int64(1234)
 	with := "web"
 	logPath := "/state/web.log"
-	return []cliout.ServiceStatus{
+	return []cli_out.ServiceStatus{
 		{
 			Worktree: "/src/app/.worktrees/feat_a", Slug: "feat_a", Name: "web", State: "running",
 			Port: &port, InternalPort: &internal, PID: &pid, Conns: 2,
-			StartedAt: cliout.UnixMilli(at.Add(-3*time.Hour - 5*time.Minute).UnixMilli()),
+			StartedAt: cli_out.UnixMilli(at.Add(-3*time.Hour - 5*time.Minute).UnixMilli()),
 			LogPath:   &logPath,
 		},
 		{
@@ -160,7 +160,7 @@ func TestServiceListCommandUsesDaemonAndResolvesWorktree(t *testing.T) {
 		Worktree: wtPath, Slug: "feat_a", Name: "web", State: "running",
 		Port: 8001, InternalPort: 45001, PID: 1234, StartedAtMs: time.Now().Add(-time.Hour).UnixMilli(),
 	}
-	daemon := rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{status}})
+	daemon := rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{status}})
 	c := newCapturedOutput(t, ui.ModeJSON)
 	if err := ServiceCmd().Run(c.ctx, []string{"service", "ls"}); err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestServiceListCommandUsesDaemonAndResolvesWorktree(t *testing.T) {
 		reqs[0].ServiceList.WorktreePath != wtPath {
 		t.Fatalf("requests = %+v; want one service_list for %s", reqs, wtPath)
 	}
-	var got []cliout.ServiceStatus
+	var got []cli_out.ServiceStatus
 	if err := json.Unmarshal(c.stdout.Bytes(), &got); err != nil {
 		t.Fatalf("decode output: %v\n%s", err, c.stdout.String())
 	}
@@ -187,14 +187,14 @@ func TestServiceListUnreachableDaemonIsAnError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the daemon is not running; start it with `treeman daemon start`") {
 		t.Fatalf("error = %v", err)
 	}
-	if clierr.ExitCode(err) != clierr.KindDaemonUnavailable.ExitCode() {
-		t.Errorf("exit code = %d, want %d", clierr.ExitCode(err), clierr.KindDaemonUnavailable.ExitCode())
+	if cli_err.ExitCode(err) != cli_err.KindDaemonUnavailable.ExitCode() {
+		t.Errorf("exit code = %d, want %d", cli_err.ExitCode(err), cli_err.KindDaemonUnavailable.ExitCode())
 	}
 }
 
 func TestServiceUpTargetsNamesAndWorktree(t *testing.T) {
 	wtPath, _ := newServiceCLIFixture(t)
-	daemon := rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{}})
+	daemon := rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{}})
 	c := newCapturedOutput(t, ui.ModePlain)
 	if err := ServiceCmd().Run(c.ctx, []string{"service", "up", "web"}); err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestStatusServicesTokenOffMakesNoRPC(t *testing.T) {
 	if _, err := st.EnsureWorktree(ctx, repoID, wtPath, "feat", "feature"); err != nil {
 		t.Fatal(err)
 	}
-	daemon := rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{{
+	daemon := rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{{
 		Worktree: wtPath, Slug: "feat", Name: "web", State: string(services.StateRunning),
 	}}})
 	c := newCapturedOutput(t, ui.ModePlain)
@@ -379,7 +379,7 @@ func TestStatusServicesTokenUsesOneRPCAndRendersCount(t *testing.T) {
 	if _, err := st.EnsureWorktree(ctx, repoID, wtPath, "feat", "feature"); err != nil {
 		t.Fatal(err)
 	}
-	daemon := rpctest.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{
+	daemon := rpc_test.ServeReplying(t, rpc.Response{Kind: rpc.KindServices, Services: []rpc.ServiceStatus{
 		{Worktree: wtPath, Slug: "feat", Name: "web", State: string(services.StateRunning)},
 		{Worktree: wtPath, Slug: "feat", Name: "queue", State: string(services.StateStopped)},
 	}})

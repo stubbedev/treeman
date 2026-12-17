@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 )
 
@@ -58,7 +58,7 @@ func TestConnectPlainHost(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	got, err := Connect(ctx, "mysql", containerip.Opts{}, "127.0.0.1", port, endpoint)
+	got, err := Connect(ctx, "mysql", container_ip.Opts{}, "127.0.0.1", port, endpoint)
 	if err != nil {
 		t.Fatalf("live listener: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestConnectPlainHost(t *testing.T) {
 
 	_ = l.Close()
 	start := time.Now()
-	_, err = Connect(context.Background(), "mysql", containerip.Opts{}, "127.0.0.1", port, endpoint)
+	_, err = Connect(context.Background(), "mysql", container_ip.Opts{}, "127.0.0.1", port, endpoint)
 	if ue, ok := errors.AsType[*reachability.UnreachableError](err); !ok || ue.Reason != reachability.Refused {
 		t.Errorf("closed port: want a refused *UnreachableError, got %v", err)
 	}
@@ -91,7 +91,7 @@ func TestConnectWaitsForRefusedEngine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(reachability.WithStartupWait(context.Background()), 600*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err = Connect(ctx, "mysql", containerip.Opts{}, "127.0.0.1", port, endpoint)
+	_, err = Connect(ctx, "mysql", container_ip.Opts{}, "127.0.0.1", port, endpoint)
 	elapsed := time.Since(start)
 	if ue, ok := errors.AsType[*reachability.UnreachableError](err); !ok || ue.Reason != reachability.Refused {
 		t.Fatalf("want a refused *UnreachableError after the wait, got %v", err)
@@ -119,7 +119,7 @@ func TestConnectWaitsOutDroppedHandshakes(t *testing.T) {
 	defer cancel()
 
 	attempts := 0
-	got, err := Connect(ctx, "mysql", containerip.Opts{}, "127.0.0.1", port, func(ctx context.Context, _ string, _ uint16) (int, error) {
+	got, err := Connect(ctx, "mysql", container_ip.Opts{}, "127.0.0.1", port, func(ctx context.Context, _ string, _ uint16) (int, error) {
 		attempts++
 		if attempts < 3 {
 			return 0, reachability.HandshakeError(ctx, "mysql", l.Addr().String(), io.EOF)
@@ -132,7 +132,7 @@ func TestConnectWaitsOutDroppedHandshakes(t *testing.T) {
 
 	denied := errors.New("Error 1045 (28000): Access denied")
 	attempts = 0
-	_, err = Connect(ctx, "mysql", containerip.Opts{}, "127.0.0.1", port, func(ctx context.Context, _ string, _ uint16) (int, error) {
+	_, err = Connect(ctx, "mysql", container_ip.Opts{}, "127.0.0.1", port, func(ctx context.Context, _ string, _ uint16) (int, error) {
 		attempts++
 		return 0, reachability.HandshakeError(ctx, "mysql", l.Addr().String(), denied)
 	})
@@ -154,7 +154,7 @@ func TestConnectURLKeepsURIWithoutContainer(t *testing.T) {
 	_, err = ConnectURL(
 		context.Background(),
 		"elasticsearch",
-		containerip.Opts{},
+		container_ip.Opts{},
 		uri,
 		func(_ context.Context, u, addr string) (struct{}, error) {
 			gotURI, gotAddr = u, addr

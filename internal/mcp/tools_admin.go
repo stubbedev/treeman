@@ -16,9 +16,9 @@ import (
 	"github.com/stubbedev/treeman/internal/notify"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -55,7 +55,7 @@ func registerAdminGapTools(srv *mcpsdk.Server) {
 // run_plan request — the generic channel the daemon uses for every
 // offloaded mutation.
 func finalizePlan(repoRoot, wtPath string) rpc.Request {
-	return rpc.Plan(false, rpc.One(rpc.WorktreeFinalizeTask(repoRoot, wtPath, shellenv.Inherited())))
+	return rpc.Plan(false, rpc.One(rpc.WorktreeFinalizeTask(repoRoot, wtPath, shell_env.Inherited())))
 }
 
 // submitMCPPlan dispatches a plan to the daemon, falling back to running
@@ -249,18 +249,18 @@ func patchMainWorktreeEnabled(repoRoot string, enabled bool) error {
 	if doc.Kind == 0 {
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
 	}
-	segs, err := yamlpatch.ParsePath("main_worktree.enabled")
+	segs, err := yaml_patch.ParsePath("main_worktree.enabled")
 	if err != nil {
 		return err
 	}
-	node, err := yamlpatch.ValueToNode(enabled)
+	node, err := yaml_patch.ValueToNode(enabled)
 	if err != nil {
 		return fmt.Errorf("encode value: %w", err)
 	}
-	if _, err := yamlpatch.Set(&doc, segs, node); err != nil {
+	if _, err := yaml_patch.Set(&doc, segs, node); err != nil {
 		return err
 	}
-	body, err := yamlpatch.Marshal(&doc)
+	body, err := yaml_patch.Marshal(&doc)
 	if err != nil {
 		return err
 	}

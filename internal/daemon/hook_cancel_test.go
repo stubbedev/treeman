@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/hooks"
-	"github.com/stubbedev/treeman/internal/procgroup"
+	"github.com/stubbedev/treeman/internal/proc_group"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -52,7 +52,7 @@ func readHookPGID(t *testing.T, pidFile string) int {
 func awaitGroupGone(t *testing.T, pgid int, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
-	for procgroup.Alive(pgid) {
+	for proc_group.Alive(pgid) {
 		if time.Now().After(deadline) {
 			t.Fatalf("hook process group %d still alive after %s", pgid, within)
 		}

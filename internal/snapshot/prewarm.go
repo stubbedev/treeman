@@ -7,7 +7,7 @@ import (
 	"strconv"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 )
 
@@ -35,11 +35,11 @@ func spareNames(template string, from uint32) []string {
 	return names
 }
 
-func ExistingSpares(ctx context.Context, conn engineconn.Conn, fam engine.Family, template string, from uint32) ([]string, error) {
+func ExistingSpares(ctx context.Context, conn engine_conn.Conn, fam engine.Family, template string, from uint32) ([]string, error) {
 	if !config.PrewarmCapableEngines[string(fam)] {
 		return nil, nil
 	}
-	prober, ok := conn.(engineconn.NameProber)
+	prober, ok := conn.(engine_conn.NameProber)
 	if !ok {
 		return nil, fmt.Errorf("%s: the connection cannot probe the spares of %s by name", fam, template)
 	}
@@ -50,7 +50,7 @@ func ExistingSpares(ctx context.Context, conn engineconn.Conn, fam engine.Family
 	return names, nil
 }
 
-func DropSpares(ctx context.Context, conn engineconn.Conn, fam engine.Family, template string, from uint32) error {
+func DropSpares(ctx context.Context, conn engine_conn.Conn, fam engine.Family, template string, from uint32) error {
 	names, err := ExistingSpares(ctx, conn, fam, template, from)
 	if err != nil {
 		return err
@@ -58,7 +58,7 @@ func DropSpares(ctx context.Context, conn engineconn.Conn, fam engine.Family, te
 	return dropNames(ctx, conn, fam, names)
 }
 
-func dropNames(ctx context.Context, conn engineconn.Conn, fam engine.Family, names []string) error {
+func dropNames(ctx context.Context, conn engine_conn.Conn, fam engine.Family, names []string) error {
 	var errs []error
 	for _, n := range names {
 		if err := conn.DropSnapshot(ctx, n); err != nil {

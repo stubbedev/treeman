@@ -8,7 +8,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/snapshot"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 func isolateTemplateRoot(t *testing.T) {
@@ -65,7 +65,7 @@ func TestPinTemplateDatadirBuildsColdWhenTheAncestorIsGone(t *testing.T) {
 func TestPinTemplateDatadirWaitsOutASweepAlreadyRemovingTheAncestor(t *testing.T) {
 	isolateTemplateRoot(t)
 	ancestor := makeAncestorDir(t, "sweptfp")
-	unlock, err := wtlock.Acquire(t.Context(), wtlock.EphemeralTemplate, ancestor, nil)
+	unlock, err := worktree_lock.Acquire(t.Context(), worktree_lock.EphemeralTemplate, ancestor, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

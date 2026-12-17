@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/enginecleanup"
+	"github.com/stubbedev/treeman/internal/engine_cleanup"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -19,7 +19,7 @@ type cleanupKey struct {
 	slug   string
 }
 
-func keyOf(t enginecleanup.Target) cleanupKey {
+func keyOf(t engine_cleanup.Target) cleanupKey {
 	return cleanupKey{repoID: t.RepoID, slug: t.Slug}
 }
 
@@ -171,8 +171,8 @@ func (st *State) WaitEngineCleanupsDrained(ctx context.Context) []string {
 // forgetting, which marks the row deleted) and starts the cleanup. The
 // claim comes first so the retry sweep never picks the row up between
 // its deletion and the cleanup's start.
-func (st *State) retireThenClean(ctx context.Context, cfg *config.Config, t enginecleanup.Target, retire func() error) error {
-	if !enginecleanup.Due(cfg) {
+func (st *State) retireThenClean(ctx context.Context, cfg *config.Config, t engine_cleanup.Target, retire func() error) error {
+	if !engine_cleanup.Due(cfg) {
 		return retire()
 	}
 	c := st.engineCleanups.claim(keyOf(t), t.WtPath)
@@ -195,7 +195,7 @@ func (st *State) retireThenClean(ctx context.Context, cfg *config.Config, t engi
 // startEngineCleanup runs the claimed cleanup of t on the daemon's
 // lifetime context, in the background unless no daemon outlives the
 // call (SyncFinalize).
-func (st *State) startEngineCleanup(c *cleanupClaim, cfg *config.Config, t enginecleanup.Target) {
+func (st *State) startEngineCleanup(c *cleanupClaim, cfg *config.Config, t engine_cleanup.Target) {
 	run := func() { st.runEngineCleanup(st.BgCtx, c, cfg, t) }
 	if st.SyncFinalize {
 		run()
@@ -206,7 +206,7 @@ func (st *State) startEngineCleanup(c *cleanupClaim, cfg *config.Config, t engin
 
 // runEngineCleanup runs the claimed cleanup c of t and releases the
 // claim. Whatever stops it leaves the row pending for the retry sweep.
-func (st *State) runEngineCleanup(ctx context.Context, c *cleanupClaim, cfg *config.Config, t enginecleanup.Target) {
+func (st *State) runEngineCleanup(ctx context.Context, c *cleanupClaim, cfg *config.Config, t engine_cleanup.Target) {
 	defer st.engineCleanups.release(c)
 	if err := st.cleanEnginesInTurn(ctx, c, cfg, t); err != nil {
 		slog.Warn("engine cleanup did not finish; the retry sweep resumes it", "wt", t.WtPath, "err", err)
@@ -216,7 +216,7 @@ func (st *State) runEngineCleanup(ctx context.Context, c *cleanupClaim, cfg *con
 // cleanEnginesInTurn waits for c's turn and a lifecycle slot, then
 // drops t's namespaces and runs its deleted hooks, unless
 // a live worktree has taken the slug by then.
-func (st *State) cleanEnginesInTurn(ctx context.Context, c *cleanupClaim, cfg *config.Config, t enginecleanup.Target) error {
+func (st *State) cleanEnginesInTurn(ctx context.Context, c *cleanupClaim, cfg *config.Config, t engine_cleanup.Target) error {
 	if err := c.awaitTurn(ctx); err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func (st *State) cleanEnginesInTurn(ctx context.Context, c *cleanupClaim, cfg *c
 
 // acquireEngineCleanupSlot takes a lifecycle slot for t's engine
 // cleanup, recording db:teardown:queued when it has to wait for one.
-func (st *State) acquireEngineCleanupSlot(ctx context.Context, t enginecleanup.Target) (func(), error) {
+func (st *State) acquireEngineCleanupSlot(ctx context.Context, t engine_cleanup.Target) (func(), error) {
 	return st.lifecycleSlots.acquire(ctx, func() {
 		_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtDBTeardownQueued, st.lifecycleSlots.queuedMessage(),
 			t.RepoID, t.WtID, "", 0, queuedPayload(ctx, t.WtPath))
@@ -244,7 +244,7 @@ func (st *State) acquireEngineCleanupSlot(ctx context.Context, t enginecleanup.T
 // beginCleanup marks the claim c running unless a live worktree has
 // t's slug by now, which leaves the row as it is: the namespaces
 // belong to that worktree.
-func (st *State) beginCleanup(ctx context.Context, c *cleanupClaim, t enginecleanup.Target) (bool, error) {
+func (st *State) beginCleanup(ctx context.Context, c *cleanupClaim, t engine_cleanup.Target) (bool, error) {
 	ok, err := st.engineCleanups.begin(c, func() (bool, error) {
 		return st.Store.SlugHeldByLiveWorktree(ctx, t.RepoID, t.Slug)
 	})
@@ -256,8 +256,8 @@ func (st *State) beginCleanup(ctx context.Context, c *cleanupClaim, t engineclea
 }
 
 // cleanEngines drops t's namespaces and runs its owed hooks.
-func (st *State) cleanEngines(ctx context.Context, cfg *config.Config, t enginecleanup.Target) error {
-	return enginecleanup.Run(ctx, st.Store, cfg, t, func(ctx context.Context) error {
+func (st *State) cleanEngines(ctx context.Context, cfg *config.Config, t engine_cleanup.Target) error {
+	return engine_cleanup.Run(ctx, st.Store, cfg, t, func(ctx context.Context) error {
 		return dropDatabasesWithHeartbeat(ctx, cfg, t.Slug, t.RepoID, t.WtID, st.Store, st.cloneSlots)
 	})
 }

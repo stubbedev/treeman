@@ -6,7 +6,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/engine"
-	"github.com/stubbedev/treeman/internal/gitenv"
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/template"
 )
@@ -95,5 +95,5 @@ func PreviewBranchReset(cfg *config.Config, repoRoot, worktreePath, slugValue, c
 // worktree path: the worktree's checked-out branch, or "" when it
 // can't be detected (detached/removed).
 func CurrentBranchOf(ctx context.Context, worktreePath string) string {
-	return gitenv.DetectBranch(ctx, worktreePath)
+	return git_env.DetectBranch(ctx, worktreePath)
 }

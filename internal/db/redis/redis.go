@@ -12,7 +12,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 )
 
@@ -38,7 +38,7 @@ type Driver struct {
 // connection refused, reset or closed), or answered with LOADING, is
 // an engine-unreachable failure. Per-db clients are opened lazily.
 func Connect(ctx context.Context, cfg config.RedisConn) (*Driver, error) {
-	opts := containerip.FromRef(cfg.ContainerRef, containerip.URIPort(cfg.URL, 6379))
+	opts := container_ip.FromRef(cfg.ContainerRef, container_ip.URIPort(cfg.URL, 6379))
 	return adapter.ConnectURL(ctx, "redis", opts, cfg.URL, func(ctx context.Context, url, addr string) (*Driver, error) {
 		o, err := redis.ParseURL(url)
 		if err != nil {

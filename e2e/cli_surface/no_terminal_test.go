@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
 var (
-	usageExit    = clierr.KindUsage.ExitCode()
-	notFoundExit = clierr.KindNotFound.ExitCode()
+	usageExit    = cli_err.KindUsage.ExitCode()
+	notFoundExit = cli_err.KindNotFound.ExitCode()
 )
 
 // noTerminalDeadline is how long a command run without a terminal may

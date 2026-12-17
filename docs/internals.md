@@ -6,12 +6,12 @@ These boundaries are deliberate design decisions, not gaps. Each is
 enforced in code at the named place:
 
 1. **Git-worktree-only VCS.** Every git subprocess is funneled through
-   `internal/gitcmd` (which explains why no Go git library is used),
-   parsing helpers live in `internal/gitx`, and worktree creation goes
-   through `wt.CreateInStore` → `git worktree add`. Treeman requires
+   `internal/git_cmd` (which explains why no Go git library is used),
+   parsing helpers live in `internal/git_workflow`, and worktree creation goes
+   through `worktree.CreateInStore` → `git worktree add`. Treeman requires
    git to be installed anyway (it manages git worktrees), so Jujutsu,
    Mercurial, and Sapling are non-goals. Multi-VCS support would mean
-   abstracting `gitcmd` + `gitx` + `wt/create` behind a VCS interface
+   abstracting `gitcmd` + `gitx` + `worktree/create` behind a VCS interface
    and is deliberately out of scope.
 2. **Single-user daemon.** One human per host: the socket checks the
    peer's uid (SO_PEERCRED on Linux, owner stat elsewhere) and the
@@ -157,7 +157,7 @@ their params) so hook subprocesses see the user's `$PATH`,
 nvm/asdf/rbenv shims, etc.
 
 Every daemon goroutine — accept loop, per-connection handler, watcher
-loops, plan lanes, background reapers — runs through `pkg/safego`,
+loops, plan lanes, background reapers — runs through `pkg/safe_go`,
 which recovers panics so one bad async task can't take down the daemon.
 
 ## Adding an engine

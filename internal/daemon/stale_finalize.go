@@ -10,7 +10,7 @@ import (
 	"github.com/stubbedev/treeman/internal/progress"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 )
 
 // finalizeTimeout is how long a finalize may go without progress
@@ -37,7 +37,7 @@ const watchdogInterval = 2 * time.Minute
 // `worktree:create:start` holds that lock until it has written the
 // run's terminal event, and the lock dies with its holder. Queued runs
 // belong to the daemon alone, so none survives a restart. That holds only
-// because treemand claims the store-wide daemon lock (wtlock.AcquireDaemon)
+// because treemand claims the store-wide daemon lock (worktree_lock.AcquireDaemon)
 // before this runs: a second daemon on the same store would otherwise
 // fail the first one's live creates (issue #127). Without this
 // sweep, `treeman worktree list` keeps reporting `state=preparing`
@@ -128,7 +128,7 @@ func sweepStaleFinalizes(ctx context.Context, st *State, sweep staleSweep) (runn
 }
 
 func failUnownedFinalize(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow) (owned bool) {
-	release, free, err := wtlock.TryAcquire(wtlock.Finalize, row.Path)
+	release, free, err := worktree_lock.TryAcquire(worktree_lock.Finalize, row.Path)
 	if err != nil {
 		slog.Warn(sweep.label+": probe the finalize lock", "wt", row.Path, "err", err)
 		return true

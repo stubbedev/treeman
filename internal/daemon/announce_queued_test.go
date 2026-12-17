@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
@@ -27,7 +27,7 @@ func TestDetachedFinalizeIsQueuedBeforeThePlanIsAcknowledged(t *testing.T) {
 		{finalize("/repo/unregistered")},
 	}
 
-	if err := announceQueuedFinalizes(runid.With(ctx, "run-224"), st, groups); err != nil {
+	if err := announceQueuedFinalizes(run_id.With(ctx, "run-224"), st, groups); err != nil {
 		t.Fatal(err)
 	}
 

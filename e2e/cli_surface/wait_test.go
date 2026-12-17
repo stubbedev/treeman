@@ -19,7 +19,7 @@ func TestWaitFlag(t *testing.T) {
 	t.Run("delete --wait blocks until delete:end", func(t *testing.T) {
 		e := newEnv(t)
 		repo, wtA, _ := makeWorktreeFixture(t, e)
-		res := e.run(t, repo, "wt", "delete", wtA, "--wait", "--yes")
+		res := e.run(t, repo, "worktree", "delete", wtA, "--wait", "--yes")
 		if res.err != nil {
 			t.Fatalf("delete --wait: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
 		}
@@ -28,7 +28,7 @@ func TestWaitFlag(t *testing.T) {
 		}
 		// The registry row must be gone, i.e. the command really waited
 		// for the teardown instead of returning at dispatch time.
-		list := e.run(t, repo, "wt", "list", "--json")
+		list := e.run(t, repo, "worktree", "list", "--json")
 		if strings.Contains(list.stdout, "wtA-fixture") {
 			t.Errorf("worktree row still present after delete --wait:\n%s", list.stdout)
 		}
@@ -50,7 +50,7 @@ func TestWaitFlag(t *testing.T) {
 		if err := st.MarkWorktreeSetUp(context.Background(), row.ID); err != nil {
 			t.Fatal(err)
 		}
-		res := e.run(t, repo, "wt", "delete", wtA, "--wait", "--yes")
+		res := e.run(t, repo, "worktree", "delete", wtA, "--wait", "--yes")
 		if res.err != nil {
 			t.Fatalf("delete --wait: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
 		}
@@ -62,7 +62,7 @@ func TestWaitFlag(t *testing.T) {
 	t.Run("piped --wait output is plain", func(t *testing.T) {
 		e := newEnv(t)
 		repo, wtA, _ := makeWorktreeFixture(t, e)
-		res := e.run(t, repo, "wt", "delete", wtA, "--wait", "--yes")
+		res := e.run(t, repo, "worktree", "delete", wtA, "--wait", "--yes")
 		if res.err != nil {
 			t.Fatalf("delete --wait: %v", res.err)
 		}

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
@@ -141,7 +141,7 @@ func recoverTestClone(
 	if fam == engine.FamilyS3 {
 		return "", nil
 	}
-	conn, configured, err := engineconn.Connect(ctx, cfg, fam, d.Connection)
+	conn, configured, err := engine_conn.Connect(ctx, cfg, fam, d.Connection)
 	if err != nil {
 		return "", err
 	}

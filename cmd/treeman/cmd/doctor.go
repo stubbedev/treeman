@@ -9,10 +9,10 @@ import (
 
 	"github.com/stubbedev/treeman/internal/doctor"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
-	"github.com/stubbedev/treeman/internal/migrations/testfw"
+	"github.com/stubbedev/treeman/internal/migrations/test_framework"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // DoctorCmd — `treeman doctor` runs a short health probe over the
@@ -29,7 +29,7 @@ import (
 //
 // Non-zero exit when any blocking probe fails so CI can gate.
 func DoctorCmd() *cli.Command {
-	return withSeeAlso(withExamples(withResult[cliout.Doctor](&cli.Command{
+	return withSeeAlso(withExamples(withResult[cli_out.Doctor](&cli.Command{
 		Name:  "doctor",
 		Usage: "Check the local treeman setup and report fixes",
 		Description: `Prints one line per check on stderr and a verdict; the checks,
@@ -61,9 +61,9 @@ with --json. Exits non-zero when a check failed.`,
 			}
 			out := ui.OutputFrom(ctx)
 			failed := reportDoctor(out, results, c.Bool("fix"))
-			doc := cliout.Doctor{Checks: make([]cliout.DoctorCheck, len(results))}
+			doc := cli_out.Doctor{Checks: make([]cli_out.DoctorCheck, len(results))}
 			for i, r := range results {
-				doc.Checks[i] = cliout.DoctorCheck{Name: r.Name, Status: string(r.Status), Detail: r.Detail, Hint: cliout.String(r.Hint)}
+				doc.Checks[i] = cli_out.DoctorCheck{Name: r.Name, Status: string(r.Status), Detail: r.Detail, Hint: cli_out.String(r.Hint)}
 			}
 			if repoErr == nil {
 				if fw, ferr := frameworkDiagnostic(repoRoot); ferr == nil {
@@ -141,40 +141,40 @@ var doctorCommands = doctor.Commands{
 	Confirm:          "--" + ui.YesFlagName,
 }
 
-func frameworkDiagnostic(repoRoot string) (cliout.Frameworks, error) {
+func frameworkDiagnostic(repoRoot string) (cli_out.Frameworks, error) {
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
-		return cliout.Frameworks{}, fmt.Errorf("load the config of %s for framework detection: %w", repoRoot, err)
+		return cli_out.Frameworks{}, fmt.Errorf("load the config of %s for framework detection: %w", repoRoot, err)
 	}
-	doc := cliout.Frameworks{
+	doc := cli_out.Frameworks{
 		Repo:            repoRoot,
-		Migration:       []cliout.MigrationFramework{},
-		Test:            []cliout.TestFramework{},
-		AutoCloneTarget: testfw.DetectedCloneCount(repoRoot),
+		Migration:       []cli_out.MigrationFramework{},
+		Test:            []cli_out.TestFramework{},
+		AutoCloneTarget: test_framework.DetectedCloneCount(repoRoot),
 	}
 	for _, sp := range framework.RegistryFor(&cfg).DetectAll(repoRoot) {
-		doc.Migration = append(doc.Migration, cliout.MigrationFramework{
-			Name: sp.Name, OnModify: string(sp.OnModify), MigrationDirs: cliout.Strings(sp.MigrationDirs), Migrate: sp.MigrateRun,
+		doc.Migration = append(doc.Migration, cli_out.MigrationFramework{
+			Name: sp.Name, OnModify: string(sp.OnModify), MigrationDirs: cli_out.Strings(sp.MigrationDirs), Migrate: sp.MigrateRun,
 		})
 	}
-	for _, t := range testfw.DetectAll(repoRoot) {
-		doc.Test = append(doc.Test, cliout.TestFramework{
+	for _, t := range test_framework.DetectAll(repoRoot) {
+		doc.Test = append(doc.Test, cli_out.TestFramework{
 			Name: t.Name, Language: t.Language, Strategy: string(t.Strategy), WorkerIndex: string(t.WorkerIndex), WorkerEnv: t.WorkerEnv,
 		})
 	}
 	return doc, nil
 }
 
-func slugDiagnostic(ctx context.Context) (cliout.Slug, error) {
+func slugDiagnostic(ctx context.Context) (cli_out.Slug, error) {
 	path, err := os.Getwd()
 	if err != nil {
-		return cliout.Slug{}, fmt.Errorf("resolve the current directory to derive its slug: %w", err)
+		return cli_out.Slug{}, fmt.Errorf("resolve the current directory to derive its slug: %w", err)
 	}
 	branch := detectBranchOfWorktree(path)
 	sl, window, err := slugForPath(ctx, path, branch)
 	if err != nil {
-		return cliout.Slug{}, err
+		return cli_out.Slug{}, err
 	}
 	q, ca := sl.RedisIndices(window)
-	return cliout.Slug{Slug: sl.Value, Path: path, Branch: cliout.String(branch), RedisQueueIndex: q, RedisCacheIndex: ca}, nil
+	return cli_out.Slug{Slug: sl.Value, Path: path, Branch: cli_out.String(branch), RedisQueueIndex: q, RedisCacheIndex: ca}, nil
 }

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/sunpath"
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/sun_path"
+	"github.com/stubbedev/treeman/internal/test_socket"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -32,7 +32,7 @@ func isolate(t *testing.T) string {
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(dir, "treeman.db"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
-	t.Setenv(rpc.SocketEnv, testsock.Path(t, "no-daemon.sock"))
+	t.Setenv(rpc.SocketEnv, test_socket.Path(t, "no-daemon.sock"))
 	repo := filepath.Join(dir, "repo")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestRemediationTextComesFromCommands(t *testing.T) {
 
 func TestDaemonCheckHintsAtShorteningAnOverLongSocketPath(t *testing.T) {
 	isolate(t)
-	sock := "/tmp/" + strings.Repeat("s", sunpath.Max)
+	sock := "/tmp/" + strings.Repeat("s", sun_path.Max)
 	t.Setenv(rpc.SocketEnv, sock)
 	r := checkDaemon(context.Background(), testCommands)
 	if r.Status != StatusFail || !strings.Contains(r.Detail, sock) || !strings.Contains(r.Detail, "sun_path") {

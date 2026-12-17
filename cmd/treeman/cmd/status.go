@@ -14,13 +14,13 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -62,21 +62,21 @@ type statusData struct {
 }
 
 // JSON renders d in its documented wire shape.
-func (d statusData) JSON() cliout.Status {
-	repos := make([]cliout.StatusRepo, len(d.Repos))
+func (d statusData) JSON() cli_out.Status {
+	repos := make([]cli_out.StatusRepo, len(d.Repos))
 	for i, r := range d.Repos {
-		wts := make([]cliout.StatusWorktree, len(r.Worktrees))
+		wts := make([]cli_out.StatusWorktree, len(r.Worktrees))
 		for j, w := range r.Worktrees {
-			wts[j] = cliout.StatusWorktree{
-				Branch: cliout.String(w.Branch), Slug: w.Slug, State: w.State, Bucket: w.Bucket,
-				IsMain: w.IsMain, Path: w.Path, StateChangedAt: cliout.UnixMilli(w.AgeTs),
+			wts[j] = cli_out.StatusWorktree{
+				Branch: cli_out.String(w.Branch), Slug: w.Slug, State: w.State, Bucket: w.Bucket,
+				IsMain: w.IsMain, Path: w.Path, StateChangedAt: cli_out.UnixMilli(w.AgeTs),
 			}
 		}
-		repos[i] = cliout.StatusRepo{Repo: r.Repo, Total: r.Total, Worktrees: wts}
+		repos[i] = cli_out.StatusRepo{Repo: r.Repo, Total: r.Total, Worktrees: wts}
 	}
-	return cliout.Status{
+	return cli_out.Status{
 		Total: d.Total, Stable: d.Stable, Up: d.Up, Down: d.Down, Failed: d.Failed,
-		Class: cliout.String(d.Class), Repos: repos,
+		Class: cli_out.String(d.Class), Repos: repos,
 	}
 }
 
@@ -89,7 +89,7 @@ const noBranch = "-"
 // (like `cal`); `waybar` emits the `{text,tooltip,class}` JSON a
 // waybar custom module consumes; the global --json emits the raw shape.
 func StatusCmd() *cli.Command {
-	return withSeeAlso(withExamples(withResult[cliout.Status](&cli.Command{
+	return withSeeAlso(withExamples(withResult[cli_out.Status](&cli.Command{
 		Name:  "status",
 		Usage: "Summarize worktree health across all repos",
 		Description: `Aggregates every active worktree across all registered repos into
@@ -146,7 +146,7 @@ formats are all configured under the global config's status: block.`,
 				// re-invokes the command itself); --watch is the terminal
 				// experience.
 				if format == "waybar" || out.Mode() == ui.ModeJSON {
-					return clierr.Usagef(
+					return cli_err.Usagef(
 						"--watch is for terminal formats (table/icon/hover); --format waybar and --json are one-shot machine shapes",
 					)
 				}
@@ -390,7 +390,7 @@ func renderStatus(format string, d statusData, cfg config.StatusConfig, mode ui.
 	if format == "" || format == "icon" {
 		return template.RenderMap(defaultIconFormat, statusTokens(d, cfg))
 	}
-	return "", clierr.Usagef("unknown --format %q (table|icon|hover|waybar or a name from status.formats)", format)
+	return "", cli_err.Usagef("unknown --format %q (table|icon|hover|waybar or a name from status.formats)", format)
 }
 
 // renderStatusTable renders the human-facing aligned table (#57):

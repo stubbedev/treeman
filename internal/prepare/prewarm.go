@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
@@ -21,25 +21,25 @@ import (
 // spareEngine bundles the spare-pool capabilities of one engine's
 // already-connected driver (#53): replenishment clones via
 // SnapshotCreator, cache-hit claims via SpareClaimer (Postgres database
-// rename, MySQL RENAME TABLE). Built from any engineconn.Conn whose
+// rename, MySQL RENAME TABLE). Built from any engine_conn.Conn whose
 // driver implements the capabilities.
 type spareEngine struct {
 	engine  string
-	conn    engineconn.Conn
-	creator engineconn.SnapshotCreator
-	claimer engineconn.SpareClaimer
+	conn    engine_conn.Conn
+	creator engine_conn.SnapshotCreator
+	claimer engine_conn.SpareClaimer
 }
 
 // spareEngineFromConn resolves the capability set from `conn`; nil
 // when it lacks the SnapshotCreator floor. The claimer is optional:
 // without it the pool replenishes but restores can't claim (a future
 // engine can ship create-only).
-func spareEngineFromConn(engineName string, conn engineconn.Conn) *spareEngine {
-	creator, ok := conn.(engineconn.SnapshotCreator)
+func spareEngineFromConn(engineName string, conn engine_conn.Conn) *spareEngine {
+	creator, ok := conn.(engine_conn.SnapshotCreator)
 	if !ok {
 		return nil
 	}
-	claimer, _ := conn.(engineconn.SpareClaimer)
+	claimer, _ := conn.(engine_conn.SpareClaimer)
 	return &spareEngine{engine: engineName, conn: conn, creator: creator, claimer: claimer}
 }
 
@@ -58,7 +58,7 @@ func spareEngineFor(ctx context.Context, cfg *config.Config, st *store.Store, jo
 	if err != nil {
 		return nil, fmt.Errorf("prewarm: connect %s: %w", connectionPath(fam, job.connection), err)
 	}
-	if r, ok := conn.(engineconn.StageRecorder); ok {
+	if r, ok := conn.(engine_conn.StageRecorder); ok {
 		r.RecordStagesIn(st.RestoreStageLedger(fam))
 	}
 	se := spareEngineFromConn(string(fam), conn)
@@ -122,7 +122,7 @@ func spareClaimRestore(
 // capability-bearing family — postgres and mysql today (#53).
 func restoreFor(
 	engineName string,
-	conn engineconn.Conn,
+	conn engine_conn.Conn,
 	plainRestore func(ctx context.Context, template, target string) error,
 	st *store.Store,
 	repoID, worktreeID int64,
@@ -169,7 +169,7 @@ func maybeSpawnPrewarm(
 		fingerprint: out.Fingerprint,
 		template:    out.TemplateName,
 		pool:        d.Prewarm,
-	}, engineconn.Connect)
+	}, engine_conn.Connect)
 }
 
 type prewarmJob struct {

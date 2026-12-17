@@ -4,11 +4,11 @@
 // tools (worktree_create / worktree_delete) over its stdio JSON-RPC
 // transport.
 //
-// The MCP server runs these tools in-process via internal/wt — no
+// The MCP server runs these tools in-process via internal/worktree — no
 // subprocess to the CLI binary — so this suite verifies:
 //
-//   - JSON-RPC tools/call returns the structured wt.CreateResult /
-//     wt.DeleteResult (wt_path, slug, status, log_path, …) rather
+//   - JSON-RPC tools/call returns the structured worktree.CreateResult /
+//     worktree.DeleteResult (wt_path, slug, status, log_path, …) rather
 //     than shellOut text.
 //   - The status field correctly reflects which dispatch path
 //     ran (queued vs detached for the heavy tail).
@@ -36,7 +36,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 
 	"github.com/stubbedev/treeman/e2e/harness"
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 )
 
 func TestMCPWriteTools(t *testing.T) {
@@ -57,7 +57,7 @@ func TestMCPWriteTools(t *testing.T) {
 
 	// Isolated state so we don't trip over the developer's daemon.
 	stateDir := t.TempDir()
-	runtimeDir := testsock.Dir(t)
+	runtimeDir := test_socket.Dir(t)
 	dbPath := filepath.Join(stateDir, "treeman.db")
 	t.Setenv("TREEMAN_DB_PATH", dbPath)
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)

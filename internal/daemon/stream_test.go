@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/runid"
+	"github.com/stubbedev/treeman/internal/run_id"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/testsock"
+	"github.com/stubbedev/treeman/internal/test_socket"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -23,7 +23,7 @@ import (
 // written to.
 func startStreamServer(ctx context.Context, t *testing.T) *store.Store {
 	t.Helper()
-	sockPath := testsock.Path(t, "tm.sock")
+	sockPath := test_socket.Path(t, "tm.sock")
 	t.Setenv("TREEMAN_SOCKET", sockPath)
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -139,13 +139,13 @@ func TestStreamingSubscribe_NoRegistrationRace(t *testing.T) {
 	s := startStreamServer(ctx, t)
 
 	for i := range 50 {
-		id := runid.New()
+		id := run_id.New()
 		msg := fmt.Sprintf("run-%d", i)
 		stream, stop, err := rpc.SubscribeEvents(ctx, rpc.EventSubscribeArgs{RunID: id})
 		if err != nil {
 			t.Fatalf("SubscribeEvents #%d: %v", i, err)
 		}
-		_ = s.WriteEvent(runid.With(ctx, id), store.LevelError, store.EvtPlanError, msg, 0, 0, "", 0, nil)
+		_ = s.WriteEvent(run_id.With(ctx, id), store.LevelError, store.EvtPlanError, msg, 0, 0, "", 0, nil)
 		select {
 		case ev := <-stream:
 			if ev.Message != msg {
@@ -163,7 +163,7 @@ func TestStreamingSubscribe_NoRegistrationRace(t *testing.T) {
 // handshake) fails SubscribeEvents with a restart hint instead of
 // handing back a stream that may already have missed events.
 func TestSubscribeEvents_HandshakeRequired(t *testing.T) {
-	sockPath := testsock.Path(t, "tm.sock")
+	sockPath := test_socket.Path(t, "tm.sock")
 	t.Setenv("TREEMAN_SOCKET", sockPath)
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {

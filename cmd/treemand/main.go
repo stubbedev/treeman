@@ -20,14 +20,14 @@ import (
 	"github.com/stubbedev/treeman/internal/daemon"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/version"
-	"github.com/stubbedev/treeman/internal/wtlock"
+	"github.com/stubbedev/treeman/internal/worktree_lock"
 	"github.com/stubbedev/treeman/pkg/rpc"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 // Goroutine labels for the daemon's process-lifetime loops + RPC
 // plumbing, in the same colon-hierarchy convention as event types and
-// the internal daemon labels. Passed to safego.Go for panic recovery.
+// the internal daemon labels. Passed to safe_go.Go for panic recovery.
 const (
 	lblWatchdog       = "loop:watchdog"
 	lblTeardownResume = "boot:teardown-resume"
@@ -101,7 +101,7 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	if err != nil {
 		return fmt.Errorf("db path: %w", err)
 	}
-	releaseDaemonLock, err := wtlock.AcquireDaemon()
+	releaseDaemonLock, err := worktree_lock.AcquireDaemon()
 	if err != nil {
 		return fmt.Errorf("claim store %s: %w", dbPath, err)
 	}
@@ -220,7 +220,7 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	// previous daemon left running before the resume below listens on
 	// the worktrees' private server ports again.
 	sweepBeforeResume(ctx, st)
-	safego.Go(lblCatchUpCleanup, "", func() { daemon.DropCatchUpCopies(st.BgCtx, st) })
+	safe_go.Go(lblCatchUpCleanup, "", func() { daemon.DropCatchUpCopies(st.BgCtx, st) })
 
 	// Auto-resume per-worktree fsnotify watchers. Migrations and
 	// dumps live in the worktree (each linked worktree has its own
@@ -237,41 +237,41 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	// Finish teardowns and engine cleanups the previous daemon was
 	// stopped in the middle of. Off the boot path: a resumed engine
 	// drop can take minutes.
-	safego.Go(lblTeardownResume, "", func() { resumeTeardowns(st) })
+	safe_go.Go(lblTeardownResume, "", func() { resumeTeardowns(st) })
 
-	safego.Go(lblStageReap, "", func() { daemon.ReapRestoreStages(st.BgCtx, st) })
+	safe_go.Go(lblStageReap, "", func() { daemon.ReapRestoreStages(st.BgCtx, st) })
 
 	// Watchdog for in-flight FinalizeWorktree goroutines: cancels +
 	// flags any that exceed the prepare timeout. Catches the
 	// daemon-alive-but-child-wedged variant of issue #9 that
 	// SweepStalePreparing (boot-only) can't cover.
-	safego.Go(lblWatchdog, "", func() { daemon.FinalizeWatchdogLoop(st.BgCtx, st) })
+	safe_go.Go(lblWatchdog, "", func() { daemon.FinalizeWatchdogLoop(st.BgCtx, st) })
 
 	// Periodic snapshot GC sweep. Runs at the cadence declared by
 	// `snapshots.retention.gc_interval_minutes` (default 60); each
 	// tick walks every registered repo and evicts cached templates
 	// above `cap_per_repo`. Bare-bones for now — age/size sweeps
 	// (MaxAgeDays, MaxTotalGb) land here later.
-	safego.Go(lblSnapshotGC, "", func() { daemon.SnapshotGCLoop(ctx, st) })
-	safego.Go(lblWALCheckpoint, "", func() { daemon.WALCheckpointLoop(ctx, st) })
+	safe_go.Go(lblSnapshotGC, "", func() { daemon.SnapshotGCLoop(ctx, st) })
+	safe_go.Go(lblWALCheckpoint, "", func() { daemon.WALCheckpointLoop(ctx, st) })
 	// Daemon-side retention sweep — drops events / hook_runs (and
 	// cascaded hook_log_chunks) older than `logs.keep_days`.
-	safego.Go(lblLogPrune, "", func() { daemon.LogPruneLoop(ctx, st) })
+	safe_go.Go(lblLogPrune, "", func() { daemon.LogPruneLoop(ctx, st) })
 	// Periodic `git fetch --all --prune` + best-effort
 	// `git merge --ff-only @{u}` per registered repo's worktrees.
 	// Returns immediately when `auto_fetch.enabled: false` in the
 	// global config.
-	safego.Go(lblAutoFetch, "", func() { daemon.AutoFetchLoop(ctx, st) })
+	safe_go.Go(lblAutoFetch, "", func() { daemon.AutoFetchLoop(ctx, st) })
 
 	// SIGHUP → full reload. Independent of the shutdown signal set so
 	// `kill -HUP $(pgrep treemand)` is a deterministic operator knob
 	// and matches Unix daemon convention.
 	if cr != nil {
-		safego.Go(lblHUPReload, "", func() { hupReloadLoop(ctx, st, cr, hupCh) })
+		safe_go.Go(lblHUPReload, "", func() { hupReloadLoop(ctx, st, cr, hupCh) })
 	}
 
 	shutdown := make(chan struct{}, 1)
-	safego.Go(lblAccept, "", func() { acceptLoop(bg, ln, st, shutdown) })
+	safe_go.Go(lblAccept, "", func() { acceptLoop(bg, ln, st, shutdown) })
 
 	select {
 	case <-ctx.Done():
@@ -439,7 +439,7 @@ func acceptLoop(ctx context.Context, ln net.Listener, st *daemon.State, shutdown
 			_ = conn.Close()
 			continue
 		}
-		safego.Go(lblConn, "", func() { daemon.ServeConn(ctx, conn, st, shutdown) })
+		safe_go.Go(lblConn, "", func() { daemon.ServeConn(ctx, conn, st, shutdown) })
 	}
 }
 
@@ -462,7 +462,7 @@ func parallelFor[T any](items []T, workers int, fn func(T)) {
 		sem <- struct{}{}
 		wg.Add(1)
 		v := it
-		safego.Go(lblBoot, "", func() {
+		safe_go.Go(lblBoot, "", func() {
 			defer wg.Done()
 			defer func() { <-sem }()
 			fn(v)

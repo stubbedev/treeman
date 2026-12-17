@@ -14,14 +14,14 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/suggest"
-	"github.com/stubbedev/treeman/internal/treemanapp"
+	"github.com/stubbedev/treeman/internal/treeman_app"
 	"github.com/stubbedev/treeman/internal/ui"
 )
 
 func main() {
-	app := treemanapp.New()
+	app := treeman_app.New()
 	wireCommandNotFound(app)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -35,7 +35,7 @@ func main() {
 		return
 	}
 	if interrupted {
-		err = clierr.Classify(clierr.KindInterrupted, err)
+		err = cli_err.Classify(cli_err.KindInterrupted, err)
 	}
 	fail(app, err)
 }
@@ -48,7 +48,7 @@ func fail(app *cli.Command, err error) {
 	} else {
 		ui.RenderError(os.Stderr, err)
 	}
-	os.Exit(clierr.ExitCode(err))
+	os.Exit(cli_err.ExitCode(err))
 }
 
 // wireCommandNotFound installs a CommandNotFound handler on `c` and
@@ -58,8 +58,8 @@ func fail(app *cli.Command, err error) {
 func wireCommandNotFound(c *cli.Command) {
 	c.CommandNotFound = func(ctx context.Context, parent *cli.Command, typed string) {
 		oldPath := typedCommandPath(parent, typed)
-		if replacement, ok := treemanapp.RemovedCommandReplacement(oldPath); ok {
-			fail(parent.Root(), clierr.Usagef("treeman: %q was renamed to %q", oldPath, replacement))
+		if replacement, ok := treeman_app.RemovedCommandReplacement(oldPath); ok {
+			fail(parent.Root(), cli_err.Usagef("treeman: %q was renamed to %q", oldPath, replacement))
 			return
 		}
 		names := make([]string, 0, len(parent.Commands)*2)
@@ -73,7 +73,7 @@ func wireCommandNotFound(c *cli.Command) {
 			fmt.Fprintf(&b, "\n  did you mean: %s ?", strings.Join(hints, ", "))
 		}
 		fmt.Fprintf(&b, "\n  run `%s --help` for available commands", parent.FullName())
-		fail(parent.Root(), clierr.Usagef("%s", b.String()))
+		fail(parent.Root(), cli_err.Usagef("%s", b.String()))
 	}
 	for _, sub := range c.Commands {
 		wireCommandNotFound(sub)

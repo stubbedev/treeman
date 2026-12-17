@@ -8,7 +8,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
-	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/db/restore_stage"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
@@ -31,7 +31,7 @@ func ReapRestoreStages(
 	}
 	var errs []error
 	var due []store.PendingCreate
-	var stages []restorestage.Stage
+	var stages []restore_stage.Stage
 	var releases []func()
 	defer func() {
 		for _, release := range releases {
@@ -43,7 +43,7 @@ func ReapRestoreStages(
 			errs = append(errs, fmt.Errorf("pending restore stage %s names engine %s; only mysql restores stage", r.Name, r.Engine))
 			continue
 		}
-		stage, err := restorestage.Parse(r.Name)
+		stage, err := restore_stage.Parse(r.Name)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("pending restore stage: %w", err))
 			continue

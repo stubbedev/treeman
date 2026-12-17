@@ -20,8 +20,8 @@ import (
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/envfile"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/env_file"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/template"
 )
 
@@ -216,20 +216,20 @@ func Run(
 		}
 		// ${VAR} interpolation after {key} rendering — the escape
 		// hatch for per-machine values in migrate/seed env (#78).
-		renderedEnv[k] = envfile.ExpandVars(v, nil)
+		renderedEnv[k] = env_file.ExpandVars(v, nil)
 	}
 
 	c := exec.CommandContext(ctx, "sh", "-c", spec.Run)
 	c.Dir = repoRoot
 
-	merged, err := shellenv.CommandEnv(ctx, inheritedEnv, repoRoot)
+	merged, err := shell_env.CommandEnv(ctx, inheritedEnv, repoRoot)
 	if err != nil {
 		return Outcome{ExitCode: -1}, fmt.Errorf("%s environment: %w", spec.Label, err)
 	}
 	merged["TREEMAN_TARGET_DB"] = targetDB
 	maps.Copy(merged, renderedEnv)
 	maps.Copy(merged, spec.ExtraEnv)
-	c.Env = shellenv.Flatten(merged)
+	c.Env = shell_env.Flatten(merged)
 
 	var stdout, stderr bytes.Buffer
 	var stdoutW io.Writer = tailWriter(&stdout, 16*1024)

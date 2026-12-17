@@ -8,7 +8,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -52,7 +52,7 @@ type waitSpec struct {
 func waitFrom(c *cli.Command) (waitSpec, error) {
 	w := waitSpec{block: c.Bool(waitFlagName), timeout: c.Duration(timeoutFlagName)}
 	if w.timeout != 0 && !w.block {
-		return waitSpec{}, clierr.Usagef("--%s bounds --%s; pass both", timeoutFlagName, waitFlagName)
+		return waitSpec{}, cli_err.Usagef("--%s bounds --%s; pass both", timeoutFlagName, waitFlagName)
 	}
 	return w, w.check()
 }
@@ -66,7 +66,7 @@ func waitFor(c *cli.Command) (waitSpec, error) {
 
 func (w waitSpec) check() error {
 	if w.timeout < 0 {
-		return clierr.Usagef("--%s must not be negative, got %s", timeoutFlagName, w.timeout)
+		return cli_err.Usagef("--%s must not be negative, got %s", timeoutFlagName, w.timeout)
 	}
 	return nil
 }
@@ -84,7 +84,7 @@ func (w waitSpec) await(ctx context.Context, what string, block func(context.Con
 	if err == nil || ctx.Err() != nil || !errors.Is(bounded.Err(), context.DeadlineExceeded) {
 		return err
 	}
-	return clierr.Classify(clierr.KindTimeout,
+	return cli_err.Classify(cli_err.KindTimeout,
 		fmt.Errorf("gave up waiting for %s after %s; it may still be running (treeman logs tail --follow)", what, w.timeout))
 }
 

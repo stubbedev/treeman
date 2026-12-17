@@ -16,7 +16,7 @@ import (
 	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
 	dbmysql "github.com/stubbedev/treeman/internal/db/mysql"
-	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/db/restore_stage"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
@@ -146,7 +146,7 @@ func TestRestoreKeepsTargetExistingWhileAClientRecreatesIt(t *testing.T) {
 	if err := drv.Close(); err != nil {
 		t.Fatalf("close the restoring driver: %v", err)
 	}
-	left, err := admin.ListMatching(ctx, restorestage.Prefix)
+	left, err := admin.ListMatching(ctx, restore_stage.Prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,9 +158,9 @@ func TestRestoreKeepsTargetExistingWhileAClientRecreatesIt(t *testing.T) {
 	}
 }
 
-func strandStage(ctx context.Context, t *testing.T, admin *dbmysql.Driver, st *store.Store, settle bool) restorestage.Stage {
+func strandStage(ctx context.Context, t *testing.T, admin *dbmysql.Driver, st *store.Store, settle bool) restore_stage.Stage {
 	t.Helper()
-	stage := restorestage.New(time.Now())
+	stage := restore_stage.New(time.Now())
 	release, err := st.RestoreStageLedger(engine.FamilyMySQL)(ctx, stage)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ func TestReapRestoreStagesDropsOnlyStrandedWrittenAheadStages(t *testing.T) {
 
 	stranded := strandStage(ctx, t, admin, st, true)
 	running := strandStage(ctx, t, admin, st, false)
-	unrecorded := restorestage.New(time.Now().Add(-48 * time.Hour))
+	unrecorded := restore_stage.New(time.Now().Add(-48 * time.Hour))
 	if err := admin.EnsureDB(ctx, unrecorded.Retired); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestLegacySweepDropsOnlyOldUnrecordedStages(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = drv.Close() })
 	now := time.Now()
-	old, young, pending := restorestage.New(now.Add(-48*time.Hour)), restorestage.New(now), restorestage.New(now.Add(-48*time.Hour))
+	old, young, pending := restore_stage.New(now.Add(-48*time.Hour)), restore_stage.New(now), restore_stage.New(now.Add(-48*time.Hour))
 	for _, n := range []string{old.Incoming, young.Incoming, pending.Retired} {
 		if err := drv.EnsureDB(ctx, n); err != nil {
 			t.Fatal(err)

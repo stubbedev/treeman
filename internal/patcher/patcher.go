@@ -29,8 +29,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/stubbedev/treeman/internal/atomicfile"
-	"github.com/stubbedev/treeman/internal/yamlpatch"
+	"github.com/stubbedev/treeman/internal/atomic_file"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
 )
 
 // xmlAttrEscape returns `value` escaped for use inside an XML
@@ -79,7 +79,7 @@ func PatchEnvFile(path string, pairs []Pair) (Outcome, error) {
 	if content == original {
 		return Unchanged, nil
 	}
-	if err := atomicfile.Write(path, []byte(content), 0o644); err != nil {
+	if err := atomic_file.Write(path, []byte(content), 0o644); err != nil {
 		return Updated, err
 	}
 	return Updated, nil
@@ -120,7 +120,7 @@ func PatchPhpunitFile(path string, pairs []Pair) (Outcome, error) {
 	if content == original {
 		return Unchanged, nil
 	}
-	if err := atomicfile.Write(path, []byte(content), 0o644); err != nil {
+	if err := atomic_file.Write(path, []byte(content), 0o644); err != nil {
 		return Updated, err
 	}
 	return Updated, nil
@@ -140,7 +140,7 @@ func patchPhpunitOne(content, key, value string) string {
 // PatchYAMLFile sets each (dotted-path, value) pair inside the YAML
 // document at `path`, preserving comments and key ordering. New
 // intermediate keys are created; existing-key updates replace the
-// value node only. Reuses internal/yamlpatch, which is the same
+// value node only. Reuses internal/yaml_patch, which is the same
 // engine that drives `treeman config set`.
 func PatchYAMLFile(path string, pairs map[string]string) (Outcome, error) {
 	body, err := os.ReadFile(path)
@@ -156,15 +156,15 @@ func PatchYAMLFile(path string, pairs map[string]string) (Outcome, error) {
 	}
 	changed := false
 	for _, k := range sortedKeys(pairs) {
-		segs, err := yamlpatch.ParsePath(k)
+		segs, err := yaml_patch.ParsePath(k)
 		if err != nil {
 			return Missing, fmt.Errorf("yaml driver: path %q: %w", k, err)
 		}
-		newNode, err := yamlpatch.ValueToNode(pairs[k])
+		newNode, err := yaml_patch.ValueToNode(pairs[k])
 		if err != nil {
 			return Missing, fmt.Errorf("yaml driver: value for %q: %w", k, err)
 		}
-		prev, err := yamlpatch.Set(&doc, segs, newNode)
+		prev, err := yaml_patch.Set(&doc, segs, newNode)
 		if err != nil {
 			return Missing, fmt.Errorf("yaml driver: set %q: %w", k, err)
 		}
@@ -175,11 +175,11 @@ func PatchYAMLFile(path string, pairs map[string]string) (Outcome, error) {
 	if !changed {
 		return Unchanged, nil
 	}
-	out, err := yamlpatch.Marshal(&doc)
+	out, err := yaml_patch.Marshal(&doc)
 	if err != nil {
 		return Updated, fmt.Errorf("yaml driver: marshal %s: %w", path, err)
 	}
-	if err := atomicfile.Write(path, out, 0o644); err != nil {
+	if err := atomic_file.Write(path, out, 0o644); err != nil {
 		return Updated, err
 	}
 	return Updated, nil
@@ -210,7 +210,7 @@ func PatchJSONFile(path string, pairs map[string]string) (Outcome, error) {
 	if !changed {
 		return Unchanged, nil
 	}
-	if err := atomicfile.Write(path, []byte(out), 0o644); err != nil {
+	if err := atomic_file.Write(path, []byte(out), 0o644); err != nil {
 		return Updated, err
 	}
 	return Updated, nil
@@ -232,7 +232,7 @@ func jsonScalar(v string) any {
 }
 
 // setJSONPath walks the decoded JSON tree along `segs` and replaces
-// the terminal node. Mirrors yamlpatch.Set for JSON. Maps are walked
+// the terminal node. Mirrors yaml_patch.Set for JSON. Maps are walked
 // via map[string]any; sequences via []any. Missing intermediate keys
 // (in maps) are created; out-of-range sequence indices error so the
 // caller can't silently reshape a list.
@@ -241,7 +241,7 @@ func jsonScalar(v string) any {
 // mutate parent[terminal] = newVal. Both maps and slices are
 // reference types in Go, so mutating through `parent` propagates
 // back to root without needing addressable values.
-func setJSONPath(root any, segs []yamlpatch.Segment, newVal any) error {
+func setJSONPath(root any, segs []yaml_patch.Segment, newVal any) error {
 	if len(segs) == 0 {
 		return errors.New("empty path")
 	}

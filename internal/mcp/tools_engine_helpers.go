@@ -17,7 +17,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	dbes "github.com/stubbedev/treeman/internal/db/es"
 	dbmongo "github.com/stubbedev/treeman/internal/db/mongo"
 	"github.com/stubbedev/treeman/internal/engine"
@@ -83,7 +83,7 @@ func probeTemplate(ctx context.Context, cfg *config.Config, eng, connName, templ
 	if !ok {
 		return templateProbe{}, fmt.Errorf("template %s: unknown engine %q", template, eng)
 	}
-	conn, configured, err := engineconn.Connect(ctx, cfg, fam, connName)
+	conn, configured, err := engine_conn.Connect(ctx, cfg, fam, connName)
 	if err != nil {
 		return templateProbe{}, fmt.Errorf("connect to %s to probe template %s: %w", eng, template, err)
 	}

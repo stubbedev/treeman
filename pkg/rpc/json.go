@@ -1,20 +1,20 @@
 package rpc
 
-import "github.com/stubbedev/treeman/pkg/cliout"
+import "github.com/stubbedev/treeman/pkg/cli_out"
 
 // JSON renders s in its documented wire shape.
-func (s DaemonStateSnapshot) JSON() cliout.DaemonState {
-	watchers := make([]cliout.RepoWatcher, len(s.Watchers))
+func (s DaemonStateSnapshot) JSON() cli_out.DaemonState {
+	watchers := make([]cli_out.RepoWatcher, len(s.Watchers))
 	for i, w := range s.Watchers {
-		watchers[i] = cliout.RepoWatcher{Repo: w.Repo, Worktrees: int64(w.WorktreeCount)}
+		watchers[i] = cli_out.RepoWatcher{Repo: w.Repo, Worktrees: int64(w.WorktreeCount)}
 	}
-	finalizes := make([]cliout.InFlightSetup, len(s.InFlightFinalizes))
+	finalizes := make([]cli_out.InFlightSetup, len(s.InFlightFinalizes))
 	for i, f := range s.InFlightFinalizes {
-		finalizes[i] = cliout.InFlightSetup{Worktree: f.WorktreePath, StartedAt: cliout.Unix(f.StartedAtUnix)}
+		finalizes[i] = cli_out.InFlightSetup{Worktree: f.WorktreePath, StartedAt: cli_out.Unix(f.StartedAtUnix)}
 	}
-	backoffs := make([]cliout.SyncBackoff, len(s.SyncBackoffs))
+	backoffs := make([]cli_out.SyncBackoff, len(s.SyncBackoffs))
 	for i, b := range s.SyncBackoffs {
-		backoffs[i] = cliout.SyncBackoff{Repo: b.RepoPath, ConsecFailures: b.ConsecFailures, NextRetryAt: cliout.Unix(b.NextRetryUnix)}
+		backoffs[i] = cli_out.SyncBackoff{Repo: b.RepoPath, ConsecFailures: b.ConsecFailures, NextRetryAt: cli_out.Unix(b.NextRetryUnix)}
 	}
 	skips := s.SyncLastSkips
 	if skips == nil {
@@ -24,12 +24,12 @@ func (s DaemonStateSnapshot) JSON() cliout.DaemonState {
 	for path, n := range s.Services {
 		services[path] = int(n)
 	}
-	return cliout.DaemonState{
+	return cli_out.DaemonState{
 		Watchers:          watchers,
-		WorktreeWatchers:  cliout.Strings(s.WorktreeWatchers),
-		LifecycleWatchers: cliout.Strings(s.LifecycleWatchers),
+		WorktreeWatchers:  cli_out.Strings(s.WorktreeWatchers),
+		LifecycleWatchers: cli_out.Strings(s.LifecycleWatchers),
 		InFlightFinalizes: finalizes,
-		InFlightTeardowns: cliout.Strings(s.InFlightTeardowns),
+		InFlightTeardowns: cli_out.Strings(s.InFlightTeardowns),
 		SyncBackoffs:      backoffs,
 		SyncLastSkips:     skips,
 		Services:          services,
@@ -37,21 +37,21 @@ func (s DaemonStateSnapshot) JSON() cliout.DaemonState {
 }
 
 // JSON renders s in its documented CLI shape.
-func (s ServiceStatus) JSON() cliout.ServiceStatus {
-	return cliout.ServiceStatus{
+func (s ServiceStatus) JSON() cli_out.ServiceStatus {
+	return cli_out.ServiceStatus{
 		Worktree:     s.Worktree,
 		Slug:         s.Slug,
 		Name:         s.Name,
 		State:        s.State,
 		Port:         portInt64(s.Port),
 		InternalPort: portInt64(s.InternalPort),
-		PID:          cliout.Int64(int64(s.PID)),
+		PID:          cli_out.Int64(int64(s.PID)),
 		Conns:        s.Conns,
-		StartedAt:    cliout.UnixMilli(s.StartedAtMs),
-		IdleAt:       cliout.UnixMilli(s.IdleAtMs),
-		With:         cliout.String(s.With),
-		Error:        cliout.String(s.Error),
-		LogPath:      cliout.String(s.LogPath),
+		StartedAt:    cli_out.UnixMilli(s.StartedAtMs),
+		IdleAt:       cli_out.UnixMilli(s.IdleAtMs),
+		With:         cli_out.String(s.With),
+		Error:        cli_out.String(s.Error),
+		LogPath:      cli_out.String(s.LogPath),
 	}
 }
 
@@ -59,12 +59,12 @@ func portInt64(port uint16) *int64 {
 	if port == 0 {
 		return nil
 	}
-	return cliout.Int64(int64(port))
+	return cli_out.Int64(int64(port))
 }
 
 // ServiceStatusesJSON renders rows in their CLI shape.
-func ServiceStatusesJSON(rows []ServiceStatus) []cliout.ServiceStatus {
-	out := make([]cliout.ServiceStatus, len(rows))
+func ServiceStatusesJSON(rows []ServiceStatus) []cli_out.ServiceStatus {
+	out := make([]cli_out.ServiceStatus, len(rows))
 	for i, r := range rows {
 		out[i] = r.JSON()
 	}
@@ -72,31 +72,31 @@ func ServiceStatusesJSON(rows []ServiceStatus) []cliout.ServiceStatus {
 }
 
 // JSON renders s in its documented wire shape.
-func (s SyncRepoStatus) JSON() cliout.SyncRepo {
-	worktrees := make([]cliout.SyncWorktree, len(s.Worktrees))
+func (s SyncRepoStatus) JSON() cli_out.SyncRepo {
+	worktrees := make([]cli_out.SyncWorktree, len(s.Worktrees))
 	for i, w := range s.Worktrees {
-		worktrees[i] = cliout.SyncWorktree{
+		worktrees[i] = cli_out.SyncWorktree{
 			Path:           w.Path,
-			Branch:         cliout.String(w.Branch),
+			Branch:         cli_out.String(w.Branch),
 			Ahead:          w.Ahead,
 			Behind:         w.Behind,
 			Dirty:          w.Dirty,
-			LastSkipReason: cliout.String(w.LastSkipReason),
+			LastSkipReason: cli_out.String(w.LastSkipReason),
 		}
 	}
-	return cliout.SyncRepo{
+	return cli_out.SyncRepo{
 		Repo:           s.RepoPath,
 		Mode:           s.Mode,
-		LastFetchAt:    cliout.Unix(s.LastFetchUnix),
+		LastFetchAt:    cli_out.Unix(s.LastFetchUnix),
 		ConsecFailures: s.ConsecFailures,
-		NextRetryAt:    cliout.Unix(s.NextRetryUnix),
+		NextRetryAt:    cli_out.Unix(s.NextRetryUnix),
 		Worktrees:      worktrees,
 	}
 }
 
 // SyncReposJSON renders rows in their wire shape.
-func SyncReposJSON(rows []SyncRepoStatus) []cliout.SyncRepo {
-	out := make([]cliout.SyncRepo, len(rows))
+func SyncReposJSON(rows []SyncRepoStatus) []cli_out.SyncRepo {
+	out := make([]cli_out.SyncRepo, len(rows))
 	for i, r := range rows {
 		out[i] = r.JSON()
 	}

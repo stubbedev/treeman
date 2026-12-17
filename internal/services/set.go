@@ -15,7 +15,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/activation"
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/pkg/safego"
+	"github.com/stubbedev/treeman/pkg/safe_go"
 )
 
 // ErrClosed is returned by operations on a closed Set.
@@ -207,7 +207,7 @@ func NewSet(spec SetSpec) (*Set, error) {
 		}
 		s.defs[id] = svc
 	}
-	safego.Go(s.labels.Follower, "dispatcher", s.dispatch)
+	safe_go.Go(s.labels.Follower, "dispatcher", s.dispatch)
 	for _, id := range slices.Sorted(maps.Keys(s.defs)) {
 		svc := s.defs[id]
 		if !svc.hasPort() {
@@ -323,7 +323,7 @@ func (s *Set) createActivator(svc *Service) error {
 	svc.blockedErr = nil
 	svc.state = StateStopped
 	svc.mu.Unlock()
-	safego.Go(s.labels.Activator, svc.id, func() {
+	safe_go.Go(s.labels.Activator, svc.id, func() {
 		defer close(ran)
 		if err := act.Run(runCtx); err != nil && !errors.Is(err, activation.ErrClosed) {
 			s.emit(Event{Kind: EventError, Service: svc.id, Err: err})

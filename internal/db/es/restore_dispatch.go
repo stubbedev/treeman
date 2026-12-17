@@ -10,8 +10,8 @@ import (
 	"os/exec"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
-	"github.com/stubbedev/treeman/internal/db/dumpload"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
+	"github.com/stubbedev/treeman/internal/db/dump_load"
 )
 
 // DispatchRestore loads a `_bulk`-format NDJSON dump into `sourcePrefix`
@@ -32,16 +32,16 @@ import (
 // but exited non-zero, or `errors: true` in the bulk response) are
 // downgraded to a warn log + fall-through to the wire path, mirroring
 // the MySQL/Postgres/Mongo dispatchers.
-func (d *Driver) DispatchRestore(ctx context.Context, conn *config.EsConn, sourcePrefix, dumpPath string) (dumpload.LoadStrategy, error) {
+func (d *Driver) DispatchRestore(ctx context.Context, conn *config.EsConn, sourcePrefix, dumpPath string) (dump_load.LoadStrategy, error) {
 	if ok, err := tryDockerExecESBulk(ctx, conn, sourcePrefix, dumpPath); ok {
 		if rerr := d.refresh(ctx, sourcePrefix+"*"); rerr != nil {
 			return "", fmt.Errorf("es refresh %s*: %w", sourcePrefix, rerr)
 		}
-		return dumpload.StrategyDockerExec, nil
+		return dump_load.StrategyDockerExec, nil
 	} else if err != nil {
 		slog.Warn("es restore fast path (docker exec) failed; falling through", "error", err)
 	}
-	return dumpload.StrategyWire, d.Restore(ctx, sourcePrefix, dumpPath)
+	return dump_load.StrategyWire, d.Restore(ctx, sourcePrefix, dumpPath)
 }
 
 // tryDockerExecESBulk pipes the (decompressed, {target_db}-substituted)
@@ -54,8 +54,8 @@ func tryDockerExecESBulk(ctx context.Context, conn *config.EsConn, sourcePrefix,
 	if conn == nil || (conn.Container == "" && conn.ComposeService == "") {
 		return false, nil
 	}
-	opts := containerip.FromRef(conn.ContainerRef, 0)
-	cid, cerr := containerip.ContainerID(ctx, opts)
+	opts := container_ip.FromRef(conn.ContainerRef, 0)
+	cid, cerr := container_ip.ContainerID(ctx, opts)
 	if cerr != nil {
 		return false, nil //nolint:nilerr // container not resolvable; fall through to wire HTTP
 	}
@@ -103,7 +103,7 @@ func tryDockerExecESBulk(ctx context.Context, conn *config.EsConn, sourcePrefix,
 // resulting NDJSON bytes. Identical substitution logic to the wire
 // path's per-line replace, just folded into one buffer.
 func readBulkBody(dumpPath, sourcePrefix string) ([]byte, error) {
-	rc, _, err := dumpload.OpenDump(dumpPath)
+	rc, _, err := dump_load.OpenDump(dumpPath)
 	if err != nil {
 		return nil, err
 	}

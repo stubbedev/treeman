@@ -476,7 +476,7 @@ restarts; freed on `worktree delete`.
 
 Use slot names that match the role they fill in your app (e.g.
 `octane`, `webpack`, `reverb`) — the name shows up in every
-`{port.<slot>}` reference and in `wt show` output. A slot name
+`{port.<slot>}` reference and in `worktree show` output. A slot name
 matches ^[a-z][a-z0-9_]*$, like a store id.
 
 ### `services` *(map of name → [ServiceConfig](#serviceconfig))* _[repo]_
@@ -915,10 +915,10 @@ consumed.
 
 #### `enabled` *(boolean)*
 
-Enabled toggles main-wt enrollment for this repo. Default false
+Enabled toggles main-worktree enrollment for this repo. Default false
 — every existing install sees zero behaviour change until the
 flag is set. Once true, the daemon ensures a worktrees row with
-is_main=1 exists for the repo, spawns the per-wt HEAD + file
+is_main=1 exists for the repo, spawns the per-worktree HEAD + file
 watchers against the repo root, and re-runs prepare on every
 branch switch.
 

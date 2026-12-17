@@ -538,7 +538,7 @@ Hooks additionally get four scoping variables treeman sets unconditionally:
 | `TREEMAN_MAIN_ROOT`| Absolute path of the repo root (`git rev-parse --show-toplevel`).      |
 | `TREEMAN_WORKTREE` | Absolute path of the worktree firing the hook.                         |
 | `TREEMAN_SLUG`     | The slug used to name resources for this run (e.g. `kon_1234_1a2b3c4d`, `main_develop_5e6f7a8b`). |
-| `TREEMAN_IS_MAIN`  | `"1"` when the firing worktree is the repo root with main-wt enabled, else `"0"`. Branch on this to skip dev-only setup on linked worktrees, or vice versa. |
+| `TREEMAN_IS_MAIN`  | `"1"` when the firing worktree is the repo root with main-worktree enabled, else `"0"`. Branch on this to skip dev-only setup on linked worktrees, or vice versa. |
 
 `change` hooks additionally receive `TREEMAN_WATCH_PATH`,
 `TREEMAN_WATCH_LABEL`, `TREEMAN_WATCH_ENGINE`, `TREEMAN_WATCH_DB_NAME`

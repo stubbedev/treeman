@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 )
 
@@ -23,7 +23,7 @@ func ProbeStores(ctx context.Context, cfg *config.Config, ids []string) error {
 		if !ok {
 			return fmt.Errorf("probe stores.%s: unknown engine %q", id, d.Engine)
 		}
-		conn, configured, err := engineconn.Connect(ctx, cfg, fam, d.Connection)
+		conn, configured, err := engine_conn.Connect(ctx, cfg, fam, d.Connection)
 		if err != nil {
 			return fmt.Errorf("probe stores.%s (%s): %w", id, d.Engine, err)
 		}

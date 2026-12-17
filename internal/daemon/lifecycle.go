@@ -14,8 +14,8 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/stubbedev/treeman/internal/enginecleanup"
-	"github.com/stubbedev/treeman/internal/fspath"
+	"github.com/stubbedev/treeman/internal/engine_cleanup"
+	"github.com/stubbedev/treeman/internal/fs_path"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/slug"
@@ -503,7 +503,7 @@ func teardownSetUpOrphan(ctx context.Context, st *State, o orphanTeardown) error
 		return fmt.Errorf("load config for the orphan teardown of %s: %w", o.wtPath, err)
 	}
 	target := o.cleanupTarget()
-	if err := enginecleanup.RunOrphanHooks(ctx, st.Store, &cfg, hooks.Delete, target); err != nil {
+	if err := engine_cleanup.RunOrphanHooks(ctx, st.Store, &cfg, hooks.Delete, target); err != nil {
 		slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", hooks.Delete, "wt", o.wtPath, "err", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -512,8 +512,8 @@ func teardownSetUpOrphan(ctx context.Context, st *State, o orphanTeardown) error
 	return st.retireThenClean(ctx, &cfg, target, func() error { return o.forget(ctx, st) })
 }
 
-func (o orphanTeardown) cleanupTarget() enginecleanup.Target {
-	return enginecleanup.Target{
+func (o orphanTeardown) cleanupTarget() engine_cleanup.Target {
+	return engine_cleanup.Target{
 		RepoRoot: o.repoRoot, WtPath: o.wtPath, Slug: o.row.Slug,
 		RepoID: o.repoID, WtID: o.row.ID, IsMain: o.row.IsMain, Env: map[string]string{},
 	}
@@ -589,7 +589,7 @@ func resolveGitCommonDir(repoPath string) (string, error) {
 // of the working tree's `.git` gitlink file — strip the trailing
 // `/.git` to get the working tree root.
 func worktreePathKey(p string) string {
-	return strings.ToLower(fspath.Canonical(p))
+	return strings.ToLower(fs_path.Canonical(p))
 }
 
 func readGitdirFile(adminDir string) (string, bool, error) {

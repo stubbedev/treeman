@@ -11,8 +11,8 @@ import (
 	"github.com/stubbedev/treeman/internal/db/reachability"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/runid"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/run_id"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -39,7 +39,7 @@ func createRetryDelay(attempt int) time.Duration {
 // can get past without anyone changing anything, and returns its tag
 // without the attempt number.
 func transientCause(err error) (store.CreateRetry, bool) {
-	if de, ok := errors.AsType[*shellenv.DirenvError](err); ok && de.Transient() {
+	if de, ok := errors.AsType[*shell_env.DirenvError](err); ok && de.Transient() {
 		return store.CreateRetry{Cause: store.RetryEnvLoadTimeout}, true
 	}
 	if ie, ok := errors.AsType[*finalizeInterruptedError](err); ok && errors.Is(ie.cause, ErrDaemonStopping) {
@@ -160,7 +160,7 @@ func launchCreateRetry(st *State, p store.PendingCreateRetry) {
 	attempt := p.Retry.Attempt + 1
 	slog.Info("re-running failed create", "wt", wt.Path, "cause", p.Retry.Cause, "attempt", attempt)
 	safeGo(lblCreateRetry, wt.Path, func() {
-		ctx := withTrigger(runid.With(st.BgCtx, runid.New()), trigger{Source: triggerCreateRetry, Attempt: attempt})
+		ctx := withTrigger(run_id.With(st.BgCtx, run_id.New()), trigger{Source: triggerCreateRetry, Attempt: attempt})
 		if p.Retry.Cause == store.RetryEngineUnreachable && !enginesAnswer(ctx, wt, p.Retry.Stores) {
 			return
 		}

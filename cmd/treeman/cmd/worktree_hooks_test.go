@@ -9,7 +9,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 )
 
 func TestWorktreeShowNonFatalHookFailure(t *testing.T) {
@@ -29,7 +29,7 @@ func TestWorktreeShowNonFatalHookFailure(t *testing.T) {
 	if err := st.WriteEvent(ctx, store.LevelWarn, store.EvtWorktreeCreateEnd, message, repoID, wtID, "", 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	view, err := wt.ViewOf(ctx, st, wtID)
+	view, err := worktree.ViewOf(ctx, st, wtID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestWorktreeShowNonFatalHookFailure(t *testing.T) {
 	if err := st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateEnd, "complete", repoID, wtID, "", 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	view, err = wt.ViewOf(ctx, st, wtID)
+	view, err = worktree.ViewOf(ctx, st, wtID)
 	if err != nil || strings.Contains(view.StateLabel, "warnings") {
 		t.Fatalf("stale warning after retry: %s (err %v)", view.StateLabel, err)
 	}
@@ -60,7 +60,7 @@ func TestWorktreeShowFailedFinalizeNamesTheLogCommand(t *testing.T) {
 		"setup: hook exited 4", repoID, wtID, store.PhaseSetup, 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	view, err := wt.ViewOf(ctx, st, wtID)
+	view, err := worktree.ViewOf(ctx, st, wtID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestWorktreeStateReadsSurfaceQueryErrors(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, "DROP TABLE events"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wt.ViewOf(ctx, st, wtID); err == nil || !strings.Contains(err.Error(), "worktree #") {
+	if _, err := worktree.ViewOf(ctx, st, wtID); err == nil || !strings.Contains(err.Error(), "worktree #") {
 		t.Errorf("worktree show: a failed state query must fail naming the worktree, got %v", err)
 	}
 	rows := []wtRow{{ID: wtID, Path: "/tmp/repo/wt"}}

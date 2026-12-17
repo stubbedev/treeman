@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/containerip"
+	"github.com/stubbedev/treeman/internal/db/container_ip"
 	"github.com/stubbedev/treeman/internal/db/reachability"
 	"github.com/stubbedev/treeman/internal/resolve"
 )
@@ -100,7 +100,7 @@ func engineProbes(cfg *config.Config) []engineProbe {
 // Container liveness takes priority (a dead/crash-looping container is
 // the actionable root cause); TCP reachability is the fallback signal.
 func probeOneEngine(ctx context.Context, p engineProbe) (status Status, line, hint string) {
-	h, herr := containerip.ContainerHealth(ctx, containerip.FromRef(p.ref, 0))
+	h, herr := container_ip.ContainerHealth(ctx, container_ip.FromRef(p.ref, 0))
 	if herr == nil && h.Found {
 		if !h.Running {
 			return StatusFail, p.name + ": container not running",

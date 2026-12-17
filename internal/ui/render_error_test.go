@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // render is RenderError's output for err.
@@ -74,16 +74,16 @@ func TestRenderErrorOutput(t *testing.T) {
 // one line carrying the stable code and the message.
 func TestRenderErrorJSON(t *testing.T) {
 	var b bytes.Buffer
-	RenderErrorJSON(&b, fmt.Errorf("show: %w", clierr.Classify(clierr.KindNotFound, errors.New(`no worktree matches "x"`))))
+	RenderErrorJSON(&b, fmt.Errorf("show: %w", cli_err.Classify(cli_err.KindNotFound, errors.New(`no worktree matches "x"`))))
 	line := strings.TrimSuffix(b.String(), "\n")
 	if strings.Contains(line, "\n") {
 		t.Fatalf("the error must be one line, got %q", b.String())
 	}
-	var got cliout.Error
+	var got cli_out.Error
 	if err := json.Unmarshal([]byte(line), &got); err != nil {
 		t.Fatalf("not JSON: %q: %v", line, err)
 	}
-	want := cliout.Error{Error: cliout.ErrorBody{Code: cliout.CodeNotFound, Message: `show: no worktree matches "x"`}}
+	want := cli_out.Error{Error: cli_out.ErrorBody{Code: cli_out.CodeNotFound, Message: `show: no worktree matches "x"`}}
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

@@ -6,12 +6,12 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/doctor"
-	"github.com/stubbedev/treeman/internal/sunpath"
+	"github.com/stubbedev/treeman/internal/sun_path"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 func TestDaemonProbesReportNonDialFailuresInsteadOfNotRunning(t *testing.T) {
-	t.Setenv(rpc.SocketEnv, "/tmp/"+strings.Repeat("s", sunpath.Max))
+	t.Setenv(rpc.SocketEnv, "/tmp/"+strings.Repeat("s", sun_path.Max))
 	ctx := context.Background()
 
 	if _, out, err := daemonStatusTool(ctx, nil, daemonStatusIn{}); err == nil || !strings.Contains(err.Error(), "sun_path") {

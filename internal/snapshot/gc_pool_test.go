@@ -8,12 +8,12 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
 	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-// countingDropConn is a fake engineconn.Conn: DropSnapshot always
+// countingDropConn is a fake engine_conn.Conn: DropSnapshot always
 // succeeds, dials are counted at the connect-func level.
 type countingDropConn struct {
 	mu      *sync.Mutex
@@ -62,7 +62,7 @@ func TestEvictCandidatesOneDialPerFamily(t *testing.T) {
 
 	var dials atomic.Int64
 	dropped := &[]string{}
-	fake := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	fake := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		dials.Add(1)
 		return countingDropConn{mu: &sync.Mutex{}, dropped: dropped}, true, nil
 	}
@@ -100,7 +100,7 @@ func TestEvictCandidatesSkipsPinned(t *testing.T) {
 	st, repoID := openIsolatedStore(t)
 
 	dropped := &[]string{}
-	fake := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	fake := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		return countingDropConn{mu: &sync.Mutex{}, dropped: dropped}, true, nil
 	}
 
@@ -170,7 +170,7 @@ func TestEvictCandidatesDeletesRowsOfDroppedTemplatesAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dropped := &[]string{}
-	fake := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+	fake := func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error) {
 		return cancelAfterDropConn{mu: &sync.Mutex{}, dropped: dropped, cancel: cancel}, true, nil
 	}
 	evictCandidates(ctx, newDropPool(&config.Config{}, st, fake), st, []store.SnapshotEvictionCandidate{

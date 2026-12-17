@@ -16,15 +16,15 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/fspath"
-	"github.com/stubbedev/treeman/internal/gitcmd"
-	"github.com/stubbedev/treeman/internal/gitenv"
-	"github.com/stubbedev/treeman/internal/gitx"
+	"github.com/stubbedev/treeman/internal/fs_path"
+	"github.com/stubbedev/treeman/internal/git_cmd"
+	"github.com/stubbedev/treeman/internal/git_env"
+	"github.com/stubbedev/treeman/internal/git_workflow"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/internal/wtreg"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/internal/worktree_registry"
 )
 
 // tagRe matches a semver-ish tag (`4.3.21`, `4.3.21-rc1`) → branch
@@ -36,7 +36,7 @@ var tagRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$`)
 // this is on the interactive completion path (fires per <TAB>), so the
 // two-fork local+remote split isn't worth it.
 func allBranches(dir string) []string {
-	out, err := gitcmd.Output(context.Background(), dir,
+	out, err := git_cmd.Output(context.Background(), dir,
 		"for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin")
 	if err != nil {
 		return nil
@@ -86,12 +86,12 @@ func pickBranch(dir string, opts tui.Options) (string, error) {
 // defaultBranch resolves the repo default branch (origin/HEAD, else
 // master/main).
 func defaultBranch(ctx context.Context, repoRoot string) string {
-	return wt.DetectDefaultBranch(ctx, repoRoot)
+	return worktree.DetectDefaultBranch(ctx, repoRoot)
 }
 
 // validRef reports whether `name` is a legal branch name.
 func validRef(ctx context.Context, repoRoot, name string) bool {
-	return gitcmd.RunOptional(ctx, repoRoot, "check-ref-format", "refs/heads/"+name) == nil
+	return git_cmd.RunOptional(ctx, repoRoot, "check-ref-format", "refs/heads/"+name) == nil
 }
 
 // liveWorktreeForBranch finds the worktree holding `branch`, preferring
@@ -188,18 +188,18 @@ func tearingDownPaths(ctx context.Context, repoRoot string) (map[string]bool, er
 
 // gitWorktrees builds branch → path for the repo's LINKED worktrees
 // (the main checkout and detached entries are skipped), fork-free:
-// wtreg.GitWorktreePaths enumerates them from `.git/worktrees/<name>/
+// worktree_registry.GitWorktreePaths enumerates them from `.git/worktrees/<name>/
 // gitdir`, and each entry's branch comes from a HEAD-file read. The
 // git view catches worktrees created outside treeman that the
 // registry doesn't know about.
 func gitWorktrees(ctx context.Context, repoRoot string) map[string]string {
-	paths, err := wtreg.GitWorktreePaths(ctx, repoRoot)
+	paths, err := worktree_registry.GitWorktreePaths(ctx, repoRoot)
 	if err != nil {
 		return nil
 	}
 	worktrees := map[string]string{}
 	for _, p := range paths {
-		if branch := gitenv.DetectBranch(ctx, p); branch != "" {
+		if branch := git_env.DetectBranch(ctx, p); branch != "" {
 			worktrees[branch] = p
 		}
 	}
@@ -208,7 +208,7 @@ func gitWorktrees(ctx context.Context, repoRoot string) map[string]string {
 
 // isGitWorktreeDir reports whether `path` is one of the repo's linked
 // worktrees per git's own admin state (`.git/worktrees/<name>/gitdir`),
-// read fork-free via wtreg.GitWorktreePaths. A plain directory that
+// read fork-free via worktree_registry.GitWorktreePaths. A plain directory that
 // merely happens to sit under .worktrees/ does not count.
 //
 // Comparison resolves symlinks: git records the RESOLVED worktree path
@@ -217,13 +217,13 @@ func gitWorktrees(ctx context.Context, repoRoot string) map[string]string {
 // a Clean-only comparison never matches there and the fallback would
 // be dead on macOS.
 func isGitWorktreeDir(ctx context.Context, repoRoot, path string) bool {
-	paths, err := wtreg.GitWorktreePaths(ctx, repoRoot)
+	paths, err := worktree_registry.GitWorktreePaths(ctx, repoRoot)
 	if err != nil {
 		return false
 	}
-	cand := fspath.Canonical(path)
+	cand := fs_path.Canonical(path)
 	for _, p := range paths {
-		if fspath.Canonical(p) == cand {
+		if fs_path.Canonical(p) == cand {
 			return true
 		}
 	}
@@ -352,8 +352,8 @@ func selectWithMarkers(
 // clean and pushed.
 func worktreeMarkers(ctx context.Context, path string) string {
 	m := ""
-	dirty, dirtyErr := gitenv.HasWorkingTreeChanges(ctx, path)
-	up, upErr := gitenv.HasUnpushedCommits(ctx, path)
+	dirty, dirtyErr := git_env.HasWorkingTreeChanges(ctx, path)
+	up, upErr := git_env.HasUnpushedCommits(ctx, path)
 	switch {
 	case dirtyErr != nil || upErr != nil:
 		m = "?"
@@ -376,7 +376,7 @@ var prefixChoices = []string{"feature", "bugfix", "hotfix"}
 // branchWizard interactively builds a `<prefix>/<name>[-<suffix>]`
 // branch (or `release/<tag>` for a semver input) plus its base branch,
 // porting the zsh _branch_wizard. Ticket keys and free text are run
-// through gitx.Handleize. Returns ("","",nil) on cancel.
+// through git_workflow.Handleize. Returns ("","",nil) on cancel.
 func branchWizard(ctx context.Context, repoRoot, initial string) (name, base string, err error) {
 	if initial == "" {
 		initial, err = tui.Input(tui.InputOptions{Argument: branchArgument, Prompt: "branch name [Ticket: ABC-1234 | Tag: 4.3.21]"})
@@ -422,7 +422,7 @@ func branchWizard(ctx context.Context, repoRoot, initial string) (name, base str
 		base = defaultBranch(ctx, repoRoot)
 	}
 
-	nm := gitx.Handleize(initial)
+	nm := git_workflow.Handleize(initial)
 	suffix, serr := tui.Input(tui.InputOptions{Prompt: "suffix (optional, ctrl+c skips)"})
 	switch {
 	case errors.Is(serr, tui.ErrAborted):
@@ -431,7 +431,7 @@ func branchWizard(ctx context.Context, repoRoot, initial string) (name, base str
 		return "", "", serr
 	}
 	// Ctrl+C = no suffix; carry on.
-	suffix = gitx.Handleize(suffix)
+	suffix = git_workflow.Handleize(suffix)
 
 	final := prefix + "/" + nm
 	if suffix != "" {
@@ -448,7 +448,7 @@ func currentWorktreeTop() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve the current directory to find its worktree: %w", err)
 	}
-	top, _ := gitenv.WorktreeTop(context.Background(), cwd)
+	top, _ := git_env.WorktreeTop(context.Background(), cwd)
 	return top, nil
 }
 

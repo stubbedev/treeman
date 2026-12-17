@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/db/ident"
-	"github.com/stubbedev/treeman/internal/db/restorestage"
+	"github.com/stubbedev/treeman/internal/db/restore_stage"
 )
 
 const (
@@ -77,7 +77,7 @@ func (d *Driver) restoreViaSwap(
 // then moves every table of target into stage.Retired and every table
 // of stage.Incoming into target. Foreign keys follow their renamed
 // parents, so the clone's constraints end up pointing into target.
-func (d *Driver) swapInto(ctx context.Context, stage restorestage.Stage, target string) error {
+func (d *Driver) swapInto(ctx context.Context, stage restore_stage.Stage, target string) error {
 	if err := d.EnsureDB(ctx, target); err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (d *Driver) swapInto(ctx context.Context, stage restorestage.Stage, target 
 // place: its views, triggers, routines and events are dropped and one
 // RENAME TABLE moves its base tables into stage.Retired, so the
 // database itself never stops existing.
-func (d *Driver) retireTables(ctx context.Context, stage restorestage.Stage, target string) error {
+func (d *Driver) retireTables(ctx context.Context, stage restore_stage.Stage, target string) error {
 	current, err := d.prepareSwap(ctx, stage, target)
 	if err != nil {
 		return err
@@ -107,7 +107,7 @@ func (d *Driver) retireTables(ctx context.Context, stage restorestage.Stage, tar
 	return d.renameTables(ctx, target, stage.Retired, stage.Incoming, current, nil)
 }
 
-func (d *Driver) prepareSwap(ctx context.Context, stage restorestage.Stage, target string) ([]string, error) {
+func (d *Driver) prepareSwap(ctx context.Context, stage restore_stage.Stage, target string) ([]string, error) {
 	qtarget, err := ident.QuoteMySQL(target)
 	if err != nil {
 		return nil, err
@@ -268,7 +268,7 @@ func (d *Driver) completeSpareTables(ctx context.Context, template, spare string
 	return have, nil
 }
 
-func (d *Driver) moveSpareInto(ctx context.Context, stage restorestage.Stage, spare, target string, tables []string) error {
+func (d *Driver) moveSpareInto(ctx context.Context, stage restore_stage.Stage, spare, target string, tables []string) error {
 	objs, err := d.listDictionaryObjects(ctx, spare)
 	if err != nil {
 		return err
@@ -446,14 +446,14 @@ func dropSchemas(ctx context.Context, db *sql.DB, names ...string) error {
 
 var errNoStageLedger = errors.New("no restore-stage ledger is wired to this mysql driver, so the stage could not be written ahead")
 
-func (d *Driver) openStage(ctx context.Context) (restorestage.Stage, func() error, error) {
+func (d *Driver) openStage(ctx context.Context) (restore_stage.Stage, func() error, error) {
 	if d.stageLedger == nil {
-		return restorestage.Stage{}, nil, errNoStageLedger
+		return restore_stage.Stage{}, nil, errNoStageLedger
 	}
-	stage := restorestage.New(time.Now())
+	stage := restore_stage.New(time.Now())
 	settle, err := d.stageLedger(ctx, stage)
 	if err != nil {
-		return restorestage.Stage{}, nil, fmt.Errorf("write ahead the restore stage %s: %w", stage.Base(), err)
+		return restore_stage.Stage{}, nil, fmt.Errorf("write ahead the restore stage %s: %w", stage.Base(), err)
 	}
 	release := func() error {
 		err := d.drops.start(func(ctx context.Context, db *sql.DB) { settle(ctx, dropRestoreStage(ctx, db, stage)) })
@@ -468,7 +468,7 @@ func (d *Driver) openStage(ctx context.Context) (restorestage.Stage, func() erro
 // dropRestoreStage drops both schemas of stage and reports whether it
 // did. It runs after the restore has returned, so a failure is logged
 // and the stage stays written ahead for the reaper.
-func dropRestoreStage(ctx context.Context, db *sql.DB, stage restorestage.Stage) bool {
+func dropRestoreStage(ctx context.Context, db *sql.DB, stage restore_stage.Stage) bool {
 	ctx, cancel := context.WithTimeout(ctx, stageDropTimeout)
 	defer cancel()
 	if err := dropSchemas(ctx, db, stage.Names()...); err != nil {
@@ -478,7 +478,7 @@ func dropRestoreStage(ctx context.Context, db *sql.DB, stage restorestage.Stage)
 	return true
 }
 
-func (d *Driver) DropRestoreStages(ctx context.Context, stages []restorestage.Stage) ([]string, error) {
+func (d *Driver) DropRestoreStages(ctx context.Context, stages []restore_stage.Stage) ([]string, error) {
 	names := make([]string, 0, 2*len(stages))
 	for _, s := range stages {
 		names = append(names, s.Names()...)
@@ -497,13 +497,13 @@ func (d *Driver) DropRestoreStages(ctx context.Context, stages []restorestage.St
 }
 
 func (d *Driver) SweepLegacyRestoreStages(ctx context.Context, keep map[string]bool, now time.Time) ([]string, error) {
-	names, err := d.ListMatching(ctx, restorestage.Prefix)
+	names, err := d.ListMatching(ctx, restore_stage.Prefix)
 	if err != nil {
 		return nil, fmt.Errorf("list the restore stages: %w", err)
 	}
 	var garbage []string
-	for _, n := range restorestage.Stale(names, now) {
-		if !keep[restorestage.BaseOf(n)] {
+	for _, n := range restore_stage.Stale(names, now) {
+		if !keep[restore_stage.BaseOf(n)] {
 			garbage = append(garbage, n)
 		}
 	}

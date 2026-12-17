@@ -11,14 +11,14 @@ import (
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/gitenv"
-	"github.com/stubbedev/treeman/internal/initgen"
+	"github.com/stubbedev/treeman/internal/git_env"
+	"github.com/stubbedev/treeman/internal/init_gen"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/schema"
 	"github.com/stubbedev/treeman/internal/store"
-	"github.com/stubbedev/treeman/internal/wt"
-	"github.com/stubbedev/treeman/internal/wtreg"
+	"github.com/stubbedev/treeman/internal/worktree"
+	"github.com/stubbedev/treeman/internal/worktree_registry"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -168,7 +168,7 @@ func pendingFix(r Result) (fixer, bool) {
 }
 
 func fixDaemon(ctx context.Context, _ string, cmds Commands) (Result, error) {
-	if err := wt.EnsureDaemon(ctx); err != nil {
+	if err := worktree.EnsureDaemon(ctx); err != nil {
 		return Result{}, fmt.Errorf("%w (restart with: %s)", err, cmds.DaemonRestart)
 	}
 	return checkDaemon(ctx, cmds), nil
@@ -184,11 +184,11 @@ func configPath(repoRoot string) string {
 
 func fixConfig(_ context.Context, repoRoot string, cmds Commands) (Result, error) {
 	path := configPath(repoRoot)
-	reg, err := initgen.ScaffoldRegistry()
+	reg, err := init_gen.ScaffoldRegistry()
 	if err != nil {
 		return Result{}, fmt.Errorf("scaffold %s: %w", path, err)
 	}
-	if _, _, _, err := initgen.WriteYAML(repoRoot, false, reg.DetectAll(repoRoot)); err != nil {
+	if _, _, _, err := init_gen.WriteYAML(repoRoot, false, reg.DetectAll(repoRoot)); err != nil {
 		return Result{}, fmt.Errorf("scaffold %s: %w", path, err)
 	}
 	return checkConfig(repoRoot, cmds), nil
@@ -206,7 +206,7 @@ func fixRegistry(ctx context.Context, repoRoot string, _ Commands) (Result, erro
 	if err != nil {
 		return Result{}, err
 	}
-	_, err = wtreg.Repair(ctx, st, repoRoot, branchDetector(ctx))
+	_, err = worktree_registry.Repair(ctx, st, repoRoot, branchDetector(ctx))
 	_ = st.Close()
 	if err != nil {
 		return Result{}, fmt.Errorf("repair the registry of %s: %w", repoRoot, err)
@@ -222,7 +222,7 @@ func fixSnapshots(ctx context.Context, repoRoot string, cmds Commands) (Result, 
 }
 
 func branchDetector(ctx context.Context) func(string) string {
-	return func(worktree string) string { return gitenv.DetectBranch(ctx, worktree) }
+	return func(worktree string) string { return git_env.DetectBranch(ctx, worktree) }
 }
 
 func checkDaemon(ctx context.Context, cmds Commands) Result {
@@ -404,14 +404,14 @@ func checkRegistry(ctx context.Context, repoRoot string) Result {
 		return Result{Name: registryCheck, Status: StatusFail, Detail: err.Error()}
 	}
 	defer func() { _ = st.Close() }()
-	drift, registered, err := wtreg.DetectDrift(ctx, st, repoRoot, branchDetector(ctx))
+	drift, registered, err := worktree_registry.DetectDrift(ctx, st, repoRoot, branchDetector(ctx))
 	if err != nil {
 		return Result{Name: registryCheck, Status: StatusFail, Detail: err.Error()}
 	}
 	if drift.InSync() {
 		return Result{Name: registryCheck, Status: StatusOK, Detail: fmt.Sprintf("%d worktree(s) synced with git", registered)}
 	}
-	return Result{Name: registryCheck, Status: StatusWarn, Detail: drift.Summary(), Hint: wtreg.DriftHint}
+	return Result{Name: registryCheck, Status: StatusWarn, Detail: drift.Summary(), Hint: worktree_registry.DriftHint}
 }
 
 func checkTeardowns(ctx context.Context, repoRoot string) Result {

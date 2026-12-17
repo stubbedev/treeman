@@ -12,16 +12,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/services"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
-	"github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 )
 
 type serviceWorktree struct {
@@ -199,13 +199,13 @@ func (sm *serviceManager) envFunc(w serviceWorktree, cfg *config.Config) func(ct
 		if err != nil {
 			return nil, fmt.Errorf("load the saved environment of %s: %w", w.wtPath, err)
 		}
-		hw, err := wt.HookWorktree(ctx, sm.st.Store, cfg, w.repoPath, w.wtPath, wt.Identity{
+		hw, err := worktree.HookWorktree(ctx, sm.st.Store, cfg, w.repoPath, w.wtPath, worktree.Identity{
 			Slug: w.slug, WtID: w.wtID, IsMain: w.isMain,
 		})
 		if err != nil {
 			return nil, err
 		}
-		merged, err := shellenv.CommandEnv(ctx, inherited, w.wtPath)
+		merged, err := shell_env.CommandEnv(ctx, inherited, w.wtPath)
 		if err != nil {
 			return nil, fmt.Errorf("service environment of %s: %w", w.wtPath, err)
 		}
@@ -221,7 +221,7 @@ func (sm *serviceManager) envFunc(w serviceWorktree, cfg *config.Config) func(ct
 			}
 			merged[key] = value
 		}
-		return shellenv.Flatten(merged), nil
+		return shell_env.Flatten(merged), nil
 	}
 }
 
@@ -293,7 +293,7 @@ func (sm *serviceManager) list(ctx context.Context, repoPath, worktreePath strin
 			return nil, fmt.Errorf("look up worktree %s: %w", worktreePath, err)
 		}
 		if row.ID == 0 {
-			return nil, clierr.Classify(clierr.KindNotFound, fmt.Errorf("no active worktree at %s", worktreePath))
+			return nil, cli_err.Classify(cli_err.KindNotFound, fmt.Errorf("no active worktree at %s", worktreePath))
 		}
 		return []services.Status{}, nil
 	}
@@ -340,7 +340,7 @@ func (sm *serviceManager) requireSet(ctx context.Context, worktreePath string) (
 		return nil, fmt.Errorf("look up worktree %s: %w", worktreePath, err)
 	}
 	if row.ID == 0 {
-		return nil, clierr.Classify(clierr.KindNotFound, fmt.Errorf("no active worktree at %s", worktreePath))
+		return nil, cli_err.Classify(cli_err.KindNotFound, fmt.Errorf("no active worktree at %s", worktreePath))
 	}
 	return nil, fmt.Errorf("worktree %s has no services declared", worktreePath)
 }
@@ -526,8 +526,8 @@ func EnsureWorktreeServices(ctx context.Context, st *State) error {
 	return errors.Join(errs...)
 }
 
-func (st *State) ensureServicesForActive(ctx context.Context, wt store.ActiveWorktree, cfg *config.Config) error {
-	row, err := st.Store.ActiveWorktreeByID(ctx, wt.ID)
+func (st *State) ensureServicesForActive(ctx context.Context, active store.ActiveWorktree, cfg *config.Config) error {
+	row, err := st.Store.ActiveWorktreeByID(ctx, active.ID)
 	if err != nil {
 		return err
 	}
@@ -539,7 +539,7 @@ func (st *State) ensureServicesForActive(ctx context.Context, wt store.ActiveWor
 		effective = effective.ForMain()
 	}
 	w := serviceWorktree{
-		repoPath: wt.RepoPath, wtPath: wt.WorktreePath,
+		repoPath: active.RepoPath, wtPath: active.WorktreePath,
 		repoID: row.RepoID, wtID: row.ID,
 		slug: slug.Slug{Value: row.Slug}, isMain: row.IsMain,
 	}

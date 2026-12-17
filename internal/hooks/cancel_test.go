@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/procgroup"
+	"github.com/stubbedev/treeman/internal/proc_group"
 )
 
 func waitForPID(t *testing.T, path string) int {
@@ -68,7 +68,7 @@ func assertStopped(t *testing.T, out RunOutcome, err error, pgid int) {
 	if len(out.Groups) != 1 || !out.Groups[0].Cancelled || out.Groups[0].ExitCode == 0 {
 		t.Fatalf("groups = %+v, want one cancelled group with a non-zero exit", out.Groups)
 	}
-	if procgroup.Alive(pgid) {
+	if proc_group.Alive(pgid) {
 		t.Fatalf("hook process group %d survived the cancel", pgid)
 	}
 }

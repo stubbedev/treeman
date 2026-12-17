@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
@@ -15,7 +15,7 @@ import (
 // resolveBaseBranch returns the local branch a new worktree's
 // branch_scoped seed should mirror. Two-tier resolution:
 //
-//  1. Recorded base or tracked upstream (`gitcmd.ResolveBranchBase`). Hits for
+//  1. Recorded base or tracked upstream (`git_cmd.ResolveBranchBase`). Hits for
 //     every branch treeman created, and for branches cut off a
 //     remote-tracking start point.
 //  2. Nearest fork point among known branches (`nearestBaseCandidate`).
@@ -38,7 +38,7 @@ import (
 // pointed at `develop` on the remote but the worktree's
 // `@{upstream}` was unset. The tier-2 fallback fills that gap.
 func resolveBaseBranch(ctx context.Context, st *store.Store, repoRoot string, repoID int64, newBranch string) (string, error) {
-	if b := gitcmd.ResolveBranchBase(ctx, repoRoot, newBranch); b != "" {
+	if b := git_cmd.ResolveBranchBase(ctx, repoRoot, newBranch); b != "" {
 		return b, nil
 	}
 	candidates, err := baseCandidates(ctx, st, repoRoot, repoID)
@@ -63,7 +63,7 @@ func baseCandidates(ctx context.Context, st *store.Store, repoRoot string, repoI
 			return
 		}
 		seen[b] = true
-		if mustExist && !gitcmd.Exists(ctx, repoRoot, "refs/heads/"+b) {
+		if mustExist && !git_cmd.Exists(ctx, repoRoot, "refs/heads/"+b) {
 			return
 		}
 		out = append(out, b)
@@ -103,7 +103,7 @@ func baseCandidates(ctx context.Context, st *store.Store, repoRoot string, repoI
 // (same or unordered fork points) keep the earlier candidate, so the main
 // worktree's branch wins when nothing is provably closer.
 func nearestBaseCandidate(ctx context.Context, repoRoot, newBranch string, candidates []string) string {
-	tip, err := gitcmd.String(ctx, repoRoot, "rev-parse", "--verify", "--quiet", newBranch+"^{commit}")
+	tip, err := git_cmd.String(ctx, repoRoot, "rev-parse", "--verify", "--quiet", newBranch+"^{commit}")
 	if err != nil || tip == "" {
 		return ""
 	}
@@ -112,12 +112,12 @@ func nearestBaseCandidate(ctx context.Context, repoRoot, newBranch string, candi
 		if c == newBranch {
 			continue
 		}
-		mb, err := gitcmd.String(ctx, repoRoot, "merge-base", newBranch, c)
+		mb, err := git_cmd.String(ctx, repoRoot, "merge-base", newBranch, c)
 		if err != nil || mb == "" {
 			continue
 		}
 		if mb == tip {
-			if ctip, _ := gitcmd.String(ctx, repoRoot, "rev-parse", "--verify", "--quiet", c+"^{commit}"); ctip != tip {
+			if ctip, _ := git_cmd.String(ctx, repoRoot, "rev-parse", "--verify", "--quiet", c+"^{commit}"); ctip != tip {
 				continue
 			}
 		}
@@ -129,7 +129,7 @@ func nearestBaseCandidate(ctx context.Context, repoRoot, newBranch string, candi
 			continue
 		}
 		// `merge-base --is-ancestor A B` exits 0 iff A is an ancestor of B.
-		if _, err := gitcmd.Output(ctx, repoRoot, "merge-base", "--is-ancestor", bestMB, mb); err == nil {
+		if _, err := git_cmd.Output(ctx, repoRoot, "merge-base", "--is-ancestor", bestMB, mb); err == nil {
 			best, bestMB = c, mb
 		}
 	}
@@ -150,7 +150,7 @@ func lookupMainBranch(ctx context.Context, st *store.Store, repoRoot string, rep
 			return row.Branch, nil
 		}
 	}
-	out, err := gitcmd.String(ctx, repoRoot, "rev-parse", "--abbrev-ref", "HEAD")
+	out, err := git_cmd.String(ctx, repoRoot, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return "", nil //nolint:nilerr // an unborn or missing HEAD means no main branch to seed from
 	}
@@ -211,7 +211,7 @@ func resolveBaseSourceDB(
 	// Base branch not in any tracked worktree row — is the repo root
 	// itself on it? (The common case: develop sits at the repo root,
 	// not enrolled as a treeman main worktree.)
-	if cur, _ := gitcmd.String(ctx, repoRoot, "rev-parse", "--abbrev-ref", "HEAD"); cur == baseBranch {
+	if cur, _ := git_cmd.String(ctx, repoRoot, "rev-parse", "--abbrev-ref", "HEAD"); cur == baseBranch {
 		return renderMainBaseDB(cfg, storeID, repoRoot, baseBranch)
 	}
 	return "", false, nil
@@ -247,7 +247,7 @@ func mainWorktreeBaseDB(
 	}
 	// Shared-history guard, mirroring resolveBaseBranch's tier-2 check — never
 	// seed a branch from an unrelated DB.
-	mb, err := gitcmd.String(ctx, repoRoot, "merge-base", newBranch, mainBranch)
+	mb, err := git_cmd.String(ctx, repoRoot, "merge-base", newBranch, mainBranch)
 	if err != nil || strings.TrimSpace(mb) == "" {
 		// `merge-base` exits non-zero for unrelated branches; treat that (and
 		// an empty result) as "no shared history", not a propagatable error.

@@ -23,7 +23,7 @@ import (
 	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
 	dbpostgres "github.com/stubbedev/treeman/internal/db/postgres"
-	"github.com/stubbedev/treeman/internal/migrations/testfw"
+	"github.com/stubbedev/treeman/internal/migrations/test_framework"
 	"github.com/stubbedev/treeman/internal/resolve"
 )
 
@@ -87,9 +87,9 @@ func TestPostgresClonesAuto(t *testing.T) {
 		}},
 	}
 	o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "postgres", false)
-	want := int(testfw.DetectedCloneCount(wt))
+	want := int(test_framework.DetectedCloneCount(wt))
 	if want == 0 {
-		want = int(testfw.NumCPUs())
+		want = int(test_framework.NumCPUs())
 	}
 	if len(o.Clones) != want {
 		t.Fatalf("clones:auto produced %d clones, want %d", len(o.Clones), want)

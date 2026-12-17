@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/procgroup"
+	"github.com/stubbedev/treeman/internal/proc_group"
 )
 
 const orphanKillWait = 5 * time.Second
@@ -63,7 +63,7 @@ func sweepPidfile(ctx context.Context, path string, grace time.Duration) error {
 		removeErr := removePidfile(path)
 		return errors.Join(err, removeErr)
 	}
-	start, err := procgroup.StartTime(pgid)
+	start, err := proc_group.StartTime(pgid)
 	if err == nil && start == wantStart {
 		err = killOrphanedGroup(ctx, pgid, wantStart, grace)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ESRCH) {
@@ -104,7 +104,7 @@ func killOrphanedGroup(ctx context.Context, pgid int, startTime uint64, grace ti
 }
 
 func signalGroup(pgid int, sig syscall.Signal) error {
-	err := procgroup.Signal(pgid, sig)
+	err := proc_group.Signal(pgid, sig)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
@@ -115,7 +115,7 @@ func waitGone(ctx context.Context, pgid int, startTime uint64) (bool, error) {
 	ticker := time.NewTicker(orphanPoll)
 	defer ticker.Stop()
 	for {
-		start, err := procgroup.StartTime(pgid)
+		start, err := proc_group.StartTime(pgid)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 				return true, nil

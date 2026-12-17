@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/stubbedev/treeman/internal/clierr"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/cli_err"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 func TestResponseFailure(t *testing.T) {
@@ -43,21 +43,21 @@ func TestResponseFailure(t *testing.T) {
 }
 
 func TestFailureKeepsTheDaemonsErrorCode(t *testing.T) {
-	notFound := clierr.Classify(clierr.KindNotFound, errors.New("repo not enrolled: /r"))
+	notFound := cli_err.Classify(cli_err.KindNotFound, errors.New("repo not enrolled: /r"))
 	tests := []struct {
 		name string
 		resp Response
 	}{
 		{"error envelope", ErrorResponse(fmt.Errorf("repo_remove: %w", notFound))},
 		{"failed task", Response{Kind: KindPlanResult, TaskResults: []TaskResult{
-			{Type: "a", Message: notFound.Error(), Code: clierr.Code(notFound)},
+			{Type: "a", Message: notFound.Error(), Code: cli_err.Code(notFound)},
 		}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := fmt.Errorf("registry remove: %w", tt.resp.Failure())
-			if got := clierr.ExitCode(err); got != clierr.KindNotFound.ExitCode() {
-				t.Errorf("exit code = %d, want %d", got, clierr.KindNotFound.ExitCode())
+			if got := cli_err.ExitCode(err); got != cli_err.KindNotFound.ExitCode() {
+				t.Errorf("exit code = %d, want %d", got, cli_err.KindNotFound.ExitCode())
 			}
 		})
 	}
@@ -68,7 +68,7 @@ func TestDaemonUnreachableIsDaemonUnavailable(t *testing.T) {
 	if !errors.Is(err, ErrDaemonUnreachable) {
 		t.Fatal("the dial error must still match ErrDaemonUnreachable")
 	}
-	if got := clierr.Code(err); got != cliout.CodeDaemonUnavailable {
-		t.Errorf("code = %q, want %q", got, cliout.CodeDaemonUnavailable)
+	if got := cli_err.Code(err); got != cli_out.CodeDaemonUnavailable {
+		t.Errorf("code = %q, want %q", got, cli_out.CodeDaemonUnavailable)
 	}
 }

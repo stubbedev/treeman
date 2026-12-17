@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
 // slowSetupConfig gives a worktree a setup hook that outlasts any
@@ -44,7 +44,7 @@ func TestExitCodes(t *testing.T) {
 		e := newEnv(t)
 		repo := newGitRepo(t)
 		writeConfig(t, repo, failingHookConfig)
-		wantExit(t, e.run(t, repo, "db", "prepare", "--no-daemon"), clierr.ExitFailure)
+		wantExit(t, e.run(t, repo, "db", "prepare", "--no-daemon"), cli_err.ExitFailure)
 	})
 
 	t.Run("2 usage: a removed spelling names its replacement", func(t *testing.T) {
@@ -56,7 +56,7 @@ func TestExitCodes(t *testing.T) {
 			{"worktree", "delete", "x", "-f"},
 		} {
 			res := e.run(t, repo, args...)
-			wantExit(t, res, clierr.KindUsage.ExitCode())
+			wantExit(t, res, cli_err.KindUsage.ExitCode())
 			if !strings.Contains(res.stderr, "--wait") {
 				t.Errorf("%v: stderr does not name --wait:\n%s", args, res.stderr)
 			}
@@ -68,7 +68,7 @@ func TestExitCodes(t *testing.T) {
 		repo := newGitRepo(t)
 		writeConfig(t, repo, minimalConfig)
 		res := e.run(t, repo, "db", "prepare", "--timeout", "1s")
-		wantExit(t, res, clierr.KindUsage.ExitCode())
+		wantExit(t, res, cli_err.KindUsage.ExitCode())
 		if !strings.Contains(res.stderr, "--timeout bounds --wait") {
 			t.Errorf("stderr does not explain the pairing:\n%s", res.stderr)
 		}
@@ -76,7 +76,7 @@ func TestExitCodes(t *testing.T) {
 
 	t.Run("2 usage: a stray argument", func(t *testing.T) {
 		e := newEnv(t)
-		wantExit(t, e.run(t, e.home, "daemon", "status", "--verbose", "extra"), clierr.KindUsage.ExitCode())
+		wantExit(t, e.run(t, e.home, "daemon", "status", "--verbose", "extra"), cli_err.KindUsage.ExitCode())
 	})
 
 	t.Run("3 daemon unavailable: --require-daemon with treemand down", func(t *testing.T) {
@@ -84,7 +84,7 @@ func TestExitCodes(t *testing.T) {
 		repo := newGitRepo(t)
 		writeConfig(t, repo, minimalConfig)
 		res := e.run(t, repo, "--require-daemon", "db", "prepare")
-		wantExit(t, res, clierr.KindDaemonUnavailable.ExitCode())
+		wantExit(t, res, cli_err.KindDaemonUnavailable.ExitCode())
 		if !strings.Contains(res.stderr, "treeman daemon start") {
 			t.Errorf("stderr does not say how to start treemand:\n%s", res.stderr)
 		}
@@ -94,7 +94,7 @@ func TestExitCodes(t *testing.T) {
 		e := newEnv(t)
 		repo := newGitRepo(t)
 		res := e.run(t, repo, "registry", "remove", "--yes")
-		wantExit(t, res, clierr.KindNotFound.ExitCode())
+		wantExit(t, res, cli_err.KindNotFound.ExitCode())
 		if !strings.Contains(res.stderr, "repo not enrolled") {
 			t.Errorf("stderr does not name the missing repo:\n%s", res.stderr)
 		}
@@ -103,7 +103,7 @@ func TestExitCodes(t *testing.T) {
 	t.Run("4 not found: a worktree that matches nothing", func(t *testing.T) {
 		e := newEnv(t)
 		repo, _, _ := makeWorktreeFixture(t, e)
-		wantExit(t, e.run(t, repo, "worktree", "wait", "no-such-worktree"), clierr.KindNotFound.ExitCode())
+		wantExit(t, e.run(t, repo, "worktree", "wait", "no-such-worktree"), cli_err.KindNotFound.ExitCode())
 	})
 
 	t.Run("5 timeout: --wait --timeout gives up and the work keeps running", func(t *testing.T) {
@@ -112,7 +112,7 @@ func TestExitCodes(t *testing.T) {
 		writeConfig(t, repo, slowSetupConfig)
 		started := time.Now()
 		res := e.run(t, repo, "worktree", "create", "feature/slow", "--setup", "--wait", "--timeout", "1ms")
-		wantExit(t, res, clierr.KindTimeout.ExitCode())
+		wantExit(t, res, cli_err.KindTimeout.ExitCode())
 		if elapsed := time.Since(started); elapsed > 3*time.Second {
 			t.Errorf("the wait took %s; the 1ms timeout did not end it before the hook", elapsed)
 		}
@@ -128,7 +128,7 @@ func TestExitCodes(t *testing.T) {
 		var wait cliResult
 		for range 50 {
 			wait = e.run(t, repo, "worktree", "wait", "feature/slow", "--timeout", "1m")
-			if exitCode(wait.err) != clierr.KindNotFound.ExitCode() {
+			if exitCode(wait.err) != cli_err.KindNotFound.ExitCode() {
 				break
 			}
 			time.Sleep(200 * time.Millisecond)
@@ -143,14 +143,14 @@ func TestExitCodes(t *testing.T) {
 		e := newEnv(t)
 		repo, _, _ := makeWorktreeFixture(t, e)
 		res := e.run(t, repo, "registry", "remove", "--yes")
-		wantExit(t, res, clierr.KindConflict.ExitCode())
+		wantExit(t, res, cli_err.KindConflict.ExitCode())
 		if !strings.Contains(res.stderr, "--force") {
 			t.Errorf("stderr does not name --force:\n%s", res.stderr)
 		}
 
 		fresh := newGitRepo(t)
 		wantExit(t, e.run(t, fresh, "init"), 0)
-		wantExit(t, e.run(t, fresh, "init"), clierr.KindConflict.ExitCode())
+		wantExit(t, e.run(t, fresh, "init"), cli_err.KindConflict.ExitCode())
 	})
 
 	t.Run("130 interrupted: SIGINT stops a wait", func(t *testing.T) {
@@ -172,8 +172,8 @@ func TestExitCodes(t *testing.T) {
 		go func() { done <- cmd.Wait() }()
 		select {
 		case err := <-done:
-			if got := exitCode(err); got != clierr.KindInterrupted.ExitCode() {
-				t.Fatalf("exit = %d, want %d\nstderr:\n%s", got, clierr.KindInterrupted.ExitCode(), stderr.String())
+			if got := exitCode(err); got != cli_err.KindInterrupted.ExitCode() {
+				t.Fatalf("exit = %d, want %d\nstderr:\n%s", got, cli_err.KindInterrupted.ExitCode(), stderr.String())
 			}
 		case <-time.After(10 * time.Second):
 			_ = cmd.Process.Kill()

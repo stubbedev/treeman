@@ -37,7 +37,7 @@ stores:
       name: app_{slug}_test_{n}
 `)
 
-	res := e.run(t, repo, "wt", "delete", filepath.Base(wtA), "--dry-run", "--yes")
+	res := e.run(t, repo, "worktree", "delete", filepath.Base(wtA), "--dry-run", "--yes")
 	if res.err != nil {
 		t.Fatalf("delete --dry-run: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
 	}
@@ -50,7 +50,7 @@ stores:
 		t.Fatalf("worktree %s vanished under --dry-run: %v", wtA, err)
 	}
 	// And nothing was torn down: the row is still live in wt list.
-	list := e.run(t, repo, "wt", "list", "--json")
+	list := e.run(t, repo, "worktree", "list", "--json")
 	if !strings.Contains(list.stdout, filepath.Base(wtA)) {
 		t.Errorf("worktree row missing after --dry-run:\n%s", list.stdout)
 	}

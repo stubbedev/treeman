@@ -9,10 +9,10 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 )
 
 // BranchesCmd — `treeman worktree branches`. Unified local + remote-only
@@ -21,7 +21,7 @@ import (
 // from one JSON call instead of forking `git for-each-ref` plus a
 // per-branch `git worktree list` filter.
 func BranchesCmd() *cli.Command {
-	return withSeeAlso(withExamples(withResult[[]cliout.Branch](&cli.Command{
+	return withSeeAlso(withExamples(withResult[[]cli_out.Branch](&cli.Command{
 		Name:  "branches",
 		Usage: "List branches and their worktree occupancy",
 		Flags: []cli.Flag{
@@ -74,10 +74,10 @@ type branchFilter struct {
 
 // mergeBranchRows folds the local set, remote set and occupancy map
 // into a sorted, filtered slice of branches.
-func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]string, f branchFilter) []cliout.Branch {
-	seen := make(map[string]*cliout.Branch)
+func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]string, f branchFilter) []cli_out.Branch {
+	seen := make(map[string]*cli_out.Branch)
 	for b := range localSet {
-		r := &cliout.Branch{Branch: b, Local: true}
+		r := &cli_out.Branch{Branch: b, Local: true}
 		_, r.Remote = remoteSet[b]
 		if p, ok := occ[b]; ok {
 			r.Worktree = &p
@@ -88,10 +88,10 @@ func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]str
 		if _, ok := seen[b]; ok {
 			continue
 		}
-		seen[b] = &cliout.Branch{Branch: b, Remote: true}
+		seen[b] = &cli_out.Branch{Branch: b, Remote: true}
 	}
 
-	rows := []cliout.Branch{}
+	rows := []cli_out.Branch{}
 	for _, r := range seen {
 		if f.localOnly && !r.Local {
 			continue
@@ -109,7 +109,7 @@ func mergeBranchRows(localSet, remoteSet map[string]struct{}, occ map[string]str
 }
 
 // renderBranchTable prints the branch table.
-func renderBranchTable(out *ui.Output, rows []cliout.Branch) {
+func renderBranchTable(out *ui.Output, rows []cli_out.Branch) {
 	tbl := ui.NewTable("BRANCH", "ORIGIN", "WORKTREE")
 	for _, r := range rows {
 		origin := "-"
@@ -141,7 +141,7 @@ func listGitBranches(repoRoot string, remote bool) []string {
 	} else {
 		args = []string{"branch", "--format=%(refname:short)"}
 	}
-	out, err := gitcmd.Output(context.Background(), repoRoot, args...)
+	out, err := git_cmd.Output(context.Background(), repoRoot, args...)
 	if err != nil {
 		return nil
 	}

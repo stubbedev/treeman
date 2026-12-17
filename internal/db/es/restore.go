@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/stubbedev/treeman/internal/db/dumpload"
+	"github.com/stubbedev/treeman/internal/db/dump_load"
 )
 
 // bulkFanout bounds how many _bulk POSTs are in flight at once. ES
@@ -51,7 +51,7 @@ var bulkMaxBatch = 10 << 20
 // guarantee. Each chunk's response is checked for the `errors: true`
 // flag and surfaces with a clear error.
 func (d *Driver) Restore(ctx context.Context, sourcePrefix, dumpPath string) error {
-	rc, _, err := dumpload.OpenDump(dumpPath)
+	rc, _, err := dump_load.OpenDump(dumpPath)
 	if err != nil {
 		return err
 	}

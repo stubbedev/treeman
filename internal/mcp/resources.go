@@ -10,11 +10,11 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/schema"
 	"github.com/stubbedev/treeman/internal/store"
-	wtpkg "github.com/stubbedev/treeman/internal/wt"
+	"github.com/stubbedev/treeman/internal/worktree"
 )
 
 // registerResources exposes static + read-on-demand resources under
@@ -160,8 +160,8 @@ func parseWorktreeSlugURI(uri string) (slug, tail string, ok bool) {
 }
 
 func worktreeResourceID(ctx context.Context, st *store.Store, uri, slug string) (int64, error) {
-	row, err := wtpkg.Resolve(ctx, st, wtpkg.Scope{}, slug)
-	if kind, ok := clierr.KindOf(err); ok && kind == clierr.KindNotFound {
+	row, err := worktree.Resolve(ctx, st, worktree.Scope{}, slug)
+	if kind, ok := cli_err.KindOf(err); ok && kind == cli_err.KindNotFound {
 		return 0, mcpsdk.ResourceNotFoundError(uri)
 	}
 	if err != nil {

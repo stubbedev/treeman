@@ -10,10 +10,10 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/adapter"
-	"github.com/stubbedev/treeman/internal/db/engineconn"
-	dbfile "github.com/stubbedev/treeman/internal/db/filedb"
+	"github.com/stubbedev/treeman/internal/db/engine_conn"
+	dbfile "github.com/stubbedev/treeman/internal/db/file_db"
 	"github.com/stubbedev/treeman/internal/engine"
-	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/template"
@@ -57,7 +57,7 @@ func teardownTarget(
 // binds a bare name.
 func dropOwned(
 	ctx context.Context,
-	conn engineconn.Conn,
+	conn engine_conn.Conn,
 	st *store.Store,
 	owner store.CloneOwner,
 	admit adapter.Gate,
@@ -65,7 +65,7 @@ func dropOwned(
 	if !ownsClonesByName(owner.Engine) {
 		return conn.DropMatching(ctx, owner.Source)
 	}
-	dropper, ok := conn.(engineconn.DatabaseDropper)
+	dropper, ok := conn.(engine_conn.DatabaseDropper)
 	if !ok {
 		return 0, fmt.Errorf("%s: connection cannot drop a single database", owner.Engine)
 	}
@@ -94,8 +94,8 @@ func dropOwned(
 	}
 }
 
-func teardownAdmission(slots *CloneSlots, conn engineconn.Conn, fam engine.Family, d config.StoreConfig) adapter.Gate {
-	ep, ok := conn.(engineconn.Endpointer)
+func teardownAdmission(slots *CloneSlots, conn engine_conn.Conn, fam engine.Family, d config.StoreConfig) adapter.Gate {
+	ep, ok := conn.(engine_conn.Endpointer)
 	if !ok {
 		return adapter.Ungated
 	}
@@ -136,7 +136,7 @@ func ownCloneNames(
 
 func legacyCloneNames(
 	ctx context.Context,
-	conn engineconn.Conn,
+	conn engine_conn.Conn,
 	target string,
 	workers *config.WorkersSpec,
 	tplCtx template.Context,
@@ -197,7 +197,7 @@ func isCloneName(name, prefix, suffix string) bool {
 }
 
 func AdoptLegacyTestClones(ctx context.Context, cfg *config.Config, st *store.Store, repoID int64) (int, error) {
-	return adoptLegacyTestClones(ctx, cfg, st, repoID, engineconn.Connect)
+	return adoptLegacyTestClones(ctx, cfg, st, repoID, engine_conn.Connect)
 }
 
 func adoptLegacyTestClones(
@@ -205,7 +205,7 @@ func adoptLegacyTestClones(
 	cfg *config.Config,
 	st *store.Store,
 	repoID int64,
-	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error),
+	connect func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error),
 ) (int, error) {
 	worktrees, err := st.ListWorktreesForRepo(ctx, repoID)
 	if err != nil {
@@ -246,7 +246,7 @@ func adoptLegacyTestClones(
 
 func mainWorktreeSlugs(ctx context.Context, w store.WorktreeRow) ([]slug.Slug, error) {
 	current := slug.Slug{Value: w.Slug, Source: slug.SourceMain}
-	branches, err := gitcmd.LocalBranches(ctx, w.Path)
+	branches, err := git_cmd.LocalBranches(ctx, w.Path)
 	if err != nil {
 		return []slug.Slug{current}, fmt.Errorf("main worktree %s: %w", w.Path, err)
 	}
@@ -264,13 +264,13 @@ func adoptDatabaseClones(
 	cfg *config.Config,
 	st *store.Store,
 	pool connPool,
-	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error),
+	connect func(context.Context, *config.Config, engine.Family, string) (engine_conn.Conn, bool, error),
 	d config.StoreConfig,
 	contexts []template.Context,
 ) (int, error) {
 	fam, ok := engine.Canonical(d.Engine)
 	if len(contexts) == 0 || d.Per == config.PerBranch || d.Workers == nil || !ok || !ownsClonesByName(fam) ||
-		!engineconn.Configured(cfg, fam, d.Connection) {
+		!engine_conn.Configured(cfg, fam, d.Connection) {
 		return 0, nil
 	}
 	conn, err := pool.get(ctx, cfg, fam, d.Connection, connect)

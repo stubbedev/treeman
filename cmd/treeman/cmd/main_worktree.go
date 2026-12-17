@@ -11,11 +11,11 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/resolve"
-	"github.com/stubbedev/treeman/internal/shellenv"
+	"github.com/stubbedev/treeman/internal/shell_env"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
-	"github.com/stubbedev/treeman/internal/yamlpatch"
-	"github.com/stubbedev/treeman/pkg/cliout"
+	"github.com/stubbedev/treeman/internal/yaml_patch"
+	"github.com/stubbedev/treeman/pkg/cli_out"
 	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
@@ -28,13 +28,13 @@ func MainCmd() *cli.Command {
 		Name:  "main",
 		Usage: "Manage main-worktree enrollment",
 		Commands: []*cli.Command{
-			withSeeAlso(withExamples(withResult[cliout.MainWorktree](&cli.Command{
+			withSeeAlso(withExamples(withResult[cli_out.MainWorktree](&cli.Command{
 				Name:   "enable",
 				Usage:  "Enroll the repo root as a worktree",
 				Flags:  waitFlags(),
 				Action: mainEnableAction,
 			}), `treeman main enable`, `treeman main enable --wait`), "treeman main disable", "treeman worktree show main"),
-			withSeeAlso(withExamples(withResult[cliout.MainWorktree](&cli.Command{
+			withSeeAlso(withExamples(withResult[cli_out.MainWorktree](&cli.Command{
 				Name:  "disable",
 				Usage: "Disable the repo root worktree",
 				Flags: []cli.Flag{
@@ -92,7 +92,7 @@ func mainDisableAction(ctx context.Context, c *cli.Command) error {
 	if c.Bool("purge") {
 		if err := dispatchTask(ctx, rpc.Task{
 			Type: rpc.TaskMainPurgeDBs, RepoPath: repoRoot,
-			InheritedEnv: shellenv.Inherited(),
+			InheritedEnv: shell_env.Inherited(),
 		}, waitSpec{block: true}, "main purge"); err != nil {
 			ui.OutputFrom(ctx).Warn("purge: %v", err)
 			ui.OutputFrom(ctx).Hint("config left enabled; re-run `treeman main disable --purge` after fixing the engine reachability issue")
@@ -116,18 +116,18 @@ func printMainStatus(ctx context.Context, repoRoot string) error {
 	if err != nil {
 		return err
 	}
-	doc := cliout.MainWorktree{
+	doc := cli_out.MainWorktree{
 		Repo:          repoRoot,
 		Enabled:       cfg.MainWorktree.Enabled,
-		CurrentBranch: cliout.String(branch),
-		WorktreeID:    cliout.Int64(row.ID),
-		Slug:          cliout.String(row.Slug),
-		Branch:        cliout.String(row.Branch),
+		CurrentBranch: cli_out.String(branch),
+		WorktreeID:    cli_out.Int64(row.ID),
+		Slug:          cli_out.String(row.Slug),
+		Branch:        cli_out.String(row.Branch),
 	}
 	return ui.OutputFrom(ctx).Result(doc, func(w io.Writer) { printMainWorktree(w, doc) })
 }
 
-func printMainWorktree(w io.Writer, doc cliout.MainWorktree) {
+func printMainWorktree(w io.Writer, doc cli_out.MainWorktree) {
 	enabled := ui.Gray("false")
 	if doc.Enabled {
 		enabled = ui.Green("true")
@@ -188,15 +188,15 @@ func renderMainWorktreeConfig(repoRoot string, enabled bool) (string, []byte, er
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
 	}
 
-	enabledSegs, err := yamlpatch.ParsePath("main_worktree.enabled")
+	enabledSegs, err := yaml_patch.ParsePath("main_worktree.enabled")
 	if err != nil {
 		return "", nil, err
 	}
-	enabledNode, _ := yamlpatch.ValueToNode(enabled)
-	if _, err := yamlpatch.Set(&doc, enabledSegs, enabledNode); err != nil {
+	enabledNode, _ := yaml_patch.ValueToNode(enabled)
+	if _, err := yaml_patch.Set(&doc, enabledSegs, enabledNode); err != nil {
 		return "", nil, err
 	}
-	body, err := yamlpatch.Marshal(&doc)
+	body, err := yaml_patch.Marshal(&doc)
 	if err != nil {
 		return "", nil, err
 	}
