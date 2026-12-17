@@ -62,7 +62,6 @@ func TestActionSingleStringRun(t *testing.T) {
 	// `run: "..."` decodes to []string{"..."} so callers don't need
 	// to branch on shape.
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - run: "composer install"
@@ -82,7 +81,6 @@ hooks:
 
 func TestActionListRun(t *testing.T) {
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - run:
@@ -166,7 +164,6 @@ databases:
 
 func TestActionGroupLevelCwd(t *testing.T) {
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - run:
@@ -190,7 +187,6 @@ func TestAllTriggersParseAndCarryActions(t *testing.T) {
 	// `file-change` trigger now lives per-database (covered by
 	// TestPerDBOnFileChange below).
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - run: "composer install"
@@ -237,7 +233,6 @@ hooks:
 // shapes: omitted (wildcard), single string, and list.
 func TestOnFileChangeGlobalWithLabels(t *testing.T) {
 	d := writeTmp(t, `
-repo: x
 databases:
   - engine: mysql
     name_template: "app_{slug}"
@@ -291,7 +286,6 @@ hooks:
 
 func TestActionContainerSingleStep(t *testing.T) {
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - run: "composer install"
@@ -307,45 +301,8 @@ hooks:
 	}
 }
 
-func TestActionRejectsRemovedAndUnknownKeys(t *testing.T) {
-	for _, tc := range []struct{ key, want string }{
-		{"engine: podman", "rename it to `container_engine:`"},
-		{"in_container: app", "rename it to `container:`"},
-		{"steps: [a]", "use `run:` with a list of strings"},
-		{"background: true", "hooks are always async"},
-		{"container_net: backend", `unknown key "container_net" (expected one of: run, continue_on_error, cwd, container, compose_service, compose_project, container_engine, container_network)`},
-	} {
-		t.Run(tc.key, func(t *testing.T) {
-			d := writeTmp(t, "repo: x\nhooks:\n  create-before-engines:\n    - run: \"composer install\"\n      "+tc.key+"\n")
-			_, err := LoadLayered(d)
-			if err == nil {
-				t.Fatalf("%s: want error", tc.key)
-			}
-			if !strings.Contains(err.Error(), "action (line 5)") || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("%s: error %q should locate the key and say %q", tc.key, err, tc.want)
-			}
-		})
-	}
-}
-
-func TestFileChangeActionRejectsUnknownKeyButAcceptsMatch(t *testing.T) {
-	var ok FilteredAction
-	if err := yaml.Unmarshal([]byte("match: [a, b]\nrun: x\ncontainer_network: backend"), &ok); err != nil {
-		t.Fatal(err)
-	}
-	if len(ok.Match) != 2 || ok.Network != "backend" {
-		t.Fatalf("filtered action: %+v", ok)
-	}
-	var bad FilteredAction
-	err := yaml.Unmarshal([]byte("match: a\nrun: x\nengine: podman"), &bad)
-	if err == nil || !strings.Contains(err.Error(), "container_engine") {
-		t.Fatalf("legacy engine key under file-change: %v", err)
-	}
-}
-
 func TestActionContainerRefKeys(t *testing.T) {
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - compose_service: app
@@ -374,7 +331,6 @@ func TestActionContainerAndComposeServiceExclusive(t *testing.T) {
 
 func TestActionComposeService(t *testing.T) {
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - compose_service: app
@@ -399,7 +355,6 @@ hooks:
 
 func TestActionContainerAndComposeServiceMutuallyExclusive(t *testing.T) {
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - container: app
@@ -411,44 +366,8 @@ hooks:
 	}
 }
 
-func TestLegacyBackgroundFieldRejected(t *testing.T) {
-	d := writeTmp(t, `
-repo: x
-hooks:
-  create-before-engines:
-    - run: "yarn install"
-      background: true
-`)
-	_, err := LoadLayered(d)
-	if err == nil {
-		t.Fatal("want error rejecting legacy `background:` field")
-	}
-	if !strings.Contains(err.Error(), "background") {
-		t.Errorf("error should mention `background`: %v", err)
-	}
-}
-
-func TestLegacyStepsKeywordRejected(t *testing.T) {
-	d := writeTmp(t, `
-repo: x
-hooks:
-  create-before-engines:
-    - steps:
-        - "a"
-        - "b"
-`)
-	_, err := LoadLayered(d)
-	if err == nil {
-		t.Fatal("want error rejecting legacy `steps:` keyword")
-	}
-	if !strings.Contains(err.Error(), "steps") {
-		t.Errorf("error should mention `steps:`: %v", err)
-	}
-}
-
 func TestActionRejectsBareString(t *testing.T) {
 	d := writeTmp(t, `
-repo: x
 hooks:
   create-before-engines:
     - "composer install"
@@ -467,7 +386,6 @@ func TestRealisticLaravelStyleConfig(t *testing.T) {
 	// expected shape — flat trigger-keyed hooks, patches block,
 	// databases with paratest fan-out.
 	d := writeTmp(t, `
-repo: myapp
 worktrees:
   root: .worktrees
   copies: [.env]

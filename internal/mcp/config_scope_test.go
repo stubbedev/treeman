@@ -69,18 +69,18 @@ func TestConfigUnsetGlobal(t *testing.T) {
 	ctx := context.Background()
 	gp := globalCfgEnv(t)
 	mustMkdir(t, filepath.Dir(gp))
-	if err := os.WriteFile(gp, []byte("daemon:\n  log_level: debug\n  gc_interval: 5m\n"), 0o644); err != nil {
+	if err := os.WriteFile(gp, []byte("daemon:\n  log_level: debug\n  lifecycle_slots: 3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, out, err := configUnsetTool(ctx, nil, configUnsetIn{Scope: "global", Path: "daemon.gc_interval"}); err != nil {
+	if _, out, err := configUnsetTool(ctx, nil, configUnsetIn{Scope: "global", Path: "daemon.lifecycle_slots"}); err != nil {
 		t.Fatalf("config_unset global: %v", err)
 	} else if out.Scope != "global" {
 		t.Errorf("scope = %s, want global", out.Scope)
 	}
 	body := readFile(t, gp)
-	if strings.Contains(body, "gc_interval") {
-		t.Errorf("gc_interval not removed:\n%s", body)
+	if strings.Contains(body, "lifecycle_slots") {
+		t.Errorf("lifecycle_slots not removed:\n%s", body)
 	}
 	if !strings.Contains(body, "log_level: debug") {
 		t.Errorf("sibling key log_level wrongly removed:\n%s", body)

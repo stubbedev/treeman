@@ -4,10 +4,19 @@ package cli_surface_e2e
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/stubbedev/treeman/internal/config"
 )
 
 // ── treeman config ───────────────────────────────────────────────
@@ -40,6 +49,18 @@ func TestConfigValidate(t *testing.T) {
 		res := e.run(t, repo, "config", "validate")
 		if res.err != nil {
 			t.Errorf("validate clean config: %v\nstderr:\n%s", res.err, res.stderr)
+		}
+	})
+
+	t.Run("unknown key names the file, line and fix", func(t *testing.T) {
+		repo := newGitRepo(t)
+		const removedTrigger = "on-create-before-engines"
+		writeConfig(t, repo, minimalConfig+"hooks:\n  "+removedTrigger+": []\n")
+		e := newEnv(t)
+		res := e.run(t, repo, "config", "validate")
+		want := `.treeman.yaml:12: unknown key "` + removedTrigger + `" in hooks (renamed to hooks.create-before-engines)`
+		if res.err == nil || !strings.Contains(res.stderr, want) {
+			t.Errorf("validate should fail with %q\nstdout:\n%s\nstderr:\n%s", want, res.stdout, res.stderr)
 		}
 	})
 
@@ -96,11 +117,11 @@ func TestConfigShow(t *testing.T) {
 
 func TestConfigSet(t *testing.T) {
 	repo := newGitRepo(t)
-	writeConfig(t, repo, minimalConfig+"\nworker_slots: 4\n")
+	writeConfig(t, repo, minimalConfig+"\ndebounce_ms: 4\n")
 	e := newEnv(t)
 
 	t.Run("patches scalar by dotted path", func(t *testing.T) {
-		res := e.run(t, repo, "config", "set", "worker_slots", "8")
+		res := e.run(t, repo, "config", "set", "debounce_ms", "8")
 		if res.err != nil {
 			t.Fatalf("config set: %v\nstderr:\n%s", res.err, res.stderr)
 		}
@@ -108,8 +129,8 @@ func TestConfigSet(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(body), "worker_slots: 8") {
-			t.Errorf("expected worker_slots: 8 in config:\n%s", body)
+		if !strings.Contains(string(body), "debounce_ms: 8") {
+			t.Errorf("expected debounce_ms: 8 in config:\n%s", body)
 		}
 	})
 
@@ -148,15 +169,15 @@ func TestConfigUnsetFlow(t *testing.T) {
 	repo := newGitRepo(t)
 	writeConfig(t, repo, minimalConfig+`
 hooks:
-  precreate:
-    - echo keep-me # comment must survive
-    - echo drop-me
-worker_slots: 4
+  checkout:
+    - run: echo keep-me # comment must survive
+    - run: echo drop-me
+debounce_ms: 4
 `)
 	e := newEnv(t)
 
 	t.Run("unset patches[1] removes the element, keeps comments", func(t *testing.T) {
-		res := e.run(t, repo, "config", "unset", "hooks.precreate[1]")
+		res := e.run(t, repo, "config", "unset", "hooks.checkout[1]")
 		if res.err != nil {
 			t.Fatalf("unset: %v\nstderr:\n%s", res.err, res.stderr)
 		}
@@ -170,7 +191,7 @@ worker_slots: 4
 		if strings.Contains(string(body), "drop-me") {
 			t.Errorf("element not removed:\n%s", body)
 		}
-		if !strings.Contains(string(body), "worker_slots: 4") {
+		if !strings.Contains(string(body), "debounce_ms: 4") {
 			t.Errorf("unrelated key disturbed:\n%s", body)
 		}
 	})
@@ -194,7 +215,7 @@ worker_slots: 4
 	})
 
 	t.Run("unsetting a missing key errors", func(t *testing.T) {
-		res := e.run(t, repo, "config", "unset", "hooks.precreate[9]")
+		res := e.run(t, repo, "config", "unset", "hooks.checkout[9]")
 		if res.err == nil {
 			t.Errorf("expected error unsetting an out-of-range element")
 		}
@@ -214,15 +235,15 @@ worker_slots: 4
 
 func TestConfigHistory(t *testing.T) {
 	repo := newGitRepo(t)
-	writeConfig(t, repo, minimalConfig+"\nworker_slots: 1\n")
+	writeConfig(t, repo, minimalConfig+"\ndebounce_ms: 1\n")
 	e := newEnv(t)
 
 	// Two overwrites → two stored generations (the pre-write content of
 	// each `config set`).
-	if res := e.run(t, repo, "config", "set", "worker_slots", "2"); res.err != nil {
+	if res := e.run(t, repo, "config", "set", "debounce_ms", "2"); res.err != nil {
 		t.Fatalf("set #1: %v\nstderr:\n%s", res.err, res.stderr)
 	}
-	if res := e.run(t, repo, "config", "set", "worker_slots", "3"); res.err != nil {
+	if res := e.run(t, repo, "config", "set", "debounce_ms", "3"); res.err != nil {
 		t.Fatalf("set #2: %v\nstderr:\n%s", res.err, res.stderr)
 	}
 
@@ -267,11 +288,11 @@ func TestConfigHistory(t *testing.T) {
 // reversible (it snapshots the pre-restore content as a new generation).
 func TestConfigRestore(t *testing.T) {
 	repo := newGitRepo(t)
-	writeConfig(t, repo, minimalConfig+"\nworker_slots: 10\n")
+	writeConfig(t, repo, minimalConfig+"\ndebounce_ms: 10\n")
 	e := newEnv(t)
 
-	// Overwrite once: gen 1 captures the original (worker_slots: 10).
-	if res := e.run(t, repo, "config", "set", "worker_slots", "20"); res.err != nil {
+	// Overwrite once: gen 1 captures the original (debounce_ms: 10).
+	if res := e.run(t, repo, "config", "set", "debounce_ms", "20"); res.err != nil {
 		t.Fatalf("set: %v\nstderr:\n%s", res.err, res.stderr)
 	}
 
@@ -284,13 +305,13 @@ func TestConfigRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(body), "worker_slots: 10") {
-			t.Errorf("expected original worker_slots: 10 after restore:\n%s", body)
+		if !strings.Contains(string(body), "debounce_ms: 10") {
+			t.Errorf("expected original debounce_ms: 10 after restore:\n%s", body)
 		}
 	})
 
 	t.Run("restore is reversible — pre-restore content stored as new gen", func(t *testing.T) {
-		// After the restore above, the worker_slots:20 body should have
+		// After the restore above, the debounce_ms:20 body should have
 		// been snapshotted as gen 2, so history now has 2 generations.
 		res := e.run(t, repo, "config", "history", "--json")
 		if res.err != nil {
@@ -600,4 +621,123 @@ func TestDoctorFixScaffoldsConfig(t *testing.T) {
 			t.Errorf("the usage error should name what needed confirming:\n%s", res.stderr)
 		}
 	})
+}
+
+// repoRoot is the module root, two levels above this package.
+const repoRoot = "../.."
+
+// TestConfigExamplesHaveOnlyKnownKeys sweeps every config the repo
+// ships for keys the loader rejects: each yaml block in the docs (a
+// bare `- engine:` list is a databases[] excerpt) and each Go string
+// literal under e2e/ that reads as a config document, i.e. a mapping
+// with at least one top-level config key.
+func TestConfigExamplesHaveOnlyKnownKeys(t *testing.T) {
+	examples := map[string]string{}
+	docs, err := filepath.Glob(filepath.Join(repoRoot, "docs", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range append(docs, filepath.Join(repoRoot, "README.md")) {
+		for line, block := range yamlBlocks(t, f) {
+			if strings.HasPrefix(strings.TrimSpace(block), "- ") {
+				block = "databases:\n" + block
+			}
+			examples[f+":"+strconv.Itoa(line)] = block
+		}
+	}
+	for at, literal := range goConfigLiterals(t, filepath.Join(repoRoot, "e2e")) {
+		examples[at] = literal
+	}
+	if len(examples) == 0 {
+		t.Fatal("no config examples found")
+	}
+	dir := t.TempDir()
+	for at, body := range examples {
+		p := filepath.Join(dir, "example.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		keys, err := config.UnknownKeysInFile(p)
+		if err != nil {
+			t.Errorf("%s: %v", at, err)
+		}
+		for _, k := range keys {
+			t.Errorf("%s: %s", at, k)
+		}
+	}
+}
+
+// yamlBlocks returns the ```yaml fenced blocks of a markdown file,
+// keyed by the line of their first content line.
+func yamlBlocks(t *testing.T, path string) map[int]string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := map[int]string{}
+	lines := strings.Split(string(b), "\n")
+	for i := 0; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "```yaml" {
+			continue
+		}
+		start := i + 1
+		for i++; i < len(lines) && strings.TrimSpace(lines[i]) != "```"; i++ {
+		}
+		blocks[start+1] = strings.Join(lines[start:i], "\n")
+	}
+	return blocks
+}
+
+// goConfigLiterals returns the string literals of the Go files under
+// dir that parse as a YAML mapping setting a top-level config key,
+// keyed by their position.
+func goConfigLiterals(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	topLevel := config.FieldScopes()
+	found := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") {
+			return err
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, p, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			s, err := strconv.Unquote(lit.Value)
+			if err != nil || !setsTopLevelKey(s, topLevel) {
+				return true
+			}
+			found[fset.Position(lit.Pos()).String()] = s
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func setsTopLevelKey(s string, topLevel map[string]string) bool {
+	var root yaml.Node
+	if yaml.Unmarshal([]byte(s), &root) != nil || len(root.Content) == 0 {
+		return false
+	}
+	m := root.Content[0]
+	if m.Kind != yaml.MappingNode || m.Style&yaml.FlowStyle != 0 {
+		return false
+	}
+	for i := 0; i < len(m.Content); i += 2 {
+		if _, ok := topLevel[m.Content[i].Value]; ok {
+			return true
+		}
+	}
+	return false
 }

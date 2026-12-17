@@ -15,7 +15,6 @@ func TestLoadResolvedFillsCredsFromEnvWithoutYaml(t *testing.T) {
 
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(`
-repo: example-app
 env_sources:
   - .env.testing
 databases:
@@ -64,7 +63,6 @@ func TestEnvScopingSourcesOrderingLastWins(t *testing.T) {
 	repo := t.TempDir()
 
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(`
-repo: app
 env_sources:
   - .env.base
   - .env.override
@@ -100,7 +98,6 @@ func TestLoadResolvedYamlPlusEnvPassword(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(`
-repo: app
 env_sources:
   - .env.testing
 connections:

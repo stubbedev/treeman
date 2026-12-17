@@ -1,0 +1,85 @@
+package schema
+
+import (
+	"encoding/json"
+	"testing"
+
+	gjs "github.com/google/jsonschema-go/jsonschema"
+	"go.yaml.in/yaml/v4"
+
+	"github.com/stubbedev/treeman/internal/config"
+)
+
+// TestSchemaAndLoaderAgreeOnKeys feeds the same documents to the
+// generated JSON schema and to the config loader: an editor validating
+// against the schema must accept exactly what the loader accepts.
+func TestSchemaAndLoaderAgreeOnKeys(t *testing.T) {
+	raw, err := Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s gjs.Schema
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatalf("decode the rendered schema: %v", err)
+	}
+	resolved, err := s.Resolve(nil)
+	if err != nil {
+		t.Fatalf("resolve the rendered schema: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		doc    string
+		accept bool
+	}{
+		{"top-level keys", "debounce_ms: 300\nenv_sources: [.env]\n", true},
+		{"misspelt top-level key", "databses: []\n", false},
+		{"removed top-level key", "paratest: {}\n", false},
+		{"nested struct", "worktrees:\n  root: .wt\n", true},
+		{"unknown nested key", "worktrees:\n  roots: .wt\n", false},
+		{"database entry", "databases:\n  - engine: mysql\n    name_template: app_{slug}\n", true},
+		{"removed database key", "databases:\n  - engine: mysql\n    name_template: app_{slug}\n    watch: [db]\n", false},
+		{"hook action", "hooks:\n  checkout:\n    - run: make\n      cwd: app\n", true},
+		{"removed hook trigger", "hooks:\n  on-create-before-engines:\n    - run: make\n", false},
+		{"removed action key", "hooks:\n  checkout:\n    - run: make\n      background: true\n", false},
+		{"file-change match", "hooks:\n  file-change:\n    - match: [migrations]\n      run: make\n", true},
+		{"single connection", "connections:\n  mysql:\n    host: db\n    user: root\n", true},
+		{"single connection typo", "connections:\n  mysql:\n    host: db\n    usr: root\n", false},
+		{"named connections", "connections:\n  postgres:\n    app: {host: db, user: app}\n    bi: postgres://bi@db/bi\n", true},
+		{"named connection typo", "connections:\n  postgres:\n    app: {host: db, usr: app}\n", false},
+		{"connection DSN", "connections:\n  postgres: postgres://app@db/app\n", true},
+		{"unknown family", "connections:\n  mariadb: {host: db}\n", false},
+		{"input mapping", "databases:\n  - engine: mysql\n    name_template: a\n    inputs:\n      - glob: db/*.sql\n        kind: lockfile\n", true},
+		{"input typo", "databases:\n  - engine: mysql\n    name_template: a\n    inputs:\n      - glob: db/*.sql\n        knd: lockfile\n", false},
+		{"dump mapping", "databases:\n  - engine: mysql\n    name_template: a\n    dump: {path: seed.sql, optional: true}\n", true},
+		{"dump typo", "databases:\n  - engine: mysql\n    name_template: a\n    dump: {path: seed.sql, optinal: true}\n", false},
+		{"port spec", "ports:\n  web:\n    range: [8000, 8999]\n", true},
+		{"port spec typo", "ports:\n  web:\n    rnge: [8000, 8999]\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, loadErr := config.Parse([]byte(tc.doc), "doc.yaml")
+			var instance any
+			if err := yaml.Unmarshal([]byte(tc.doc), &instance); err != nil {
+				t.Fatal(err)
+			}
+			schemaErr := resolved.Validate(jsonValue(t, instance))
+			if (loadErr == nil) != tc.accept || (schemaErr == nil) != tc.accept {
+				t.Fatalf("want accept=%v; loader: %v; schema: %v", tc.accept, loadErr, schemaErr)
+			}
+		})
+	}
+}
+
+// jsonValue round-trips a decoded YAML value through JSON, giving the
+// validator the map[string]any / float64 shapes it expects.
+func jsonValue(t *testing.T, v any) any {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out any
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}

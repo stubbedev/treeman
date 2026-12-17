@@ -176,7 +176,6 @@ func TestFwDetect(t *testing.T) {
     markers: ["myframework.config"]
     migration_dirs: ["db/acme"]
     file_pattern: "*.sql"
-    hash_mode: filename
     engine_hint: postgres
 `
 		if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(yaml), 0o644); err != nil {

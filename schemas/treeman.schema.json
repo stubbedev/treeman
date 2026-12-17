@@ -117,8 +117,26 @@
               "additionalProperties": {
                 "$ref": "#/$defs/MysqlConn"
               },
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "host",
+                    "port",
+                    "user",
+                    "password",
+                    "pool_max",
+                    "charset",
+                    "collation",
+                    "container",
+                    "compose_service",
+                    "compose_project",
+                    "container_engine",
+                    "container_network"
+                  ]
+                }
+              },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one"
+              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "MySQL / MariaDB / TiDB connection. Set when any `databases:`\nentry uses one of those engines. Treeman dials this server to\ncreate clones, dump templates."
@@ -132,8 +150,24 @@
               "additionalProperties": {
                 "$ref": "#/$defs/PostgresConn"
               },
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "host",
+                    "port",
+                    "user",
+                    "password",
+                    "pool_max",
+                    "container",
+                    "compose_service",
+                    "compose_project",
+                    "container_engine",
+                    "container_network"
+                  ]
+                }
+              },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one"
+              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "PostgreSQL connection. Required when any `databases:` entry\nuses `engine: postgres` (or the `postgresql` alias)."
@@ -147,8 +181,21 @@
               "additionalProperties": {
                 "$ref": "#/$defs/MongoConn"
               },
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "uri",
+                    "pool_max",
+                    "container",
+                    "compose_service",
+                    "compose_project",
+                    "container_engine",
+                    "container_network"
+                  ]
+                }
+              },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one"
+              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "MongoDB connection. URI form (`mongodb://...`); host/port get\nrewritten at dial time when a `container` ref is set."
@@ -162,8 +209,23 @@
               "additionalProperties": {
                 "$ref": "#/$defs/RedisConn"
               },
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "url",
+                    "pool_max",
+                    "container",
+                    "compose_service",
+                    "compose_project",
+                    "container_engine",
+                    "container_network",
+                    "db_min",
+                    "db_max"
+                  ]
+                }
+              },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one"
+              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "Redis connection. URL form (`redis://...`); ContainerRef\nsemantics match MongoDB."
@@ -177,8 +239,21 @@
               "additionalProperties": {
                 "$ref": "#/$defs/EsConn"
               },
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "url",
+                    "pool_max",
+                    "container",
+                    "compose_service",
+                    "compose_project",
+                    "container_engine",
+                    "container_network"
+                  ]
+                }
+              },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one"
+              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "Elasticsearch / OpenSearch connection. HTTP URL form."
@@ -192,8 +267,24 @@
               "additionalProperties": {
                 "$ref": "#/$defs/S3Conn"
               },
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "endpoint",
+                    "region",
+                    "access_key",
+                    "secret_key",
+                    "use_path_style",
+                    "container",
+                    "compose_service",
+                    "compose_project",
+                    "container_engine",
+                    "container_network"
+                  ]
+                }
+              },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one"
+              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "S3-compatible object storage connection (AWS S3, MinIO, RustFS,\nGarage, Ceph RGW, Backblaze B2, Cloudflare R2, ...). Required when any\n`databases:` entry uses `engine: s3`. One connection serves many\nper-worktree buckets named via the entry's `key_prefix`."
@@ -207,8 +298,15 @@
               "additionalProperties": {
                 "$ref": "#/$defs/SqliteConn"
               },
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "base_dir"
+                  ]
+                }
+              },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one"
+              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "File-backed engines (sqlite / duckdb). Entirely optional — files\nneed no server, so the family works with no connections block at\nall. `base_dir` relocates the per-worktree database files (and\ntheir cached templates) outside the worktree; by default each\nfile lives at its rendered `name_template` path inside the\nworktree."

@@ -81,7 +81,7 @@ databases:
 			doc: `
 connections:
   postgres:
-    app: { uri: "postgres://app@db/app" }
+    app: { host: db, user: app }
 databases:
   - engine: postgres
     name_template: "app_{slug}"

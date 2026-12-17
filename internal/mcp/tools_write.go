@@ -314,8 +314,7 @@ func configWriteTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in configWr
 	}
 	// Validate by parsing before any write so a malformed body
 	// never overwrites a working config.
-	var parsed config.Config
-	if err := yaml.Unmarshal([]byte(in.Body), &parsed); err != nil {
+	if _, err := config.Parse([]byte(in.Body), target); err != nil {
 		return nil, configWriteOut{}, fmt.Errorf("yaml parse: %w", err)
 	}
 	// Reject keys that belong in the other layer at write time (hard scope
@@ -1212,8 +1211,7 @@ func configSetTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in configSetI
 	if err != nil {
 		return nil, configSetOut{}, fmt.Errorf("encode yaml: %w", err)
 	}
-	var validated config.Config
-	if err := yaml.Unmarshal(body, &validated); err != nil {
+	if _, err := config.Parse(body, p); err != nil {
 		return nil, configSetOut{}, fmt.Errorf("validation failed — patched file would not parse as config.Config: %w", err)
 	}
 	// The global config dir may not exist on a first set; repo dirs do.

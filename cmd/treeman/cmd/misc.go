@@ -792,8 +792,7 @@ func applyConfigUnset(p, layer, path string) (body []byte, removed string, err e
 	if err != nil {
 		return nil, "", fmt.Errorf("encode yaml: %w", err)
 	}
-	var validated config.Config
-	if err := yaml.Unmarshal(body, &validated); err != nil {
+	if _, err := config.Parse(body, p); err != nil {
 		return nil, "", fmt.Errorf("validation failed — patched file would not parse as config.Config: %w", err)
 	}
 	return body, decodePrevJSON(prev), nil

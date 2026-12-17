@@ -743,7 +743,7 @@ func TestWtCreateForegroundSurfacesFailure(t *testing.T) {
 	repo := newGitRepo(t)
 	e := newEnv(t)
 	t.Cleanup(func() { stopDaemon(t, e) })
-	writeConfig(t, repo, "connections:\n  mysql: {host: 127.0.0.1, bogus_field: 1}\n")
+	writeConfig(t, repo, "connections:\n  mysql: {host: 127.0.0.1, port: not-a-port}\n")
 
 	done := make(chan cliResult, 1)
 	go func() { done <- e.run(t, repo, "worktree", "create", "feature/x", "--foreground") }()

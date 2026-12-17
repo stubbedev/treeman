@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -18,30 +19,12 @@ import (
 	"github.com/stubbedev/treeman/internal/engine"
 )
 
-// connFieldNames lists the yaml keys a single connection block of type
-// T accepts — the structural test that tells a single connection
-// mapping apart from a named-blocks mapping without trying to decode
-// either. A family key whose mapping contains ANY key outside this set
-// is a named-blocks mapping. The set comes from yamlKeys, which mirrors
-// the decoder's field rules (inline ContainerRef keys included), so it
-// is exactly what T.UnmarshalYAML accepts. openEnded reports that T
-// takes arbitrary keys (an inline catch-all), making every mapping a
-// single block.
-func connFieldNames[T any]() (fields map[string]bool, openEnded bool) {
-	keys, openEnded := yamlKeys(reflect.TypeFor[T]())
-	fields = make(map[string]bool, len(keys))
-	for _, k := range keys {
-		fields[k.Name] = true
-	}
-	return fields, openEnded
-}
-
 // decodeConnUnion fills `single` and/or `named` from one family key's
 // node. Scalars decode as the single form (the conn types accept bare
-// DSN strings); a mapping is single when every key is a field of the
-// conn type, named otherwise.
+// DSN strings); a mapping is single when any of its keys is a field of
+// the conn type, named otherwise.
 func decodeConnUnion[T any](node *yaml.Node, single **T, named *map[string]*T) error {
-	if isSingleConnNode[T](node) {
+	if isSingleConnNode(node, reflect.TypeFor[T]()) {
 		return node.Decode(single)
 	}
 	m := map[string]*T{}
@@ -54,20 +37,48 @@ func decodeConnUnion[T any](node *yaml.Node, single **T, named *map[string]*T) e
 	return nil
 }
 
-func isSingleConnNode[T any](node *yaml.Node) bool {
-	if node.Kind != yaml.MappingNode {
+// isSingleConnNode tells a single connection mapping of conn type t
+// apart from a named-blocks mapping without decoding either: a mapping
+// that sets any key t declares (inline ContainerRef keys included) is a
+// single block, so a misspelt key beside real ones is reported as
+// unknown instead of turning the block into named connections.
+func isSingleConnNode(node *yaml.Node, t reflect.Type) bool {
+	node = dealias(node)
+	if node.Kind != yaml.MappingNode || len(node.Content) == 0 {
 		return true
 	}
-	fields, openEnded := connFieldNames[T]()
+	keys, openEnded := yamlKeys(t)
 	if openEnded {
 		return true
 	}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if !fields[node.Content[i].Value] {
-			return false
+	for key := range mappingPairs(node) {
+		if slices.ContainsFunc(keys, func(k yamlKey) bool { return k.Name == key.Value }) {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+func (*ConnectionsConfig) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	node = dealias(node)
+	if node.Kind != yaml.MappingNode {
+		return
+	}
+	families, _ := yamlKeys(reflect.TypeFor[ConnectionsConfig]())
+	for key, value := range mappingPairs(node) {
+		i := slices.IndexFunc(families, func(f yamlKey) bool { return f.Name == key.Value })
+		if i < 0 {
+			w.unknown(key, at, families)
+			continue
+		}
+		conn := families[i].Field.Type.Elem()
+		family := at.key(key.Value)
+		if isSingleConnNode(value, conn) {
+			w.walk(value, conn, family)
+			continue
+		}
+		w.walk(value, reflect.MapOf(reflect.TypeFor[string](), conn), family)
+	}
 }
 
 // UnmarshalYAML decodes the `connections:` block, routing each family

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/db/engineconn"
@@ -615,8 +614,8 @@ func configDiffTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in configDif
 		return nil, configDiffOut{}, errors.New("body is required")
 	}
 
-	var proposed config.Config
-	if err := yaml.Unmarshal([]byte(in.Body), &proposed); err != nil {
+	proposed, err := config.Parse([]byte(in.Body), "proposed config")
+	if err != nil {
 		return nil, configDiffOut{}, fmt.Errorf("parse proposed config: %w", err)
 	}
 

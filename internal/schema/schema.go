@@ -134,10 +134,29 @@ func injectNamedConnections(s *jsonschema.Schema) {
 			{
 				Type:                 "object",
 				AdditionalProperties: &jsonschema.Schema{Ref: ref},
-				Description:          "Named connection blocks — a `databases[].connection` selector picks one",
+				PropertyNames: &jsonschema.Schema{
+					Not: &jsonschema.Schema{Enum: connFieldNames(s.Definitions[strings.TrimPrefix(ref, "#/$defs/")])},
+				},
+				Description: "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one.",
 			},
 		}
 	}
+}
+
+// connFieldNames lists the field names of a connection block's object
+// form, whether the definition is that object or a oneOf of a DSN
+// string and the object.
+func connFieldNames(def *jsonschema.Schema) []any {
+	var names []any
+	for _, form := range append([]*jsonschema.Schema{def}, def.OneOf...) {
+		if form.Properties == nil {
+			continue
+		}
+		for name := range form.Properties.KeysFromOldest() {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // Render returns the JSON Schema for config.Config as pretty-printed

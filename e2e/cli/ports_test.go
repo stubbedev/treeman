@@ -69,7 +69,6 @@ ports:
   webpack: [3200, 3299]
 patches:
   - file: .env
-    skip_worktree: false
     set:
       OCTANE_PORT: "{port_octane}"
       WEBPACK_PORT: "{port_webpack}"

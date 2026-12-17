@@ -152,7 +152,6 @@ env_sources:
 patches:
   - file: phpunit.xml
     format: phpunit
-    skip_worktree: false
     set:
       DB_DATABASE: app_{slug}
 connections:

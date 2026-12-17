@@ -481,9 +481,9 @@ type ConnectionsConfig struct {
 	//	connections:
 	//	  postgres:
 	//	    app:
-	//	      uri: postgres://app@db-main/app
+	//	      host: db-main
 	//	    analytics:
-	//	      uri: postgres://app@db-reporting/reporting
+	//	      host: db-reporting
 	//	databases:
 	//	  - { engine: postgres, name_template: "app_{slug}", connection: app }
 	//	  - { engine: postgres, name_template: "bi_{slug}", connection: analytics }
@@ -639,8 +639,13 @@ func (c *MysqlConn) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf("mysql connection (line %d): want a DSN string or mapping", node.Line)
 	}
-	type alias MysqlConn
-	return node.Decode((*alias)(c))
+	return node.Decode((*plainMysqlConn)(c))
+}
+
+type plainMysqlConn MysqlConn
+
+func (*MysqlConn) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainMysqlConn](w, node, at)
 }
 
 // JSONSchema for MysqlConn: scalar DSN OR full structured object.
@@ -809,8 +814,13 @@ func (c *PostgresConn) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf("postgres connection (line %d): want a DSN string or mapping", node.Line)
 	}
-	type alias PostgresConn
-	return node.Decode((*alias)(c))
+	return node.Decode((*plainPostgresConn)(c))
+}
+
+type plainPostgresConn PostgresConn
+
+func (*PostgresConn) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainPostgresConn](w, node, at)
 }
 
 // JSONSchema for PostgresConn: scalar DSN OR full structured object.
@@ -853,8 +863,13 @@ func (c *MongoConn) UnmarshalYAML(node *yaml.Node) error {
 		c.URI = node.Value
 		return nil
 	}
-	type alias MongoConn
-	return node.Decode((*alias)(c))
+	return node.Decode((*plainMongoConn)(c))
+}
+
+type plainMongoConn MongoConn
+
+func (*MongoConn) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainMongoConn](w, node, at)
 }
 
 func (MongoConn) JSONSchema() *jsonschema.Schema { return uriOrMap("mongodb", "uri") }
@@ -889,8 +904,13 @@ func (c *RedisConn) UnmarshalYAML(node *yaml.Node) error {
 		c.URL = node.Value
 		return nil
 	}
-	type alias RedisConn
-	return node.Decode((*alias)(c))
+	return node.Decode((*plainRedisConn)(c))
+}
+
+type plainRedisConn RedisConn
+
+func (*RedisConn) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainRedisConn](w, node, at)
 }
 
 // validate checks the db window: bounds must land inside Redis's
@@ -972,8 +992,13 @@ func (c *EsConn) UnmarshalYAML(node *yaml.Node) error {
 		c.URL = node.Value
 		return nil
 	}
-	type alias EsConn
-	return node.Decode((*alias)(c))
+	return node.Decode((*plainEsConn)(c))
+}
+
+type plainEsConn EsConn
+
+func (*EsConn) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainEsConn](w, node, at)
 }
 
 func (EsConn) JSONSchema() *jsonschema.Schema { return uriOrMap("elasticsearch", "url") }
@@ -1028,8 +1053,13 @@ func (c *S3Conn) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf("s3 connection (line %d): want a mapping", node.Line)
 	}
-	type alias S3Conn
-	return node.Decode((*alias)(c))
+	return node.Decode((*plainS3Conn)(c))
+}
+
+type plainS3Conn S3Conn
+
+func (*S3Conn) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainS3Conn](w, node, at)
 }
 
 func (S3Conn) JSONSchema() *jsonschema.Schema {
@@ -1157,11 +1187,16 @@ func (p *PortSpec) UnmarshalYAML(node *yaml.Node) error {
 	case yaml.SequenceNode:
 		return p.Range.UnmarshalYAML(node)
 	case yaml.MappingNode:
-		type alias PortSpec
-		return node.Decode((*alias)(p))
+		return node.Decode((*plainPortSpec)(p))
 	default:
 		return fmt.Errorf("port spec (line %d): want a mapping or [min, max] sequence", node.Line)
 	}
+}
+
+type plainPortSpec PortSpec
+
+func (*PortSpec) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainPortSpec](w, node, at)
 }
 
 // UnmarshalYAML accepts a `[min, max]` two-element sequence.
@@ -1459,22 +1494,12 @@ func (Action) JSONSchema() *jsonschema.Schema {
 	}
 }
 
-var removedActionKeys = map[string]string{
-	"background":   "`background:` is no longer supported — hooks are always async",
-	"steps":        "`steps:` is no longer supported — use `run:` with a list of strings",
-	"in_container": "`in_container:` was removed — rename it to `container:`",
-	"engine":       "`engine:` was removed — rename it to `container_engine:`",
-}
-
 // plainAction is Action without its UnmarshalYAML, so the non-`run`
 // keys decode through yaml.v3's own field rules.
 type plainAction Action
 
 // UnmarshalYAML decodes one action map. Accepts both `run: string`
-// and `run: [string, ...]`. Every key must be one Action declares:
-// the legacy `background:`, `steps:`, `in_container:` and `engine:`
-// keys fail with the rename to make, and any other unknown key fails
-// naming the accepted ones, so a typo never silently drops a setting.
+// and `run: [string, ...]`.
 func (a *Action) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf(
@@ -1482,28 +1507,15 @@ func (a *Action) UnmarshalYAML(node *yaml.Node) error {
 			node.Line,
 		)
 	}
-	keys, _ := yamlKeys(reflect.TypeFor[Action]())
-	accepted := make([]string, 0, len(keys))
-	for _, k := range keys {
-		accepted = append(accepted, k.Name)
-	}
 	var run *yaml.Node
 	rest := *node
 	rest.Content = make([]*yaml.Node, 0, len(node.Content))
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		key := node.Content[i]
-		if msg, removed := removedActionKeys[key.Value]; removed {
-			return fmt.Errorf("action (line %d): %s", key.Line, msg)
-		}
-		if !slices.Contains(accepted, key.Value) {
-			return fmt.Errorf("action (line %d): unknown key %q (expected one of: %s)",
-				key.Line, key.Value, strings.Join(accepted, ", "))
-		}
+	for key, value := range mappingPairs(node) {
 		if key.Value == "run" {
-			run = node.Content[i+1]
+			run = value
 			continue
 		}
-		rest.Content = append(rest.Content, key, node.Content[i+1])
+		rest.Content = append(rest.Content, key, value)
 	}
 	if run == nil {
 		return fmt.Errorf("action (line %d): `run:` is required", node.Line)
@@ -1522,6 +1534,10 @@ func (a *Action) UnmarshalYAML(node *yaml.Node) error {
 	}
 	*a = Action(decoded)
 	return nil
+}
+
+func (*Action) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainAction](w, node, at)
 }
 
 func decodeRun(owner string, run *yaml.Node) ([]string, error) {
@@ -1829,16 +1845,28 @@ const (
 const captureAlwaysName = "always"
 
 func (m *CaptureMode) UnmarshalYAML(node *yaml.Node) error {
-	switch node.Value {
+	value, err := scalarValue("capture", node)
+	if err != nil {
+		return err
+	}
+	switch value {
 	case "", captureAlwaysName:
 		*m = CaptureAlways
 	case string(CaptureAppendOnly):
 		*m = CaptureAppendOnly
 	default:
 		return fmt.Errorf("capture (line %d): want %q or %q, got %q",
-			node.Line, captureAlwaysName, CaptureAppendOnly, node.Value)
+			node.Line, captureAlwaysName, CaptureAppendOnly, value)
 	}
 	return nil
+}
+
+// scalarValue is the value of a node that must be a scalar.
+func scalarValue(owner string, node *yaml.Node) (string, error) {
+	if node.Kind != yaml.ScalarNode {
+		return "", fmt.Errorf("%s (line %d): want a string", owner, node.Line)
+	}
+	return node.Value, nil
 }
 
 func (CaptureMode) JSONSchema() *jsonschema.Schema {
@@ -1892,14 +1920,18 @@ const inputKindMigrationsName = "migrations"
 // else, so a typo fails the config load instead of silently counting a
 // lockfile as a migration.
 func (k *InputKind) UnmarshalYAML(node *yaml.Node) error {
-	switch node.Value {
+	value, err := scalarValue("input kind", node)
+	if err != nil {
+		return err
+	}
+	switch value {
 	case "", inputKindMigrationsName:
 		*k = InputKindMigrations
 	case string(InputKindLockfile):
 		*k = InputKindLockfile
 	default:
 		return fmt.Errorf("input kind (line %d): want %q or %q, got %q",
-			node.Line, inputKindMigrationsName, InputKindLockfile, node.Value)
+			node.Line, inputKindMigrationsName, InputKindLockfile, value)
 	}
 	return nil
 }
@@ -1953,11 +1985,16 @@ func (i *Input) UnmarshalYAML(node *yaml.Node) error {
 		i.Glob = node.Value
 		return nil
 	case yaml.MappingNode:
-		type alias Input
-		return node.Decode((*alias)(i))
+		return node.Decode((*plainInput)(i))
 	default:
 		return fmt.Errorf("input (line %d): want a string or mapping", node.Line)
 	}
+}
+
+type plainInput Input
+
+func (*Input) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainInput](w, node, at)
 }
 
 // FilteredAction is an Action with an optional `match:` that
@@ -2006,12 +2043,11 @@ func (f *FilteredAction) UnmarshalYAML(node *yaml.Node) error {
 	}
 	rest := *node
 	rest.Content = make([]*yaml.Node, 0, len(node.Content))
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value != "match" {
-			rest.Content = append(rest.Content, node.Content[i], node.Content[i+1])
+	for key, v := range mappingPairs(node) {
+		if key.Value != "match" {
+			rest.Content = append(rest.Content, key, v)
 			continue
 		}
-		v := node.Content[i+1]
 		switch v.Kind {
 		case yaml.ScalarNode:
 			if v.Value != "" {
@@ -2030,6 +2066,17 @@ func (f *FilteredAction) UnmarshalYAML(node *yaml.Node) error {
 		}
 	}
 	return f.Action.UnmarshalYAML(&rest)
+}
+
+// filteredActionKeys declares the keys of a FilteredAction mapping:
+// `match` plus every Action key.
+type filteredActionKeys struct {
+	Match       []string `yaml:"match"`
+	plainAction `         yaml:",inline"`
+}
+
+func (*FilteredAction) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[filteredActionKeys](w, node, at)
 }
 
 // Matches reports whether this action's label filter accepts an
@@ -2093,19 +2140,24 @@ func (s *Step) UnmarshalYAML(node *yaml.Node) error {
 		return fmt.Errorf("step (line %d): want a mapping with `run:`", node.Line)
 	}
 	rest := *node
-	rest.Content = slices.Clone(node.Content)
-	for i := 0; i+1 < len(rest.Content); i += 2 {
-		if rest.Content[i].Value != "run" {
-			continue
+	rest.Content = make([]*yaml.Node, 0, len(node.Content))
+	for key, value := range mappingPairs(node) {
+		if key.Value == "run" {
+			cmds, err := decodeRun("step", value)
+			if err != nil {
+				return err
+			}
+			value = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ChainCommands(cmds)}
 		}
-		cmds, err := decodeRun("step", rest.Content[i+1])
-		if err != nil {
-			return err
-		}
-		rest.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ChainCommands(cmds)}
+		rest.Content = append(rest.Content, key, value)
 	}
-	type alias Step
-	return rest.Decode((*alias)(s))
+	return rest.Decode((*plainStep)(s))
+}
+
+type plainStep Step
+
+func (*Step) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainStep](w, node, at)
 }
 
 func (Step) JSONSchemaExtend(s *jsonschema.Schema) {
@@ -2154,6 +2206,15 @@ func (l *DumpList) UnmarshalYAML(node *yaml.Node) error {
 	default:
 		return fmt.Errorf("dump (line %d): want a string, mapping, or sequence", node.Line)
 	}
+}
+
+func (*DumpList) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	node = dealias(node)
+	if node.Kind != yaml.SequenceNode {
+		w.walk(node, reflect.TypeFor[DumpSpec](), at)
+		return
+	}
+	w.walk(node, reflect.TypeFor[[]DumpSpec](), at)
 }
 
 // JSONSchema documents the polymorphic shape (string / mapping / array).
@@ -2249,11 +2310,16 @@ func (d *DumpSpec) UnmarshalYAML(node *yaml.Node) error {
 		d.Path = node.Value
 		return nil
 	case yaml.MappingNode:
-		type alias DumpSpec
-		return node.Decode((*alias)(d))
+		return node.Decode((*plainDumpSpec)(d))
 	default:
 		return fmt.Errorf("dump (line %d): want a string or mapping", node.Line)
 	}
+}
+
+type plainDumpSpec DumpSpec
+
+func (*DumpSpec) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainDumpSpec](w, node, at)
 }
 
 // TestClonesSpec — `test_clones:` sub-block. Used by every parallel
@@ -2437,8 +2503,8 @@ func LoadGlobal() (Config, error) {
 // (databases, patches, hooks, main_worktree, env_sources) in the
 // user-global config. `scope:"both"` keys are allowed in either. `layer`
 // is "global" or "repo". Missing/empty files pass. Unknown keys are left
-// to the decoder (KnownFields is off, so they're ignored) — this only
-// polices placement of recognised keys.
+// to the decoder, which rejects them — this only polices placement of
+// recognised keys.
 //
 // This is a hard break: there is no flag to relax it. The layered merge
 // makes a misplaced key silently inert (e.g. a repo `daemon:` block the
@@ -2530,8 +2596,7 @@ func LoadLayered(repoRoot string) (Config, error) {
 		return cfg, err
 	}
 	if repoRoot != "" {
-		for _, name := range []string{".treeman.yaml", ".treeman.local.yaml"} {
-			p := filepath.Join(repoRoot, name)
+		for _, p := range repoLayerFiles(repoRoot) {
 			if err := checkLayerScope(p, "repo"); err != nil {
 				return cfg, err
 			}
@@ -2551,10 +2616,7 @@ func LoadLayeredForWorktree(mainRoot, wtRoot string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	repoFiles := []string{
-		filepath.Join(mainRoot, ".treeman.yaml"),
-		filepath.Join(mainRoot, ".treeman.local.yaml"),
-	}
+	repoFiles := repoLayerFiles(mainRoot)
 	// Hierarchical fragments (#66): a monorepo subdir may carry its
 	// own .treeman.yaml. It applies ONLY to worktrees under that
 	// subdir — the directory location is the scope filter — so the
@@ -2598,7 +2660,6 @@ func fragmentPaths(mainRoot, wtRoot string) []string {
 }
 
 func finishLoad(cfg *Config) error {
-	normaliseAliases(cfg)
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("config invalid: %w", err)
 	}
@@ -2610,53 +2671,159 @@ func finishLoad(cfg *Config) error {
 	return nil
 }
 
-// normaliseAliases collapses deprecated YAML keys onto their
-// canonical fields after the layered merge completes. Currently a
-// no-op; kept as a hook for future renames so the LoadLayered
-// surface doesn't churn each time.
-func normaliseAliases(cfg *Config) {}
+// mergeYAMLFile decodes the file at path, and the fragments it
+// includes, over cfg. A missing file merges nothing.
+func mergeYAMLFile(cfg *Config, path string) error {
+	return visitDocuments(path, func(d document) error { return d.decodeInto(cfg) })
+}
 
-func mergeYAMLFile(cfg *Config, path string, seen ...string) error {
-	b, err := os.ReadFile(path)
+// Parse decodes one config body on its own, with the loader's
+// strictness; label names the body in errors.
+func Parse(body []byte, label string) (Config, error) {
+	var cfg Config
+	d, err := parseDocument(label, body)
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, d.decodeInto(&cfg)
+}
+
+// UnknownKeysInFile lists every unknown key of the config file at path
+// and of the fragments it includes, so all of them can be reported at
+// once. A missing file has none.
+func UnknownKeysInFile(path string) ([]UnknownKey, error) {
+	var found []UnknownKey
+	err := visitDocuments(path, func(d document) error {
+		found = append(found, d.unknownKeys()...)
+		return nil
+	})
+	return found, err
+}
+
+// LayerFiles lists the config files LoadLayered merges for repoRoot,
+// in merge order: the global config, then the repo's own two layers.
+func LayerFiles(repoRoot string) []string {
+	var files []string
+	if g, ok := globalConfigPath(); ok {
+		files = append(files, g)
+	}
+	return append(files, repoLayerFiles(repoRoot)...)
+}
+
+func repoLayerFiles(repoRoot string) []string {
+	return []string{
+		filepath.Join(repoRoot, ".treeman.yaml"),
+		filepath.Join(repoRoot, ".treeman.local.yaml"),
+	}
+}
+
+// document is one parsed config file; root is nil for an empty file.
+type document struct {
+	path string
+	root *yaml.Node
+}
+
+func parseDocument(path string, body []byte) (document, error) {
+	d := document{path: path}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return d, nil
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(body, &root); err != nil {
+		return d, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if len(root.Content) > 0 {
+		d.root = &root
+	}
+	return d, nil
+}
+
+// visitDocuments calls visit on every document the file at path
+// merges: its includes first, depth-first (the including file
+// overrides the fragment, same later-wins semantics as the layer
+// stack), then the file itself. Include paths are relative to the
+// including file; a cycle is an error.
+func visitDocuments(path string, visit func(document) error) error {
+	return visitDocumentChain(filepath.Clean(path), []string{filepath.Clean(path)}, visit)
+}
+
+func visitDocumentChain(path string, chain []string, visit func(document) error) error {
+	body, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("read %s: %w", path, err)
 	}
-	if len(bytes.TrimSpace(b)) == 0 {
-		return nil
+	d, err := parseDocument(path, body)
+	if err != nil {
+		return err
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(b))
-	dec.KnownFields(false)
-	// First pass: peel off `include:` only, so includes merge
-	// depth-first BEFORE this file's own keys (the including file
-	// overrides the fragment, same later-wins semantics as the layer
-	// stack). Paths are relative to the including file; the seen-set
-	// breaks cycles.
-	var shim struct {
-		Include []string `yaml:"include"`
+	includes, err := d.includes()
+	if err != nil {
+		return err
 	}
-	if err := yaml.Unmarshal(b, &shim); err != nil {
-		return fmt.Errorf("parse includes in %s: %w", path, err)
-	}
-	for _, inc := range shim.Include {
-		if !filepath.IsAbs(inc) {
-			inc = filepath.Join(filepath.Dir(path), inc)
-		}
-		inc = filepath.Clean(inc)
-		if slices.Contains(seen, inc) {
+	for _, inc := range includes {
+		if slices.Contains(chain, inc) {
 			return fmt.Errorf("include cycle: %s already in the chain", inc)
 		}
-		if err := mergeYAMLFile(cfg, inc, append(seen, inc)...); err != nil {
+		if err := visitDocumentChain(inc, append(slices.Clip(chain), inc), visit); err != nil {
 			return err
 		}
 	}
-	// Second pass: the file's own keys, decoded straight into cfg —
-	// identical to the pre-include behavior (custom unmarshalers see
-	// the raw nodes).
-	if err := dec.Decode(cfg); err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
+	return visit(d)
+}
+
+// includes reads the document's `include:` list straight from its
+// node, resolved against the document's directory.
+func (d document) includes() ([]string, error) {
+	if d.root == nil {
+		return nil, nil
+	}
+	top := dealias(d.root.Content[0])
+	if top.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	var out []string
+	for key, value := range mappingPairs(top) {
+		if key.Value != includeKey {
+			continue
+		}
+		var incs []string
+		if err := value.Load(&incs); err != nil {
+			return nil, fmt.Errorf("parse includes in %s: %w", d.path, err)
+		}
+		for _, inc := range incs {
+			if !filepath.IsAbs(inc) {
+				inc = filepath.Join(filepath.Dir(d.path), inc)
+			}
+			out = append(out, filepath.Clean(inc))
+		}
+	}
+	return out, nil
+}
+
+const includeKey = "include"
+
+func (d document) unknownKeys() []UnknownKey {
+	if d.root == nil {
+		return nil
+	}
+	return unknownKeys(d.path, d.root)
+}
+
+// decodeInto decodes the document's own keys over cfg. Every key must
+// be one its type declares: unknown keys fail the decode, all of them
+// listed.
+func (d document) decodeInto(cfg *Config) error {
+	if d.root == nil {
+		return nil
+	}
+	if keys := d.unknownKeys(); len(keys) > 0 {
+		return &UnknownKeysError{Keys: keys}
+	}
+	if err := d.root.Load(cfg, yaml.WithKnownFields()); err != nil {
+		return fmt.Errorf("parse %s: %w", d.path, err)
 	}
 	return nil
 }
