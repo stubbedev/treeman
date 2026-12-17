@@ -55,6 +55,7 @@ func Reflect() *jsonschema.Schema {
 	injectNamedConnections(s)
 	injectIDKeys(s, "stores", "ports", "setup")
 	injectKeyPattern(s, "services", config.ServiceIDPattern.String())
+	injectNullableEntries(s)
 	return s
 }
 
@@ -72,6 +73,33 @@ func injectKeyPattern(s *jsonschema.Schema, name, pattern string) {
 		panic("schema: the Config schema has no " + name + " property")
 	}
 	prop.PropertyNames = &jsonschema.Schema{Type: "string", Pattern: pattern}
+}
+
+// injectNullableEntries lets every keyed-collection map accept a null
+// value, the YAML spelling that removes an entry inherited from an
+// earlier config layer.
+func injectNullableEntries(s *jsonschema.Schema) {
+	if s.Properties == nil {
+		return
+	}
+	for _, name := range config.KeyedCollections() {
+		prop, ok := s.Properties.Get(name)
+		if !ok {
+			panic("schema: the Config schema has no " + name + " property")
+		}
+		if prop.AdditionalProperties == nil {
+			panic("schema: the " + name + " property has no additionalProperties")
+		}
+		prop.AdditionalProperties = &jsonschema.Schema{
+			AnyOf: []*jsonschema.Schema{
+				prop.AdditionalProperties,
+				{
+					Type:        "null",
+					Description: "Remove an entry inherited from an earlier config layer.",
+				},
+			},
+		}
+	}
 }
 
 // injectEngineEnum overwrites `stores.<id>.engine`'s enum with the

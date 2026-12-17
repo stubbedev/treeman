@@ -95,8 +95,8 @@ func TestConfigOverrideLoaders(t *testing.T) {
 			if loader.name != "global" {
 				repoFile := filepath.Join(repo, ".treeman.yaml")
 				writePathConfig(t, repoFile, "stores:\n  app: {engine: mysql, name: 'repo_{slug}'}\n")
-				if got, err := loadedStoreName(loader.load, repo, wt); err != nil || got != "repo_{slug}" {
-					t.Fatalf("repo file over explicit config: %q, %v", got, err)
+				if got, err := loadedStoreName(loader.load, repo, wt); err != nil || got != "explicit_{slug}" {
+					t.Fatalf("explicit config over repo file: %q, %v", got, err)
 				}
 				writePathConfig(t, repoFile, "")
 			}
@@ -141,9 +141,17 @@ func checkOverridePrecedence(t *testing.T, load func(string, string) (Config, er
 		files = append(files, filepath.Join(wt, ".treeman.local.yaml"))
 	}
 	for i, file := range files {
-		writePathConfig(t, file, "debounce_ms: "+[]string{"202", "303", "404"}[i]+"\n")
-		if cfg, err := load(repo, wt); err != nil || cfg.DebounceMs != uint64((i+2)*101) {
-			t.Fatalf("precedence %s: %d, %v", file, cfg.DebounceMs, err)
+		writePathConfig(
+			t,
+			file,
+			"debounce_ms: "+[]string{"202", "303", "404"}[i]+"\nworktrees:\n  root: .wt"+[]string{"1", "2", "3"}[i]+"\n",
+		)
+		cfg, err := load(repo, wt)
+		if err != nil || cfg.DebounceMs != 101 {
+			t.Fatalf("explicit precedence over %s: %d, %v", file, cfg.DebounceMs, err)
+		}
+		if cfg.Worktrees.Root != ".wt"+[]string{"1", "2", "3"}[i] {
+			t.Fatalf("repo precedence %s: root = %q, err %v", file, cfg.Worktrees.Root, err)
 		}
 	}
 }

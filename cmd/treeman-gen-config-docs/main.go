@@ -66,7 +66,7 @@ func writeLayers(b *strings.Builder, root *jsonschema.Schema, scopes map[string]
 		"2. **Per-repo** — `<repo>/.treeman.yaml` (plus an optional git-ignored `.treeman.local.yaml` overlay). Project-specific settings.\n\n",
 	)
 	b.WriteString(
-		"Later layers override earlier ones. Each top-level key has a **scope** that determines which file it may appear in — a key in the wrong file is a hard error at load time (no flag relaxes it):\n\n",
+		"Later layers override earlier ones: mappings merge per key (a `null` entry removes an inherited entry), while lists replace wholesale. Each top-level key has a **scope** that determines which file it may appear in — a key in the wrong file is a hard error at load time (no flag relaxes it):\n\n",
 	)
 	b.WriteString("- **global** — only valid in the user-global config.\n")
 	b.WriteString("- **repo** — only valid in a repo `.treeman.yaml`.\n")
@@ -181,10 +181,10 @@ func exampleNode(s *jsonschema.Schema, root *jsonschema.Schema, depth int, seen 
 			return m
 		}
 		// Map type (additionalProperties is a schema): show one entry.
-		if s.AdditionalProperties != nil && (s.AdditionalProperties.Ref != "" || s.AdditionalProperties.Type != "") {
+		if entry := mapValueSchema(s.AdditionalProperties); entry != nil && (entry.Ref != "" || entry.Type != "") {
 			m.Content = append(m.Content,
 				scalar("<name>"),
-				exampleNode(s.AdditionalProperties, root, depth+1, seen))
+				exampleNode(entry, root, depth+1, seen))
 			return m
 		}
 		// Empty object — flow style so it renders as `{}`.
@@ -280,8 +280,8 @@ func typeLabel(s *jsonschema.Schema) string {
 		return defLink(s.Ref)
 	case s.Type == "array" && s.Items != nil:
 		return "array of " + typeLabel(s.Items)
-	case s.Type == "object" && s.AdditionalProperties != nil && s.AdditionalProperties.Ref != "":
-		return "map of name → " + defLink(s.AdditionalProperties.Ref)
+	case s.Type == "object" && mapValueSchema(s.AdditionalProperties) != nil && mapValueSchema(s.AdditionalProperties).Ref != "":
+		return "map of name → " + defLink(mapValueSchema(s.AdditionalProperties).Ref)
 	case len(s.OneOf) > 0:
 		return "one of: " + joinLabels(s.OneOf)
 	case len(s.AnyOf) > 0:
@@ -291,6 +291,15 @@ func typeLabel(s *jsonschema.Schema) string {
 	default:
 		return "object"
 	}
+}
+
+// mapValueSchema unwraps a nullable map entry schema down to the value
+// shape, so docs render the map's element type.
+func mapValueSchema(s *jsonschema.Schema) *jsonschema.Schema {
+	if s != nil && len(s.AnyOf) > 0 {
+		return s.AnyOf[0]
+	}
+	return s
 }
 
 func joinLabels(schemas []*jsonschema.Schema) string {

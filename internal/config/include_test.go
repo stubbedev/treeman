@@ -10,8 +10,9 @@ import (
 // TestIncludeMergesFragment pins the #78 acceptance criteria: a repo
 // config with `include: [shared/dbs.yaml]` loads IDENTICAL stores
 // to an inlined copy, the including file's own store of the same id
-// wins over the fragment's while other ids add to it, includes merge before the file's keys, and a cycle errors
-// instead of looping.
+// overrides the fields it sets while keeping the fragment's others,
+// other ids add to it, includes merge before the file's keys, and a
+// cycle errors instead of looping.
 func TestIncludeMergesFragment(t *testing.T) {
 	dir := t.TempDir()
 	write := func(rel, body string) {
@@ -53,7 +54,7 @@ func TestIncludeMergesFragment(t *testing.T) {
 		t.Errorf("included != inlined:\n%+v\n%+v", included.Stores, inlined.Stores)
 	}
 
-	// The including file's own store replaces the fragment's store of
+	// The including file overrides fields of the fragment's store of
 	// the same id; a store under another id is added beside it.
 	write(
 		".treeman.yaml",
@@ -63,8 +64,8 @@ func TestIncludeMergesFragment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadLayered override: %v", err)
 	}
-	if got := overridden.Stores["app"]; got.Engine != "postgres" || got.Name != "override_{slug}" || got.Per != PerWorktree {
-		t.Errorf("including file should replace the fragment's app store, got %+v", got)
+	if got := overridden.Stores["app"]; got.Engine != "postgres" || got.Name != "override_{slug}" || got.Per != PerBranch {
+		t.Errorf("including file should merge into the fragment's app store, got %+v", got)
 	}
 	if got := overridden.StoreIDs(); !reflect.DeepEqual(got, []string{"app", "cache"}) {
 		t.Errorf("store ids = %v, want [app cache]", got)

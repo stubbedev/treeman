@@ -97,6 +97,62 @@ func TestLockRepoDifferentReposParallelise(t *testing.T) {
 	}
 }
 
+func TestConfigReloaderWatchesGlobalConfigPathDirectory(t *testing.T) {
+	home, xdg := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("TREEMAN_CONFIG", "")
+	st := newTestState(t)
+	cr, err := NewConfigReloader(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cr.fsw.Close() })
+	gp, ok := config.GlobalConfigPath()
+	if !ok {
+		t.Fatal("no global config path")
+	}
+	wantDir := watchPath(filepath.Dir(gp))
+	hardcodedDir := filepath.Join(home, ".config", "treeman")
+	cr.mu.Lock()
+	got := cr.dirRefs[wantDir]
+	hardcoded := cr.dirRefs[hardcodedDir]
+	cr.mu.Unlock()
+	if got == 0 {
+		t.Errorf("global config dir %s is not watched", wantDir)
+	}
+	if hardcoded != 0 {
+		t.Errorf("reloader watched hard-coded %s instead of GlobalConfigPath %s", hardcodedDir, wantDir)
+	}
+}
+
+func TestReloadTriggeredByIncludedFragmentEdit(t *testing.T) {
+	f := newReloadFixture(t)
+	frag := filepath.Join(f.repo, "shared.yaml")
+	f.write(t, frag, "debounce_ms: 101\n")
+	f.write(t, filepath.Join(f.repo, ".treeman.yaml"), "include: [shared.yaml]\n")
+	f.cr.AddRepo(f.repo)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		f.cr.loop(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	f.write(t, frag, "debounce_ms: 202\n")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.cancelled.Load() > 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("editing an included fragment did not trigger a config reload")
+}
+
 func TestReloadAllResizesLifecycleSlots(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

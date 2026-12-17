@@ -2,7 +2,6 @@ package resolve
 
 import (
 	"os"
-	"path/filepath"
 	"sync"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -17,9 +16,10 @@ import (
 // invalidates on the next lookup instead of serving stale
 // credentials until a YAML touch or daemon restart.
 type cacheEntry struct {
-	cfg       config.Config
-	stamps    map[string]int64
-	envStamps map[string]int64
+	cfg        config.Config
+	globalPath string
+	stamps     map[string]int64
+	envStamps  map[string]int64
 }
 
 // configCache memoises LoadResolved / LoadResolvedForWorktree by
@@ -42,31 +42,10 @@ func configCacheKey(mainRoot, wtRoot string) string {
 	return mainRoot + "\x00" + wtRoot
 }
 
-// candidateYAMLFiles returns every YAML path that LoadLayered* may
-// consume for the given (mainRoot, wtRoot). Order is irrelevant —
-// the caller stats each and compares mtimes against the cached
-// fingerprint. A file's absence is recorded as mtime 0; cache stays
-// valid as long as the file remains absent.
-func candidateYAMLFiles(mainRoot, wtRoot string) []string {
-	var out []string
-	if path, ok := config.GlobalConfigPath(); ok {
-		out = append(out, path)
-	}
-	if mainRoot != "" {
-		out = append(out,
-			filepath.Join(mainRoot, ".treeman.yaml"),
-			filepath.Join(mainRoot, ".treeman.local.yaml"),
-		)
-	}
-	if wtRoot != "" && wtRoot != mainRoot {
-		out = append(out, filepath.Join(wtRoot, ".treeman.local.yaml"))
-	}
-	return out
-}
-
 // stampYAMLFiles returns the current mtime fingerprint for the
-// candidate set. Missing files contribute 0 — that's a valid state
-// that should not generate spurious cache misses.
+// paths. Missing files contribute 0 — that's a valid state that
+// should not generate spurious cache misses, while a file appearing
+// or disappearing changes its stamp and invalidates the entry.
 func stampYAMLFiles(paths []string) map[string]int64 {
 	stamps := make(map[string]int64, len(paths))
 	for _, p := range paths {
@@ -96,29 +75,30 @@ func stampsEqual(a, b map[string]int64) bool {
 // loadResolvedCached is the cache-fronted implementation shared by
 // LoadResolved and LoadResolvedForWorktree. `loader` rebuilds from
 // scratch on miss.
-func loadResolvedCached(mainRoot, wtRoot string, loader func() (config.Config, error)) (config.Config, error) {
+func loadResolvedCached(mainRoot, wtRoot string, loader func() (config.Config, []string, error)) (config.Config, error) {
 	key := configCacheKey(mainRoot, wtRoot)
-	paths := candidateYAMLFiles(mainRoot, wtRoot)
-	current := stampYAMLFiles(paths)
 
 	configCacheMu.RLock()
 	entry, ok := configCache[key]
 	configCacheMu.RUnlock()
-	if ok && stampsEqual(entry.stamps, current) &&
+	globalPath, _ := config.GlobalConfigPath()
+	if ok && entry.globalPath == globalPath &&
+		stampsEqual(entry.stamps, stampYAMLFiles(mapKeys(entry.stamps))) &&
 		stampsEqual(entry.envStamps, stampYAMLFiles(mapKeys(entry.envStamps))) {
 		return entry.cfg, nil
 	}
 
-	cfg, err := loader()
+	cfg, files, err := loader()
 	if err != nil {
 		return cfg, err
 	}
 	envPaths := envSourcePaths(envRootsFor(mainRoot, wtRoot), cfg.EnvSources)
 	configCacheMu.Lock()
 	configCache[key] = &cacheEntry{
-		cfg:       cfg,
-		stamps:    current,
-		envStamps: stampYAMLFiles(envPaths),
+		cfg:        cfg,
+		globalPath: globalPath,
+		stamps:     stampYAMLFiles(files),
+		envStamps:  stampYAMLFiles(envPaths),
 	}
 	configCacheMu.Unlock()
 	return cfg, nil

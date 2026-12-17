@@ -180,6 +180,7 @@ type Config struct {
 	Notifications NotificationsConfig `yaml:"notifications,omitempty" scope:"global"`
 
 	redisDBRange slug.RedisDBRange
+	load         *loadState
 }
 
 // StatusConfig configures `treeman status` — the bar/waybar widget
@@ -2962,32 +2963,53 @@ type CustomFramework struct {
 	RollbackEnv map[string]string `yaml:"rollback_env,omitempty"`
 }
 
+const (
+	layerGlobal = "global"
+	layerRepo   = "repo"
+)
+
 // LoadGlobal returns the user-global config alone (no repo or
 // repo-local overlay). Used by the daemon at startup to read fields
 // that need to be live before any repo is known — the daemon: block. Missing global file → defaults-only Config.
 //
-// An explicit config (`--config` / TREEMAN_CONFIG) is exempt from the
-// global-layer scope check: it is chosen per invocation, so it may also
-// carry repo-scoped keys (stores, patches, hooks, …) for a checkout
-// that has no `.treeman.yaml` of its own, e.g. a CI build. The repo's
-// `.treeman.yaml` and `.treeman.local.yaml` still load on top of it.
+// An explicit config (`--config` / TREEMAN_CONFIG) replaces the global
+// file for this standalone load and is exempt from the global-layer
+// scope check: it is chosen per invocation, so it may also carry
+// repo-scoped keys (stores, patches, hooks, …) for a checkout that has
+// no `.treeman.yaml` of its own, e.g. a CI build. The layered loaders
+// read the regular global file first, then the repo layers, and merge
+// the explicit config last.
 func LoadGlobal() (Config, error) {
-	var cfg Config
-	g, ok := globalConfigPath()
-	if ok {
-		if explicitGlobalConfigPath() == "" {
-			if err := checkLayerScope(g, "global"); err != nil {
-				return cfg, err
-			}
-		} else if _, err := os.Stat(g); err != nil {
-			return cfg, fmt.Errorf("explicit config %s: %w", g, err)
-		}
-		if err := mergeYAMLFile(&cfg, g); err != nil {
-			return cfg, err
+	cfg, _, err := LoadGlobalFiles()
+	return cfg, err
+}
+
+// LoadGlobalFiles is LoadGlobal plus the config files it read, for
+// cache invalidation and config watching.
+func LoadGlobalFiles() (cfg Config, files []string, err error) {
+	defer func() { cfg.load = nil }()
+	g, ok := GlobalConfigPath()
+	if !ok {
+		applyDefaults(&cfg)
+		return cfg, nil, nil
+	}
+	layer := layerGlobal
+	if explicitGlobalConfigPath() != "" {
+		layer = ""
+		if _, statErr := os.Stat(g); statErr != nil {
+			return cfg, []string{filepath.Clean(g)}, fmt.Errorf("explicit config %s: %w", g, statErr)
 		}
 	}
+	if layer == "" {
+		files, err = mergeYAMLFile(&cfg, g)
+	} else {
+		files, err = mergeYAMLFileScoped(&cfg, g, layer)
+	}
+	if err != nil {
+		return cfg, files, err
+	}
 	applyDefaults(&cfg)
-	return cfg, nil
+	return cfg, files, nil
 }
 
 // checkLayerScope hard-rejects top-level keys that don't belong in the
@@ -3065,49 +3087,117 @@ func CheckKeyInLayer(key, layer string) error {
 }
 
 func otherLayer(layer string) string {
-	if layer == "global" {
-		return "repo"
+	if layer == layerGlobal {
+		return layerRepo
 	}
-	return "global"
+	return layerGlobal
 }
 
 // scopeHint points the user at the right file for a misplaced key.
 func scopeHint(scope string) string {
-	if scope == "global" {
-		gp, _ := globalConfigPath()
+	if scope == layerGlobal {
+		gp, _ := defaultGlobalConfigPath()
 		return "move it to " + gp + " (or run `treeman init --global`)"
 	}
 	return "move it to the repo's .treeman.yaml"
 }
 
+type configLayer struct {
+	path  string
+	scope string
+}
+
+func checkExplicitConfig() (string, error) {
+	explicit := explicitGlobalConfigPath()
+	if explicit == "" {
+		return "", nil
+	}
+	if _, err := os.Stat(explicit); err != nil {
+		return filepath.Clean(explicit), fmt.Errorf("explicit config %s: %w", explicit, err)
+	}
+	return explicit, nil
+}
+
+func loadLayers(cfg *Config, layers []configLayer) ([]string, error) {
+	var files []string
+	for _, layer := range layers {
+		var more []string
+		var err error
+		if layer.scope == "" {
+			more, err = mergeYAMLFile(cfg, layer.path)
+		} else {
+			more, err = mergeYAMLFileScoped(cfg, layer.path, layer.scope)
+		}
+		files = append(files, more...)
+		if err != nil {
+			return files, err
+		}
+	}
+	return files, nil
+}
+
 // LoadLayered reads global + repo + repo-local YAML files into a
-// merged Config. Later layers override earlier. Missing files are
-// ignored.
+// merged Config. Later layers override earlier: mapping keys merge
+// recursively, while scalars and sequences replace. An explicit
+// `--config` / TREEMAN_CONFIG layer merges last, after the repo layers.
+// Missing files are ignored.
 func LoadLayered(repoRoot string) (Config, error) {
-	cfg, err := LoadGlobal()
+	cfg, _, err := LoadLayeredFiles(repoRoot)
+	return cfg, err
+}
+
+// LoadLayeredFiles is LoadLayered plus the config files it read, for
+// cache invalidation and config watching.
+func LoadLayeredFiles(repoRoot string) (cfg Config, files []string, err error) {
+	defer func() { cfg.load = nil }()
+	explicit, err := checkExplicitConfig()
 	if err != nil {
-		return cfg, err
+		if explicit != "" {
+			files = append(files, explicit)
+		}
+		return cfg, files, err
+	}
+	var layers []configLayer
+	if g, ok := defaultGlobalConfigPath(); ok {
+		layers = append(layers, configLayer{path: g, scope: layerGlobal})
 	}
 	if repoRoot != "" {
 		for _, p := range repoLayerFiles(repoRoot) {
-			if err := checkLayerScope(p, "repo"); err != nil {
-				return cfg, err
-			}
-			if err := mergeYAMLFile(&cfg, p); err != nil {
-				return cfg, err
-			}
+			layers = append(layers, configLayer{path: p, scope: layerRepo})
 		}
 	}
-	return cfg, finishLoad(&cfg)
+	if explicit != "" {
+		layers = append(layers, configLayer{path: explicit})
+	}
+	files, err = loadLayers(&cfg, layers)
+	if err != nil {
+		return cfg, files, err
+	}
+	return cfg, files, finishLoad(&cfg)
 }
 
 // LoadLayeredForWorktree mirrors LoadLayered but also overlays the
 // worktree's own `.treeman.local.yaml` plus any hierarchical
 // fragments. Used by the daemon's per-worktree fanout.
 func LoadLayeredForWorktree(mainRoot, wtRoot string) (Config, error) {
-	cfg, err := LoadGlobal()
+	cfg, _, err := LoadLayeredForWorktreeFiles(mainRoot, wtRoot)
+	return cfg, err
+}
+
+// LoadLayeredForWorktreeFiles is LoadLayeredForWorktree plus the
+// config files it read, for cache invalidation and config watching.
+func LoadLayeredForWorktreeFiles(mainRoot, wtRoot string) (cfg Config, files []string, err error) {
+	defer func() { cfg.load = nil }()
+	explicit, err := checkExplicitConfig()
 	if err != nil {
-		return cfg, err
+		if explicit != "" {
+			files = append(files, explicit)
+		}
+		return cfg, files, err
+	}
+	var layers []configLayer
+	if g, ok := defaultGlobalConfigPath(); ok {
+		layers = append(layers, configLayer{path: g, scope: layerGlobal})
 	}
 	repoFiles := repoLayerFiles(mainRoot)
 	// Hierarchical fragments (#66): a monorepo subdir may carry its
@@ -3121,14 +3211,16 @@ func LoadLayeredForWorktree(mainRoot, wtRoot string) (Config, error) {
 		repoFiles = append(repoFiles, filepath.Join(wtRoot, ".treeman.local.yaml"))
 	}
 	for _, p := range repoFiles {
-		if err := checkLayerScope(p, "repo"); err != nil {
-			return cfg, err
-		}
-		if err := mergeYAMLFile(&cfg, p); err != nil {
-			return cfg, err
-		}
+		layers = append(layers, configLayer{path: p, scope: layerRepo})
 	}
-	return cfg, finishLoad(&cfg)
+	if explicit != "" {
+		layers = append(layers, configLayer{path: explicit})
+	}
+	files, err = loadLayers(&cfg, layers)
+	if err != nil {
+		return cfg, files, err
+	}
+	return cfg, files, finishLoad(&cfg)
 }
 
 // fragmentPaths returns a `.treeman.yaml` path for every directory
@@ -3165,10 +3257,250 @@ func finishLoad(cfg *Config) error {
 	return nil
 }
 
-// mergeYAMLFile decodes the file at path, and the fragments it
-// includes, over cfg. A missing file merges nothing.
-func mergeYAMLFile(cfg *Config, path string) error {
-	return visitDocuments(path, func(d document) error { return d.decodeInto(cfg) })
+// loadState accumulates the raw YAML mappings of every layer merged
+// into one config so mapping values merge per key recursively across
+// files. It lives on Config only while a load is in flight.
+type loadState struct {
+	root  *yaml.Node
+	files []string
+	seen  map[string]struct{}
+}
+
+func (s *loadState) recordFile(path string) {
+	if s.seen == nil {
+		s.seen = map[string]struct{}{}
+	}
+	if _, ok := s.seen[path]; ok {
+		return
+	}
+	s.seen[path] = struct{}{}
+	s.files = append(s.files, path)
+}
+
+func (s *loadState) merge(d document) {
+	top := documentMapping(d.root)
+	if top == nil {
+		return
+	}
+	if top.Kind != yaml.MappingNode {
+		s.root = top
+		return
+	}
+	if s.root == nil {
+		s.root = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	}
+	if s.root.Kind != yaml.MappingNode {
+		return
+	}
+	mergeConfigMapping(s.root, top)
+}
+
+func (s *loadState) decode() (Config, error) {
+	var cfg Config
+	if s.root == nil {
+		return cfg, nil
+	}
+	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{s.root}}
+	if err := doc.Load(&cfg, yaml.WithKnownFields()); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func documentMapping(root *yaml.Node) *yaml.Node {
+	if root == nil {
+		return nil
+	}
+	root = dealias(root)
+	if root.Kind == yaml.DocumentNode {
+		if len(root.Content) == 0 {
+			return nil
+		}
+		return dealias(root.Content[0])
+	}
+	return root
+}
+
+type nodePair struct {
+	key   *yaml.Node
+	value *yaml.Node
+}
+
+func mappingEntries(node *yaml.Node) []nodePair {
+	var out []nodePair
+	seen := map[string]struct{}{}
+	collectMappingEntries(node, seen, &out)
+	return out
+}
+
+func collectMappingEntries(node *yaml.Node, seen map[string]struct{}, out *[]nodePair) {
+	node = dealias(node)
+	if node.Kind != yaml.MappingNode {
+		return
+	}
+	var merges []*yaml.Node
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := dealias(node.Content[i])
+		value := dealias(node.Content[i+1])
+		if key.ShortTag() == mergeTag {
+			merges = append(merges, value)
+			continue
+		}
+		if _, ok := seen[key.Value]; ok {
+			continue
+		}
+		seen[key.Value] = struct{}{}
+		*out = append(*out, nodePair{key: key, value: value})
+	}
+	for _, merged := range merges {
+		if merged.Kind == yaml.SequenceNode {
+			for _, item := range merged.Content {
+				collectMappingEntries(item, seen, out)
+			}
+			continue
+		}
+		collectMappingEntries(merged, seen, out)
+	}
+}
+
+func mergeConfigMapping(dst, src *yaml.Node) {
+	for _, entry := range mappingEntries(src) {
+		idx := findMappingKey(dst, entry.key.Value)
+		if isKeyedCollection(entry.key.Value) && entry.value.Kind == yaml.MappingNode {
+			var target *yaml.Node
+			if idx >= 0 && dealias(dst.Content[idx+1]).Kind == yaml.MappingNode {
+				target = dealias(dst.Content[idx+1])
+			} else {
+				target = mappingNodeLike(entry.value)
+				if idx >= 0 {
+					dst.Content[idx+1] = target
+				} else {
+					dst.Content = append(dst.Content, entry.key, target)
+				}
+			}
+			mergeMapping(target, entry.value, true)
+			continue
+		}
+		if idx < 0 {
+			dst.Content = append(dst.Content, entry.key, entry.value)
+			continue
+		}
+		old := dealias(dst.Content[idx+1])
+		if old.Kind == yaml.MappingNode && entry.value.Kind == yaml.MappingNode {
+			mergeMapping(old, entry.value, false)
+			continue
+		}
+		dst.Content[idx+1] = entry.value
+	}
+}
+
+func mergeMapping(dst, src *yaml.Node, deleteNulls bool) {
+	for _, entry := range mappingEntries(src) {
+		if deleteNulls && isNullNode(entry.value) {
+			if idx := findMappingKey(dst, entry.key.Value); idx >= 0 {
+				removeMappingPair(dst, idx)
+			}
+			continue
+		}
+		idx := findMappingKey(dst, entry.key.Value)
+		if idx < 0 {
+			dst.Content = append(dst.Content, entry.key, entry.value)
+			continue
+		}
+		old := dealias(dst.Content[idx+1])
+		if old.Kind == yaml.MappingNode && entry.value.Kind == yaml.MappingNode {
+			mergeMapping(old, entry.value, false)
+			continue
+		}
+		dst.Content[idx+1] = entry.value
+	}
+}
+
+func mappingNodeLike(src *yaml.Node) *yaml.Node {
+	return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Line: src.Line, Column: src.Column}
+}
+
+func findMappingKey(dst *yaml.Node, key string) int {
+	for i := 0; i+1 < len(dst.Content); i += 2 {
+		if dealias(dst.Content[i]).Value == key {
+			return i
+		}
+	}
+	return -1
+}
+
+func removeMappingPair(dst *yaml.Node, idx int) {
+	dst.Content = slices.Delete(dst.Content, idx, idx+2)
+}
+
+func isNullNode(node *yaml.Node) bool {
+	node = dealias(node)
+	return node.Kind == yaml.ScalarNode && node.ShortTag() == nullTag
+}
+
+const nullTag = "!!null"
+
+var keyedCollectionSet = func() map[string]struct{} {
+	out := make(map[string]struct{})
+	for _, name := range KeyedCollections() {
+		out[name] = struct{}{}
+	}
+	return out
+}()
+
+func isKeyedCollection(key string) bool {
+	_, ok := keyedCollectionSet[key]
+	return ok
+}
+
+// KeyedCollections returns the top-level Config keys whose values are
+// maps keyed by name: stores, files, setup, services, ports and
+// frameworks.
+func KeyedCollections() []string {
+	keys, _ := yamlKeys(reflect.TypeFor[Config]())
+	var out []string
+	for _, k := range keys {
+		if k.Field.Type.Kind() == reflect.Map {
+			out = append(out, k.Name)
+		}
+	}
+	return out
+}
+
+// mergeYAMLFile merges the file at path, and the fragments it includes,
+// over cfg and returns every path considered while reading them. A
+// missing file merges nothing.
+func mergeYAMLFile(cfg *Config, path string) ([]string, error) {
+	return mergeYAMLFileScoped(cfg, path, "")
+}
+
+func mergeYAMLFileScoped(cfg *Config, path, layer string) ([]string, error) {
+	if cfg.load == nil {
+		cfg.load = &loadState{}
+	}
+	state := cfg.load
+	start := len(state.files)
+	err := documentVisitor{
+		layer:  layer,
+		onPath: state.recordFile,
+		visit: func(d document) error {
+			if d.root == nil {
+				return nil
+			}
+			if keys := d.unknownKeys(); len(keys) > 0 {
+				return &UnknownKeysError{Keys: keys}
+			}
+			state.merge(d)
+			next, err := state.decode()
+			if err != nil {
+				return fmt.Errorf("parse %s: %w", d.path, err)
+			}
+			next.load = state
+			*cfg = next
+			return nil
+		},
+	}.walk(filepath.Clean(path), []string{filepath.Clean(path)})
+	return slices.Clone(state.files[start:]), err
 }
 
 // Parse decodes one config body on its own, with the loader's
@@ -3179,7 +3511,19 @@ func Parse(body []byte, label string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	return cfg, d.decodeInto(&cfg)
+	if d.root == nil {
+		return cfg, nil
+	}
+	if keys := d.unknownKeys(); len(keys) > 0 {
+		return cfg, &UnknownKeysError{Keys: keys}
+	}
+	state := &loadState{}
+	state.merge(d)
+	cfg, err = state.decode()
+	if err != nil {
+		return cfg, fmt.Errorf("parse %s: %w", label, err)
+	}
+	return cfg, nil
 }
 
 // UnknownKeysInFile lists every unknown key of the config file at path
@@ -3194,14 +3538,19 @@ func UnknownKeysInFile(path string) ([]UnknownKey, error) {
 	return found, err
 }
 
-// LayerFiles lists the config files LoadLayered merges for repoRoot,
-// in merge order: the global config, then the repo's own two layers.
+// LayerFiles lists the config files LoadLayered may merge for
+// repoRoot, in merge order: the regular global config, the repo's own
+// two layers, then an explicit config override when selected.
 func LayerFiles(repoRoot string) []string {
 	var files []string
-	if g, ok := globalConfigPath(); ok {
+	if g, ok := defaultGlobalConfigPath(); ok {
 		files = append(files, g)
 	}
-	return append(files, repoLayerFiles(repoRoot)...)
+	files = append(files, repoLayerFiles(repoRoot)...)
+	if explicit := explicitGlobalConfigPath(); explicit != "" {
+		files = append(files, filepath.Clean(explicit))
+	}
+	return files
 }
 
 func repoLayerFiles(repoRoot string) []string {
@@ -3238,16 +3587,30 @@ func parseDocument(path string, body []byte) (document, error) {
 // stack), then the file itself. Include paths are relative to the
 // including file; a cycle is an error.
 func visitDocuments(path string, visit func(document) error) error {
-	return visitDocumentChain(filepath.Clean(path), []string{filepath.Clean(path)}, visit)
+	return documentVisitor{visit: visit}.walk(filepath.Clean(path), []string{filepath.Clean(path)})
 }
 
-func visitDocumentChain(path string, chain []string, visit func(document) error) error {
+type documentVisitor struct {
+	layer  string
+	onPath func(path string)
+	visit  func(document) error
+}
+
+func (v documentVisitor) walk(path string, chain []string) error {
+	if v.onPath != nil {
+		v.onPath(path)
+	}
 	body, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if v.layer != "" {
+		if err := checkScopeBytes(body, path, v.layer); err != nil {
+			return err
+		}
 	}
 	d, err := parseDocument(path, body)
 	if err != nil {
@@ -3261,11 +3624,11 @@ func visitDocumentChain(path string, chain []string, visit func(document) error)
 		if slices.Contains(chain, inc) {
 			return fmt.Errorf("include cycle: %s already in the chain", inc)
 		}
-		if err := visitDocumentChain(inc, append(slices.Clip(chain), inc), visit); err != nil {
+		if err := v.walk(inc, append(slices.Clip(chain), inc)); err != nil {
 			return err
 		}
 	}
-	return visit(d)
+	return v.visit(d)
 }
 
 // includes reads the document's `include:` list straight from its
@@ -3304,22 +3667,6 @@ func (d document) unknownKeys() []UnknownKey {
 		return nil
 	}
 	return unknownKeys(d.path, d.root)
-}
-
-// decodeInto decodes the document's own keys over cfg. Every key must
-// be one its type declares: unknown keys fail the decode, all of them
-// listed.
-func (d document) decodeInto(cfg *Config) error {
-	if d.root == nil {
-		return nil
-	}
-	if keys := d.unknownKeys(); len(keys) > 0 {
-		return &UnknownKeysError{Keys: keys}
-	}
-	if err := d.root.Load(cfg, yaml.WithKnownFields()); err != nil {
-		return fmt.Errorf("parse %s: %w", d.path, err)
-	}
-	return nil
 }
 
 // applyDefaults fills in the canonical defaults: daemon log level,
@@ -3434,27 +3781,6 @@ func applyStatusDefaults(cfg *Config) {
 		cfg.Status.Icons.Failed = "\U000f14cc" // md-alert (failed)
 	}
 }
-
-func globalConfigPath() (string, bool) {
-	if path := explicitGlobalConfigPath(); path != "" {
-		return path, true
-	}
-	xdg := os.Getenv("XDG_CONFIG_HOME")
-	if xdg == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", false
-		}
-		xdg = filepath.Join(home, ".config")
-	}
-	return filepath.Join(xdg, "treeman", "config.yaml"), true
-}
-
-// GlobalConfigPath is the exported accessor for the user-global config
-// location (`$XDG_CONFIG_HOME/treeman/config.yaml`). Returns ok=false
-// only when the home dir can't be resolved. Used by `config init
-// --global` to know where to scaffold.
-func GlobalConfigPath() (string, bool) { return globalConfigPath() }
 
 // FieldScopes maps each top-level `Config` yaml key to its declared
 // `scope:` struct tag — "global", "repo", or "both". A field with no

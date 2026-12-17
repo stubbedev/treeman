@@ -71,6 +71,8 @@ func TestSchemaAndLoaderAgreeOnKeys(t *testing.T) {
 		{"dump typo", "stores:\n  app:\n    engine: mysql\n    name: a\n    dump: {path: seed.sql, optinal: true}\n", false},
 		{"port spec", "ports:\n  web:\n    range: [8000, 8999]\n", true},
 		{"port spec typo", "ports:\n  web:\n    rnge: [8000, 8999]\n", false},
+		{"store entry null delete", "stores:\n  search: null\n", true},
+		{"file entry null delete", "files:\n  .env: null\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, loadErr := config.Parse([]byte(tc.doc), "doc.yaml")

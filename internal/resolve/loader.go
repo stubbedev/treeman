@@ -20,13 +20,13 @@ import (
 // Call this instead of `config.LoadLayered` outside of debug /
 // inspection contexts (e.g. `treeman config show`).
 func LoadResolved(repoRoot string) (config.Config, error) {
-	return loadResolvedCached(repoRoot, "", func() (config.Config, error) {
-		cfg, err := config.LoadLayered(repoRoot)
+	return loadResolvedCached(repoRoot, "", func() (config.Config, []string, error) {
+		cfg, files, err := config.LoadLayeredFiles(repoRoot)
 		if err != nil {
-			return cfg, err
+			return cfg, files, err
 		}
 		ApplyEnvCredentials(&cfg, repoRoot)
-		return cfg, nil
+		return cfg, files, nil
 	})
 }
 
@@ -35,10 +35,10 @@ func LoadResolved(repoRoot string) (config.Config, error) {
 // `.env.testing` (post env-scoping patches) override the main
 // repo's defaults.
 func LoadResolvedForWorktree(mainRoot, wtRoot string) (config.Config, error) {
-	return loadResolvedCached(mainRoot, wtRoot, func() (config.Config, error) {
-		cfg, err := config.LoadLayeredForWorktree(mainRoot, wtRoot)
+	return loadResolvedCached(mainRoot, wtRoot, func() (config.Config, []string, error) {
+		cfg, files, err := config.LoadLayeredForWorktreeFiles(mainRoot, wtRoot)
 		if err != nil {
-			return cfg, err
+			return cfg, files, err
 		}
 		if wtRoot != "" && wtRoot != mainRoot {
 			// Main root as base layer, worktree overrides: a fresh
@@ -49,6 +49,6 @@ func LoadResolvedForWorktree(mainRoot, wtRoot string) (config.Config, error) {
 		} else {
 			ApplyEnvCredentials(&cfg, mainRoot)
 		}
-		return cfg, nil
+		return cfg, files, nil
 	})
 }

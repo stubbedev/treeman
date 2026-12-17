@@ -1509,7 +1509,15 @@
     },
     "frameworks": {
       "additionalProperties": {
-        "$ref": "#/$defs/CustomFramework"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CustomFramework"
+          },
+          {
+            "type": "null",
+            "description": "Remove an entry inherited from an earlier config layer."
+          }
+        ]
       },
       "type": "object",
       "description": "User-defined migration frameworks keyed by name. Use this when\nthe built-in framework presets don't cover your tool — declare\nthe markers, migration dirs, file pattern, lockfiles, and\nengine hint explicitly."
@@ -1524,7 +1532,15 @@
     },
     "ports": {
       "additionalProperties": {
-        "$ref": "#/$defs/PortSpec"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PortSpec"
+          },
+          {
+            "type": "null",
+            "description": "Remove an entry inherited from an earlier config layer."
+          }
+        ]
       },
       "propertyNames": {
         "type": "string",

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,6 +19,8 @@ import (
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
 )
+
+const globalConfigScope = ""
 
 // ConfigReloader watches the YAML files that feed `resolve.LoadResolved`
 // and reacts to edits by invalidating the resolved-config cache and
@@ -40,13 +44,14 @@ type ConfigReloader struct {
 	fsw      *fsnotify.Watcher
 	debounce time.Duration
 
-	mu        sync.Mutex
-	dirRefs   map[string]int      // dir → refcount (global dir + each enrolled repo)
-	repos     map[string]struct{} // repos currently tracked
-	globalDir string              // ~/.config/treeman (empty if no $HOME)
+	mu         sync.Mutex
+	dirRefs    map[string]int                 // dir → refcount across watched files
+	fileScopes map[string]map[string]struct{} // config file → scopes watching it
+	scopeFiles map[string]map[string]struct{} // scope (global "" or repo path) → config files
+	repos      map[string]struct{}            // repos currently tracked
 
 	timersMu sync.Mutex
-	timers   map[string]*time.Timer // debounce keyed by "" (global) or repoPath
+	timers   map[string]*time.Timer // debounce keyed by globalConfigScope or repoPath
 
 	// reloadLksMu guards reloadLks. Per-repo mutexes serialise
 	// concurrent reloadOne goroutines against the same repo so a
@@ -58,31 +63,35 @@ type ConfigReloader struct {
 	reloadLks   map[string]*sync.Mutex
 }
 
-// NewConfigReloader creates the watcher and pre-registers the global
-// config directory `~/.config/treeman`. Repo directories are added
-// later via `AddRepo`. Returns a non-nil error only when fsnotify
-// itself fails to start — a missing global dir is silently skipped.
+// NewConfigReloader creates the watcher and pre-registers the
+// directories of the global config files LoadGlobal reads. Repo
+// config files are added later via `AddRepo`. Returns a non-nil error
+// only when fsnotify itself fails to start.
 func NewConfigReloader(st *State) (*ConfigReloader, error) {
 	fsw, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
 	}
 	cr := &ConfigReloader{
-		st:        st,
-		fsw:       fsw,
-		debounce:  500 * time.Millisecond,
-		dirRefs:   map[string]int{},
-		repos:     map[string]struct{}{},
-		timers:    map[string]*time.Timer{},
-		reloadLks: map[string]*sync.Mutex{},
+		st:         st,
+		fsw:        fsw,
+		debounce:   500 * time.Millisecond,
+		dirRefs:    map[string]int{},
+		fileScopes: map[string]map[string]struct{}{},
+		scopeFiles: map[string]map[string]struct{}{},
+		repos:      map[string]struct{}{},
+		timers:     map[string]*time.Timer{},
+		reloadLks:  map[string]*sync.Mutex{},
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		cr.globalDir = filepath.Join(home, ".config", "treeman")
-		if err := os.MkdirAll(cr.globalDir, 0o755); err == nil {
-			cr.mu.Lock()
-			cr.addDirLocked(cr.globalDir)
-			cr.mu.Unlock()
+	if gp, ok := config.GlobalConfigPath(); ok {
+		_ = os.MkdirAll(filepath.Dir(gp), 0o755)
+		_, files, _ := config.LoadGlobalFiles()
+		if len(files) == 0 {
+			files = []string{gp}
 		}
+		cr.mu.Lock()
+		cr.setScopeFilesLocked(globalConfigScope, files)
+		cr.mu.Unlock()
 	}
 	return cr, nil
 }
@@ -93,21 +102,23 @@ func (cr *ConfigReloader) Start(ctx context.Context) {
 	safeGo(lblConfigReload, "", func() { cr.loop(ctx) })
 }
 
-// AddRepo begins watching `repoPath` for changes to `.treeman.yaml`
-// and `.treeman.local.yaml`. Idempotent — a repo already tracked is a
-// no-op. Called both from boot (for every row in `repos`) and from
+// AddRepo begins watching every config file feeding `repoPath`,
+// including its included fragments and hierarchical worktree
+// fragments. Idempotent — a repo already tracked is a no-op. Called
+// both from boot (for every row in `repos`) and from
 // `startRepoWatcher` so newly-enrolled repos pick up live edits.
 func (cr *ConfigReloader) AddRepo(repoPath string) {
 	if cr == nil || repoPath == "" {
 		return
 	}
 	cr.mu.Lock()
-	defer cr.mu.Unlock()
 	if _, ok := cr.repos[repoPath]; ok {
+		cr.mu.Unlock()
 		return
 	}
 	cr.repos[repoPath] = struct{}{}
-	cr.addDirLocked(repoPath)
+	cr.mu.Unlock()
+	cr.refreshRepoScope(repoPath)
 }
 
 // RemoveRepo stops watching `repoPath`'s config files. Idempotent.
@@ -121,20 +132,97 @@ func (cr *ConfigReloader) RemoveRepo(repoPath string) {
 		return
 	}
 	delete(cr.repos, repoPath)
-	cr.removeDirLocked(repoPath)
+	cr.setScopeFilesLocked(repoPath, nil)
 }
 
-func (cr *ConfigReloader) addDirLocked(dir string) {
+func (cr *ConfigReloader) refreshRepoScope(repoPath string) {
+	_, files, _ := config.LoadLayeredFiles(repoPath)
+	if cr.st != nil && cr.st.Store != nil && cr.st.BgCtx != nil {
+		if wts, err := cr.st.Store.ListActiveWorktrees(cr.st.BgCtx); err == nil {
+			for _, wt := range wts {
+				if wt.RepoPath != repoPath {
+					continue
+				}
+				_, wtFiles, _ := config.LoadLayeredForWorktreeFiles(repoPath, wt.WorktreePath)
+				files = append(files, wtFiles...)
+			}
+		}
+	}
+	cr.mu.Lock()
+	if _, ok := cr.repos[repoPath]; ok {
+		cr.setScopeFilesLocked(repoPath, files)
+	}
+	cr.mu.Unlock()
+}
+
+func watchPath(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	return filepath.Clean(abs)
+}
+
+func (cr *ConfigReloader) setScopeFilesLocked(scope string, files []string) {
+	want := make(map[string]struct{}, len(files))
+	for _, f := range files {
+		want[watchPath(f)] = struct{}{}
+	}
+	have := cr.scopeFiles[scope]
+	for _, f := range slices.Sorted(maps.Keys(have)) {
+		if _, ok := want[f]; !ok {
+			cr.removeFileLocked(scope, f)
+		}
+	}
+	next := make(map[string]struct{}, len(want))
+	for f := range have {
+		if _, ok := want[f]; ok {
+			next[f] = struct{}{}
+		}
+	}
+	for _, f := range slices.Sorted(maps.Keys(want)) {
+		if _, ok := have[f]; ok {
+			continue
+		}
+		if cr.addFileLocked(scope, f) {
+			next[f] = struct{}{}
+		}
+	}
+	if len(next) == 0 {
+		delete(cr.scopeFiles, scope)
+		return
+	}
+	cr.scopeFiles[scope] = next
+}
+
+func (cr *ConfigReloader) addFileLocked(scope, file string) bool {
+	if _, ok := cr.fileScopes[file][scope]; ok {
+		return true
+	}
+	dir := filepath.Dir(file)
 	if cr.dirRefs[dir] == 0 {
 		if err := cr.fsw.Add(dir); err != nil {
 			slog.Warn("config reloader: fsnotify add failed", "dir", dir, "err", err)
-			return
+			return false
 		}
 	}
 	cr.dirRefs[dir]++
+	scopes := cr.fileScopes[file]
+	if scopes == nil {
+		scopes = map[string]struct{}{}
+		cr.fileScopes[file] = scopes
+	}
+	scopes[scope] = struct{}{}
+	return true
 }
 
-func (cr *ConfigReloader) removeDirLocked(dir string) {
+func (cr *ConfigReloader) removeFileLocked(scope, file string) {
+	scopes := cr.fileScopes[file]
+	delete(scopes, scope)
+	if len(scopes) == 0 {
+		delete(cr.fileScopes, file)
+	}
+	dir := filepath.Dir(file)
 	cr.dirRefs[dir]--
 	if cr.dirRefs[dir] <= 0 {
 		delete(cr.dirRefs, dir)
@@ -155,7 +243,7 @@ func (cr *ConfigReloader) loop(ctx context.Context) {
 			if !isInterestingConfigEvent(ev) {
 				continue
 			}
-			cr.scheduleReload(filepath.Dir(ev.Name))
+			cr.scheduleEvent(ev.Name)
 		case err, ok := <-cr.fsw.Errors:
 			if !ok {
 				return
@@ -165,50 +253,55 @@ func (cr *ConfigReloader) loop(ctx context.Context) {
 	}
 }
 
-// isInterestingConfigEvent filters fsnotify events down to the two
-// per-repo YAML files and the global config file. Chmod and rename-
-// of-bak files don't trigger reloads.
+// isInterestingConfigEvent filters out chmod and unrelated fsnotify
+// operations. Relevance is decided by the watched file set, not by a
+// hard-coded basename list.
 func isInterestingConfigEvent(ev fsnotify.Event) bool {
-	if ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
-		return false
-	}
-	base := filepath.Base(ev.Name)
-	switch base {
-	case ".treeman.yaml", ".treeman.local.yaml", "config.yaml":
-		return true
-	}
-	return false
+	return ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0
 }
 
-// scheduleReload debounces a reload per scope. `dir` is either the
-// global config dir (→ reload all repos) or a tracked repo path (→
-// reload just that repo).
-func (cr *ConfigReloader) scheduleReload(dir string) {
+func (cr *ConfigReloader) scheduleEvent(name string) {
+	path := watchPath(name)
 	cr.mu.Lock()
-	key := ""
-	isGlobal := dir == cr.globalDir && cr.globalDir != ""
-	if !isGlobal {
-		if _, ok := cr.repos[dir]; !ok {
-			cr.mu.Unlock()
-			return
+	var scopes []string
+	hasGlobal := false
+	for scope := range cr.fileScopes[path] {
+		if scope == globalConfigScope {
+			hasGlobal = true
+			continue
 		}
-		key = dir
+		if _, ok := cr.repos[scope]; ok {
+			scopes = append(scopes, scope)
+		}
 	}
 	cr.mu.Unlock()
+	if hasGlobal {
+		cr.scheduleReload(globalConfigScope)
+		return
+	}
+	slices.Sort(scopes)
+	for _, scope := range scopes {
+		cr.scheduleReload(scope)
+	}
+}
 
+// scheduleReload debounces a reload per scope. The empty scope
+// reloads the global config and all repos; a repo path reloads just
+// that repo.
+func (cr *ConfigReloader) scheduleReload(scope string) {
 	cr.timersMu.Lock()
-	if t, ok := cr.timers[key]; ok {
+	if t, ok := cr.timers[scope]; ok {
 		t.Stop()
 	}
-	cr.timers[key] = time.AfterFunc(cr.debounce, func() {
+	cr.timers[scope] = time.AfterFunc(cr.debounce, func() {
 		cr.timersMu.Lock()
-		delete(cr.timers, key)
+		delete(cr.timers, scope)
 		cr.timersMu.Unlock()
 		bg := cr.st.BgCtx
-		if isGlobal {
+		if scope == globalConfigScope {
 			_ = cr.ReloadAll(bg)
 		} else {
-			_ = cr.ReloadRepo(bg, key)
+			_ = cr.ReloadRepo(bg, scope)
 		}
 	})
 	cr.timersMu.Unlock()
@@ -247,7 +340,10 @@ func (cr *ConfigReloader) ReloadAll(ctx context.Context) error {
 }
 
 func (cr *ConfigReloader) reloadGlobal(ctx context.Context) error {
-	gcfg, err := config.LoadGlobal()
+	gcfg, files, err := config.LoadGlobalFiles()
+	cr.mu.Lock()
+	cr.setScopeFilesLocked(globalConfigScope, files)
+	cr.mu.Unlock()
 	if err != nil {
 		err = fmt.Errorf("config reload kept daemon.lifecycle_slots and notifications unchanged: %w", err)
 		cr.reportReloadFailure(ctx, err, map[string]string{"scope": "global"})
@@ -365,6 +461,7 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) error 
 	if err := StartWorktreeWatchers(ctx, cr.st, reload); err != nil {
 		loadErrs = append(loadErrs, fmt.Errorf("config reload of %s: %w", repoPath, err))
 	}
+	cr.refreshRepoScope(repoPath)
 	for _, wt := range reload {
 		cfg := cfgs[wt.ID]
 		if err := cr.st.ensureServicesForActive(ctx, wt, &cfg); err != nil {

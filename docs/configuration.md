@@ -6,6 +6,13 @@ config, last-write-wins:
 1. `~/.config/treeman/config.yaml` — **user-global**, machine-wide defaults shared by every repo. Scaffold with `treeman init --global`.
 2. `<repo>/.treeman.yaml` — **per-repo**, committed. Plus an optional `.treeman.local.yaml` overlay (gitignored).
 
+Mapping values (`stores`, `files`, `setup`, `services`, `ports`,
+`frameworks`, and nested mappings) merge per key across layers, and a
+`null` entry removes the inherited entry (`stores: {search: null}`).
+Lists (`inputs`, `run`, hook lists, `env_sources`,
+`notifications.events`) replace wholesale. Files included with
+`include:` obey the scope of the file that includes them.
+
 Each top-level key has a **scope** that decides which file it may live
 in. **This is a hard rule — a key in the wrong file is an error at load
 time, with no flag to relax it** (the layered merge made a misplaced key
@@ -929,21 +936,21 @@ probed before erroring.
 ## Alternate global config
 
 Use `treeman --config ./config.yaml <command>` or
-`TREEMAN_CONFIG=./config.yaml treeman <command>` to replace (not add to)
-the user-global layer. A non-empty flag wins over `TREEMAN_CONFIG`; empty
-values fall through to the next source, then to
+`TREEMAN_CONFIG=./config.yaml treeman <command>` to add an explicit
+config layer on top of the regular layers. A non-empty flag wins over
+`TREEMAN_CONFIG`; empty values fall through to the next source, then to
 `$XDG_CONFIG_HOME/treeman/config.yaml` (or `~/.config/treeman/config.yaml`).
 Relative override paths resolve from the invocation's working directory.
 An explicitly selected missing file is an error; a missing default file
-still uses built-in defaults. Repo / repo-local / worktree-local precedence
-is unchanged.
+still uses built-in defaults. The regular global file is read first, then
+the repo / repo-local / worktree-local layers, and the explicit file is
+merged last.
 
 The default global file accepts only global and shared keys. An explicit
 file may also carry repo-scoped keys (`stores`, `files`, `hooks`,
 `main_worktree`, `env_sources`), so a checkout without a `.treeman.yaml`
 of its own, such as a CI build, can be driven by one committed file:
-`treeman --config ci/treeman.yaml prepare --no-daemon`. The repo's
-`.treeman.yaml` and `.treeman.local.yaml` still load on top of it.
+`treeman --config ci/treeman.yaml prepare --no-daemon`.
 
 The override applies only to config loaded by that foreground invocation.
 It is not sent over RPC: an already-running daemon, its watchers, and

@@ -107,7 +107,10 @@ func TestStoresSchemaShape(t *testing.T) {
 					Pattern string `json:"pattern"`
 				} `json:"propertyNames"`
 				AdditionalProperties struct {
-					Ref string `json:"$ref"`
+					AnyOf []struct {
+						Ref  string `json:"$ref"`
+						Type string `json:"type"`
+					} `json:"anyOf"`
 				} `json:"additionalProperties"`
 			} `json:"stores"`
 			Ports struct {
@@ -135,8 +138,8 @@ func TestStoresSchemaShape(t *testing.T) {
 	if got := s.Properties.Ports.PropertyNames.Pattern; got != config.IDPattern.String() {
 		t.Errorf("ports propertyNames pattern = %q, want %q", got, config.IDPattern)
 	}
-	if stores.AdditionalProperties.Ref != "#/$defs/StoreConfig" {
-		t.Errorf("stores values = %q, want #/$defs/StoreConfig", stores.AdditionalProperties.Ref)
+	if got := stores.AdditionalProperties.AnyOf; len(got) != 2 || got[0].Ref != "#/$defs/StoreConfig" || got[1].Type != "null" {
+		t.Errorf("stores values = %+v, want #/$defs/StoreConfig or null", got)
 	}
 	props := s.Defs.StoreConfig.Properties
 	for _, k := range []string{"engine", "name", "main", "per", "workers", "server", "port", "capture"} {
@@ -160,8 +163,10 @@ func TestServicesSchemaShape(t *testing.T) {
 	if services.PropertyNames == nil || services.PropertyNames.Pattern != config.ServiceIDPattern.String() {
 		t.Errorf("services propertyNames = %+v, want pattern %q", services.PropertyNames, config.ServiceIDPattern)
 	}
-	if services.AdditionalProperties == nil || services.AdditionalProperties.Ref != "#/$defs/ServiceConfig" {
-		t.Errorf("services values = %+v, want #/$defs/ServiceConfig", services.AdditionalProperties)
+	if services.AdditionalProperties == nil || len(services.AdditionalProperties.AnyOf) != 2 ||
+		services.AdditionalProperties.AnyOf[0].Ref != "#/$defs/ServiceConfig" ||
+		services.AdditionalProperties.AnyOf[1].Type != "null" {
+		t.Errorf("services values = %+v, want #/$defs/ServiceConfig or null", services.AdditionalProperties)
 	}
 	def, ok := s.Definitions["ServiceConfig"]
 	if !ok {
@@ -423,7 +428,10 @@ func TestFileRuleSchemaShape(t *testing.T) {
 			Files struct {
 				Type                 string `json:"type"`
 				AdditionalProperties struct {
-					Ref string `json:"$ref"`
+					AnyOf []struct {
+						Ref  string `json:"$ref"`
+						Type string `json:"type"`
+					} `json:"anyOf"`
 				} `json:"additionalProperties"`
 			} `json:"files"`
 		} `json:"properties"`
@@ -442,8 +450,10 @@ func TestFileRuleSchemaShape(t *testing.T) {
 		t.Fatalf("rendered schema is not valid JSON: %v", err)
 	}
 	files := s.Properties.Files
-	if files.Type != "object" || files.AdditionalProperties.Ref != "#/$defs/FileRule" {
-		t.Fatalf("files schema = %+v, want object of FileRule", files)
+	if files.Type != "object" || len(files.AdditionalProperties.AnyOf) != 2 ||
+		files.AdditionalProperties.AnyOf[0].Ref != "#/$defs/FileRule" ||
+		files.AdditionalProperties.AnyOf[1].Type != "null" {
+		t.Fatalf("files schema = %+v, want object of FileRule or null", files)
 	}
 	forms := s.Defs.FileRule.OneOf
 	if len(forms) != 2 {

@@ -12,7 +12,7 @@ treeman reads config from two files that merge into one effective config:
 1. **User-global** — `~/.config/treeman/config.yaml` (`$XDG_CONFIG_HOME/treeman/config.yaml`). Machine-wide defaults shared by every repo. Scaffold it with `treeman init --global`.
 2. **Per-repo** — `<repo>/.treeman.yaml` (plus an optional git-ignored `.treeman.local.yaml` overlay). Project-specific settings.
 
-Later layers override earlier ones. Each top-level key has a **scope** that determines which file it may appear in — a key in the wrong file is a hard error at load time (no flag relaxes it):
+Later layers override earlier ones: mappings merge per key (a `null` entry removes an inherited entry), while lists replace wholesale. Each top-level key has a **scope** that determines which file it may appear in — a key in the wrong file is a hard error at load time (no flag relaxes it):
 
 - **global** — only valid in the user-global config.
 - **repo** — only valid in a repo `.treeman.yaml`.

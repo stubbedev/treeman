@@ -37,3 +37,28 @@ func explicitGlobalConfigPath() string {
 	}
 	return os.Getenv("TREEMAN_CONFIG")
 }
+
+func defaultGlobalConfigPath() (string, bool) {
+	xdg := os.Getenv("XDG_CONFIG_HOME")
+	if xdg == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+		xdg = filepath.Join(home, ".config")
+	}
+	return filepath.Join(xdg, "treeman", "config.yaml"), true
+}
+
+// GlobalConfigPath is the exported accessor for the user-global config
+// location, honouring an explicit invocation override and otherwise
+// falling back to `$XDG_CONFIG_HOME/treeman/config.yaml`. Returns
+// ok=false only when the home dir can't be resolved. Used by `config
+// init --global` to know where to scaffold and by the daemon's config
+// reloader to watch the directory the global config actually lives in.
+func GlobalConfigPath() (string, bool) {
+	if path := explicitGlobalConfigPath(); path != "" {
+		return path, true
+	}
+	return defaultGlobalConfigPath()
+}

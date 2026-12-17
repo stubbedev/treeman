@@ -1504,14 +1504,30 @@
     },
     "files": {
       "additionalProperties": {
-        "$ref": "#/$defs/FileRule"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FileRule"
+          },
+          {
+            "type": "null",
+            "description": "Remove an entry inherited from an earlier config layer."
+          }
+        ]
       },
       "type": "object",
       "description": "Files declares what treeman does to paths in each worktree,\nkeyed by path relative to the worktree root: `link` (symlink\nfrom the main worktree), `copy` (copy from the main worktree),\nor a mapping with `copy: true` and `set` (copy, then patch the\ncopy), `format:` (driver; default from the extension) and `set`\n(key path → template). A bare link or copy key may be a glob\nexpanded against the main worktree; a key with `set` must be a\nliteral path. Values are applied in lexical key order: links,\nthen copies, then patches. Nothing here applies to the main\nworktree.\n\nSupports dotenv key=value files, phpunit.xml `\u003cenv\u003e` blocks,\ngeneric YAML, JSON, TOML, and INI. Each patched file is wired\nthrough git's clean/smudge filter so the rewrite is hidden from\n`git status` while still letting `git pull` / `git checkout`\noverwrite the file on incoming changes (the smudge filter\nre-applies the per-worktree value on the way back to the\nworking tree).\n\nRe-applied on every `treeman worktree finalize` so a branch switch\ninside an existing worktree re-evaluates each patch against\nthe new HEAD's slug."
     },
     "stores": {
       "additionalProperties": {
-        "$ref": "#/$defs/StoreConfig"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/StoreConfig"
+          },
+          {
+            "type": "null",
+            "description": "Remove an entry inherited from an earlier config layer."
+          }
+        ]
       },
       "propertyNames": {
         "type": "string",
@@ -1522,7 +1538,15 @@
     },
     "setup": {
       "additionalProperties": {
-        "$ref": "#/$defs/SetupStep"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SetupStep"
+          },
+          {
+            "type": "null",
+            "description": "Remove an entry inherited from an earlier config layer."
+          }
+        ]
       },
       "propertyNames": {
         "type": "string",
@@ -1541,7 +1565,15 @@
     },
     "frameworks": {
       "additionalProperties": {
-        "$ref": "#/$defs/CustomFramework"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CustomFramework"
+          },
+          {
+            "type": "null",
+            "description": "Remove an entry inherited from an earlier config layer."
+          }
+        ]
       },
       "type": "object",
       "description": "User-defined migration frameworks keyed by name. Use this when\nthe built-in framework presets don't cover your tool — declare\nthe markers, migration dirs, file pattern, lockfiles, and\nengine hint explicitly."
@@ -1556,7 +1588,15 @@
     },
     "ports": {
       "additionalProperties": {
-        "$ref": "#/$defs/PortSpec"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PortSpec"
+          },
+          {
+            "type": "null",
+            "description": "Remove an entry inherited from an earlier config layer."
+          }
+        ]
       },
       "propertyNames": {
         "type": "string",
@@ -1567,7 +1607,15 @@
     },
     "services": {
       "additionalProperties": {
-        "$ref": "#/$defs/ServiceConfig"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ServiceConfig"
+          },
+          {
+            "type": "null",
+            "description": "Remove an entry inherited from an earlier config layer."
+          }
+        ]
       },
       "propertyNames": {
         "type": "string",
