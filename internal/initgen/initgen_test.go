@@ -3,6 +3,7 @@ package initgen
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,9 +14,51 @@ import (
 	"github.com/stubbedev/treeman/internal/schema"
 )
 
+func renderDetected(dir string) string {
+	return RenderTemplate(dir, framework.DefaultRegistry().DetectAll(dir))
+}
+
+const globalCustomFramework = "frameworks:\n  sequel:\n    markers: [Rakefile]\n    engine_hint: mysql\n    migrate_run: bundle exec rake db:migrate\n"
+
+func TestScaffoldRegistryDetectsGlobalCustomFramework(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	writeFile(t, filepath.Join(cfgHome, "treeman", "config.yaml"), globalCustomFramework)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "Rakefile"), "task :default\n")
+
+	reg, err := ScaffoldRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := framework.Names(reg.DetectAll(dir)); !slices.Equal(got, []string{"sequel"}) {
+		t.Errorf("detected %v, want [sequel]", got)
+	}
+}
+
+func TestScaffoldRegistrySurfacesGlobalConfigError(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	writeFile(t, filepath.Join(cfgHome, "treeman", "config.yaml"), "frameworks: [\n")
+
+	if _, err := ScaffoldRegistry(); err == nil {
+		t.Fatal("ScaffoldRegistry must fail on an unparsable global config")
+	}
+}
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRenderTemplateContainsModeline(t *testing.T) {
 	dir := t.TempDir()
-	body := RenderTemplate(dir)
+	body := renderDetected(dir)
 	if !strings.Contains(body, "$schema="+schema.URL) {
 		t.Errorf("missing schema modeline:\n%s", body)
 	}
@@ -70,7 +113,7 @@ func TestWriteGlobalYAMLRefusesOverwriteWithoutForce(t *testing.T) {
 func TestRenderTemplateEmitsGroupForGoMod(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module foo\n"), 0o644)
-	body := RenderTemplate(dir)
+	body := renderDetected(dir)
 	if !strings.Contains(body, "go mod download") {
 		t.Errorf("missing go mod download hook:\n%s", body)
 	}
@@ -80,7 +123,7 @@ func TestRenderTemplateEmitsNpmGroup(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte("{}\n"), 0o644)
-	body := RenderTemplate(dir)
+	body := renderDetected(dir)
 	if !strings.Contains(body, "npm ci") {
 		t.Errorf("missing npm ci hook:\n%s", body)
 	}
@@ -88,7 +131,7 @@ func TestRenderTemplateEmitsNpmGroup(t *testing.T) {
 
 func TestRenderTemplateParsesAsYAML(t *testing.T) {
 	dir := t.TempDir()
-	body := RenderTemplate(dir)
+	body := renderDetected(dir)
 	var doc any
 	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
 		t.Fatalf("rendered template is not valid YAML: %v\n%s", err, body)
@@ -99,7 +142,7 @@ func TestWriteYAMLRefusesOverwriteWithoutForce(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, ".treeman.yaml")
 	_ = os.WriteFile(target, []byte("existing\n"), 0o644)
-	_, created, _, err := WriteYAML(dir, false)
+	_, created, _, err := WriteYAML(dir, false, nil)
 	if err == nil {
 		t.Errorf("WriteYAML(force=false) should error when file exists (created=%v)", created)
 	}
@@ -109,7 +152,7 @@ func TestWriteYAMLOverwritesWithForce(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, ".treeman.yaml")
 	_ = os.WriteFile(target, []byte("existing\n"), 0o644)
-	_, created, body, err := WriteYAML(dir, true)
+	_, created, body, err := WriteYAML(dir, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +189,7 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 	must("composer.lock", `{"_readme": []}`)
 	must("database/migrations/2024_01_01_000000_init.php", "<?php\n")
 
-	body := RenderTemplate(dir)
+	body := renderDetected(dir)
 
 	var doc map[string]any
 	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
@@ -279,7 +322,7 @@ func TestRenderTemplateNoRollbackForFrameworkWithoutStepDown(t *testing.T) {
 	must("package-lock.json", `{"name":"acme"}`)
 	must("prisma/migrations/20240101000000_init/migration.sql", "CREATE TABLE t (id INT);\n")
 
-	body := RenderTemplate(dir)
+	body := renderDetected(dir)
 	var doc map[string]any
 	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
 		t.Fatalf("rendered template is not valid YAML: %v\n%s", err, body)
@@ -368,7 +411,7 @@ func TestRenderTemplateMultiEngine(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("DATABASE_URL=postgres://localhost/app_dev\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		body := RenderTemplate(dir)
+		body := renderDetected(dir)
 		if !strings.Contains(body, "engine: postgres") {
 			t.Errorf("DATABASE_URL=postgres should scaffold postgres:\n%s", body)
 		}
@@ -386,7 +429,7 @@ func TestRenderTemplateMultiEngine(t *testing.T) {
 			{Name: "laravel", EngineHint: "mysql", MigrateRun: "php artisan migrate --force"},
 			{Name: "alembic", EngineHint: "postgres", MigrateRun: "alembic upgrade head"},
 		}
-		body := renderTemplateDetected(dir, two)
+		body := RenderTemplate(dir, two)
 		if !strings.Contains(body, "engine: mysql") || !strings.Contains(body, "engine: postgres") {
 			t.Errorf("two hint-bearing frameworks should yield two entries:\n%s", body)
 		}
@@ -420,7 +463,7 @@ func TestRenderTemplateMultiEngine(t *testing.T) {
 		if len(detected) != 1 {
 			t.Fatalf("custom spec with marker present should detect, got %d", len(detected))
 		}
-		body := renderTemplateDetected(dir, detected)
+		body := RenderTemplate(dir, detected)
 		for _, want := range []string{
 			"run: bundle exec rake db:migrate",
 			"DB_NAME: '{target_db}'",

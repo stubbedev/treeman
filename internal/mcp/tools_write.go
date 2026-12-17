@@ -21,6 +21,7 @@ import (
 	"github.com/stubbedev/treeman/internal/daemonctl"
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/initgen"
+	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/ports"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
@@ -403,7 +404,12 @@ func initRepoTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in initIn) (*m
 	if err != nil {
 		return nil, initOut{}, fmt.Errorf("resolve repo: %w", err)
 	}
-	target, created, body, err := initgen.WriteYAML(repoRoot, in.Force)
+	reg, err := initgen.ScaffoldRegistry()
+	if err != nil {
+		return nil, initOut{}, err
+	}
+	detected := reg.DetectAll(repoRoot)
+	target, created, body, err := initgen.WriteYAML(repoRoot, in.Force, detected)
 	if err != nil {
 		return nil, initOut{}, err
 	}
@@ -418,7 +424,7 @@ func initRepoTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in initIn) (*m
 		Created:  created,
 		Bytes:    len(body),
 		Scope:    "repo",
-		Detected: initgen.DetectFrameworkNames(repoRoot),
+		Detected: framework.Names(detected),
 	}, nil
 }
 

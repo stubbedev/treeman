@@ -1365,9 +1365,10 @@ func FwCmd() *cli.Command {
 				if err != nil {
 					return err
 				}
-				// Honour the user's `frameworks:` block alongside the
-				// built-in detectors.
-				cfg, _ := resolve.LoadResolved(repoRoot)
+				cfg, err := resolve.LoadResolved(repoRoot)
+				if err != nil {
+					return fmt.Errorf("load the config of %s for its custom frameworks: %w", repoRoot, err)
+				}
 				r := framework.RegistryFor(&cfg)
 				detected := r.DetectAll(repoRoot)
 				if c.Bool("json") {
@@ -1555,7 +1556,11 @@ func initRepoAction(c *cli.Command) error {
 	if err := guardSubdirInit(cwd); err != nil {
 		return err
 	}
-	detected := framework.DefaultRegistry().DetectAll(cwd)
+	reg, err := initgen.ScaffoldRegistry()
+	if err != nil {
+		return err
+	}
+	detected := reg.DetectAll(cwd)
 	engines := enginesForScaffold(c)
 	if c.Bool("interactive") && len(engines) == 0 && !tui.Interactive() {
 		// A non-interactive --interactive (CI, piped stdin) must
@@ -1567,7 +1572,7 @@ func initRepoAction(c *cli.Command) error {
 			return err
 		}
 	}
-	target, created, body, err := InitTreemanYAML(cwd, c.Bool("force"))
+	target, created, body, err := initgen.WriteYAML(cwd, c.Bool("force"), detected)
 	if err != nil {
 		return err
 	}
@@ -1580,15 +1585,11 @@ func initRepoAction(c *cli.Command) error {
 		}
 	}
 	if c.Bool("json") {
-		names := make([]string, 0, len(detected))
-		for _, s := range detected {
-			names = append(names, s.Name)
-		}
 		return jsonStream(map[string]any{
 			"path":     target,
 			"created":  created,
 			"bytes":    len(body),
-			"detected": names,
+			"detected": framework.Names(detected),
 			"engines":  engines,
 		})
 	}
@@ -1621,11 +1622,7 @@ func initRepoAction(c *cli.Command) error {
 func printInitSummary(detected []framework.Spec, engines []string) {
 	switch {
 	case len(detected) > 0:
-		names := make([]string, 0, len(detected))
-		for _, s := range detected {
-			names = append(names, s.Name)
-		}
-		PrintInfo("detected: %s", strings.Join(names, ", "))
+		PrintInfo("detected: %s", strings.Join(framework.Names(detected), ", "))
 	case len(engines) > 0:
 		PrintInfo("activated databases: for %s (--engine)", strings.Join(engines, ", "))
 	default:
@@ -1716,13 +1713,6 @@ func readFileString(path string) (string, error) {
 		return "", err
 	}
 	return string(b), nil
-}
-
-// InitTreemanYAML is a thin shim over initgen.WriteYAML kept so
-// older callers that import this symbol keep compiling. New code
-// should depend on internal/initgen directly.
-func InitTreemanYAML(cwd string, force bool) (path string, created bool, body string, err error) {
-	return initgen.WriteYAML(cwd, force)
 }
 
 // initGlobalAction scaffolds the user-global config.yaml and installs

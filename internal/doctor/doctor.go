@@ -131,7 +131,11 @@ func fixConfig(_ context.Context, repoRoot string, cmds Commands, confirm func(s
 	if !confirm("scaffold " + path + "?") {
 		return Result{}, fmt.Errorf("scaffold %s: not confirmed (confirm with %s)", path, cmds.Confirm)
 	}
-	if _, _, _, err := initgen.WriteYAML(repoRoot, false); err != nil {
+	reg, err := initgen.ScaffoldRegistry()
+	if err != nil {
+		return Result{}, fmt.Errorf("scaffold %s: %w", path, err)
+	}
+	if _, _, _, err := initgen.WriteYAML(repoRoot, false, reg.DetectAll(repoRoot)); err != nil {
 		return Result{}, fmt.Errorf("scaffold %s: %w", path, err)
 	}
 	return checkConfig(repoRoot, cmds), nil

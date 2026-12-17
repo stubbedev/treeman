@@ -851,9 +851,13 @@ func fwDetectTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in fwDetectIn)
 	if err != nil {
 		return nil, fwDetectOut{}, err
 	}
+	cfg, err := resolve.LoadResolved(repoRoot)
+	if err != nil {
+		return nil, fwDetectOut{}, fmt.Errorf("load the config of %s for its custom frameworks: %w", repoRoot, err)
+	}
 	return nil, fwDetectOut{
 		Repo:            repoRoot,
-		Migration:       framework.DefaultRegistry().DetectAll(repoRoot),
+		Migration:       framework.RegistryFor(&cfg).DetectAll(repoRoot),
 		Test:            testfw.DetectAll(repoRoot),
 		AutoCloneTarget: testfw.DetectedCloneCount(repoRoot),
 	}, nil

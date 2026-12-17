@@ -2305,11 +2305,10 @@ type WatcherPath struct {
 // CustomFramework — `frameworks:` entry, lets users declare
 // migration frameworks treeman doesn't know about natively. Added to
 // the detector registry (via RegistryFor) consulted by `treeman
-// frameworks detect`, `treeman doctor` and the `treeman init`
-// scaffold; init reads the entries from the global config, since the
-// repo config does not exist yet when it scaffolds. The MCP
-// `fw_detect` tool uses only the built-in registry. At runtime
-// treeman watches `databases[].inputs[]` directly.
+// frameworks detect`, `treeman doctor`, the MCP `fw_detect` tool and
+// the `treeman init` scaffold; init reads the entries from the global
+// config, since the repo config does not exist yet when it scaffolds.
+// At runtime treeman watches `databases[].inputs[]` directly.
 type CustomFramework struct {
 	// Files (relative to repo root) whose presence indicates this
 	// framework is in use. All markers must be present for `treeman

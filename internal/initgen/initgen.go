@@ -27,17 +27,29 @@ import (
 	"github.com/stubbedev/treeman/internal/yamlpatch"
 )
 
-// WriteYAML scaffolds a `.treeman.yaml` under cwd. Returns the
-// absolute target path, whether a new file was created (false when
-// the file already existed and force was true), and the body bytes.
-func WriteYAML(cwd string, force bool) (path string, created bool, body string, err error) {
+// ScaffoldRegistry returns the detectors a scaffold consults: the
+// built-ins plus the custom `frameworks:` of the global config, the
+// only layer that exists before the repo has a `.treeman.yaml`.
+func ScaffoldRegistry() (*framework.Registry, error) {
+	gcfg, err := config.LoadGlobal()
+	if err != nil {
+		return nil, fmt.Errorf("load the global config for its custom frameworks: %w", err)
+	}
+	return framework.RegistryFor(&gcfg), nil
+}
+
+// WriteYAML scaffolds a `.treeman.yaml` under cwd from the frameworks
+// detected there. Returns the absolute target path, whether a new file
+// was created (false when the file already existed and force was
+// true), and the body bytes.
+func WriteYAML(cwd string, force bool, detected []framework.Spec) (path string, created bool, body string, err error) {
 	target := filepath.Join(cwd, ".treeman.yaml")
 	_, statErr := os.Stat(target)
 	exists := statErr == nil
 	if exists && !force {
 		return target, false, "", fmt.Errorf("%s already exists (pass force to overwrite)", target)
 	}
-	body = RenderTemplate(cwd)
+	body = RenderTemplate(cwd, detected)
 	if err := os.WriteFile(target, []byte(body), 0o644); err != nil {
 		return target, false, "", err
 	}
@@ -344,29 +356,16 @@ func RenderGlobalTemplate() string {
 	return string(out)
 }
 
-// RenderTemplate inspects `cwd` and returns a fully-declarative
-// `.treeman.yaml` body. Pure function — no disk writes — so it can
-// be exercised in unit tests against fixture trees.
+// RenderTemplate returns a fully-declarative `.treeman.yaml` body for
+// `cwd` given the frameworks detected there. Pure function — no disk
+// writes — so it can be exercised in unit tests against fixture trees.
 //
 // Builds a yaml.Node AST and marshals it through yamlpatch.Marshal
 // so the rendering rules (two-space indent, comment placement) match
 // what config_set produces when patching the file later. Explanatory
 // comments ride on HeadComment / LineComment fields so the output
 // stays self-documenting without ad-hoc string concatenation.
-func RenderTemplate(cwd string) string {
-	// Consult the user's custom `frameworks:` block (from the global
-	// layer — the repo config doesn't exist yet when scaffolding) so a
-	// declared framework, including its migrate/rollback commands
-	// (#74), drives the scaffold like a built-in.
-	gcfg, _ := config.LoadGlobal()
-	detected := framework.RegistryFor(&gcfg).DetectAll(cwd)
-	return renderTemplateDetected(cwd, detected)
-}
-
-// renderTemplateDetected is RenderTemplate's core with detection
-// results injected, so the multi-engine scaffolding can be unit-tested
-// against arbitrary framework sets (#70).
-func renderTemplateDetected(cwd string, detected []framework.Spec) string {
+func RenderTemplate(cwd string, detected []framework.Spec) string {
 	name := filepath.Base(cwd)
 	has := func(p string) bool {
 		_, err := os.Stat(filepath.Join(cwd, p))
@@ -544,19 +543,6 @@ func inputNodes(spec framework.Spec) *yaml.Node {
 		seq.Content = append(seq.Content, m)
 	}
 	return seq
-}
-
-// DetectFrameworkNames returns the names of every migration framework
-// detected under cwd. Exposed so callers (CLI status lines, MCP
-// `init_repo` output) can report what triggered the scaffold without
-// re-running detection.
-func DetectFrameworkNames(cwd string) []string {
-	specs := framework.DefaultRegistry().DetectAll(cwd)
-	out := make([]string, 0, len(specs))
-	for _, s := range specs {
-		out = append(out, s.Name)
-	}
-	return out
 }
 
 // ─── yaml.Node builders ──────────────────────────────────────────
