@@ -13,6 +13,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/cmd/treeman/cmd"
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/treemanapp"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -22,7 +23,7 @@ func main() {
 	wireCommandNotFound(app)
 	if err := app.Run(context.Background(), os.Args); err != nil {
 		ui.RenderError(err)
-		os.Exit(1)
+		os.Exit(clierr.ExitCode(err))
 	}
 }
 
