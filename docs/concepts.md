@@ -129,10 +129,10 @@ each worktree as one of:
 |---|---|
 | `dormant` | checked out, setup not run yet; it runs on first use (`treeman go`, `db prepare`, `worktree setup`) |
 | `queued` | a create or delete is waiting for one of the daemon's `daemon.lifecycle_slots` (default 3) |
-| `preparing` | create is running |
-| `ready` | the last create or prepare succeeded |
+| `preparing` | a create, `db prepare` or `db reset` is running |
+| `ready` | the last create, prepare or db reset succeeded |
 | `deferred` | paused while a merge, rebase, cherry-pick or revert is in progress; resumes when it finishes |
-| `error` | the last create, prepare or teardown failed; retry with `treeman worktree setup` |
+| `error` | the last create, prepare, db reset or teardown failed; retry with `treeman worktree setup` |
 | `teardown` | delete is running |
 
 Every step writes events to the log. `treeman logs tail --follow` shows

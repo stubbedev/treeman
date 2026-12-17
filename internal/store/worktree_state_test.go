@@ -13,99 +13,144 @@ func TestWorktreeStateEvent(t *testing.T) {
 	tests := []struct {
 		name      string
 		op        Event
-		prepare   Event
+		engineOp  Event
 		wantType  string
 		wantState string
+		wantBkt   string
 	}{
 		{
-			name:      "per-database prepare:end during a finalize keeps the worktree preparing",
-			op:        op(1, EvtWorktreeCreateStart, LevelInfo),
-			prepare:   op(2, EvtPrepareEnd, LevelInfo),
-			wantType:  EvtWorktreeCreateStart,
+			name:      "prepare running after a finished finalize reads preparing",
+			op:        op(1, EvtWorktreeCreateEnd, LevelInfo),
+			engineOp:  op(2, EvtWorktreePrepareStart, LevelInfo),
+			wantType:  EvtWorktreePrepareStart,
 			wantState: StatePreparing,
+			wantBkt:   BucketUp,
 		},
 		{
-			name:      "per-database prepare:error during a finalize does not surface a failure",
-			op:        op(1, EvtWorktreeCreateStart, LevelInfo),
-			prepare:   op(2, EvtPrepareError, LevelError),
-			wantType:  EvtWorktreeCreateStart,
+			name:      "db reset running after a finished finalize reads preparing",
+			op:        op(1, EvtWorktreeCreateEnd, LevelInfo),
+			engineOp:  op(2, EvtWorktreeResetStart, LevelInfo),
+			wantType:  EvtWorktreeResetStart,
 			wantState: StatePreparing,
+			wantBkt:   BucketUp,
 		},
 		{
-			name:      "finalize terminal wins over an earlier prepare:end",
+			name:      "finished prepare clears an earlier finalize failure",
+			op:        op(1, EvtWorktreeCreateError, LevelError),
+			engineOp:  op(3, EvtWorktreePrepareEnd, LevelInfo),
+			wantType:  EvtWorktreePrepareEnd,
+			wantState: StateReady,
+			wantBkt:   BucketStable,
+		},
+		{
+			name:      "finished db reset reads ready",
+			op:        op(1, EvtWorktreeCreateEnd, LevelInfo),
+			engineOp:  op(3, EvtWorktreeResetEnd, LevelInfo),
+			wantType:  EvtWorktreeResetEnd,
+			wantState: StateReady,
+			wantBkt:   BucketStable,
+		},
+		{
+			name:      "failed prepare reads failed",
+			op:        op(1, EvtWorktreeCreateEnd, LevelInfo),
+			engineOp:  op(3, EvtWorktreePrepareError, LevelError),
+			wantType:  EvtWorktreePrepareError,
+			wantState: StateError,
+			wantBkt:   BucketFailed,
+		},
+		{
+			name:      "failed db reset reads failed",
+			op:        op(1, EvtWorktreeCreateEnd, LevelInfo),
+			engineOp:  op(3, EvtWorktreeResetError, LevelError),
+			wantType:  EvtWorktreeResetError,
+			wantState: StateError,
+			wantBkt:   BucketFailed,
+		},
+		{
+			name:      "finalize terminal wins over an earlier engine op",
 			op:        op(3, EvtWorktreeCreateEnd, LevelInfo),
-			prepare:   op(2, EvtPrepareEnd, LevelInfo),
+			engineOp:  op(2, EvtWorktreePrepareError, LevelError),
 			wantType:  EvtWorktreeCreateEnd,
 			wantState: StateReady,
+			wantBkt:   BucketStable,
 		},
 		{
-			name:      "standalone prepare:end after the last finalize reads ready",
-			op:        op(1, EvtWorktreeCreateError, LevelError),
-			prepare:   op(2, EvtPrepareEnd, LevelInfo),
-			wantType:  EvtPrepareEnd,
-			wantState: StateReady,
+			name:      "engine op without any lifecycle op defines the state",
+			engineOp:  op(2, EvtWorktreePrepareStart, LevelInfo),
+			wantType:  EvtWorktreePrepareStart,
+			wantState: StatePreparing,
+			wantBkt:   BucketUp,
 		},
 		{
-			name:      "standalone prepare:error after the last finalize reads failed",
-			op:        op(1, EvtWorktreeCreateEnd, LevelInfo),
-			prepare:   op(2, EvtPrepareError, LevelError),
-			wantType:  EvtPrepareError,
-			wantState: StateError,
-		},
-		{
-			name:      "prepare terminal without any lifecycle op defines the state",
-			prepare:   op(2, EvtPrepareEnd, LevelInfo),
-			wantType:  EvtPrepareEnd,
-			wantState: StateReady,
-		},
-		{
-			name:      "teardown in flight hides a later prepare terminal",
+			name:      "teardown in flight hides a later engine op",
 			op:        op(4, EvtWorktreeDeleteStart, LevelInfo),
-			prepare:   op(5, EvtPrepareEnd, LevelInfo),
+			engineOp:  op(5, EvtWorktreePrepareEnd, LevelInfo),
 			wantType:  EvtWorktreeDeleteStart,
 			wantState: StateTeardown,
+			wantBkt:   BucketDown,
 		},
 		{
-			name:      "finalize waiting for a lifecycle slot reads queued and hides a later prepare terminal",
+			name:      "finalize waiting for a lifecycle slot reads queued and hides a later engine op",
 			op:        op(6, EvtWorktreeCreateQueued, LevelInfo),
-			prepare:   op(7, EvtPrepareEnd, LevelInfo),
+			engineOp:  op(7, EvtWorktreeResetEnd, LevelInfo),
 			wantType:  EvtWorktreeCreateQueued,
 			wantState: StateQueued,
+			wantBkt:   BucketUp,
 		},
 		{
 			name:      "teardown waiting for a lifecycle slot reads queued",
 			op:        op(8, EvtWorktreeDeleteQueued, LevelInfo),
 			wantType:  EvtWorktreeDeleteQueued,
 			wantState: StateQueued,
+			wantBkt:   BucketDown,
 		},
 		{
 			name:      "orphan reap waiting for a lifecycle slot reads queued",
 			op:        op(9, EvtWorktreeReapQueued, LevelInfo),
 			wantType:  EvtWorktreeReapQueued,
 			wantState: StateQueued,
+			wantBkt:   BucketDown,
 		},
 		{
-			name:      "a checkout-only finalize reads dormant and hides an earlier prepare terminal",
+			name:      "a checkout-only finalize reads dormant and hides an earlier engine op",
 			op:        op(11, EvtWorktreeCreateDormant, LevelInfo),
-			prepare:   op(10, EvtPrepareEnd, LevelInfo),
+			engineOp:  op(10, EvtWorktreePrepareEnd, LevelInfo),
 			wantType:  EvtWorktreeCreateDormant,
 			wantState: StateDormant,
+			wantBkt:   BucketStable,
 		},
 		{
 			name:      "no events at all reads ready",
 			wantState: StateReady,
+			wantBkt:   BucketStable,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := WorktreeStateEvent(tt.op, tt.prepare)
+			got := WorktreeStateEvent(tt.op, tt.engineOp)
 			if got.EventType != tt.wantType {
 				t.Errorf("state event = %q (id %d), want %q", got.EventType, got.ID, tt.wantType)
 			}
-			if state, _ := DeriveWorktreeState(got); state != tt.wantState {
-				t.Errorf("state = %q, want %q", state, tt.wantState)
+			if state, bucket := DeriveWorktreeState(got); state != tt.wantState || bucket != tt.wantBkt {
+				t.Errorf("state = %q/%q, want %q/%q", state, bucket, tt.wantState, tt.wantBkt)
 			}
 		})
+	}
+}
+
+func TestEngineOpStartedByNamesTheOpOfAStartEventOnly(t *testing.T) {
+	for _, op := range []EngineOp{EngineOpPrepare, EngineOpReset} {
+		if got, ok := EngineOpStartedBy(Event{EventType: op.Start}); !ok || got != op {
+			t.Errorf("EngineOpStartedBy(%s) = %+v/%v, want %+v", op.Start, got, ok, op)
+		}
+		for _, terminal := range []string{op.End, op.Error} {
+			if _, ok := EngineOpStartedBy(Event{EventType: terminal}); ok {
+				t.Errorf("EngineOpStartedBy(%s) reported a start", terminal)
+			}
+		}
+	}
+	if _, ok := EngineOpStartedBy(Event{EventType: EvtWorktreeCreateStart}); ok {
+		t.Error("a finalize start is not an engine op start")
 	}
 }
 
@@ -120,10 +165,11 @@ func TestLatestWorktreeStates(t *testing.T) {
 	inFlight, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/in-flight", "in-flight", "b")
 	settled, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/settled", "settled", "b")
 	standalone, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/standalone", "standalone", "b")
+	resetting, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/resetting", "resetting", "b")
 	nothing, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/nothing", "nothing", "b")
 	dormant, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/dormant", "dormant", "b")
 	dormantLogged, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/dormant-logged", "dormant-logged", "b")
-	for _, id := range []int64{inFlight, settled, standalone, nothing} {
+	for _, id := range []int64{inFlight, settled, standalone, resetting, nothing} {
 		if err := st.MarkWorktreeSetUp(ctx, id); err != nil {
 			t.Fatal(err)
 		}
@@ -134,14 +180,20 @@ func TestLatestWorktreeStates(t *testing.T) {
 	_ = st.WriteEvent(ctx, LevelInfo, EvtPrepareEnd, "engine=mysql cache_hit", repoID, inFlight, "", 0, nil)
 	// A finished finalize followed by an unrelated database prepare event.
 	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateEnd, "finalize complete", repoID, settled, "", 0, nil)
-	_ = st.WriteEvent(ctx, LevelInfo, EvtPrepareEnd, "engine=redis noop", repoID, settled, "", 0, nil)
-	// A standalone prepare run with no lifecycle op around it.
-	_ = st.WriteEvent(ctx, LevelError, EvtPrepareError, "migrate failed", repoID, standalone, "", 0, nil)
-	_ = st.WriteEvent(ctx, LevelInfo, EvtPrepareEnd, "rerun ok", repoID, standalone, "", 0, nil)
+	_ = st.WriteEvent(ctx, LevelError, EvtPrepareError, "engine=redis failed", repoID, settled, "", 0, nil)
+	// A failed standalone prepare rerun successfully.
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreePrepareStart, "prepare beginning", repoID, standalone, "", 0, nil)
+	_ = st.WriteEvent(ctx, LevelError, EvtWorktreePrepareError, "migrate failed", repoID, standalone, "", 0, nil)
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreePrepareStart, "prepare beginning", repoID, standalone, "", 0, nil)
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreePrepareEnd, "prepare complete", repoID, standalone, "", 0, nil)
+	// A db reset still running after a finished finalize, one database done.
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateEnd, "finalize complete", repoID, resetting, "", 0, nil)
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeResetStart, "db reset beginning", repoID, resetting, "", 0, nil)
+	_ = st.WriteEvent(ctx, LevelInfo, EvtPrepareEnd, "engine=mysql", repoID, resetting, "", 0, nil)
 	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateStart, "finalize beginning", repoID, dormantLogged, "", 0, nil)
 	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateDormant, "checkout ready", repoID, dormantLogged, "", 0, nil)
 
-	states, err := st.LatestWorktreeStates(ctx, []int64{inFlight, settled, standalone, nothing, dormant, dormantLogged})
+	states, err := st.LatestWorktreeStates(ctx, []int64{inFlight, settled, standalone, resetting, nothing, dormant, dormantLogged})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,11 +206,14 @@ func TestLatestWorktreeStates(t *testing.T) {
 	if state, _ := DeriveWorktreeState(states[settled]); state != StateReady {
 		t.Errorf("settled state = %q, want %q", state, StateReady)
 	}
-	if got, want := states[standalone].EventType, EvtPrepareEnd; got != want {
+	if got, want := states[standalone].EventType, EvtWorktreePrepareEnd; got != want {
 		t.Errorf("standalone event = %q, want the newer %q", got, want)
 	}
 	if state, _ := DeriveWorktreeState(states[standalone]); state != StateReady {
 		t.Errorf("standalone state = %q, want %q", state, StateReady)
+	}
+	if state, bucket := DeriveWorktreeState(states[resetting]); state != StatePreparing || bucket != BucketUp {
+		t.Errorf("resetting state = %q/%q, want %q/%q", state, bucket, StatePreparing, BucketUp)
 	}
 	if _, ok := states[nothing]; ok {
 		t.Error("a set-up worktree without lifecycle events must be absent from the map")

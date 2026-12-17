@@ -13,35 +13,10 @@ import (
 )
 
 func TestDbResetFiresResetAfterEnginesAfterCreateAfterEngines(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("TREEMAN_CONFIG", "")
-	dbPath := filepath.Join(t.TempDir(), "t.db")
-	t.Setenv("TREEMAN_DB_PATH", dbPath)
-	repo := newTempRepo(t)
-	cfg := "auto_fetch:\n  enabled: false\nhooks:\n" +
-		"  ready:\n    - run: touch after-ran\n" +
-		"  reset:\n    - run: test -f after-ran && echo fired >> reset-fired\n"
-	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	wt := filepath.Join(repo, ".worktrees", "feat")
-	for _, args := range [][]string{
-		{"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"},
-		{"worktree", "add", "-q", "-b", "feat", wt},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-
+	repo, wt, dbPath := newSetUpWorktree(t, "auto_fetch:\n  enabled: false\nhooks:\n"+
+		"  ready:\n    - run: touch after-ran\n"+
+		"  reset:\n    - run: test -f after-ran && echo fired >> reset-fired\n")
 	ctx := context.Background()
-	markWorktreeSetUp(t, dbPath, repo, wt)
 	if _, err := runDbReset(ctx, wt, repo, ""); err != nil {
 		t.Fatalf("runDbReset: %v", err)
 	}
@@ -72,6 +47,35 @@ func TestDbResetFiresResetAfterEnginesAfterCreateAfterEngines(t *testing.T) {
 	}
 }
 
+func newSetUpWorktree(t *testing.T, cfg string) (repo, wt, dbPath string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TREEMAN_CONFIG", "")
+	dbPath = filepath.Join(t.TempDir(), "t.db")
+	t.Setenv("TREEMAN_DB_PATH", dbPath)
+	repo = newTempRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt = filepath.Join(repo, ".worktrees", "feat")
+	for _, args := range [][]string{
+		{"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"worktree", "add", "-q", "-b", "feat", wt},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	markWorktreeSetUp(t, dbPath, repo, wt)
+	return repo, wt, dbPath
+}
+
 func markWorktreeSetUp(t *testing.T, dbPath, repo, wt string) {
 	t.Helper()
 	ctx := context.Background()
@@ -90,5 +94,41 @@ func markWorktreeSetUp(t *testing.T, dbPath, repo, wt string) {
 	}
 	if err := st.MarkWorktreeSetUp(ctx, wtID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEngineToolsRecordTheirEngineOp(t *testing.T) {
+	for _, tc := range []struct {
+		op  store.EngineOp
+		run func(ctx context.Context, wt, repo string) (engineRun, error)
+	}{
+		{op: store.EngineOpPrepare, run: runPrepare},
+		{op: store.EngineOpReset, run: func(ctx context.Context, wt, repo string) (engineRun, error) {
+			return runDbReset(ctx, wt, repo, "")
+		}},
+	} {
+		t.Run(tc.op.Name, func(t *testing.T) {
+			repo, wt, dbPath := newSetUpWorktree(t, "auto_fetch:\n  enabled: false\n")
+			ctx := context.Background()
+			if _, err := tc.run(ctx, wt, repo); err != nil {
+				t.Fatal(err)
+			}
+			st, err := store.Open(ctx, dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			row, err := st.LookupActiveWorktreeByPath(ctx, wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			evs, err := st.QueryEvents(ctx, store.EventFilter{WorktreeID: row.ID, EventTypes: store.EngineOpEventTypes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(evs) != 2 || evs[1].EventType != tc.op.Start || evs[0].EventType != tc.op.End {
+				t.Fatalf("engine op events = %+v, want %s then %s", evs, tc.op.Start, tc.op.End)
+			}
+		})
 	}
 }

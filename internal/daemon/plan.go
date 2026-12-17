@@ -262,6 +262,10 @@ func (id *taskIdentity) hookTarget(task rpc.Task) hookTarget {
 	}
 }
 
+func (id *taskIdentity) engineRun(op store.EngineOp, task rpc.Task) worktree.EngineRun {
+	return worktree.EngineRun{Op: op, Path: task.WorktreePath, RepoID: id.repoID, WtID: id.wtID}
+}
+
 // setUpDormant sets the task's worktree up when it never was and
 // reports whether it did. A dormant worktree has neither its
 // dependencies nor its databases, so a prepare or db reset alone would
@@ -282,13 +286,18 @@ func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if ranSetup, err := setUpDormant(ctx, st, task); err != nil || ranSetup {
 		return setUpResult(err)
 	}
-	outs, err := lockedPrepare(ctx, st, id, task)
+	var outs []prepare.Outcome
+	err = id.engineRun(store.EngineOpPrepare, task).Run(ctx, st.Store, func() error {
+		var err error
+		outs, err = lockedPrepare(ctx, st, id, task)
+		if err != nil {
+			return err
+		}
+		// Same post-hook contract as finalize: prepare mutated engine
+		// content, so hooks that react to fresh data (cache flushes) fire.
+		return runTriggerActions(ctx, st, hooks.Ready, &id.cfg, id.hookTarget(task), task.InheritedEnv)
+	})
 	if err != nil {
-		return nil, err
-	}
-	// Same post-hook contract as finalize: prepare mutated engine
-	// content, so hooks that react to fresh data (cache flushes) fire.
-	if err := runTriggerActions(ctx, st, hooks.Ready, &id.cfg, id.hookTarget(task), task.InheritedEnv); err != nil {
 		return nil, err
 	}
 	st.restartServices(task.WorktreePath)
@@ -321,16 +330,20 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		return setUpResult(err)
 	}
 	var outs []prepare.Outcome
-	st.withWorktreePrepare(task.WorktreePath, func() {
-		outs, err = prepare.ResetAndReseed(ctx, &id.cfg, task.WorktreePath, id.sl, st.Store, id.repoID, id.wtID,
-			task.InheritedEnv, task.Params[rpc.ParamEngineFilter], prepare.RunOptions{CloneSlots: st.cloneSlots})
+	err = id.engineRun(store.EngineOpReset, task).Run(ctx, st.Store, func() error {
+		var err error
+		st.withWorktreePrepare(task.WorktreePath, func() {
+			outs, err = prepare.ResetAndReseed(ctx, &id.cfg, task.WorktreePath, id.sl, st.Store, id.repoID, id.wtID,
+				task.InheritedEnv, task.Params[rpc.ParamEngineFilter], prepare.RunOptions{CloneSlots: st.cloneSlots})
+		})
+		if err != nil {
+			return err
+		}
+		// db_reset re-seeded content — post-hooks fire like any prepare.
+		return runTriggersActions(ctx, st, []hooks.Trigger{hooks.Ready, hooks.Reset},
+			id.hookTarget(task), task.InheritedEnv)
 	})
 	if err != nil {
-		return nil, err
-	}
-	// db_reset re-seeded content — post-hooks fire like any prepare.
-	if err := runTriggersActions(ctx, st, []hooks.Trigger{hooks.Ready, hooks.Reset},
-		id.hookTarget(task), task.InheritedEnv); err != nil {
 		return nil, err
 	}
 	st.restartServices(task.WorktreePath)

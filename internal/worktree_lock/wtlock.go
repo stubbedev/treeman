@@ -35,7 +35,8 @@ import (
 // Lock kinds. A caller holding Finalize may take Prepare inside it;
 // never the other way round.
 const (
-	// Finalize covers a whole setup + prepare tail (hooks included).
+	// Finalize covers a whole setup + prepare tail (hooks included), or a
+	// standalone prepare or db reset engine op (worktree.EngineRun).
 	Finalize = "finalize"
 	// Prepare covers one prepare.RunFiltered, ResetBranchScoped,
 	// ResetAndReseed or SaveBranchScoped call.

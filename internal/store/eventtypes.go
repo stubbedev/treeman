@@ -143,6 +143,12 @@ const (
 	EvtWorktreeReapStart      = "worktree:reap:start"
 	EvtWorktreeReapEnd        = "worktree:reap:end"
 	EvtWorktreeReapError      = "worktree:reap:error"
+	EvtWorktreePrepareStart   = "worktree:prepare:start"
+	EvtWorktreePrepareEnd     = "worktree:prepare:end"
+	EvtWorktreePrepareError   = "worktree:prepare:error"
+	EvtWorktreeResetStart     = "worktree:reset:start"
+	EvtWorktreeResetEnd       = "worktree:reset:end"
+	EvtWorktreeResetError     = "worktree:reset:error"
 	EvtWorktreeRecoverDrop    = "worktree:recover:drop"
 	EvtWorktreeRecoverError   = "worktree:recover:error"
 

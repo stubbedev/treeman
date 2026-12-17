@@ -101,6 +101,13 @@ within about 2 minutes instead of at the next daemon start. The
 start-up sweep also checks the lock, so a `--local` finalize still
 running across a daemon restart is left alone.
 
+A standalone `db prepare` or `db reset` (plan task or MCP tool) takes
+the same lock before it writes `worktree:prepare:start` or
+`worktree:reset:start`, so it waits for a running finalize, and holds
+it until its `:end` or `:error`, so the worktree reads `preparing` for
+the whole run. Both sweeps fail a started one whose lock nobody holds
+with its `:error` event and reset its databases, without a re-run.
+
 A create whose prepare failed only because engines were unreachable
 (the connection refused or timed out, the engine's container stopped
 or not created yet, the connection dropped during the protocol

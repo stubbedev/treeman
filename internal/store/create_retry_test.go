@@ -89,14 +89,15 @@ func TestPreUpgradeBeforeEnginesFailureGatesSetup(t *testing.T) {
 
 // Regression for #198: a standalone prepare after a failed setup ran
 // migrate without vendor/. SetupFailure reads the newest lifecycle op,
-// which a standalone prepare:end does not replace.
+// which a standalone prepare engine op does not replace.
 func TestSetupFailureSurvivesStandalonePrepare(t *testing.T) {
 	ctx := context.Background()
 	s, repoID := openRetryStore(t)
 	wtID, _ := s.EnsureWorktree(ctx, repoID, "/r/wt", "wt", "a")
 	_ = s.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateStart, "create", repoID, wtID, "", 0, nil)
 	_ = s.WriteEvent(ctx, LevelError, EvtWorktreeCreateError, "hook environment: timed out", repoID, wtID, PhaseSetup, 0, nil)
-	_ = s.WriteEvent(ctx, LevelInfo, EvtPrepareEnd, "prepare", repoID, wtID, "", 0, nil)
+	_ = s.WriteEvent(ctx, LevelInfo, EvtWorktreePrepareStart, "prepare beginning", repoID, wtID, "", 0, nil)
+	_ = s.WriteEvent(ctx, LevelInfo, EvtWorktreePrepareEnd, "prepare complete", repoID, wtID, "", 0, nil)
 
 	e, failed, err := s.SetupFailure(ctx, wtID)
 	if err != nil {

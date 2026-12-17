@@ -40,16 +40,45 @@ var WorktreeOpEventTypes = []string{
 	EvtWorktreeReapQueued, EvtWorktreeReapStart, EvtWorktreeReapEnd, EvtWorktreeReapError,
 }
 
-// PrepareStateEventTypes are the terminals of a STANDALONE prepare run
-// (MCP, plan tasks): with no lifecycle op bracketing it, a fresh
-// prepare:end clears an earlier failure and a prepare:error reports one.
-var PrepareStateEventTypes = []string{EvtPrepareEnd, EvtPrepareError}
+type EngineOp struct {
+	Name  string
+	Start string
+	End   string
+	Error string
+}
+
+var (
+	EngineOpPrepare = EngineOp{
+		Name: "prepare", Start: EvtWorktreePrepareStart, End: EvtWorktreePrepareEnd, Error: EvtWorktreePrepareError,
+	}
+	EngineOpReset = EngineOp{
+		Name: "db reset", Start: EvtWorktreeResetStart, End: EvtWorktreeResetEnd, Error: EvtWorktreeResetError,
+	}
+	engineOps = []EngineOp{EngineOpPrepare, EngineOpReset}
+)
+
+var EngineOpEventTypes = func() []string {
+	out := make([]string, 0, 3*len(engineOps))
+	for _, op := range engineOps {
+		out = append(out, op.Start, op.End, op.Error)
+	}
+	return out
+}()
+
+func EngineOpStartedBy(e Event) (EngineOp, bool) {
+	for _, op := range engineOps {
+		if e.EventType == op.Start {
+			return op, true
+		}
+	}
+	return EngineOp{}, false
+}
 
 // WorktreeStateEventTypes is the union of every event type that can
 // define a worktree's state; see WorktreeStateEvent for which one wins.
 var WorktreeStateEventTypes = append(
-	append(make([]string, 0, len(WorktreeOpEventTypes)+len(PrepareStateEventTypes)), WorktreeOpEventTypes...),
-	PrepareStateEventTypes...,
+	append(make([]string, 0, len(WorktreeOpEventTypes)+len(EngineOpEventTypes)), WorktreeOpEventTypes...),
+	EngineOpEventTypes...,
 )
 
 // DeriveWorktreeState maps a worktree's state-defining event (the zero
@@ -60,13 +89,14 @@ func DeriveWorktreeState(last Event) (state, bucket string) {
 		return StateQueued, BucketUp
 	case EvtWorktreeDeleteQueued, EvtWorktreeReapQueued:
 		return StateQueued, BucketDown
-	case EvtWorktreeCreateStart:
+	case EvtWorktreeCreateStart, EvtWorktreePrepareStart, EvtWorktreeResetStart:
 		return StatePreparing, BucketUp
 	case EvtWorktreeCreateDeferred:
 		return StateDeferred, BucketStable
 	case EvtWorktreeCreateDormant:
 		return StateDormant, BucketStable
-	case EvtWorktreeCreateError, EvtPrepareError, EvtWorktreeDeleteError, EvtWorktreeReapError:
+	case EvtWorktreeCreateError, EvtWorktreePrepareError, EvtWorktreeResetError,
+		EvtWorktreeDeleteError, EvtWorktreeReapError:
 		if last.Level == LevelError {
 			return StateError, BucketFailed
 		}
@@ -77,20 +107,17 @@ func DeriveWorktreeState(last Event) (state, bucket string) {
 }
 
 // WorktreeStateEvent picks the event that defines a worktree's state from
-// its newest lifecycle-op event and its newest standalone prepare
-// terminal.
+// its newest lifecycle-op event and its newest engine-op event.
 //
-// A prepare:end/prepare:error only speaks for the worktree once no
-// lifecycle op owns it. An in-flight finalize emits one per database
-// (prepare.Run fans them out in parallel), so the first database to
-// finish would otherwise flip the worktree to `ready` while the rest —
-// notably a mysql fan-out still cloning the per-test databases — are
-// still building (#180). Only the op's own terminal event closes it.
-func WorktreeStateEvent(latestOp, latestPrepareTerminal Event) Event {
-	if opInFlight(latestOp) || latestPrepareTerminal.ID <= latestOp.ID {
+// An engine op only speaks for the worktree once no lifecycle op owns
+// it: a finalize queued for a lifecycle slot keeps reading `queued`
+// while an engine op that took the worktree's finalize lock before it
+// runs and finishes.
+func WorktreeStateEvent(latestOp, latestEngineOp Event) Event {
+	if opInFlight(latestOp) || latestEngineOp.ID <= latestOp.ID {
 		return latestOp
 	}
-	return latestPrepareTerminal
+	return latestEngineOp
 }
 
 // opInFlight reports whether e opened a lifecycle op that no terminal
@@ -147,24 +174,24 @@ func FailedBeforeEngines(last Event) bool {
 
 // LatestWorktreeStates returns the state-defining event of every listed
 // worktree (absent when it has no lifecycle event at all). Two batched
-// queries — the newest op event and the newest standalone prepare
-// terminal — reconcile per worktree through WorktreeStateEvent.
+// queries — the newest lifecycle-op event and the newest engine-op
+// event — reconcile per worktree through WorktreeStateEvent.
 func (s *Store) LatestWorktreeStates(ctx context.Context, wtIDs []int64) (map[int64]Event, error) {
 	ops, err := s.LatestEventPerWorktree(ctx, wtIDs, WorktreeOpEventTypes)
 	if err != nil {
 		return nil, fmt.Errorf("latest lifecycle op of worktrees %v: %w", wtIDs, err)
 	}
-	preps, err := s.LatestEventPerWorktree(ctx, wtIDs, PrepareStateEventTypes)
+	engineOps, err := s.LatestEventPerWorktree(ctx, wtIDs, EngineOpEventTypes)
 	if err != nil {
-		return nil, fmt.Errorf("latest standalone prepare terminal of worktrees %v: %w", wtIDs, err)
+		return nil, fmt.Errorf("latest engine op of worktrees %v: %w", wtIDs, err)
 	}
 	out := make(map[int64]Event, len(wtIDs))
 	for id, op := range ops {
-		out[id] = WorktreeStateEvent(op, preps[id])
+		out[id] = WorktreeStateEvent(op, engineOps[id])
 	}
-	for id, prep := range preps {
+	for id, engineOp := range engineOps {
 		if _, ok := ops[id]; !ok {
-			out[id] = prep
+			out[id] = engineOp
 		}
 	}
 	dormant, err := s.DormantWorktrees(ctx, wtIDs)

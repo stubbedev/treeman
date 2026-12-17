@@ -127,7 +127,8 @@ func TestWatchRunOptionsPrepareEveryEngineUnlessWorktreeIsReady(t *testing.T) {
 			"failed before engines",
 			store.Event{EventType: store.EvtWorktreeCreateError, Level: store.LevelError, Phase: store.PhaseSetup},
 		},
-		{"failed prepare", store.Event{EventType: store.EvtPrepareError, Level: store.LevelError}},
+		{"failed prepare", store.Event{EventType: store.EvtWorktreePrepareError, Level: store.LevelError}},
+		{"prepare running", store.Event{EventType: store.EvtWorktreePrepareStart, Level: store.LevelInfo}},
 		{"preparing", store.Event{EventType: store.EvtWorktreeCreateStart, Level: store.LevelInfo}},
 		{"deferred", store.Event{EventType: store.EvtWorktreeCreateDeferred, Level: store.LevelInfo}},
 	}

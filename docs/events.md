@@ -190,6 +190,12 @@ that emits it.
 | `worktree:reap:start` | `store.EvtWorktreeReapStart` |
 | `worktree:reap:end` | `store.EvtWorktreeReapEnd` |
 | `worktree:reap:error` | `store.EvtWorktreeReapError` |
+| `worktree:prepare:start` | `store.EvtWorktreePrepareStart` |
+| `worktree:prepare:end` | `store.EvtWorktreePrepareEnd` |
+| `worktree:prepare:error` | `store.EvtWorktreePrepareError` |
+| `worktree:reset:start` | `store.EvtWorktreeResetStart` |
+| `worktree:reset:end` | `store.EvtWorktreeResetEnd` |
+| `worktree:reset:error` | `store.EvtWorktreeResetError` |
 | `worktree:recover:drop` | `store.EvtWorktreeRecoverDrop` |
 | `worktree:recover:error` | `store.EvtWorktreeRecoverError` |
 

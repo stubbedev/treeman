@@ -61,17 +61,22 @@ const watchdogInterval = 2 * time.Minute
 // event we wrote uses a different event_type) — that's deliberate;
 // the message includes the worktree:create:start timestamp so consecutive
 // stale entries don't lose information.
+//
+// A prepare or db reset engine op (store.EngineOp) holds the same lock
+// from its start event until its terminal, so a started one nobody
+// holds the lock of is failed with its own error event and its engines
+// recovered the same way, without a retry.
 func SweepStalePreparing(ctx context.Context, st *State) {
-	sweepStaleFinalizes(ctx, st, bootSweep)
+	sweepStaleRuns(ctx, st, bootSweep)
 }
 
-func sweepOrphanedFinalizes(ctx context.Context, st *State) (running bool) {
-	return sweepStaleFinalizes(ctx, st, liveSweep)
+func sweepOrphanedRuns(ctx context.Context, st *State) (running bool) {
+	return sweepStaleRuns(ctx, st, liveSweep)
 }
 
 type staleSweep struct {
 	label         string
-	message       string
+	reason        string
 	retryCause    store.RetryCause
 	includeQueued bool
 }
@@ -79,13 +84,13 @@ type staleSweep struct {
 var (
 	bootSweep = staleSweep{
 		label:         "stale-preparing sweep",
-		message:       "stale finalize: nothing was running it when treemand started (treemand restarted, or the process running it exited)",
+		reason:        "nothing was running it when treemand started (treemand restarted, or the process running it exited)",
 		retryCause:    store.RetryDaemonRestart,
 		includeQueued: true,
 	}
 	liveSweep = staleSweep{
-		label:      "orphaned-finalize sweep",
-		message:    "stale finalize: the process running it exited before finishing it",
+		label:      "orphaned-run sweep",
+		reason:     "the process running it exited before finishing it",
 		retryCause: store.RetryOwnerExited,
 	}
 )
@@ -104,7 +109,18 @@ func (s staleSweep) covers(last store.Event) bool {
 		(s.includeQueued && last.EventType == store.EvtWorktreeCreateQueued)
 }
 
-func sweepStaleFinalizes(ctx context.Context, st *State, sweep staleSweep) (running bool) {
+func (s staleSweep) message(run string) string {
+	return "stale " + run + ": " + s.reason
+}
+
+func (s staleSweep) payload(start store.Event) map[string]any {
+	return map[string]any{
+		"reason":         string(s.retryCause),
+		"start_event_ts": start.Ts,
+	}
+}
+
+func sweepStaleRuns(ctx context.Context, st *State, sweep staleSweep) (running bool) {
 	wts, err := st.Store.ListActiveWorktreeRows(ctx)
 	if err != nil {
 		slog.Warn(sweep.label+": list worktrees", "err", err)
@@ -114,20 +130,30 @@ func sweepStaleFinalizes(ctx context.Context, st *State, sweep staleSweep) (runn
 	for i := range wts {
 		ids[i] = wts[i].ID
 	}
-	latest, err := st.Store.LatestEventPerWorktree(ctx, ids, finalizeEventTypes)
+	finalizes, err := st.Store.LatestEventPerWorktree(ctx, ids, finalizeEventTypes)
 	if err != nil {
-		slog.Warn(sweep.label+": query events", "err", err)
+		slog.Warn(sweep.label+": query finalize events", "err", err)
+		return true
+	}
+	engineOps, err := st.Store.LatestEventPerWorktree(ctx, ids, store.EngineOpEventTypes)
+	if err != nil {
+		slog.Warn(sweep.label+": query engine op events", "err", err)
 		return true
 	}
 	for _, row := range wts {
-		if last, ok := latest[row.ID]; ok && sweep.covers(last) {
-			running = failUnownedFinalize(ctx, st, sweep, row) || running
+		if last, ok := finalizes[row.ID]; ok && sweep.covers(last) {
+			running = failUnowned(ctx, st, sweep, row, failUnownedFinalize) || running
+		}
+		if _, started := store.EngineOpStartedBy(engineOps[row.ID]); started {
+			running = failUnowned(ctx, st, sweep, row, failUnownedEngineOp) || running
 		}
 	}
 	return running
 }
 
-func failUnownedFinalize(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow) (owned bool) {
+type unownedRunFailer func(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow) (owned bool)
+
+func failUnowned(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow, fail unownedRunFailer) (owned bool) {
 	release, free, err := worktree_lock.TryAcquire(worktree_lock.Finalize, row.Path)
 	if err != nil {
 		slog.Warn(sweep.label+": probe the finalize lock", "wt", row.Path, "err", err)
@@ -138,6 +164,10 @@ func failUnownedFinalize(ctx context.Context, st *State, sweep staleSweep, row s
 	}
 	defer release()
 	st.Store.FlushEvents(ctx)
+	return fail(ctx, st, sweep, row)
+}
+
+func failUnownedFinalize(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow) (owned bool) {
 	latest, err := st.Store.LatestEventPerWorktree(ctx, []int64{row.ID}, finalizeEventTypes)
 	if err != nil {
 		slog.Warn(sweep.label+": re-read the finalize under its lock", "wt", row.Path, "err", err)
@@ -156,6 +186,24 @@ func failUnownedFinalize(ctx context.Context, st *State, sweep staleSweep, row s
 	return false
 }
 
+func failUnownedEngineOp(ctx context.Context, st *State, sweep staleSweep, row store.WorktreeRow) (owned bool) {
+	latest, err := st.Store.LatestEventPerWorktree(ctx, []int64{row.ID}, store.EngineOpEventTypes)
+	if err != nil {
+		slog.Warn(sweep.label+": re-read the engine op under its lock", "wt", row.Path, "err", err)
+		return true
+	}
+	start := latest[row.ID]
+	op, started := store.EngineOpStartedBy(start)
+	if !started {
+		return false
+	}
+	_ = st.Store.WriteEvent(ctx, store.LevelError, op.Error, sweep.message(op.Name),
+		row.RepoID, row.ID, "", 0, sweep.payload(start))
+	slog.Warn("marked stuck engine op as stale", "wt", row.Path, "op", op.Name, "started_ms", start.Ts)
+	recoverStaleEngines(ctx, st, row)
+	return false
+}
+
 // failStaleFinalize records the interrupted finalize of row,
 // opened by start, whose newest hook-run or prepare start is reached
 // (the zero Event when it has none), and recovers the engines it
@@ -166,11 +214,8 @@ func failStaleFinalize(ctx context.Context, st *State, sweep staleSweep, row sto
 		slog.Warn(sweep.label+": read the trigger of the interrupted finalize", "wt", row.Path, "err", err)
 	}
 	phase := interruptedPhase(t, start, reached)
-	msg := sweep.message
-	payload := map[string]any{
-		"reason":         string(sweep.retryCause),
-		"start_event_ts": start.Ts,
-	}
+	msg := sweep.message("finalize")
+	payload := sweep.payload(start)
 	if retry, ok := retryWithinAttempts(store.CreateRetry{Cause: sweep.retryCause}, t.Attempt); ok {
 		retry.AddTo(payload)
 		msg += "\n" + retryHint(retry)
@@ -184,17 +229,19 @@ func failStaleFinalize(ctx context.Context, st *State, sweep staleSweep, row sto
 	if phase != store.FinalizeEngines {
 		return
 	}
+	recoverStaleEngines(ctx, st, row)
+}
 
-	// Auto-recover the engine state. A prepare killed mid-migrate
-	// leaves the active DB (branch_scoped) or the source DB
-	// (test-clone) half-migrated; a manual rerun without recovery
-	// trips on duplicate-column / table-exists errors. Drop the
-	// primary namespace now so the next `treeman worktree setup`
-	// re-runs cold-build / branch_scoped seed end-to-end. Durable
-	// per-branch copies are preserved (see prepare.RecoverStale-
-	// Worktree). Best-effort — config load / engine connect
-	// failures are surfaced as `wt_recovery_error` events but
-	// don't stop the sweep.
+// recoverStaleEngines auto-recovers the engine state of row. A prepare
+// killed mid-migrate leaves the active DB (branch_scoped) or the source
+// DB (test-clone) half-migrated; a manual rerun without recovery trips
+// on duplicate-column / table-exists errors. Drop the primary namespace
+// now so the next `treeman worktree setup` re-runs cold-build /
+// branch_scoped seed end-to-end. Durable per-branch copies are
+// preserved (see prepare.RecoverStaleWorktree). Best-effort — config
+// load / engine connect failures are surfaced as `wt_recovery_error`
+// events but don't stop the sweep.
+func recoverStaleEngines(ctx context.Context, st *State, row store.WorktreeRow) {
 	cfg, err := resolve.LoadResolvedForWorktree(row.RepoPath, row.Path)
 	if err != nil {
 		_ = st.Store.WriteEvent(ctx, store.LevelWarn, store.EvtWorktreeRecoverError,
@@ -287,7 +334,7 @@ func watchWhileBusy(ctx context.Context, st *State) {
 
 func sweepWatched(ctx context.Context, st *State) (busy bool) {
 	sweepExpiredFinalizes(ctx, st)
-	foreign := sweepOrphanedFinalizes(ctx, st)
+	foreign := sweepOrphanedRuns(ctx, st)
 	pending := sweepCreateRetries(ctx, st)
 	return foreign || pending || len(st.SnapshotInFlightFinalizes()) > 0
 }

@@ -291,14 +291,16 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) (engineRun, 
 	if queued, err := queueSetupIfDormant(ctx, sc); err != nil || queued {
 		return engineRun{SetupQueued: queued}, err
 	}
-	outs, err := prepare.Run(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shell_env.Inherited())
-	if err != nil {
-		return engineRun{Outcomes: outs}, err
-	}
-	if err := runPostEngineHooks(ctx, sc, hooks.Ready); err != nil {
-		return engineRun{Outcomes: outs}, err
-	}
-	return engineRun{Outcomes: outs}, nil
+	var run engineRun
+	err = sc.engineRun(store.EngineOpPrepare).Run(ctx, sc.st, func() error {
+		var err error
+		run.Outcomes, err = prepare.Run(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shell_env.Inherited())
+		if err != nil {
+			return err
+		}
+		return runPostEngineHooks(ctx, sc, hooks.Ready)
+	})
+	return run, err
 }
 
 // runPostEngineHooks fires the triggers, in order, after an MCP-driven
@@ -333,15 +335,21 @@ func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string
 	if queued, err := queueSetupIfDormant(ctx, sc); err != nil || queued {
 		return engineRun{SetupQueued: queued}, err
 	}
-	outs, err := prepare.ResetAndReseed(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shell_env.Inherited(),
-		engineFilter, prepare.RunOptions{})
-	if err != nil {
-		return engineRun{Outcomes: outs}, err
-	}
-	if err := runPostEngineHooks(ctx, sc, hooks.Ready, hooks.Reset); err != nil {
-		return engineRun{Outcomes: outs}, err
-	}
-	return engineRun{Outcomes: outs}, nil
+	var run engineRun
+	err = sc.engineRun(store.EngineOpReset).Run(ctx, sc.st, func() error {
+		var err error
+		run.Outcomes, err = prepare.ResetAndReseed(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID,
+			shell_env.Inherited(), engineFilter, prepare.RunOptions{})
+		if err != nil {
+			return err
+		}
+		return runPostEngineHooks(ctx, sc, hooks.Ready, hooks.Reset)
+	})
+	return run, err
+}
+
+func (sc *worktreeScope) engineRun(op store.EngineOp) worktree.EngineRun {
+	return worktree.EngineRun{Op: op, Path: sc.wt, RepoID: sc.repoID, WtID: sc.id.WtID}
 }
 
 // runDbSave captures a worktree's branch_scoped active namespaces into

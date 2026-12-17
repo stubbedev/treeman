@@ -58,7 +58,7 @@ func TestOrphanedFinalizeSweepClosesAFinalizeWhoseProcessExited(t *testing.T) {
 	ctx := context.Background()
 	wtID := openFinalize(t, st, store.EvtWorktreeCreateStart)
 
-	sweepOrphanedFinalizes(ctx, st)
+	sweepOrphanedRuns(ctx, st)
 
 	if got := len(orphanCreateErrors(t, st, wtID)); got != 1 {
 		t.Fatalf("create:error events = %d, want 1", got)
@@ -85,7 +85,7 @@ func TestOrphanedFinalizeSweepLeavesARunningFinalizeAlone(t *testing.T) {
 	wtID := openFinalize(t, st, store.EvtWorktreeCreateStart)
 	holdFinalizeLock(t)
 
-	sweepOrphanedFinalizes(context.Background(), st)
+	sweepOrphanedRuns(context.Background(), st)
 
 	if got := len(orphanCreateErrors(t, st, wtID)); got != 0 {
 		t.Fatalf("create:error events = %d for a finalize whose owner holds its lock, want 0", got)
@@ -97,7 +97,7 @@ func TestOrphanedFinalizeSweepLeavesQueuedFinalizesToTheDaemon(t *testing.T) {
 	defer cleanup()
 	wtID := openFinalize(t, st, store.EvtWorktreeCreateQueued)
 
-	sweepOrphanedFinalizes(context.Background(), st)
+	sweepOrphanedRuns(context.Background(), st)
 
 	if got := len(orphanCreateErrors(t, st, wtID)); got != 0 {
 		t.Fatalf("create:error events = %d for a queued finalize, want 0", got)
