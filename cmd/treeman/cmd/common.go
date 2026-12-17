@@ -86,6 +86,12 @@ func pagerFlag() cli.Flag {
 	}
 }
 
+const fromFlagName = "from"
+
+func fromFlag(usage string) cli.Flag {
+	return &cli.StringFlag{Name: fromFlagName, Aliases: []string{"b"}, Usage: usage}
+}
+
 // pageIf runs render with stdout paged when --pager is given.
 func pageIf(ctx context.Context, c *cli.Command, render func(*ui.Output) error) error {
 	out := ui.OutputFrom(ctx)

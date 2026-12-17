@@ -32,11 +32,12 @@ func New() *cli.Command {
 
 // DirFlagName is the global flag that runs treeman as if it was started
 // in another directory, as `git -C` does.
-const DirFlagName = "C"
+const DirFlagName = "directory"
 
 func dirFlag() cli.Flag {
 	return &cli.StringFlag{
 		Name:      DirFlagName,
+		Aliases:   []string{"C"},
 		Usage:     "run as if treeman was started in this directory instead of the current one (as git -C)",
 		TakesFile: true,
 	}
@@ -51,7 +52,7 @@ func enterDir(c *cli.Command) error {
 		return nil
 	}
 	if err := os.Chdir(dir); err != nil {
-		return cli_err.Usagef("-%s %s: %v", DirFlagName, dir, err)
+		return cli_err.Usagef("--%s %s: %v", DirFlagName, dir, err)
 	}
 	return nil
 }
@@ -117,7 +118,7 @@ var removedFlags = map[string]string{
 	"tsv":        "--tsv was removed: pass the global --plain (tab-separated, no header), or --json",
 	"no-pager":   "--no-pager was removed: nothing is paged unless --pager is given",
 	"foreground": "--foreground was removed: pass --wait to block until the work is done (--timeout bounds it)",
-	"f":          "-f was removed: it is --follow on the log commands only; block on daemon work with --wait, pass a safety check with --force, pick a status format with --format",
+	"f":          "-f was removed: it is --follow on the log commands and treeman go only; block on daemon work with --wait, pass a safety check with --force, pick a status format with --format",
 	"events":     "--events was removed: history is `treeman logs -w <worktree>`",
 	"hooks":      "--hooks was removed: hook history is `treeman logs hooks <worktree>`",
 }
@@ -271,10 +272,11 @@ func newTree() *cli.Command {
 	var restoreConfig func()
 	var root *cli.Command
 	root = &cli.Command{
-		Name:                  "treeman",
-		Usage:                 "per-worktree DB orchestrator",
-		Version:               version.Version,
-		EnableShellCompletion: true,
+		Name:                   "treeman",
+		Usage:                  "per-worktree DB orchestrator",
+		Version:                version.Version,
+		EnableShellCompletion:  true,
+		UseShortOptionHandling: true,
 		ConfigureShellCompletionCommand: func(c *cli.Command) {
 			c.Hidden = false
 			c.Category = CategorySetup

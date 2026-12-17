@@ -332,7 +332,7 @@ func gitDiff() *cli.Command {
 		Name:  "diff",
 		Usage: "Diff the worktree or compare a branch",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "pick", Usage: "pick the comparison branch interactively"},
+			&cli.BoolFlag{Name: "pick", Aliases: []string{"p"}, Usage: "pick the comparison branch interactively"},
 			&cli.BoolFlag{Name: "patch", Usage: "write the diff to <cur>--<target>.diff instead of paging"},
 		},
 		ShellComplete: branchArgComplete,
@@ -421,8 +421,8 @@ func gitPull() *cli.Command {
 		Usage: "Pull the current branch from origin",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "pull all branches"},
-			&cli.BoolFlag{Name: "pick", Usage: "pull a selected origin branch"},
-			&cli.BoolFlag{Name: "base", Usage: "pull the origin branch the current branch was forked off"},
+			&cli.BoolFlag{Name: "pick", Aliases: []string{"p"}, Usage: "pull a selected origin branch"},
+			&cli.BoolFlag{Name: "base", Aliases: []string{"b"}, Usage: "pull the origin branch the current branch was forked off"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()

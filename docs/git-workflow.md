@@ -48,5 +48,7 @@ tm ls                               # list worktrees
 ```
 
 `treeman go` prints the directory to `cd` into and never checks a branch
-out in the main worktree; use `git switch` there. The `contrib/tm.*`
+out in the main worktree; use `git switch` there. Without the shim,
+`treeman go -f KON-1234` opens `$SHELL` in the worktree instead of
+printing it; exit that shell to return. The `contrib/tm.*`
 files hold the same shims; see [shell integration](cli.md#shell-integration).

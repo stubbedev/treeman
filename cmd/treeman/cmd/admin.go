@@ -89,8 +89,9 @@ func registryRegister() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "branch", Aliases: []string{"b"}, Usage: "branch to record for the worktree"},
 			&cli.StringFlag{
-				Name:  "slug",
-				Usage: "adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move",
+				Name:    "slug",
+				Aliases: []string{"s"},
+				Usage:   "adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -462,7 +463,7 @@ never wipe the whole table.`,
 		Flags: []cli.Flag{
 			repoFilterFlag("events"),
 			worktreeFilterFlag(),
-			&cli.StringFlag{Name: "older-than", Usage: "duration (24h, 7d) or RFC3339 cutoff"},
+			&cli.StringFlag{Name: "older-than", Aliases: []string{"o"}, Usage: "duration (24h, 7d) or RFC3339 cutoff"},
 			levelFilterFlag(),
 			eventTypeFilterFlag(),
 		},
@@ -531,7 +532,11 @@ func configSet() *cli.Command {
 		Description: `<value> is parsed as JSON when possible (so 30, true, "x", ["a","b"] all
 work) and falls back to a literal string otherwise.`,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},
+			&cli.BoolFlag{
+				Name:    "global",
+				Aliases: []string{"g"},
+				Usage:   "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			path := configSetSpec.at(c, 0)

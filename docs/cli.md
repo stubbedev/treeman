@@ -52,9 +52,13 @@ JSON output are never coloured.
 
 Valid on every command, before or after the subcommand.
 
+Flags follow GNU conventions: every flag has a long `--name` (a value
+as `--name value` or `--name=value`), common ones also a one-letter
+short option, and short options bundle (`-qf` is `-q -f`).
+
 | Flag | Usage |
 |---|---|
-| `-C` | run as if treeman was started in this directory instead of the current one (as git -C) |
+| `-C`, `--directory` | run as if treeman was started in this directory instead of the current one (as git -C) |
 | `--config` | user-global config file (overrides TREEMAN_CONFIG) |
 | `--color` | when to colorize output: auto \| always \| never (NO_COLOR beats always) |
 | `-y`, `--yes` | answer yes to every confirmation, saying on stderr what was assumed; without it a confirmation needs a terminal |
@@ -110,6 +114,8 @@ worktree. When nothing matches and the argument is a valid branch name,
 the branch's worktree is created and its path printed. treeman go never
 checks a branch out in the main worktree; use git switch there. --wait
 blocks until the worktree's setup has finished, failing when it failed.
+--follow opens $SHELL in the worktree instead of printing it, so you land
+there without a shell shim; exit that shell to return.
 ```
 
 Examples:
@@ -118,6 +124,7 @@ Examples:
 cd "$(treeman go feature/x)"
 cd "$(treeman go -)"
 cd "$(treeman go main)"
+treeman go -f feature/x
 ```
 
 See also: `treeman worktree show`, `treeman shell-init`.
@@ -126,10 +133,11 @@ See also: `treeman worktree show`, `treeman shell-init`.
 
 | Flag | Usage |
 |---|---|
-| `--from` | base branch when creating a new worktree |
+| `-f`, `--follow` | open $SHELL in the worktree instead of printing its directory (needs a terminal) |
+| `-b`, `--from` | base branch when creating a new worktree |
 | `--no-create` | fail instead of creating a worktree when nothing matches |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree`
 
@@ -178,14 +186,14 @@ See also: `treeman worktree delete`, `treeman worktree setup`, `treeman go`.
 
 | Flag | Usage |
 |---|---|
-| `--from` | base branch |
-| `--path` | explicit worktree path |
-| `--setup` | run setup now instead of on first use |
+| `-b`, `--from` | base branch |
+| `-p`, `--path` | explicit worktree path |
+| `-s`, `--setup` | run setup now instead of on first use |
 | `--skip-hooks` | checkout only: no create hooks, no databases (links/copies/patches still applied inline) |
 | `--skip-prepare` | run hooks/links/copies/patches but provision no databases |
 | `--no-fetch` | skip the pre-create `git fetch origin <base>` (defaults on so new branches pick up upstream commits) |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree delete [worktree...]`
 
@@ -239,7 +247,7 @@ See also: `treeman worktree setup`, `treeman worktree gc`.
 | `-n`, `--dry-run` | resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere |
 | `--detached` | run the teardown inline instead of dispatching it to the daemon |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree list`
 
@@ -259,11 +267,11 @@ See also: `treeman worktree show`, `treeman worktree branches`.
 
 | Flag | Usage |
 |---|---|
-| `--columns` | comma-separated columns in display order: branch, state, ports, age, path, slug, id, repo, status, services, size, head, visited |
-| `--state` | only worktrees in this lifecycle state; repeatable |
-| `--sort` | branch \| age (newest first) \| visited (most recent first) \| id |
+| `-c`, `--columns` | comma-separated columns in display order: branch, state, ports, age, path, slug, id, repo, status, services, size, head, visited |
+| `-S`, `--state` | only worktrees in this lifecycle state; repeatable |
+| `-s`, `--sort` | branch \| age (newest first) \| visited (most recent first) \| id |
 | `--repo` | only the worktrees of the repo at this path |
-| `--all` | list every registered repo (default: the cwd's repo when inside one, every repo otherwise) |
+| `-a`, `--all` | list every registered repo (default: the cwd's repo when inside one, every repo otherwise) |
 
 ### `treeman worktree show [worktree]`
 
@@ -340,7 +348,7 @@ See also: `treeman worktree get`, `treeman hook run`.
 
 | Flag | Usage |
 |---|---|
-| `--export` | prefix each line with `export ` for `eval "$(treeman worktree env --export)"` |
+| `-e`, `--export` | prefix each line with `export ` for `eval "$(treeman worktree env --export)"` |
 
 ### `treeman worktree wait [worktree]`
 
@@ -370,7 +378,7 @@ See also: `treeman worktree setup`, `treeman worktree create`.
 
 | Flag | Usage |
 |---|---|
-| `--timeout` | give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree setup [worktree]`
 
@@ -392,10 +400,10 @@ See also: `treeman worktree create`, `treeman worktree wait`, `treeman db prepar
 
 | Flag | Usage |
 |---|---|
-| `--local` | run setup + prepare in this process instead of dispatching to the daemon |
+| `-l`, `--local` | run setup + prepare in this process instead of dispatching to the daemon |
 | `--force-setup` | ignore recorded setup-step hashes and run every setup step |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree sync [path]`
 
@@ -415,8 +423,8 @@ See also: `treeman worktree list`, `treeman logs tail`.
 
 | Flag | Usage |
 |---|---|
-| `--all` | sync every registered repo |
-| `--status` | print sync status only; do not fetch |
+| `-a`, `--all` | sync every registered repo |
+| `-s`, `--status` | print sync status only; do not fetch |
 
 ### `treeman worktree gc`
 
@@ -455,11 +463,11 @@ See also: `treeman worktree delete`, `treeman worktree list`.
 | Flag | Usage |
 |---|---|
 | `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
-| `--merged` | delete worktrees whose branch is merged into the default branch (or =<ref>) |
+| `-m`, `--merged` | delete worktrees whose branch is merged into the default branch (or =<ref>) |
 | `--stale` | duration without activity after which caches are reclaimed (e.g. 30d; '' disables) |
 | `-n`, `--dry-run` | print the plan + reclaimable bytes; change nothing |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree branches`
 
@@ -478,9 +486,9 @@ See also: `treeman worktree list`, `treeman go`.
 
 | Flag | Usage |
 |---|---|
-| `--local-only` | only branches with a local ref |
+| `-l`, `--local-only` | only branches with a local ref |
 | `--remote-only` | only branches that exist on origin but not locally |
-| `--available` | only branches not currently occupying a live worktree |
+| `-a`, `--available` | only branches not currently occupying a live worktree |
 
 ### `treeman service`
 
@@ -504,7 +512,7 @@ See also: `treeman service up`, `treeman service logs`.
 
 | Flag | Usage |
 |---|---|
-| `--all` | list the services of every worktree |
+| `-a`, `--all` | list the services of every worktree |
 
 ### `treeman service up [name...] [worktree]`
 
@@ -571,7 +579,7 @@ See also: `treeman service ls`.
 | Flag | Usage |
 |---|---|
 | `-f`, `--follow` | stream new log output as it is written |
-| `-n` | lines of the log to print before following |
+| `-n`, `--lines` | lines of the log to print before following |
 
 ### `treeman service open [name] [worktree]`
 
@@ -613,7 +621,7 @@ See also: `treeman worktree setup`, `treeman logs hooks`.
 | Flag | Usage |
 |---|---|
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman db`
 
@@ -650,7 +658,7 @@ See also: `treeman db reset`, `treeman db status`, `treeman worktree setup`.
 | `-n`, `--dry-run` | render the per-database pipeline plan (source dbs, dumps, migrate/seed commands, fanout) without executing anything |
 | `--fresh` | restore every templated database and its test clones from the cached template even when they are already at the current fingerprint (discards state left by earlier test runs) |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman db reset [worktree]`
 
@@ -676,10 +684,10 @@ See also: `treeman db prepare`, `treeman db save`.
 
 | Flag | Usage |
 |---|---|
-| `--engine` | restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
+| `-e`, `--engine` | restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
 | `-n`, `--dry-run` | list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman db save [worktree]`
 
@@ -704,9 +712,9 @@ See also: `treeman db reset`, `treeman db prepare`.
 
 | Flag | Usage |
 |---|---|
-| `--engine` | restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
+| `-e`, `--engine` | restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman db status [worktree]`
 
@@ -765,7 +773,7 @@ See also: `treeman snapshots list`, `treeman snapshots purge`.
 | Flag | Usage |
 |---|---|
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman snapshots purge`
 
@@ -784,7 +792,7 @@ See also: `treeman snapshots list`, `treeman snapshots prune`.
 | Flag | Usage |
 |---|---|
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman logs`
 
@@ -803,13 +811,13 @@ See also: `treeman logs tail`, `treeman logs grep`, `treeman logs hooks`.
 
 | Flag | Usage |
 |---|---|
-| `-n` | max events to return |
+| `-n`, `--limit` | max events to return |
 | `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
-| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
+| `-a`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
 | `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
 | `-t`, `--event-type` | filter by exact event_type; repeatable |
 | `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
-| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
+| `-s`, `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
 | `--payload` | substring match against payload_json |
 | `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
 | `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
@@ -843,13 +851,13 @@ See also: `treeman logs grep`, `treeman logs hooks`, `treeman logs purge`.
 
 | Flag | Usage |
 |---|---|
-| `-n` | max events to return |
+| `-n`, `--limit` | max events to return |
 | `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
-| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
+| `-a`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
 | `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
 | `-t`, `--event-type` | filter by exact event_type; repeatable |
 | `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
-| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
+| `-s`, `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
 | `--payload` | substring match against payload_json |
 | `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
 | `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
@@ -872,13 +880,13 @@ See also: `treeman logs tail`, `treeman logs purge`.
 
 | Flag | Usage |
 |---|---|
-| `-n` | max events to return |
+| `-n`, `--limit` | max events to return |
 | `-f`, `--follow` | stream new events as they arrive (with --json: one JSON object per line) |
-| `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
+| `-a`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
 | `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
 | `-t`, `--event-type` | filter by exact event_type; repeatable |
 | `-p`, `--phase` | filter by phase (precreate\|postcreate\|...); repeatable |
-| `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
+| `-s`, `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
 | `--payload` | substring match against payload_json |
 | `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
 | `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
@@ -916,9 +924,9 @@ See also: `treeman logs tail`, `treeman logs purge`.
 
 | Flag | Usage |
 |---|---|
-| `-n` | max rows |
-| `-A`, `--all` | show hook runs from every worktree (skips cwd auto-resolve) |
-| `--show` | render captured stdout+stderr for the given hook_run id |
+| `-n`, `--limit` | max rows |
+| `-a`, `--all` | show hook runs from every worktree (skips cwd auto-resolve) |
+| `-s`, `--show` | render captured stdout+stderr for the given hook_run id |
 | `--view` | with --show: interactive scroll/search viewer (/ jump, n/N repeat, q quit) instead of a verbatim dump |
 | `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
 
@@ -947,7 +955,7 @@ See also: `treeman logs tail`, `treeman logs hooks`.
 |---|---|
 | `--repo` | only the events of the repo at this path (default: every registered repo) |
 | `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
-| `--older-than` | duration (24h, 7d) or RFC3339 cutoff |
+| `-o`, `--older-than` | duration (24h, 7d) or RFC3339 cutoff |
 | `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
 | `-t`, `--event-type` | filter by exact event_type; repeatable |
 
@@ -989,10 +997,10 @@ See also: `treeman worktree list`, `treeman daemon status`.
 
 | Flag | Usage |
 |---|---|
-| `--format` | table \| icon \| hover \| waybar \| <name from status.formats> (default: table on a TTY, else icon) |
+| `-o`, `--format` | table \| icon \| hover \| waybar \| <name from status.formats> (default: table on a TTY, else icon) |
 | `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
 | `--watch` | re-render in place on an interval until Ctrl-C (terminal formats only; see --watch-interval) |
-| `--watch-interval` | refresh interval for --watch (e.g. 2s, 500ms) |
+| `-n`, `--watch-interval` | refresh interval for --watch (e.g. 2s, 500ms) |
 
 ### `treeman doctor`
 
@@ -1039,9 +1047,9 @@ See also: `treeman config schema --install`, `treeman doctor`.
 | Flag | Usage |
 |---|---|
 | `--force` | overwrite an existing config file |
-| `--global` | scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml |
-| `--engine` | comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework |
-| `--interactive` | pick engines from a terminal picker instead of --engine (needs a terminal) |
+| `-g`, `--global` | scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml |
+| `-e`, `--engine` | comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework |
+| `-i`, `--interactive` | pick engines from a terminal picker instead of --engine (needs a terminal) |
 
 ### `treeman config`
 
@@ -1105,7 +1113,7 @@ See also: `treeman config unset`, `treeman config restore`.
 
 | Flag | Usage |
 |---|---|
-| `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
+| `-g`, `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
 
 ### `treeman config unset <path>`
 
@@ -1125,7 +1133,7 @@ See also: `treeman config set`, `treeman config restore`.
 
 | Flag | Usage |
 |---|---|
-| `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
+| `-g`, `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
 
 ### `treeman config history`
 
@@ -1144,7 +1152,7 @@ See also: `treeman config restore`, `treeman config set`.
 
 | Flag | Usage |
 |---|---|
-| `--global` | list generations of the user-global config instead of .treeman.yaml |
+| `-g`, `--global` | list generations of the user-global config instead of .treeman.yaml |
 
 ### `treeman config restore <generation>`
 
@@ -1163,7 +1171,7 @@ See also: `treeman config history`, `treeman config set`.
 
 | Flag | Usage |
 |---|---|
-| `--global` | restore a generation of the user-global config instead of .treeman.yaml |
+| `-g`, `--global` | restore a generation of the user-global config instead of .treeman.yaml |
 
 ### `treeman config schema`
 
@@ -1192,11 +1200,11 @@ See also: `treeman init`, `treeman config validate`.
 
 | Flag | Usage |
 |---|---|
-| `--install` | write the schema to the config's schema path and update the modeline instead of printing it |
-| `--out` | write the printed schema to this file instead of stdout |
-| `--scope` | schema keys to include: full (default, every key) \| global \| repo |
-| `--global` | with --install: write to the user-global path instead of <repo>/schemas/ |
-| `--url` | with --install: skip the file write and point the modeline at the upstream URL |
+| `-i`, `--install` | write the schema to the config's schema path and update the modeline instead of printing it |
+| `-o`, `--out` | write the printed schema to this file instead of stdout |
+| `-s`, `--scope` | schema keys to include: full (default, every key) \| global \| repo |
+| `-g`, `--global` | with --install: write to the user-global path instead of <repo>/schemas/ |
+| `-u`, `--url` | with --install: skip the file write and point the modeline at the upstream URL |
 
 ### `treeman config migrate [file...]`
 
@@ -1228,7 +1236,7 @@ See also: `treeman config show`, `treeman config history`.
 | Flag | Usage |
 |---|---|
 | `--write` | rewrite the converted files in place and record their prior content in config history |
-| `--check` | exit 1 when any file would change |
+| `-c`, `--check` | exit 1 when any file would change |
 
 ### `treeman daemon`
 
@@ -1303,7 +1311,7 @@ See also: `treeman daemon start`, `treeman daemon install`.
 
 | Flag | Usage |
 |---|---|
-| `--verbose` | print the live runtime snapshot instead of the status line (watchers, in-flight work, auto-fetch backoffs) |
+| `-v`, `--verbose` | print the live runtime snapshot instead of the status line (watchers, in-flight work, auto-fetch backoffs) |
 | `--fail-if-down` | exit 3 when the daemon is unreachable (or speaks the wrong protocol) instead of 0 |
 
 ### `treeman daemon install`
@@ -1415,7 +1423,7 @@ See also: `treeman registry unregister`, `treeman worktree show`.
 | Flag | Usage |
 |---|---|
 | `-b`, `--branch` | branch to record for the worktree |
-| `--slug` | adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move |
+| `-s`, `--slug` | adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move |
 
 ### `treeman registry unregister [path]`
 
@@ -1454,7 +1462,7 @@ See also: `treeman main disable`, `treeman worktree show main`.
 | Flag | Usage |
 |---|---|
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
-| `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
+| `-t`, `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman main disable`
 
@@ -1473,7 +1481,7 @@ See also: `treeman main enable`.
 
 | Flag | Usage |
 |---|---|
-| `--purge` | after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection. |
+| `-p`, `--purge` | after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection. |
 
 ### `treeman shell-init <shell>`
 
@@ -1581,7 +1589,7 @@ See also: `treeman git status`, `treeman git log`.
 
 | Flag | Usage |
 |---|---|
-| `--pick` | pick the comparison branch interactively |
+| `-p`, `--pick` | pick the comparison branch interactively |
 | `--patch` | write the diff to <cur>--<target>.diff instead of paging |
 
 ### `treeman git status`
@@ -1613,8 +1621,8 @@ See also: `treeman git fetch`, `treeman git push`.
 | Flag | Usage |
 |---|---|
 | `-a`, `--all` | pull all branches |
-| `--pick` | pull a selected origin branch |
-| `--base` | pull the origin branch the current branch was forked off |
+| `-p`, `--pick` | pull a selected origin branch |
+| `-b`, `--base` | pull the origin branch the current branch was forked off |
 
 ### `treeman git fetch`
 
@@ -1771,7 +1779,7 @@ See also: `treeman git pull`, `treeman git push`.
 
 | Flag | Usage |
 |---|---|
-| `--base` | base branch (default: repo default branch) |
+| `-b`, `--base` | base branch (default: repo default branch) |
 | `--rebase` | rebase onto the base instead of merging |
 
 ### `treeman git fixup`

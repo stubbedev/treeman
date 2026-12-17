@@ -565,7 +565,11 @@ func wtEnv() *cli.Command {
 		Usage:         "Print a worktree's TREEMAN_* variables",
 		ShellComplete: completeWorktrees,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "export", Usage: "prefix each line with `export ` for `eval \"$(treeman worktree env --export)\"`"},
+			&cli.BoolFlag{
+				Name:    "export",
+				Aliases: []string{"e"},
+				Usage:   "prefix each line with `export ` for `eval \"$(treeman worktree env --export)\"`",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			selector := worktreeSelector(c)

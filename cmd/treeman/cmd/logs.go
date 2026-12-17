@@ -63,17 +63,17 @@ func logsFilterFlags() []cli.Flag {
 // eventFilterFlags returns the event filters shared by tail and grep.
 func eventFilterFlags() []cli.Flag {
 	return []cli.Flag{
-		&cli.IntFlag{Name: "n", Value: 50, Usage: "max events to return"},
+		&cli.IntFlag{Name: eventLimitFlagName, Aliases: []string{"n"}, Value: 50, Usage: "max events to return"},
 		&cli.BoolFlag{
 			Name:    followFlagName,
 			Aliases: []string{"f"},
 			Usage:   "stream new events as they arrive (with --json: one JSON object per line)",
 		},
-		&cli.BoolFlag{Name: "all", Aliases: []string{"A"}, Usage: "show events from every worktree (defeats the cwd auto-filter)"},
+		&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "show events from every worktree (defeats the cwd auto-filter)"},
 		levelFilterFlag(),
 		eventTypeFilterFlag(),
 		&cli.StringSliceFlag{Name: "phase", Aliases: []string{"p"}, Usage: "filter by phase (precreate|postcreate|...); repeatable"},
-		&cli.StringFlag{Name: "since", Usage: "only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00)"},
+		&cli.StringFlag{Name: "since", Aliases: []string{"s"}, Usage: "only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00)"},
 		&cli.StringFlag{Name: "payload", Usage: "substring match against payload_json"},
 		pagerFlag(),
 	}
@@ -90,7 +90,10 @@ func eventTypeFilterFlag() cli.Flag {
 }
 
 // followFlagName streams new events as they arrive.
-const followFlagName = "follow"
+const (
+	followFlagName     = "follow"
+	eventLimitFlagName = "limit"
+)
 
 func logsTail() *cli.Command {
 	return withSeeAlso(withExamples(withResult[[]cli_out.Event](&cli.Command{
@@ -106,7 +109,7 @@ through $PAGER (default: less -FRX) when stdout is a terminal.`,
 				return err
 			}
 			f := scope.Filter
-			f.Limit = c.Int("n")
+			f.Limit = c.Int(eventLimitFlagName)
 			st, closer, err := openLogStore(ctx)
 			if err != nil {
 				return err
@@ -192,8 +195,8 @@ func logsGrep() *cli.Command {
 				return err
 			}
 			f := scope.Filter
-			if c.Int("n") > 0 {
-				f.Limit = c.Int("n")
+			if c.Int(eventLimitFlagName) > 0 {
+				f.Limit = c.Int(eventLimitFlagName)
 			} else {
 				f.Limit = 500
 			}
@@ -270,9 +273,9 @@ span every worktree (e.g. when running from outside any repo).
 captured merged stdout+stderr to stdout verbatim — ANSI escapes
 included, so the original terminal colors round-trip.`,
 		Flags: []cli.Flag{
-			&cli.IntFlag{Name: "n", Value: 20, Usage: "max rows"},
-			&cli.BoolFlag{Name: "all", Aliases: []string{"A"}, Usage: "show hook runs from every worktree (skips cwd auto-resolve)"},
-			&cli.IntFlag{Name: hookShowFlagName, Usage: "render captured stdout+stderr for the given hook_run id"},
+			&cli.IntFlag{Name: eventLimitFlagName, Aliases: []string{"n"}, Value: 20, Usage: "max rows"},
+			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "show hook runs from every worktree (skips cwd auto-resolve)"},
+			&cli.IntFlag{Name: hookShowFlagName, Aliases: []string{"s"}, Usage: "render captured stdout+stderr for the given hook_run id"},
 			&cli.BoolFlag{
 				Name:  "view",
 				Usage: "with --show: interactive scroll/search viewer (/ jump, n/N repeat, q quit) instead of a verbatim dump",
@@ -295,7 +298,7 @@ included, so the original terminal colors round-trip.`,
 				return err
 			}
 
-			runs, err := st.QueryHookRuns(ctx, wtID, c.Int("n"))
+			runs, err := st.QueryHookRuns(ctx, wtID, c.Int(eventLimitFlagName))
 			if err != nil {
 				return err
 			}

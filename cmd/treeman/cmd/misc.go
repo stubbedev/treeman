@@ -430,8 +430,9 @@ func dbResetCmd() *cli.Command {
 		ShellComplete: completeWorktrees,
 		Flags: append([]cli.Flag{
 			&cli.StringFlag{
-				Name:  "engine",
-				Usage: "restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
+				Name:    "engine",
+				Aliases: []string{"e"},
+				Usage:   "restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
 			},
 			&cli.BoolFlag{
 				Name:    "dry-run",
@@ -477,8 +478,9 @@ func dbSaveCmd() *cli.Command {
 		ShellComplete: completeWorktrees,
 		Flags: append([]cli.Flag{
 			&cli.StringFlag{
-				Name:  "engine",
-				Usage: "restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
+				Name:    "engine",
+				Aliases: []string{"e"},
+				Usage:   "restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
 			},
 		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -857,7 +859,11 @@ func configUnset() *cli.Command {
 		Name:  "unset",
 		Usage: "Remove a config key by dotted path",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},
+			&cli.BoolFlag{
+				Name:    "global",
+				Aliases: []string{"g"},
+				Usage:   "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			path := configUnsetSpec.at(c, 0)
@@ -934,7 +940,11 @@ func configHistory() *cli.Command {
 		Name:  "history",
 		Usage: "List stored config generations",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "global", Usage: "list generations of the user-global config instead of .treeman.yaml"},
+			&cli.BoolFlag{
+				Name:    "global",
+				Aliases: []string{"g"},
+				Usage:   "list generations of the user-global config instead of .treeman.yaml",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
@@ -979,7 +989,11 @@ func configRestore() *cli.Command {
 		Name:  "restore",
 		Usage: "Restore a stored config generation",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "global", Usage: "restore a generation of the user-global config instead of .treeman.yaml"},
+			&cli.BoolFlag{
+				Name:    "global",
+				Aliases: []string{"g"},
+				Usage:   "restore a generation of the user-global config instead of .treeman.yaml",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			gen, err := strconv.ParseInt(configRestoreSpec.at(c, 0), 10, 64)
@@ -1101,17 +1115,27 @@ repo (or the user-global path with --global, or the upstream URL with
 --url) and the # yaml-language-server modeline is updated to match.`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
-				Name:  "install",
-				Usage: "write the schema to the config's schema path and update the modeline instead of printing it",
+				Name:    "install",
+				Aliases: []string{"i"},
+				Usage:   "write the schema to the config's schema path and update the modeline instead of printing it",
 			},
-			&cli.StringFlag{Name: "out", Usage: "write the printed schema to this file instead of stdout"},
+			&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "write the printed schema to this file instead of stdout"},
 			&cli.StringFlag{
-				Name:  "scope",
-				Value: "full",
-				Usage: "schema keys to include: full (default, every key) | global | repo",
+				Name:    "scope",
+				Aliases: []string{"s"},
+				Value:   "full",
+				Usage:   "schema keys to include: full (default, every key) | global | repo",
 			},
-			&cli.BoolFlag{Name: "global", Usage: "with --install: write to the user-global path instead of <repo>/schemas/"},
-			&cli.BoolFlag{Name: "url", Usage: "with --install: skip the file write and point the modeline at the upstream URL"},
+			&cli.BoolFlag{
+				Name:    "global",
+				Aliases: []string{"g"},
+				Usage:   "with --install: write to the user-global path instead of <repo>/schemas/",
+			},
+			&cli.BoolFlag{
+				Name:    "url",
+				Aliases: []string{"u"},
+				Usage:   "with --install: skip the file write and point the modeline at the upstream URL",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.Bool("install") {
@@ -1240,8 +1264,9 @@ func DaemonCmd() *cli.Command {
 				Description: "Exits 0 whether or not the daemon is up (a stopped daemon is a\nstatus, not an error) — pass --fail-if-down for scripting gates, which\nescalates a missing/mismatched daemon to exit code 3. With --verbose,\nprint the live runtime snapshot instead (watchers, in-flight setups and\nteardowns, auto-fetch backoffs); --json returns that full snapshot.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
-						Name:  "verbose",
-						Usage: "print the live runtime snapshot instead of the status line (watchers, in-flight work, auto-fetch backoffs)",
+						Name:    "verbose",
+						Aliases: []string{"v"},
+						Usage:   "print the live runtime snapshot instead of the status line (watchers, in-flight work, auto-fetch backoffs)",
 					},
 					&cli.BoolFlag{
 						Name:  "fail-if-down",
@@ -1565,16 +1590,19 @@ func InitCmd() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "force", Usage: "overwrite an existing config file"},
 			&cli.BoolFlag{
-				Name:  "global",
-				Usage: "scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml",
+				Name:    "global",
+				Aliases: []string{"g"},
+				Usage:   "scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml",
 			},
 			&cli.StringFlag{
-				Name:  initEngineFlag,
-				Usage: "comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework",
+				Name:    initEngineFlag,
+				Aliases: []string{"e"},
+				Usage:   "comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework",
 			},
 			&cli.BoolFlag{
-				Name:  "interactive",
-				Usage: "pick engines from a terminal picker instead of --engine (needs a terminal)",
+				Name:    "interactive",
+				Aliases: []string{"i"},
+				Usage:   "pick engines from a terminal picker instead of --engine (needs a terminal)",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {

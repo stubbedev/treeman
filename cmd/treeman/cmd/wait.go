@@ -34,6 +34,7 @@ func waitFlags() []cli.Flag {
 func timeoutFlag(when string) cli.Flag {
 	return &cli.DurationFlag{
 		Name:        timeoutFlagName,
+		Aliases:     []string{"t"},
 		Usage:       when + "give up after this long and exit 5; the work keeps running (default: no limit)",
 		HideDefault: true,
 	}

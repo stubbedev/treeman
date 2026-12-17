@@ -28,8 +28,8 @@ func SyncCmd() *cli.Command {
 		Name:  "sync",
 		Usage: "Fetch and advance worktrees to upstream",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "all", Usage: "sync every registered repo"},
-			&cli.BoolFlag{Name: syncStatusFlagName, Usage: "print sync status only; do not fetch"},
+			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "sync every registered repo"},
+			&cli.BoolFlag{Name: syncStatusFlagName, Aliases: []string{"s"}, Usage: "print sync status only; do not fetch"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			target, err := resolveSyncTarget(optionalPathSpec.first(c), c.Bool("all"))

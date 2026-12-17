@@ -59,6 +59,8 @@ func TestDirFlagRunsAsIfStartedThere(t *testing.T) {
 	for _, argv := range [][]string{
 		{"treeman", "-C", target, "show"},
 		{"treeman", "show", "-C", target},
+		{"treeman", "--directory", target, "show"},
+		{"treeman", "show", "--directory=" + target},
 	} {
 		var cwd string
 		if err := dirTree(&cwd).Run(context.Background(), argv); err != nil {

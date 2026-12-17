@@ -47,7 +47,7 @@ func serviceListCmd() *cli.Command {
 		Usage:         "List services and their state",
 		ShellComplete: completeWorktrees,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "all", Usage: "list the services of every worktree"},
+			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "list the services of every worktree"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			selector := worktreeArgSpec.first(c)
@@ -129,6 +129,8 @@ func serviceActionCmd(name, usage, label string) *cli.Command {
 	}), argsSpec{usage: "[name...] " + worktreeArgUsage, max: -1}), "treeman service "+name), "treeman service ls")
 }
 
+const serviceLogLinesFlagName = "lines"
+
 var serviceLogsSpec = argsSpec{usage: "<name> " + worktreeArgUsage, min: 1, max: 2}
 
 func serviceLogsCmd() *cli.Command {
@@ -137,8 +139,13 @@ func serviceLogsCmd() *cli.Command {
 		Usage:         "Print a service's log file directly",
 		ShellComplete: completeServiceNames,
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "follow", Aliases: []string{"f"}, Usage: "stream new log output as it is written"},
-			&cli.IntFlag{Name: "n", Value: 50, Usage: "lines of the log to print before following"},
+			&cli.BoolFlag{Name: followFlagName, Aliases: []string{"f"}, Usage: "stream new log output as it is written"},
+			&cli.IntFlag{
+				Name:    serviceLogLinesFlagName,
+				Aliases: []string{"n"},
+				Value:   50,
+				Usage:   "lines of the log to print before following",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			name := c.Args().First()
@@ -146,7 +153,7 @@ func serviceLogsCmd() *cli.Command {
 				return cli_err.Usagef("invalid service name %q", name)
 			}
 			selector := serviceLogsSpec.at(c, 1)
-			if n := c.Int("n"); n < 0 {
+			if n := c.Int(serviceLogLinesFlagName); n < 0 {
 				return cli_err.Usagef("--n must be zero or positive, got %d", n)
 			}
 			st, err := openSharedStore(ctx)
@@ -171,7 +178,7 @@ func serviceLogsCmd() *cli.Command {
 			logPath := services.LogPath(row.ID, name)
 			out := ui.OutputFrom(ctx)
 			if !c.Bool("follow") {
-				lines, err := services.TailLines(logPath, c.Int("n"))
+				lines, err := services.TailLines(logPath, c.Int(serviceLogLinesFlagName))
 				if err != nil {
 					if errors.Is(err, os.ErrNotExist) {
 						return cli_err.Classify(cli_err.KindNotFound,
@@ -187,7 +194,7 @@ func serviceLogsCmd() *cli.Command {
 			if out.Mode() != ui.ModeJSON {
 				out.Hint("following %s — ctrl+c to stop", logPath)
 			}
-			return followServiceLog(ctx, out.Stdout(), logPath, c.Int("n"))
+			return followServiceLog(ctx, out.Stdout(), logPath, c.Int(serviceLogLinesFlagName))
 		},
 	}, serviceLogsSpec), "treeman service logs web -n 100"), "treeman service ls")
 }

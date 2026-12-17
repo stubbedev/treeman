@@ -111,9 +111,10 @@ Icons, labels, separators, the hover header/row templates, and custom
 formats are all configured under the global config's status: block.`,
 		Flags: []cli.Flag{
 			&cli.StringFlag{
-				Name:  "format",
-				Value: "",
-				Usage: "table | icon | hover | waybar | <name from status.formats> (default: table on a TTY, else icon)",
+				Name:    "format",
+				Aliases: []string{"o"},
+				Value:   "",
+				Usage:   "table | icon | hover | waybar | <name from status.formats> (default: table on a TTY, else icon)",
 			},
 			repoFilterFlag("worktrees"),
 			&cli.BoolFlag{
@@ -121,9 +122,10 @@ formats are all configured under the global config's status: block.`,
 				Usage: "re-render in place on an interval until Ctrl-C (terminal formats only; see --watch-interval)",
 			},
 			&cli.DurationFlag{
-				Name:  "watch-interval",
-				Value: time.Second,
-				Usage: "refresh interval for --watch (e.g. 2s, 500ms)",
+				Name:    "watch-interval",
+				Aliases: []string{"n"},
+				Value:   time.Second,
+				Usage:   "refresh interval for --watch (e.g. 2s, 500ms)",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {

@@ -32,9 +32,16 @@ path, #id, "-" for the previous worktree, or "main" for the main
 worktree. When nothing matches and the argument is a valid branch name,
 the branch's worktree is created and its path printed. treeman go never
 checks a branch out in the main worktree; use git switch there. --wait
-blocks until the worktree's setup has finished, failing when it failed.`,
+blocks until the worktree's setup has finished, failing when it failed.
+--follow opens $SHELL in the worktree instead of printing it, so you land
+there without a shell shim; exit that shell to return.`,
 		Flags: append([]cli.Flag{
-			&cli.StringFlag{Name: "from", Usage: "base branch when creating a new worktree"},
+			&cli.BoolFlag{
+				Name:    followFlagName,
+				Aliases: []string{"f"},
+				Usage:   "open $SHELL in the worktree instead of printing its directory (needs a terminal)",
+			},
+			fromFlag("base branch when creating a new worktree"),
 			&cli.BoolFlag{Name: "no-create", Usage: "fail instead of creating a worktree when nothing matches"},
 		}, waitFlags()...),
 		Action: runGo,
@@ -43,6 +50,7 @@ blocks until the worktree's setup has finished, failing when it failed.`,
 		`cd "$(treeman go feature/x)"`,
 		`cd "$(treeman go -)"`,
 		`cd "$(treeman go main)"`,
+		`treeman go -f feature/x`,
 	),
 		"treeman worktree show", "treeman shell-init",
 	)
@@ -53,6 +61,7 @@ var goSpec = argsSpec{usage: goArgUsage, max: 1}
 type goOptions struct {
 	from     string
 	noCreate bool
+	follow   bool
 	wait     waitSpec
 }
 
@@ -66,104 +75,123 @@ func runGo(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	opts := goOptions{from: c.String("from"), noCreate: c.Bool("no-create"), wait: wait}
-	args := goSpec.all(c)
+	opts := goOptions{from: c.String(fromFlagName), noCreate: c.Bool("no-create"), follow: c.Bool(followFlagName), wait: wait}
+	if opts.follow {
+		if err := requireFollowTerminal(ctx); err != nil {
+			return err
+		}
+	}
+	path, err := goTarget(ctx, goSpec.all(c), opts)
+	if err != nil || path == "" {
+		return err
+	}
+	if opts.follow {
+		return followInto(ctx, path)
+	}
+	out := ui.OutputFrom(ctx)
+	if out.Mode() == ui.ModeHuman {
+		out.Hint("land there with `treeman go -f`, or the tm function from `treeman shell-init`")
+	}
+	return printDestination(ctx, path)
+}
+
+func goTarget(ctx context.Context, args []string, opts goOptions) (string, error) {
 	if len(args) == 0 {
 		return pickGoTarget(ctx, opts)
 	}
 	return goTo(ctx, args[0], opts)
 }
 
-func pickGoTarget(ctx context.Context, opts goOptions) error {
+func pickGoTarget(ctx context.Context, opts goOptions) (string, error) {
 	if err := tui.RequireTerminalFor(goArgUsage); err != nil {
-		return err
+		return "", err
 	}
 	repoRoot, err := resolveRepo()
 	if err != nil {
-		return err
+		return "", err
 	}
 	menu, err := buildSwitchMenu(ctx, repoRoot)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(menu.targets) == 0 {
 		ui.OutputFrom(ctx).Info("no worktrees or branches to go to")
-		return nil
+		return "", nil
 	}
 	res, err := selectWithMarkers(ctx, tui.Select, menu.worktrees, menu.branches,
 		tui.Options{Argument: goArgUsage, Prompt: "go", CancelHint: "cancel", Values: menu.targets})
 	switch {
 	case errors.Is(err, tui.ErrAborted), errors.Is(err, tui.ErrCanceled):
-		return nil
+		return "", nil
 	case err != nil:
-		return err
+		return "", err
 	}
 	target := res.Query
 	if res.Index >= 0 {
 		target = menu.targets[res.Index]
 	}
 	if target == "" {
-		return nil
+		return "", nil
 	}
 	return goTo(ctx, target, opts)
 }
 
-func goTo(ctx context.Context, selector string, opts goOptions) error {
+func goTo(ctx context.Context, selector string, opts goOptions) (string, error) {
 	st, err := openSharedStore(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	scope, err := cwdScope(ctx, st)
 	if err != nil {
-		return err
+		return "", err
 	}
 	row, err := worktree.Resolve(ctx, st, scope, selector)
 	if err == nil {
 		repoRoot, err := st.RepoPath(ctx, row.RepoID)
 		if err != nil {
-			return fmt.Errorf("resolve the repo of worktree #%d: %w", row.ID, err)
+			return "", fmt.Errorf("resolve the repo of worktree #%d: %w", row.ID, err)
 		}
-		return landExistingWith(ctx, repoRoot, row.Path, opts.wait)
+		return row.Path, settleExisting(ctx, repoRoot, row.Path, opts.wait)
 	}
 	if _, ok := errors.AsType[*worktree.NoMatchError](err); !ok {
-		return err
+		return "", err
 	}
 	if scope.RepoRoot == "" || !worktree.IsNameSelector(selector) {
-		return err
+		return "", err
 	}
 	resolveErr := err
 	path, ok, liveErr := liveWorktreeForBranch(ctx, scope.RepoRoot, selector)
 	if liveErr != nil {
-		return liveErr
+		return "", liveErr
 	}
 	if ok {
-		return landExistingWith(ctx, scope.RepoRoot, path, opts.wait)
+		return path, settleExisting(ctx, scope.RepoRoot, path, opts.wait)
 	}
 	if opts.noCreate || !validRef(ctx, scope.RepoRoot, selector) {
-		return resolveErr
+		return "", resolveErr
 	}
 	cfg, err := resolve.LoadResolved(scope.RepoRoot)
 	if err != nil {
-		return err
+		return "", err
 	}
 	fsCandidate := filepath.Join(worktree.WorktreesRoot(cfg, scope.RepoRoot), selector)
 	if isGitWorktreeDir(ctx, scope.RepoRoot, fsCandidate) {
-		return landExistingWith(ctx, scope.RepoRoot, fsCandidate, opts.wait)
+		return fsCandidate, settleExisting(ctx, scope.RepoRoot, fsCandidate, opts.wait)
 	}
 	return goSpawnWorktree(ctx, scope.RepoRoot, selector, spawnOpts{from: opts.from, wait: opts.wait})
 }
 
-func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpts) error {
+func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpts) (string, error) {
 	if opts.from == "" && !worktree.RefExistsLocal(ctx, repoRoot, branch) && worktree.RefExistsRemote(ctx, repoRoot, branch) {
 		opts.from = branch
 	}
 	path, err := spawnWorktree(ctx, repoRoot,
 		rpc.WorktreeCreateArgs{Branch: branch, From: opts.from, Setup: true}, opts.wait)
 	if err != nil {
-		return err
+		return "", err
 	}
 	touchVisitedByPath(ctx, path)
-	return printDestination(ctx, path)
+	return path, nil
 }
 
 func printDestination(ctx context.Context, path string) error {
@@ -171,10 +199,13 @@ func printDestination(ctx context.Context, path string) error {
 }
 
 func landExisting(ctx context.Context, repoRoot, path string) error {
-	return landExistingWith(ctx, repoRoot, path, waitSpec{})
+	if err := settleExisting(ctx, repoRoot, path, waitSpec{}); err != nil {
+		return err
+	}
+	return printDestination(ctx, path)
 }
 
-func landExistingWith(ctx context.Context, repoRoot, path string, w waitSpec) error {
+func settleExisting(ctx context.Context, repoRoot, path string, w waitSpec) error {
 	out := ui.OutputFrom(ctx)
 	touchVisitedByPath(ctx, path)
 	land, err := readLanding(ctx, repoRoot, path)
@@ -197,7 +228,7 @@ func landExistingWith(ctx context.Context, repoRoot, path string, w waitSpec) er
 			setUpInBackground(ctx, repoRoot, path)
 		}
 	}
-	return printDestination(ctx, path)
+	return nil
 }
 
 type landing struct {

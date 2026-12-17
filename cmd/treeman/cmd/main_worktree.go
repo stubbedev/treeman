@@ -39,8 +39,9 @@ func MainCmd() *cli.Command {
 				Usage: "Disable the repo root worktree",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
-						Name:  "purge",
-						Usage: "after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection.",
+						Name:    "purge",
+						Aliases: []string{"p"},
+						Usage:   "after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection.",
 					},
 				},
 				Action: mainDisableAction,

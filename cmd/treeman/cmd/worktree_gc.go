@@ -73,8 +73,9 @@ prints the plan and reclaimable bytes without touching anything.`,
 		Flags: append([]cli.Flag{
 			repoFilterFlag("worktrees"),
 			&cli.StringFlag{
-				Name:  "merged",
-				Usage: "delete worktrees whose branch is merged into the default branch (or =<ref>)",
+				Name:    "merged",
+				Aliases: []string{"m"},
+				Usage:   "delete worktrees whose branch is merged into the default branch (or =<ref>)",
 			},
 			&cli.StringFlag{Name: "stale", Usage: "duration without activity after which caches are reclaimed (e.g. 30d; '' disables)"},
 			&cli.BoolFlag{Name: "dry-run", Aliases: []string{"n"}, Usage: "print the plan + reclaimable bytes; change nothing"},

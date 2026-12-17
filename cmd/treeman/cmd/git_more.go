@@ -205,7 +205,7 @@ func gitSyncBranch() *cli.Command {
 		Name:  "sync-branch",
 		Usage: "Update the branch from its base",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "base", Usage: "base branch (default: repo default branch)"},
+			&cli.StringFlag{Name: "base", Aliases: []string{"b"}, Usage: "base branch (default: repo default branch)"},
 			&cli.BoolFlag{Name: "rebase", Usage: "rebase onto the base instead of merging"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {

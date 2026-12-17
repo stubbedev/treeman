@@ -34,7 +34,7 @@ in place (temp file + rename).
 --check exits 1 when any file would change.`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "write", Usage: "rewrite the converted files in place and record their prior content in config history"},
-			&cli.BoolFlag{Name: "check", Usage: "exit 1 when any file would change"},
+			&cli.BoolFlag{Name: "check", Aliases: []string{"c"}, Usage: "exit 1 when any file would change"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			return runConfigMigrate(ctx, c.Args().Slice(), c.Bool("write"), c.Bool("check"))

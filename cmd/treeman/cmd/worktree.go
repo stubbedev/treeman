@@ -183,11 +183,12 @@ machine-parseable when piped).
 Prints the new worktree's path (with --json, the worktree object); its
 progress goes to stderr.`,
 		Flags: append([]cli.Flag{
-			&cli.StringFlag{Name: "from", Usage: "base branch"},
-			&cli.StringFlag{Name: "path", Usage: "explicit worktree path"},
+			fromFlag("base branch"),
+			&cli.StringFlag{Name: "path", Aliases: []string{"p"}, Usage: "explicit worktree path"},
 			&cli.BoolFlag{
-				Name:  "setup",
-				Usage: "run setup now instead of on first use",
+				Name:    "setup",
+				Aliases: []string{"s"},
+				Usage:   "run setup now instead of on first use",
 			},
 			&cli.BoolFlag{
 				Name:  "skip-hooks",
@@ -214,7 +215,7 @@ progress goes to stderr.`,
 			}
 			createArgs := rpc.WorktreeCreateArgs{
 				Branch:      branch,
-				From:        c.String("from"),
+				From:        c.String(fromFlagName),
 				Path:        c.String("path"),
 				NoFetch:     c.Bool("no-fetch"),
 				SkipHooks:   c.Bool("skip-hooks"),
@@ -920,18 +921,24 @@ func wtList() *cli.Command {
 		Usage: "List active worktrees",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
-				Name:  "columns",
-				Value: wtListDefaultColumns,
-				Usage: "comma-separated columns in display order: " + strings.Join(wtListColumnNames(), ", "),
+				Name:    "columns",
+				Aliases: []string{"c"},
+				Value:   wtListDefaultColumns,
+				Usage:   "comma-separated columns in display order: " + strings.Join(wtListColumnNames(), ", "),
 			},
-			&cli.StringSliceFlag{Name: "state", Usage: "only worktrees in this lifecycle state; repeatable"},
+			&cli.StringSliceFlag{Name: "state", Aliases: []string{"S"}, Usage: "only worktrees in this lifecycle state; repeatable"},
 			&cli.StringFlag{
-				Name:  "sort",
-				Value: "visited",
-				Usage: "branch | age (newest first) | visited (most recent first) | id",
+				Name:    "sort",
+				Aliases: []string{"s"},
+				Value:   "visited",
+				Usage:   "branch | age (newest first) | visited (most recent first) | id",
 			},
 			&cli.StringFlag{Name: repoFilterFlagName, Usage: "only the worktrees of the repo at this path"},
-			&cli.BoolFlag{Name: "all", Usage: "list every registered repo (default: the cwd's repo when inside one, every repo otherwise)"},
+			&cli.BoolFlag{
+				Name:    "all",
+				Aliases: []string{"a"},
+				Usage:   "list every registered repo (default: the cwd's repo when inside one, every repo otherwise)",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			out := ui.OutputFrom(ctx)
@@ -1582,7 +1589,11 @@ func wtSetup() *cli.Command {
 		Usage:         "Set up a worktree's steps and databases",
 		ShellComplete: completeWorktrees,
 		Flags: append([]cli.Flag{
-			&cli.BoolFlag{Name: "local", Usage: "run setup + prepare in this process instead of dispatching to the daemon"},
+			&cli.BoolFlag{
+				Name:    "local",
+				Aliases: []string{"l"},
+				Usage:   "run setup + prepare in this process instead of dispatching to the daemon",
+			},
 			&cli.BoolFlag{Name: "force-setup", Usage: "ignore recorded setup-step hashes and run every setup step"},
 		}, waitFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {

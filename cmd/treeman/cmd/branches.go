@@ -25,9 +25,9 @@ func BranchesCmd() *cli.Command {
 		Name:  "branches",
 		Usage: "List branches and their worktree occupancy",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "local-only", Usage: "only branches with a local ref"},
+			&cli.BoolFlag{Name: "local-only", Aliases: []string{"l"}, Usage: "only branches with a local ref"},
 			&cli.BoolFlag{Name: "remote-only", Usage: "only branches that exist on origin but not locally"},
-			&cli.BoolFlag{Name: "available", Usage: "only branches not currently occupying a live worktree"},
+			&cli.BoolFlag{Name: "available", Aliases: []string{"a"}, Usage: "only branches not currently occupying a live worktree"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			repoRoot, err := resolveRepo()
