@@ -18,10 +18,14 @@ const (
 	// KindUsage is an invocation that cannot run as given: a missing
 	// argument, or a confirmation nobody was there to answer.
 	KindUsage Kind = iota + 1
+	// KindNotFound is a name that matches nothing: no such worktree,
+	// repo, store or field.
+	KindNotFound
 )
 
 var exitCodes = [...]int{
-	KindUsage: 2,
+	KindUsage:    2,
+	KindNotFound: 4,
 }
 
 // ExitCode is the process exit status for an error of kind k.
@@ -29,19 +33,31 @@ func (k Kind) ExitCode() int {
 	return exitCodes[k]
 }
 
-// Error is a CLI error of a known Kind.
+// Error is a CLI error of a known Kind. Cause, when set, is the typed
+// error it classifies, reachable through errors.As.
 type Error struct {
 	Kind    Kind
 	Message string
+	Cause   error
 }
 
 func (e *Error) Error() string {
 	return e.Message
 }
 
+func (e *Error) Unwrap() error {
+	return e.Cause
+}
+
 // Usagef builds a KindUsage error.
 func Usagef(format string, args ...any) error {
 	return &Error{Kind: KindUsage, Message: fmt.Sprintf(format, args...)}
+}
+
+// NotFound classifies err as KindNotFound, keeping it reachable
+// through errors.As.
+func NotFound(err error) error {
+	return &Error{Kind: KindNotFound, Message: err.Error(), Cause: err}
 }
 
 // KindOf reports the Kind of the first Error in err's chain.

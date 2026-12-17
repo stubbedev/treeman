@@ -218,7 +218,7 @@ const (
 	ParamEventTypes   = "event_types"
 	ParamUntilMs      = "until_ms"
 	ParamRepo         = "repo"
-	ParamWorktree     = "worktree"
+	ParamWorktreeID   = "worktree_id"
 	ParamSlug         = "slug"
 )
 

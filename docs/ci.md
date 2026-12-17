@@ -80,7 +80,7 @@ YAML
 export TREEMAN_CONFIG="$TREEMAN_BUILD_STATE/config.yaml"
 export TREEMAN_SLUG_SUFFIX="${GITHUB_RUN_ID:-$(date +%s)}"
 
-vendor/bin/treeman prepare --no-daemon --repo "$PWD" --worktree "$PWD"
+vendor/bin/treeman prepare --no-daemon
 vendor/bin/phpunit
 ```
 

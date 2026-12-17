@@ -23,14 +23,13 @@ func BranchesCmd() *cli.Command {
 		Name:  "branches",
 		Usage: "list local + remote-only branches with worktree occupancy",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "repo root override"},
 			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "local-only", Usage: "only branches with a local ref"},
 			&cli.BoolFlag{Name: "remote-only", Usage: "only branches that exist on origin but not locally"},
 			&cli.BoolFlag{Name: "available", Usage: "only branches not currently occupying a live worktree"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			repoRoot, err := resolveRepo(c.String("repo"))
+			repoRoot, err := resolveRepo()
 			if err != nil {
 				return err
 			}

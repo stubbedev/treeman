@@ -2,13 +2,20 @@ package mcp
 
 import (
 	"context"
-	"errors"
-	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/fspath"
 )
+
+func gitInitRepo(t *testing.T, dir string) {
+	t.Helper()
+	if out, err := exec.Command("git", "init", "-q", "-b", "main", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init %s: %v\n%s", dir, err, out)
+	}
+}
 
 func TestResolveWorktreeOverHTTPWithoutARootFailsInsteadOfUsingTheServerCwd(t *testing.T) {
 	ctx := withResolver(context.Background(), &reqResolver{httpMode: true})
@@ -19,31 +26,38 @@ func TestResolveWorktreeOverHTTPWithoutARootFailsInsteadOfUsingTheServerCwd(t *t
 	}
 }
 
-func TestResolveWorktreeJoinsARelativePathToTheWorkspaceRoot(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+func TestResolveWorktreeResolvesAPathAgainstTheWorkspaceRoot(t *testing.T) {
+	root := fspath.Canonical(t.TempDir())
+	sub := filepath.Join(root, "sub")
+	gitInitRepo(t, sub)
 	ctx := withResolver(context.Background(), &reqResolver{httpMode: true, headerRoots: []string{root}})
-	wt, _, err := resolveWorktree(ctx, "sub")
+	wt, _, err := resolveWorktree(ctx, "./sub")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fspath.Canonical(filepath.Join(root, "sub")); wt != want {
-		t.Fatalf("resolveWorktree(\"sub\") = %q, want %q under the request's root, not the server cwd", wt, want)
+	if wt != sub {
+		t.Fatalf("resolveWorktree(\"./sub\") = %q, want %q under the request's root, not the server cwd", wt, sub)
 	}
 }
 
-func TestSlugComputeAcceptsAnUnregisteredNameButNotAResolveFailure(t *testing.T) {
+func TestResolveWorktreeNeverReadsAnUnknownNameAsAPath(t *testing.T) {
+	root := t.TempDir()
+	gitInitRepo(t, root)
+	ctx := withResolver(context.Background(), &reqResolver{httpMode: true, headerRoots: []string{root}})
+	if wt, _, err := resolveWorktree(ctx, "not-created-yet"); clierr.ExitCode(err) != clierr.KindNotFound.ExitCode() {
+		t.Fatalf("resolveWorktree(unknown name) = %q, %v; want a not-found error", wt, err)
+	}
+}
+
+func TestSlugComputeTakesAPathThatNeedNotExist(t *testing.T) {
 	root := t.TempDir()
 	ctx := withResolver(context.Background(), &reqResolver{httpMode: true, headerRoots: []string{root}})
 	_, out, err := slugComputeTool(ctx, nil, slugComputeIn{Path: "not-created-yet"})
 	if err != nil || out.Slug == "" {
-		t.Fatalf("slug_compute for an unregistered name = %+v, %v; want a computed slug", out, err)
+		t.Fatalf("slug_compute for an unregistered path = %+v, %v; want a computed slug", out, err)
 	}
-	var noMatch *noWorktreeMatchError
-	if _, _, err := resolveWorktree(ctx, "not-created-yet"); !errors.As(err, &noMatch) {
-		t.Fatalf("resolveWorktree(unregistered) = %v; want a noWorktreeMatchError", err)
+	if want := filepath.Join(fspath.Canonical(root), "not-created-yet"); out.Path != want {
+		t.Errorf("slug_compute path = %q, want %q", out.Path, want)
 	}
 	httpNoRoot := withResolver(context.Background(), &reqResolver{httpMode: true})
 	if _, out, err := slugComputeTool(httpNoRoot, nil, slugComputeIn{}); err == nil {

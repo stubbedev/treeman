@@ -175,10 +175,13 @@ func TestWtShow(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown name errors", func(t *testing.T) {
+	t.Run("unknown name is not found", func(t *testing.T) {
 		res := e.run(t, repo, "worktree", "show", "ghost")
-		if res.err == nil {
-			t.Errorf("expected error for unknown worktree, got stdout:\n%s", res.stdout)
+		if code := exitCode(res.err); code != notFoundExit {
+			t.Errorf("unknown worktree: exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, notFoundExit, res.stdout, res.stderr)
+		}
+		if !strings.Contains(res.stderr, `no worktree matches "ghost"`) {
+			t.Errorf("unknown worktree must be named:\n%s", res.stderr)
 		}
 	})
 

@@ -75,29 +75,6 @@ func TestPrepareSummaryFailsWhenEventsAreUnreadable(t *testing.T) {
 	}
 }
 
-func TestExplicitUnknownRepoFailsInsteadOfWideningTheScope(t *testing.T) {
-	st, _ := newBrokenStoreFixture(t)
-	if _, err := resolveShowRepoID(context.Background(), st, "/nowhere/unregistered"); err == nil ||
-		!strings.Contains(err.Error(), "/nowhere/unregistered") || !strings.Contains(err.Error(), "not registered") {
-		t.Fatalf("an unregistered --repo must fail naming the path, got %v", err)
-	}
-	if id, err := resolveShowRepoID(context.Background(), st, ""); err != nil || id != 0 {
-		t.Fatalf("a cwd outside any repo stays unscoped: got %d, %v", id, err)
-	}
-}
-
-func TestLookupWorktreeContainingCwdSurfacesQueryErrors(t *testing.T) {
-	st, _ := newBrokenStoreFixture(t)
-	row, err := lookupWorktreeContainingCwd(context.Background(), st, "/tmp/repo/wt/sub")
-	if err != nil || row.Path != "/tmp/repo/wt" {
-		t.Fatalf("nested cwd must resolve to its worktree: %+v, %v", row, err)
-	}
-	dropTable(t, st, "worktrees")
-	if _, err := lookupWorktreeContainingCwd(context.Background(), st, "/tmp/repo/wt/sub"); err == nil {
-		t.Fatal("an unreadable worktrees table must fail the cwd lookup, not read as 'not in a worktree'")
-	}
-}
-
 func TestPatchTemplateContextSurfacesStoreErrors(t *testing.T) {
 	st, _ := newBrokenStoreFixture(t)
 	dropTable(t, st, "worktree_ports")

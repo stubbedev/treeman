@@ -1,12 +1,10 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,23 +24,25 @@ func wtShow() *cli.Command {
 	return &cli.Command{
 		Name:          "show",
 		Usage:         "show details, recent events, and hook runs for a worktree (defaults to the worktree containing the current directory)",
-		ArgsUsage:     "[worktree]",
-		ShellComplete: worktreeArgComplete,
+		ArgsUsage:     worktreeArgUsage,
+		ShellComplete: completeWorktrees,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.IntFlag{Name: "events", Value: 10, Usage: "number of recent events to show"},
 			&cli.IntFlag{Name: "hooks", Value: 5, Usage: "number of recent hook runs to show"},
 			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
 			&cli.BoolFlag{Name: "json"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
+			selector, err := worktreeArg(c, 0)
+			if err != nil {
+				return err
+			}
 			return showWorktree(ctx, showOpts{
-				repo:    c.String("repo"),
 				events:  c.Int("events"),
 				hooks:   c.Int("hooks"),
 				asJSON:  c.Bool("json"),
 				noPager: c.Bool("no-pager"),
-			}, c.Args().First())
+			}, selector)
 		},
 	}
 }
@@ -50,16 +50,14 @@ func wtShow() *cli.Command {
 // showOpts carries the show surface's knobs so the bare-`wt` action
 // picker can reuse it without a parsed subcommand.
 type showOpts struct {
-	repo    string
 	events  int
 	hooks   int
 	asJSON  bool
 	noPager bool
 }
 
-// showWorktree renders the `wt show` surface for target (a name,
-// branch, or path) — or the worktree containing cwd when target is
-// empty.
+// showWorktree renders the `wt show` surface for the worktree target
+// selects.
 func showWorktree(ctx context.Context, opts showOpts, target string) error {
 	pager := newPagerIfEligible(nil, false, opts.asJSON)
 	if opts.noPager {
@@ -75,18 +73,7 @@ func showWorktree(ctx context.Context, opts showOpts, target string) error {
 	}
 	defer closer()
 
-	repoID, err := resolveShowRepoID(ctx, st, opts.repo)
-	if err != nil {
-		return err
-	}
-
-	var wt worktreeRow
-	if target != "" {
-		wt, err = loadWorktreeRow(ctx, st, repoID, target)
-	} else {
-		// No target — resolve the worktree containing cwd.
-		wt, err = worktreeFromCwd(ctx, st)
-	}
+	wt, err := loadWorktreeRow(ctx, st, target)
 	if err != nil {
 		return err
 	}
@@ -148,54 +135,6 @@ func showWorktree(ctx context.Context, opts showOpts, target string) error {
 
 	ui.Hint("follow live events: treeman worktree logs %s --follow", wt.Slug)
 	return nil
-}
-
-// resolveShowRepoID resolves the repo id to scope `wt show` lookups to:
-// the explicit --repo override, else the repo containing cwd. Returns 0
-// when neither resolves (an unscoped lookup).
-func resolveShowRepoID(ctx context.Context, st *store.Store, repoOverride string) (int64, error) {
-	if repoOverride != "" {
-		return lookupExplicitRepoID(ctx, st, repoOverride)
-	}
-	root, err := cwdRepoRoot()
-	if err != nil {
-		return 0, err
-	}
-	if root == "" {
-		return 0, nil
-	}
-	repoID, err := st.LookupRepoID(ctx, root)
-	if err != nil {
-		return 0, fmt.Errorf("look up repo %s: %w", root, err)
-	}
-	return repoID, nil
-}
-
-func cwdRepoRoot() (string, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("resolve the current directory to find its repo: %w", err)
-	}
-	root, err := DiscoverRepoRoot(cwd)
-	if err != nil {
-		return "", nil //nolint:nilerr // outside a repo the show lookup is deliberately unscoped
-	}
-	return root, nil
-}
-
-func lookupExplicitRepoID(ctx context.Context, st *store.Store, repo string) (int64, error) {
-	root, err := absPath(repo)
-	if err != nil {
-		return 0, err
-	}
-	repoID, err := st.LookupRepoID(ctx, root)
-	if err != nil {
-		return 0, fmt.Errorf("look up repo %s: %w", root, err)
-	}
-	if repoID == 0 {
-		return 0, fmt.Errorf("repo %s is not registered with treeman (see `treeman repo list`)", root)
-	}
-	return repoID, nil
 }
 
 func worktreeResources(ctx context.Context, st *store.Store, wtID int64) (map[string]uint16, []store.ActiveBranchRow, error) {
@@ -369,24 +308,22 @@ func wtLogs() *cli.Command {
 	return &cli.Command{
 		Name:          "logs",
 		Usage:         "tail events scoped to a worktree (shorthand for `logs tail --worktree`)",
-		ArgsUsage:     "<worktree>",
-		ShellComplete: worktreeArgComplete,
-		Flags: append(filterFlags(),
+		ArgsUsage:     worktreeArgUsage,
+		ShellComplete: completeWorktrees,
+		Flags: append(eventFilterFlags(),
 			&cli.BoolFlag{Name: "hooks", Usage: "show recent hook_runs rows instead of events"},
 			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
 		),
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if c.NArg() < 1 {
-				return errors.New("usage: treeman worktree logs <worktree>")
+			selector, err := worktreeArg(c, 0)
+			if err != nil {
+				return err
 			}
-			name := c.Args().First()
+			name := cmp.Or(selector, wt.SelectorCwd)
 			// Delegate to the logs command's argv shape so the
 			// filter surface stays single-source.
 			if c.Bool("hooks") {
 				argv := []string{"logs", "hooks", name}
-				if r := c.String("repo"); r != "" {
-					argv = append(argv, "--repo", r)
-				}
 				if c.Bool("json") {
 					argv = append(argv, "--json")
 				}
@@ -404,9 +341,6 @@ func wtLogs() *cli.Command {
 			}
 			if n := c.Int("n"); n > 0 {
 				argv = append(argv, "--n", strconv.Itoa(n))
-			}
-			if r := c.String("repo"); r != "" {
-				argv = append(argv, "--repo", r)
 			}
 			for _, l := range c.StringSlice("level") {
 				argv = append(argv, "--level", l)
@@ -435,33 +369,28 @@ func wtWait() *cli.Command {
 	return &cli.Command{
 		Name:      "wait",
 		Usage:     "block until the daemon's finalize for a worktree completes",
-		ArgsUsage: "<worktree>",
+		ArgsUsage: worktreeArgUsage,
 		Description: `Returns when the worktree's newest finalize ends. The finalize that
 follows a plain create leaves the worktree dormant (no setup hooks, no
 databases), so the wait ends there. To block until its databases exist,
 run ` + "`treeman worktree create <branch> --setup --foreground`" + ` or
 ` + "`treeman worktree finalize <worktree> --foreground`" + ` instead.`,
-		ShellComplete: worktreeArgComplete,
+		ShellComplete: completeWorktrees,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.DurationFlag{Name: "timeout", Value: 10 * time.Minute, Usage: "give up after this duration"},
 			&cli.BoolFlag{Name: "quiet", Aliases: []string{"q"}, Usage: "suppress progress output (still exits non-zero on failure)"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if c.NArg() < 1 {
-				return errors.New("usage: treeman worktree wait <worktree>")
+			selector, err := worktreeArg(c, 0)
+			if err != nil {
+				return err
 			}
-			name := c.Args().First()
 			st, closer, err := openLogStore(ctx)
 			if err != nil {
 				return err
 			}
 			defer closer()
-			repoID, err := resolveShowRepoID(ctx, st, c.String("repo"))
-			if err != nil {
-				return err
-			}
-			wt, err := loadWorktreeRow(ctx, st, repoID, name)
+			wt, err := loadWorktreeRow(ctx, st, selector)
 			if err != nil {
 				return err
 			}
@@ -600,47 +529,13 @@ func newestProgressEvent(ctx context.Context, st *store.Store, wtID int64, ancho
 	return rows[0].Message, rows[0].Ts
 }
 
-// worktreeRow is a slim record returned by loadWorktreeRow.
+// worktreeRow is the slim record loadWorktreeRow returns.
 type worktreeRow struct {
 	ID        int64
 	Slug      string
 	Branch    string
 	Path      string
 	CreatedAt int64
-}
-
-// worktreeFromCwd resolves the worktree row whose path contains the
-// current working directory. Walks parent directories from cwd up to
-// the filesystem root, returning the first that matches an active
-// worktree row. Lets `treeman worktree show` (and friends) run argument-
-// free from anywhere inside a worktree.
-func worktreeFromCwd(ctx context.Context, st *store.Store) (worktreeRow, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return worktreeRow{}, fmt.Errorf("resolve the current directory to find its worktree: %w", err)
-	}
-	for {
-		row, err := st.LookupActiveWorktreeByPath(ctx, dir)
-		if err != nil {
-			return worktreeRow{}, err
-		}
-		if row.ID != 0 {
-			return worktreeRow{
-				ID:     row.ID,
-				Slug:   row.Slug,
-				Branch: row.Branch,
-				Path:   row.Path,
-			}, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return worktreeRow{}, errors.New(
-		"not inside a tracked worktree (run from inside one, or pass a worktree name — see `treeman worktree list`)",
-	)
 }
 
 // formatPortMap renders a slot→port map as "name=port name=port" in
@@ -654,19 +549,16 @@ func formatPortMap(ports map[string]uint16) string {
 	return strings.Join(parts, " ")
 }
 
-func loadWorktreeRow(ctx context.Context, st *store.Store, repoID int64, name string) (worktreeRow, error) {
-	var wt worktreeRow
-	id, err := st.LookupWorktreeID(ctx, repoID, name)
+// loadWorktreeRow resolves a worktree selector to the slim record the
+// show and wait surfaces render.
+func loadWorktreeRow(ctx context.Context, st *store.Store, selector string) (worktreeRow, error) {
+	row, err := targetWorktree(ctx, st, selector)
 	if err != nil {
-		return wt, err
+		return worktreeRow{}, err
 	}
-	if id == 0 {
-		return wt, fmt.Errorf("no worktree matches %q (try `treeman worktree list`)", name)
-	}
-	row := st.DB.QueryRowContext(ctx, `SELECT id, slug, COALESCE(branch,''), path, created_at
-		FROM worktrees WHERE id = ?`, id)
-	if err := row.Scan(&wt.ID, &wt.Slug, &wt.Branch, &wt.Path, &wt.CreatedAt); err != nil {
-		return wt, err
+	wt := worktreeRow{ID: row.ID, Slug: row.Slug, Branch: row.Branch, Path: row.Path}
+	if err := st.DB.QueryRowContext(ctx, `SELECT created_at FROM worktrees WHERE id = ?`, row.ID).Scan(&wt.CreatedAt); err != nil {
+		return worktreeRow{}, fmt.Errorf("read the creation time of worktree #%d: %w", row.ID, err)
 	}
 	return wt, nil
 }

@@ -491,8 +491,8 @@ func runTaskLogsPurge(ctx context.Context, st *State, task rpc.Task) (json.RawMe
 		}
 		f.UntilMs = until
 	}
-	// Scope to a repo / worktree by resolving the (CLI-absolutized) paths
-	// to row ids — mirrors the CLI's applyPurgeScope.
+	// Scope to a repo by resolving its (CLI-absolutized) path to its row
+	// id; the CLI resolved the worktree to its id already.
 	if repo := task.Params[rpc.ParamRepo]; repo != "" {
 		rid, err := st.Store.LookupRepoID(ctx, repo)
 		if err != nil {
@@ -503,15 +503,12 @@ func runTaskLogsPurge(ctx context.Context, st *State, task rpc.Task) (json.RawMe
 		}
 		f.RepoID = rid
 	}
-	if wtArg := task.Params[rpc.ParamWorktree]; wtArg != "" {
-		wid, err := st.Store.LookupWorktreeID(ctx, f.RepoID, wtArg)
+	if v := task.Params[rpc.ParamWorktreeID]; v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parse %s %q: %w", rpc.ParamWorktreeID, v, err)
 		}
-		if wid == 0 {
-			return nil, fmt.Errorf("no worktree matches %q", wtArg)
-		}
-		f.WorktreeID = wid
+		f.WorktreeID = id
 	}
 	n, err := st.Store.PurgeEvents(ctx, f)
 	if err != nil {

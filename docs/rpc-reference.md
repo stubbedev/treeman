@@ -106,6 +106,6 @@ String-keyed side-channel on a Task (booleans encoded as `"1"`).
 | `event_types` | `rpc.ParamEventTypes` |  |
 | `until_ms` | `rpc.ParamUntilMs` |  |
 | `repo` | `rpc.ParamRepo` |  |
-| `worktree` | `rpc.ParamWorktree` |  |
+| `worktree_id` | `rpc.ParamWorktreeID` |  |
 | `slug` | `rpc.ParamSlug` |  |
 

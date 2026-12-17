@@ -555,7 +555,7 @@ func registryRegisterTool(
 
 type registryUnregisterIn struct {
 	Repo   string `json:"repo,omitempty"`
-	Name   string `json:"name"              jsonschema:"slug, branch, or basename of the worktree"`
+	Name   string `json:"name"              jsonschema:"worktree selector as the CLI's [worktree] (branch, slug, basename, path, #id)"`
 	DryRun bool   `json:"dry_run,omitempty" jsonschema:"plan only — resolve the worktree row + return its path/id without marking it deleted"`
 	Ack    bool   `json:"ack,omitempty"     jsonschema:"skip the elicitation confirmation prompt"`
 }
@@ -574,30 +574,16 @@ func registryUnregisterTool(
 	if in.Name == "" {
 		return nil, registryUnregisterOut{}, errors.New("name is required")
 	}
-	repoRoot, err := resolveRepo(ctx, in.Repo)
-	if err != nil {
-		return nil, registryUnregisterOut{}, err
-	}
 	st, err := openStore(ctx)
 	if err != nil {
 		return nil, registryUnregisterOut{}, err
 	}
 	defer func() { _ = st.Close() }()
-	repoID, err := lookupRepoID(ctx, st, repoRoot)
-	if err != nil {
-		return nil, registryUnregisterOut{}, fmt.Errorf("lookup repo %s: %w", repoRoot, err)
-	}
-	wtID, err := st.LookupWorktreeID(ctx, repoID, in.Name)
+	row, err := resolveWorktreeRow(ctx, st, in.Repo, in.Name)
 	if err != nil {
 		return nil, registryUnregisterOut{}, err
 	}
-	if wtID == 0 {
-		return nil, registryUnregisterOut{}, fmt.Errorf("no worktree matches %q", in.Name)
-	}
-	path, err := st.WorktreePathByID(ctx, wtID)
-	if err != nil {
-		return nil, registryUnregisterOut{}, fmt.Errorf("read the path of worktree %q (#%d): %w", in.Name, wtID, err)
-	}
+	wtID, path, repoID := row.ID, row.Path, row.RepoID
 	if in.DryRun {
 		return nil, registryUnregisterOut{WorktreeID: wtID, Path: path, DryRun: true}, nil
 	}
@@ -1008,7 +994,7 @@ func dispatchCreatePlan(ctx context.Context, task rpc.Task) (wt.CreateResult, er
 }
 
 type worktreeDeleteIn struct {
-	Name   string `json:"name"              jsonschema:"slug, branch, or basename of the worktree to delete"`
+	Name   string `json:"name"              jsonschema:"worktree selector as the CLI's [worktree] (branch, slug, basename, path, #id)"`
 	Repo   string `json:"repo,omitempty"`
 	Force  bool   `json:"force,omitempty"`
 	DryRun bool   `json:"dry_run,omitempty" jsonschema:"plan only — return what would be torn down (path, DBs by engine + rendered name) without dispatching teardown"`
@@ -1047,24 +1033,29 @@ func worktreeDeleteTool(
 	if in.Name == "" {
 		return nil, worktreeDeleteResult{}, errors.New("name is required")
 	}
-	repoRoot, err := resolveRepo(ctx, in.Repo)
+	st, err := openStore(ctx)
 	if err != nil {
-		return nil, worktreeDeleteResult{}, fmt.Errorf("resolve repo: %w", err)
+		return nil, worktreeDeleteResult{}, err
+	}
+	defer func() { _ = st.Close() }()
+	target, err := resolveCheckout(ctx, st, in.Repo, in.Name)
+	if err != nil {
+		return nil, worktreeDeleteResult{}, err
 	}
 	if in.DryRun {
-		plan, err := planWorktreeDelete(ctx, repoRoot, in.Name)
+		plan, err := planWorktreeDelete(ctx, st, target)
 		if err != nil {
 			return nil, worktreeDeleteResult{}, err
 		}
 		return nil, plan, nil
 	}
 	if ask, refused := confirmDestructive(req, in.Ack,
-		fmt.Sprintf("Delete worktree %q? This drops its databases + removes the on-disk path.", in.Name)); ask != nil || refused != "" {
+		fmt.Sprintf("Delete worktree %s? This drops its databases + removes the on-disk path.", target.Path)); ask != nil || refused != "" {
 		return ask, worktreeDeleteResult{Refused: refused}, nil
 	}
 	res, err := wt.Delete(ctx, wt.DeleteRequest{
-		RepoRoot: repoRoot,
-		Target:   in.Name,
+		RepoRoot: target.RepoRoot,
+		WtPath:   target.Path,
 		Force:    in.Force,
 	}, wt.NoopSink{})
 	return nil, worktreeDeleteResult{
@@ -1513,24 +1504,9 @@ func countCascadedRows(ctx context.Context, repoRoot string) (map[string]int, er
 // Errors only on unresolvable target / repo; engine misconfiguration
 // produces an empty-name entry rather than failing the plan (the
 // agent should see "drop X but engine Y not configured" as data).
-func planWorktreeDelete(ctx context.Context, repoRoot, target string) (worktreeDeleteResult, error) {
+func planWorktreeDelete(ctx context.Context, st *store.Store, target wt.Checkout) (worktreeDeleteResult, error) {
 	out := worktreeDeleteResult{DryRun: true}
-	st, err := openStore(ctx)
-	if err != nil {
-		return out, err
-	}
-	defer func() { _ = st.Close() }()
-	wtPath, ok, err := wt.LookupWorktree(ctx, repoRoot, target, wt.NoopSink{})
-	if err != nil {
-		return out, err
-	}
-	if !ok {
-		abs, absErr := filepath.Abs(target)
-		if absErr != nil {
-			return out, absErr
-		}
-		wtPath = abs
-	}
+	repoRoot, wtPath := target.RepoRoot, target.Path
 	out.WouldRemovePath = wtPath
 	cfg, err := resolve.LoadResolvedForWorktree(repoRoot, wtPath)
 	if err != nil {

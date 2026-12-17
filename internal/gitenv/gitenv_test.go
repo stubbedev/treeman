@@ -210,3 +210,21 @@ func TestDetectBranch(t *testing.T) {
 		t.Errorf("detached HEAD branch = %q, want empty", got)
 	}
 }
+
+func TestWorktreeTop(t *testing.T) {
+	repo := initRepo(t)
+	wt := filepath.Join(repo, ".worktrees", "feat")
+	run(t, repo, "worktree", "add", "-b", "feat", wt)
+	sub := filepath.Join(wt, "deep")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for start, want := range map[string]string{repo: repo, wt: wt, sub: wt} {
+		if got, err := WorktreeTop(context.Background(), start); err != nil || got != want {
+			t.Errorf("WorktreeTop(%s) = %q, %v; want %q", start, got, err, want)
+		}
+	}
+	if _, err := WorktreeTop(context.Background(), t.TempDir()); err == nil {
+		t.Error("WorktreeTop outside a repository must fail")
+	}
+}

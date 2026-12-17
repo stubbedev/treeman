@@ -9,10 +9,38 @@ Valid on every command, before or after the subcommand.
 
 | Flag | Usage |
 |---|---|
+| `-C` | run as if treeman was started in this directory instead of the current one (as git -C) |
 | `--config` | user-global config file (overrides TREEMAN_CONFIG) |
 | `--color` | when to colorize output: auto \| always \| never (NO_COLOR beats always) |
 | `-y`, `--yes` | answer yes to every confirmation, saying on stderr what was assumed; without it a confirmation needs a terminal |
 | `--require-daemon` | fail instead of falling back to in-process execution when treemand is unreachable (or set TREEMAN_REQUIRE_DAEMON=1) |
+
+## Naming a worktree
+
+Every command whose object is a worktree takes it as an optional
+`[worktree]` argument (`worktree delete` takes several), and `-w` on the
+log commands accepts the same words. All of them are resolved by one
+function, in the repo of the current directory (see `-C`):
+
+| Selector | Meaning |
+|---|---|
+| empty or `.` | the worktree containing the current directory |
+| `-` | the previously visited worktree of the repo |
+| `main` | the repo's main worktree, unless a worktree has the branch `main` (the branch wins) |
+| `#<id>` | the registry id, as `worktree list` and `worktree show` print it |
+| a path: absolute, or starting with `./`, `../` or `~/` | the registered worktree containing that directory |
+| anything else | a name: an exact branch, else an exact slug, else a directory basename |
+
+A selector that matches nothing exits 4 with the closest names; a name
+that matches several worktrees at the same rank exits 1 listing them
+with their paths. A name is never read as a path. `prepare`, `db`,
+`hook run`, `worktree finalize` and `worktree delete` also accept a
+directory (or `main`) whose checkout is not registered yet.
+
+Run a command for another repo, or from outside one, with the global
+`-C <dir>`, as with git. `--repo` remains only where it filters a
+command that spans every registered repo (`status`, `worktree list`,
+`worktree gc`, `logs purge`, `daemon reload`).
 
 ## Commands
 
@@ -25,6 +53,8 @@ worktree lifecycle
 ### `treeman worktree create`
 
 create a worktree end-to-end
+
+Usage: `treeman worktree create <branch>`
 
 ```
 Creates a linked worktree, patches the env files, registers it
@@ -48,7 +78,6 @@ Examples:
 |---|---|
 | `--from` | base branch |
 | `--path` | explicit worktree path |
-| `-r`, `--repo` | repo root override |
 | `--setup` | run setup now instead of on first use |
 | `--skip-hooks` | checkout only: no create hooks, no databases (links/copies/patches still applied inline) |
 | `--skip-prepare` | run hooks/links/copies/patches but provision no databases |
@@ -59,6 +88,10 @@ Examples:
 ### `treeman worktree delete`
 
 delete a worktree end-to-end
+
+Usage: `treeman worktree delete [worktree...]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 ```
 Runs teardown hooks + DB teardown + git worktree remove, then
@@ -79,16 +112,19 @@ Several targets may be given, and the no-argument picker is a
 Tab-toggle multi-select — both delete every named worktree in one
 invocation.
 
+Each target is resolved before anything is deleted; one that matches
+no worktree fails the whole command.
+
 Examples:
   treeman worktree delete PROJ-1234
   treeman worktree delete PROJ-1234 --foreground   # block until dropped
   treeman worktree delete PROJ-1234 PROJ-5678       # several at once
+  treeman worktree delete '#12'                     # by registry id
   treeman worktree delete /path/to/wt --force      # remove stale registry entry
 ```
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `-f`, `--force` |  |
 | `--foreground` | block until the daemon's teardown completes (worktree:delete:end); -f stays force, as in git |
 | `--dry-run` | resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere |
@@ -98,10 +134,11 @@ Examples:
 
 register a worktree path (metadata only)
 
+Usage: `treeman worktree register [path]`
+
 | Flag | Usage |
 |---|---|
 | `-b`, `--branch` |  |
-| `-r`, `--repo` |  |
 | `--slug` | adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move |
 | `--json` |  |
 
@@ -109,9 +146,10 @@ register a worktree path (metadata only)
 
 mark a worktree deleted in SQLite without touching git
 
+Usage: `treeman worktree unregister [path]`
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 
 ### `treeman worktree list`
@@ -126,15 +164,18 @@ list active worktrees
 | `--with-status` | include a STATUS column (clean/dirty/unpushed; forks git status + rev-list per row) |
 | `--with-size` | include a SIZE column (on-disk bytes; runs du per row concurrently) |
 | `--sort` | id \| mtime (HEAD commit ts) \| visited (last_visited_at) |
-| `-r`, `--repo` | scope to one repo (path) |
+| `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
 
 ### `treeman worktree show`
 
 show details, recent events, and hook runs for a worktree (defaults to the worktree containing the current directory)
 
+Usage: `treeman worktree show [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--events` | number of recent events to show |
 | `--hooks` | number of recent hook runs to show |
 | `--no-pager` | disable the pager even when stdout is a TTY |
@@ -144,12 +185,14 @@ show details, recent events, and hook runs for a worktree (defaults to the workt
 
 tail events scoped to a worktree (shorthand for `logs tail --worktree`)
 
+Usage: `treeman worktree logs [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
 | Flag | Usage |
 |---|---|
 | `-n` | max events to return |
 | `-f`, `--follow` | stream new events as they arrive |
-| `-w`, `--worktree` | filter by worktree (slug, branch, or basename) |
-| `-r`, `--repo` | repo root override |
 | `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
 | `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
 | `-t`, `--event-type` | filter by exact event_type; repeatable |
@@ -164,6 +207,10 @@ tail events scoped to a worktree (shorthand for `logs tail --worktree`)
 
 block until the daemon's finalize for a worktree completes
 
+Usage: `treeman worktree wait [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
 ```
 Returns when the worktree's newest finalize ends. The finalize that
 follows a plain create leaves the worktree dormant (no setup hooks, no
@@ -174,7 +221,6 @@ run `treeman worktree create <branch> --setup --foreground` or
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--timeout` | give up after this duration |
 | `-q`, `--quiet` | suppress progress output (still exits non-zero on failure) |
 
@@ -182,9 +228,12 @@ run `treeman worktree create <branch> --setup --foreground` or
 
 set a worktree up now: setup hooks + prepare, also for a dormant one (default via daemon; --local runs inline)
 
+Usage: `treeman worktree finalize [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--local` | run setup + prepare in this process instead of dispatching to the daemon |
 | `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
 
@@ -201,13 +250,11 @@ print main repo path (with --remove, drop current worktree if clean)
 
 print previously-visited worktree (registry-tracked; cross-shell)
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` |  |
-
 ### `treeman worktree go`
 
 resolve/create/checkout a worktree by name or branch (use as cd "$(treeman worktree go …)")
+
+Usage: `treeman worktree go <name-or-branch>`
 
 ```
 The navigation primitive: pure path resolution by default, --create to
@@ -221,7 +268,6 @@ which may check out in the main repo). To always land in a worktree, use
 | `--create` | create the worktree if nothing matches |
 | `--checkout` | git checkout the branch (auto-routes main vs new worktree) instead of pure path resolution |
 | `--from` | base branch (with --create/--checkout) |
-| `-r`, `--repo` |  |
 | `--no-fetch` | skip the pre-checkout `git fetch origin <base>` |
 | `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
 
@@ -229,9 +275,10 @@ which may check out in the main repo). To always land in a worktree, use
 
 switch to or create a branch's worktree — never checks out in the main repo (prints dest path for cd)
 
+Usage: `treeman worktree switch [branch]`
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--from` | base branch when creating |
 | `--no-fetch` | skip the pre-checkout fetch |
 | `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
@@ -239,10 +286,6 @@ switch to or create a branch's worktree — never checks out in the main repo (p
 ### `treeman worktree prune`
 
 prune worktrees whose directory is gone (git worktree prune + registry reconcile)
-
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` |  |
 
 ### `treeman worktree gc`
 
@@ -268,7 +311,7 @@ prints the plan and reclaimable bytes without touching anything.
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | scope to one repo (path) |
+| `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
 | `--merged` | delete worktrees whose branch is merged into the default branch (or =<ref>) |
 | `--stale` | duration without activity after which caches are reclaimed (e.g. 30d; '' disables) |
 | `--dry-run` | print the plan + reclaimable bytes; change nothing |
@@ -281,33 +324,26 @@ git workflow helpers (commit, push, add, diff, log, stash, switch)
 
 commit with auto ticket prefix (trailing \ opens editor)
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
+Usage: `treeman git commit [initial message words...]`
 
 ### `treeman git push`
 
 push -u origin <branch> (guards protected branches + divergence)
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
-
 ### `treeman git add`
 
 interactively stage files (M→patch, D→removal, A→untracked)
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
+Usage: `treeman git add [paths to pre-stage...]`
 
 ### `treeman git diff`
 
 working-tree diff, or three-dot diff vs a branch (--pick, --patch)
 
+Usage: `treeman git diff [branch]`
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `--pick` | pick the comparison branch interactively |
 | `--patch` | write the diff to <cur>--<target>.diff instead of paging |
 
@@ -315,17 +351,12 @@ working-tree diff, or three-dot diff vs a branch (--pick, --patch)
 
 short status
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
-
 ### `treeman git pull`
 
 pull current branch (--all, --pick an origin branch, or --base for the branch it was forked off)
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `-a`, `--all` | pull all branches |
 | `--pick` | pull a selected origin branch |
 | `--base` | pull the origin branch the current branch was forked off |
@@ -336,32 +367,19 @@ fetch (--all for all remotes)
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `-a`, `--all` |  |
 
 ### `treeman git stash`
 
 stash all local changes
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
-
 ### `treeman git stash pop`
 
 pop a selected stash
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
-
 ### `treeman git stash clear`
 
 drop the entire stash stack (with confirmation)
-
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 
 ### `treeman git wipe`
 
@@ -369,25 +387,26 @@ wipe local changes (stash + drop; --all also clears the stash stack)
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `-a`, `--all` |  |
 
 ### `treeman git log`
 
 interactive log (Enter: show, Ctrl+X: cherry-pick, Ctrl+R: revert, Ctrl+Y: copy hash)
 
+Usage: `treeman git log [filter words...]`
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `-n`, `--limit` | number of commits to load |
 
 ### `treeman git switch`
 
 checkout or create a branch, worktree-aware (prints dest path for cd)
 
+Usage: `treeman git switch [branch]`
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--from` | base branch when creating |
 | `--no-fetch` | skip the pre-checkout fetch |
 | `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
@@ -398,32 +417,19 @@ amend the last commit (--no-edit keeps its message)
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `--no-edit` | keep the existing message; just fold in staged changes |
 
 ### `treeman git undo`
 
 uncommit the last commit, keeping its changes staged (reset --soft HEAD~1)
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
-
 ### `treeman git discard`
 
 discard working-tree changes on selected files (irreversible)
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
-
 ### `treeman git branch-delete`
 
 delete local branches (picker; merged branches marked)
-
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 
 ### `treeman git sync-branch`
 
@@ -431,7 +437,6 @@ update the current branch from its base (fetch + merge/rebase base in)
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `--base` | base branch (default: repo default branch) |
 | `--rebase` | rebase onto the base instead of merging |
 
@@ -441,7 +446,6 @@ commit staged changes as a fixup! of a picked commit, then autosquash
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | worktree/repo dir (default: cwd) |
 | `--no-rebase` | create the fixup! commit but skip the autosquash rebase |
 
 ### `treeman repos`
@@ -484,7 +488,7 @@ formats are all configured under the global config's status: block.
 | Flag | Usage |
 |---|---|
 | `-f`, `--format` | table \| icon \| hover \| waybar \| json \| <name from status.formats> (default: table on a TTY, else icon) |
-| `--repo` | limit the summary to the repo rooted at <path> (default: all registered repos) |
+| `--repo` | only the worktrees of the repo at this path (default: every registered repo) |
 | `--watch` | re-render in place on an interval until Ctrl-C (terminal formats only; see --watch-interval) |
 | `--watch-interval` | refresh interval for --watch (e.g. 2s, 500ms) |
 
@@ -496,17 +500,12 @@ manage main-worktree enrollment (per-branch DBs at repo root)
 
 opt the repo root into the watcher lifecycle
 
-| Flag | Usage |
-|---|---|
-| `-r`, `--repo` |  |
-
 ### `treeman main disable`
 
 remove the repo root from the watcher lifecycle
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--purge` | after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection. |
 
 ### `treeman main status`
@@ -515,7 +514,6 @@ show main-worktree enrollment state
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 
 ### `treeman branches`
@@ -524,7 +522,6 @@ list local + remote-only branches with worktree occupancy
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | repo root override |
 | `--json` |  |
 | `--local-only` | only branches with a local ref |
 | `--remote-only` | only branches that exist on origin but not locally |
@@ -534,10 +531,12 @@ list local + remote-only branches with worktree occupancy
 
 ensure → dump → migrate → snapshot → replicate
 
+Usage: `treeman prepare [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
 | Flag | Usage |
 |---|---|
-| `-w`, `--worktree` |  |
-| `-r`, `--repo` |  |
 | `--json` |  |
 | `--no-daemon` | run synchronously in this process without connecting to or starting a daemon (for CI) |
 | `--dry-run` | render the per-database pipeline plan (source dbs, dumps, migrate/seed commands, fanout) without executing anything |
@@ -552,9 +551,12 @@ per-worktree database operations
 
 re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)
 
+Usage: `treeman db reset [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--engine` | restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
 | `--json` |  |
 | `--dry-run` | list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere |
@@ -564,9 +566,12 @@ re-sync branch_scoped databases from the live base branch (defaults to the cwd's
 
 capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)
 
+Usage: `treeman db save [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--engine` | restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted) |
 | `--json` |  |
 | `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
@@ -575,14 +580,19 @@ capture branch_scoped databases into the current branch's durable copies without
 
 show branch_scoped state: active namespace, current branch, and resumable branches (defaults to the cwd's worktree)
 
+Usage: `treeman db status [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 
 ### `treeman sync`
 
 fetch + advance worktrees to upstream (manual override of auto-fetch)
+
+Usage: `treeman sync [path]`
 
 | Flag | Usage |
 |---|---|
@@ -596,11 +606,14 @@ run a hook phase
 
 ### `treeman hook run`
 
-run a hook phase using the cwd's repo config
+run a hook phase in a worktree using its repo's config
+
+Usage: `treeman hook run <create-before-engines|create-after-engines|delete-before-engines|delete-after-engines|checkout|reset-after-engines> [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 | Flag | Usage |
 |---|---|
-| `-w`, `--worktree` |  |
 | `--json` |  |
 | `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
 
@@ -629,8 +642,6 @@ TREEMAN_NO_PAGER=1 to disable.
 |---|---|
 | `-n` | max events to return |
 | `-f`, `--follow` | stream new events as they arrive |
-| `-w`, `--worktree` | filter by worktree (slug, branch, or basename) |
-| `-r`, `--repo` | repo root override |
 | `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
 | `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
 | `-t`, `--event-type` | filter by exact event_type; repeatable |
@@ -638,11 +649,14 @@ TREEMAN_NO_PAGER=1 to disable.
 | `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
 | `--json` | emit one JSON object per line instead of the formatted columns |
 | `--payload` | substring match against payload_json |
+| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
 | `--no-pager` | disable the pager even when stdout is a TTY |
 
 ### `treeman logs grep`
 
 search events whose message (or --payload) matches a pattern
+
+Usage: `treeman logs grep <pattern>`
 
 ```
 Examples:
@@ -655,8 +669,6 @@ Examples:
 |---|---|
 | `-n` | max events to return |
 | `-f`, `--follow` | stream new events as they arrive |
-| `-w`, `--worktree` | filter by worktree (slug, branch, or basename) |
-| `-r`, `--repo` | repo root override |
 | `-A`, `--all` | show events from every worktree (defeats the cwd auto-filter) |
 | `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
 | `-t`, `--event-type` | filter by exact event_type; repeatable |
@@ -664,6 +676,7 @@ Examples:
 | `--since` | only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00) |
 | `--json` | emit one JSON object per line instead of the formatted columns |
 | `--payload` | substring match against payload_json |
+| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
 | `-e`, `--regex` | treat the pattern as a Go regexp instead of a substring |
 | `--search-payload` | search the payload_json column instead of the message |
 | `--no-pager` | disable the pager even when stdout is a TTY |
@@ -671,6 +684,10 @@ Examples:
 ### `treeman logs hooks`
 
 show recent hook_runs (precreate/postcreate/predelete/postdelete) for a worktree
+
+Usage: `treeman logs hooks [worktree]`
+
+The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 ```
 Examples:
@@ -692,7 +709,6 @@ included, so the original terminal colors round-trip.
 | Flag | Usage |
 |---|---|
 | `-n` | max rows |
-| `-r`, `--repo` | repo root override |
 | `-A`, `--all` | show hook runs from every worktree (skips cwd auto-resolve) |
 | `--show` | render captured stdout+stderr for the given hook_run id |
 | `--view` | with --show: interactive scroll/search viewer (/ jump, n/N repeat, q quit) instead of a verbatim dump |
@@ -714,8 +730,8 @@ never wipe the whole table.
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
-| `-w`, `--worktree` |  |
+| `--repo` | only the events of the repo at this path (default: every registered repo) |
+| `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
 | `--older-than` | duration (24h, 7d) or RFC3339 cutoff |
 | `-l`, `--level` |  |
 | `-t`, `--event-type` |  |
@@ -747,6 +763,8 @@ dump the resolved config
 
 patch a single field of .treeman.yaml by dotted path (preserves comments + key order)
 
+Usage: `treeman config set <path> <value>`
+
 ```
 <value> is parsed as JSON when possible (so 30, true, "x", ["a","b"] all
 work) and falls back to a literal string otherwise.
@@ -759,13 +777,14 @@ Examples:
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 | `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
 
 ### `treeman config unset`
 
 remove a key or sequence element from the config by dotted path (comments preserved, prior content lands in history)
+
+Usage: `treeman config unset <path>`
 
 ```
 Examples:
@@ -776,7 +795,6 @@ Examples:
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 | `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
 
@@ -786,7 +804,6 @@ list stored .treeman.yaml generations for this repo
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 | `--global` | list generations of the user-global config instead of .treeman.yaml |
 
@@ -794,9 +811,10 @@ list stored .treeman.yaml generations for this repo
 
 write a stored generation back to .treeman.yaml
 
+Usage: `treeman config restore <generation>`
+
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 | `--global` | restore a generation of the user-global config instead of .treeman.yaml |
 
@@ -836,7 +854,7 @@ ask the daemon to re-read config + restart watchers (no process restart)
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | limit reload to one repo path; defaults to all |
+| `--repo` | only the configs of the repo at this path (default: every registered repo) |
 
 ### `treeman daemon status`
 
@@ -882,6 +900,8 @@ framework detection
 ### `treeman slug`
 
 print the slug treeman derives for a worktree
+
+Usage: `treeman slug [path]`
 
 | Flag | Usage |
 |---|---|
@@ -934,7 +954,6 @@ reconcile the SQLite registry with `git worktree list` (register drift / mark mi
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 
 ### `treeman registry remove`
@@ -956,7 +975,6 @@ Examples:
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` | repo path; defaults to current cwd's repo root |
 | `-f`, `--force` | remove even when active worktrees exist |
 | `--json` |  |
 
@@ -970,7 +988,6 @@ list cached snapshots (template DBs) for this repo
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 
 ### `treeman snapshots prune`
@@ -979,7 +996,6 @@ delete snapshot rows whose engine-side template no longer exists (orphans); live
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 | `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
 
@@ -989,7 +1005,6 @@ drop every cached snapshot for this repo and force the next prepare to rebuild
 
 | Flag | Usage |
 |---|---|
-| `-r`, `--repo` |  |
 | `--json` |  |
 | `-f`, `--wait`, `--foreground` | stream the daemon's live progress and block until done, exiting non-zero on failure (default: dispatch and return) |
 
@@ -1029,8 +1044,8 @@ full-screen dashboard: worktrees + live daemon events (needs a TTY)
 ### Completions
 
 urfave/cli ships a `completion` generator; treeman keeps it visible and
-its per-command `ShellComplete` hooks fill live worktree names into
-`worktree go`, `worktree delete`, and `worktree show` arguments:
+every `[worktree]` argument completes the repo's worktree branches, then
+their slugs:
 
     source <(treeman completion zsh)     # zsh
     source <(treeman completion bash)    # bash
@@ -1064,9 +1079,10 @@ Scripts can rely on the following process exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | Command succeeded — including informational results like `daemon status` reporting the daemon down (a status, not a failure) |
-| 1 | Command failed: unreachable engine, denied confirmation, any hard error |
-| 2 | Usage: a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |
+| 1 | Command failed: unreachable engine, denied confirmation, a worktree name that matches several worktrees, any hard error |
+| 2 | Usage: an unknown flag (a removed spelling such as `--repo` names its replacement), an extra argument, or a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |
 | 3 | Daemon unavailable — only from `treeman daemon status --fail-if-down` (or `--json` with the flag): a CI gate signal distinct from 1, so "daemon down" never reads as "command broken" |
+| 4 | Not found: a `[worktree]` (or `-w`) that matches no registered worktree; the message lists up to five close names |
 
 `--json` output shape is part of the same contract: a failing command's
 JSON (when any) lands on stdout, human diagnostics on stderr. `daemon

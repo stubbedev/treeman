@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"go.yaml.in/yaml/v4"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/daemon"
 	"github.com/stubbedev/treeman/internal/daemonctl"
@@ -42,11 +42,11 @@ import (
 // PrepareCmd — `treeman prepare` runs the full pipeline foreground.
 func PrepareCmd() *cli.Command {
 	return &cli.Command{
-		Name:  "prepare",
-		Usage: "ensure → dump → migrate → snapshot → replicate",
+		Name:          "prepare",
+		Usage:         "ensure → dump → migrate → snapshot → replicate",
+		ArgsUsage:     worktreeArgUsage,
+		ShellComplete: completeWorktrees,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "worktree", Aliases: []string{"w"}},
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{
 				Name:  "no-daemon",
@@ -63,10 +63,15 @@ func PrepareCmd() *cli.Command {
 			foregroundFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			wtPath, repoRoot, err := resolveWtRepo(c.String("worktree"), c.String("repo"))
+			selector, err := worktreeArg(c, 0)
 			if err != nil {
 				return err
 			}
+			target, err := targetCheckout(ctx, selector)
+			if err != nil {
+				return err
+			}
+			wtPath, repoRoot := target.Path, target.RepoRoot
 			// --dry-run (#60): the MCP prepare_dry_run core, in-process.
 			if c.Bool("dry-run") {
 				return previewPrepare(ctx, c, wtPath, repoRoot)
@@ -327,22 +332,6 @@ func printTaskEvent(ev rpc.EventEnvelope) {
 	}
 }
 
-// resolveWtRepo resolves a worktree arg (empty → cwd) to an absolute
-// path + its repo root, for dispatch args the daemon can act on (the
-// daemon's cwd is not the user's). Mirrors the resolution the prepare /
-// db-reset cores do inline.
-func resolveWtRepo(worktree, repoOverride string) (wtPath, repoRoot string, err error) {
-	wtPath, err = absPath(cmp.Or(worktree, "."))
-	if err != nil {
-		return "", "", err
-	}
-	repoRoot, err = resolveRepo(repoOverride)
-	if err != nil {
-		repoRoot, err = DiscoverRepoRoot(wtPath)
-	}
-	return wtPath, repoRoot, err
-}
-
 // previewPrepare implements `prepare --dry-run` (#60): the MCP
 // prepare_dry_run core in-process — per-database source dbs, dumps,
 // migrate/seed commands and fanout, nothing executed.
@@ -388,127 +377,146 @@ func DbCmd() *cli.Command {
 		Name:  "db",
 		Usage: "per-worktree database operations",
 		Commands: []*cli.Command{
-			{
-				Name:      "reset",
-				Usage:     "re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)",
-				ArgsUsage: "[worktree]",
-				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
-					&cli.StringFlag{
-						Name:  "engine",
-						Usage: "restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
-					},
-					&cli.BoolFlag{Name: "json"},
-					&cli.BoolFlag{
-						Name:  "dry-run",
-						Usage: "list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere",
-					},
-					foregroundFlag(),
-				},
-				Action: func(ctx context.Context, c *cli.Command) error {
-					wtPath, repoRoot, err := resolveWtRepo(c.Args().First(), c.String("repo"))
-					if err != nil {
-						return err
-					}
-					// --dry-run (#60): same preview MCP db_reset's
-					// dry_run returns — pure name math, no daemon dispatch,
-					// no engine connections.
-					if c.Bool("dry-run") {
-						return previewBranchReset(ctx, c, repoRoot, wtPath)
-					}
-					task := rpc.Task{
-						Type: rpc.TaskDBReset, RepoPath: repoRoot, WorktreePath: wtPath,
-						Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
-						InheritedEnv: CaptureInheritedEnv(),
-					}
-					if c.Bool("json") {
-						return runResultJSON(ctx, task)
-					}
-					return dispatchTask(ctx, task, c.Bool("foreground"), "db reset")
-				},
-			},
-			{
-				Name:      "save",
-				Usage:     "capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)",
-				ArgsUsage: "[worktree]",
-				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
-					&cli.StringFlag{
-						Name:  "engine",
-						Usage: "restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
-					},
-					&cli.BoolFlag{Name: "json"},
-					foregroundFlag(),
-				},
-				Action: func(ctx context.Context, c *cli.Command) error {
-					wtPath, repoRoot, err := resolveWtRepo(c.Args().First(), c.String("repo"))
-					if err != nil {
-						return err
-					}
-					task := rpc.Task{
-						Type: rpc.TaskDBSave, RepoPath: repoRoot, WorktreePath: wtPath,
-						Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
-						InheritedEnv: CaptureInheritedEnv(),
-					}
-					if c.Bool("json") {
-						return runResultJSON(ctx, task)
-					}
-					return dispatchTask(ctx, task, c.Bool("foreground"), "db save")
-				},
-			},
-			{
-				Name:      "status",
-				Usage:     "show branch_scoped state: active namespace, current branch, and resumable branches (defaults to the cwd's worktree)",
-				ArgsUsage: "[worktree]",
-				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
-					&cli.BoolFlag{Name: "json"},
-				},
-				Action: func(ctx context.Context, c *cli.Command) error {
-					dbs, err := RunDbStatusOnWorktree(ctx, c.Args().First(), c.String("repo"))
-					if err != nil {
-						return err
-					}
-					if c.Bool("json") {
-						return jsonStream(map[string]any{"databases": dbs})
-					}
-					if len(dbs) == 0 {
-						PrintInfo("no branch_scoped databases configured")
-						return nil
-					}
-					for _, d := range dbs {
-						active := d.ActiveBranch
-						if active == "" {
-							active = ui.Dim("(none)")
-						} else {
-							active = ui.Cyan(active)
-						}
-						ui.Plain("%s %s — active branch: %s; resumable: %s",
-							ui.Cyan("["+d.Engine+"]"), ui.Bold(d.Active), active,
-							ui.Dim(strings.Join(d.ResumableBranches, ", ")))
-					}
-					return nil
-				},
-			},
+			dbResetCmd(),
+			dbSaveCmd(),
+			dbStatusCmd(),
 		},
 	}
 }
 
-// RunDbStatusOnWorktree resolves the worktree + repo and reports the
-// branch_scoped swap state per database. Shared by `treeman db status`
-// and the MCP branch_scoped_status tool.
-func RunDbStatusOnWorktree(ctx context.Context, worktree, repoOverride string) ([]prepare.BranchScopedDB, error) {
-	wt, err := absPath(cmp.Or(worktree, "."))
-	if err != nil {
-		return nil, err
+func dbResetCmd() *cli.Command {
+	return &cli.Command{
+		Name:          "reset",
+		Usage:         "re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)",
+		ArgsUsage:     worktreeArgUsage,
+		ShellComplete: completeWorktrees,
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:  "engine",
+				Usage: "restrict the reset to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
+			},
+			&cli.BoolFlag{Name: "json"},
+			&cli.BoolFlag{
+				Name:  "dry-run",
+				Usage: "list the branch_scoped namespaces that would be dropped + re-seeded; change nothing, connect nowhere",
+			},
+			foregroundFlag(),
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			selector, err := worktreeArg(c, 0)
+			if err != nil {
+				return err
+			}
+			target, err := targetCheckout(ctx, selector)
+			if err != nil {
+				return err
+			}
+			wtPath, repoRoot := target.Path, target.RepoRoot
+			// --dry-run (#60): same preview MCP db_reset's
+			// dry_run returns — pure name math, no daemon dispatch,
+			// no engine connections.
+			if c.Bool("dry-run") {
+				return previewBranchReset(ctx, c, repoRoot, wtPath)
+			}
+			task := rpc.Task{
+				Type: rpc.TaskDBReset, RepoPath: repoRoot, WorktreePath: wtPath,
+				Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
+				InheritedEnv: CaptureInheritedEnv(),
+			}
+			if c.Bool("json") {
+				return runResultJSON(ctx, task)
+			}
+			return dispatchTask(ctx, task, c.Bool("foreground"), "db reset")
+		},
 	}
-	repoRoot, err := resolveRepo(repoOverride)
-	if err != nil {
-		repoRoot, err = DiscoverRepoRoot(wt)
-		if err != nil {
-			return nil, err
-		}
+}
+
+func dbSaveCmd() *cli.Command {
+	return &cli.Command{
+		Name:          "save",
+		Usage:         "capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)",
+		ArgsUsage:     worktreeArgUsage,
+		ShellComplete: completeWorktrees,
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:  "engine",
+				Usage: "restrict the save to one engine family (mysql, postgres, mongodb, redis, elasticsearch; aliases like mariadb/postgresql/valkey/dragonfly accepted)",
+			},
+			&cli.BoolFlag{Name: "json"},
+			foregroundFlag(),
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			selector, err := worktreeArg(c, 0)
+			if err != nil {
+				return err
+			}
+			target, err := targetCheckout(ctx, selector)
+			if err != nil {
+				return err
+			}
+			wtPath, repoRoot := target.Path, target.RepoRoot
+			task := rpc.Task{
+				Type: rpc.TaskDBSave, RepoPath: repoRoot, WorktreePath: wtPath,
+				Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
+				InheritedEnv: CaptureInheritedEnv(),
+			}
+			if c.Bool("json") {
+				return runResultJSON(ctx, task)
+			}
+			return dispatchTask(ctx, task, c.Bool("foreground"), "db save")
+		},
 	}
+}
+
+func dbStatusCmd() *cli.Command {
+	return &cli.Command{
+		Name:          "status",
+		Usage:         "show branch_scoped state: active namespace, current branch, and resumable branches (defaults to the cwd's worktree)",
+		ArgsUsage:     worktreeArgUsage,
+		ShellComplete: completeWorktrees,
+		Flags: []cli.Flag{
+			&cli.BoolFlag{Name: "json"},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			selector, err := worktreeArg(c, 0)
+			if err != nil {
+				return err
+			}
+			target, err := targetCheckout(ctx, selector)
+			if err != nil {
+				return err
+			}
+			dbs, err := dbStatus(ctx, target)
+			if err != nil {
+				return err
+			}
+			if c.Bool("json") {
+				return jsonStream(map[string]any{"databases": dbs})
+			}
+			if len(dbs) == 0 {
+				PrintInfo("no branch_scoped databases configured")
+				return nil
+			}
+			for _, d := range dbs {
+				active := d.ActiveBranch
+				if active == "" {
+					active = ui.Dim("(none)")
+				} else {
+					active = ui.Cyan(active)
+				}
+				ui.Plain("%s %s — active branch: %s; resumable: %s",
+					ui.Cyan("["+d.Engine+"]"), ui.Bold(d.Active), active,
+					ui.Dim(strings.Join(d.ResumableBranches, ", ")))
+			}
+			return nil
+		},
+	}
+}
+
+// dbStatus reports the branch_scoped swap state per database of a
+// checkout.
+func dbStatus(ctx context.Context, target wt2.Checkout) ([]prepare.BranchScopedDB, error) {
+	repoRoot, wt := target.RepoRoot, target.Path
 	cfg, err := resolve.LoadResolved(repoRoot)
 	if err != nil {
 		return nil, err
@@ -530,34 +538,38 @@ func RunDbStatusOnWorktree(ctx context.Context, worktree, repoOverride string) (
 	return prepare.BranchScopedStatus(ctx, &cfg, repoRoot, id.Slug, id.WtID, st)
 }
 
-// HookCmd — `treeman hook run <phase>` runs the configured hooks
-// for that phase against the cwd's repo + worktree.
+// HookCmd — `treeman hook run <phase> [worktree]` runs the configured
+// hooks for that phase against a worktree.
 func HookCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "hook",
 		Usage: "run a hook phase",
 		Commands: []*cli.Command{{
 			Name:      "run",
-			Usage:     "run a hook phase using the cwd's repo config",
-			ArgsUsage: "<" + hooks.JoinTriggers(hooks.ManualTriggers()) + ">",
+			Usage:     "run a hook phase in a worktree using its repo's config",
+			ArgsUsage: "<" + hooks.JoinTriggers(hooks.ManualTriggers()) + "> " + worktreeArgUsage,
 			Flags: []cli.Flag{
-				&cli.StringFlag{Name: "worktree", Aliases: []string{"w"}},
 				&cli.BoolFlag{Name: "json"},
 				foregroundFlag(),
 			},
 			Action: func(ctx context.Context, c *cli.Command) error {
 				if c.NArg() < 1 {
-					return fmt.Errorf("usage: treeman hook run <%s>", hooks.JoinTriggers(hooks.ManualTriggers()))
+					return clierr.Usagef("<%s> is required", hooks.JoinTriggers(hooks.ManualTriggers()))
 				}
 				trigger, err := hooks.ParseManualTrigger(c.Args().First())
 				if err != nil {
 					return err
 				}
 				phase := trigger.String()
-				wtPath, repoRoot, err := resolveWtRepo(c.String("worktree"), "")
+				selector, err := worktreeArg(c, 1)
 				if err != nil {
 					return err
 				}
+				target, err := targetCheckout(ctx, selector)
+				if err != nil {
+					return err
+				}
+				wtPath, repoRoot := target.Path, target.RepoRoot
 				task := rpc.Task{
 					Type: rpc.TaskHookRun, RepoPath: repoRoot, WorktreePath: wtPath,
 					Params:       map[string]string{rpc.ParamPhase: phase},
@@ -628,7 +640,7 @@ func ConfigCmd() *cli.Command {
 				Usage: "validate the config loads without error",
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "json"}},
 				Action: func(ctx context.Context, c *cli.Command) error {
-					repoRoot, err := resolveRepo("")
+					repoRoot, err := resolveRepo()
 					if err != nil {
 						if c.Bool("json") {
 							return jsonStream(map[string]any{"ok": false, "error": err.Error()})
@@ -662,7 +674,7 @@ func ConfigCmd() *cli.Command {
 					&cli.BoolFlag{Name: "json"},
 				},
 				Action: func(ctx context.Context, c *cli.Command) error {
-					repoRoot, err := resolveRepo("")
+					repoRoot, err := resolveRepo()
 					if err != nil {
 						return err
 					}
@@ -722,7 +734,6 @@ func configUnset() *cli.Command {
   treeman config unset patches[0]
   treeman config unset --global daemon.log_level`,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},
 		},
@@ -731,7 +742,7 @@ func configUnset() *cli.Command {
 				return errors.New("usage: treeman config unset <path>")
 			}
 			path := c.Args().Get(0)
-			p, histRoot, layer, err := resolveConfigScope(c.String("repo"), c.Bool("global"))
+			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
 			if err != nil {
 				return err
 			}
@@ -801,12 +812,11 @@ func configHistory() *cli.Command {
 		Name:  "history",
 		Usage: "list stored .treeman.yaml generations for this repo",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "global", Usage: "list generations of the user-global config instead of .treeman.yaml"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			p, histRoot, layer, err := resolveConfigScope(c.String("repo"), c.Bool("global"))
+			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
 			if err != nil {
 				return err
 			}
@@ -855,7 +865,6 @@ func configRestore() *cli.Command {
 		Usage:     "write a stored generation back to .treeman.yaml",
 		ArgsUsage: "<generation>",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "global", Usage: "restore a generation of the user-global config instead of .treeman.yaml"},
 		},
@@ -867,7 +876,7 @@ func configRestore() *cli.Command {
 			if err != nil {
 				return fmt.Errorf("generation must be an integer: %w", err)
 			}
-			p, histRoot, layer, err := resolveConfigScope(c.String("repo"), c.Bool("global"))
+			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
 			if err != nil {
 				return err
 			}
@@ -1061,7 +1070,7 @@ func DaemonCmd() *cli.Command {
 				Name:  "reload",
 				Usage: "ask the daemon to re-read config + restart watchers (no process restart)",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "limit reload to one repo path; defaults to all"},
+					repoFilterFlag("configs"),
 				},
 				Action: daemonReload,
 			},
@@ -1099,10 +1108,10 @@ func DaemonCmd() *cli.Command {
 }
 
 func daemonReload(ctx context.Context, c *cli.Command) error {
-	repoPath := c.String("repo")
+	repoPath := c.String(repoFilterFlagName)
 	if repoPath != "" {
 		var err error
-		repoPath, err = resolveRepo(repoPath)
+		repoPath, err = absPath(repoPath)
 		if err != nil {
 			return err
 		}

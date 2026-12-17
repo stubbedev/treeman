@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,9 +15,11 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/internal/wt"
 )
 
 // LogsCmd — `treeman logs {tail,grep,hooks}` queries the SQLite event
@@ -36,14 +39,18 @@ func LogsCmd() *cli.Command {
 	}
 }
 
-// filterFlags returns the flag set shared by tail + grep. Kept as
-// pointers so the surface stays consistent.
-func filterFlags() []cli.Flag {
+// logsFilterFlags is the flag set of tail + grep: the event filters
+// plus -w, which narrows them to one worktree.
+func logsFilterFlags() []cli.Flag {
+	return append(eventFilterFlags(), worktreeFilterFlag())
+}
+
+// eventFilterFlags returns the event filters shared by tail, grep and
+// `worktree logs`, which names its worktree as an argument instead.
+func eventFilterFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.IntFlag{Name: "n", Value: 50, Usage: "max events to return"},
 		&cli.BoolFlag{Name: "follow", Aliases: []string{"f"}, Usage: "stream new events as they arrive"},
-		&cli.StringFlag{Name: "worktree", Aliases: []string{"w"}, Usage: "filter by worktree (slug, branch, or basename)"},
-		&cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "repo root override"},
 		&cli.BoolFlag{Name: "all", Aliases: []string{"A"}, Usage: "show events from every worktree (defeats the cwd auto-filter)"},
 		&cli.StringSliceFlag{Name: "level", Aliases: []string{"l"}, Usage: "filter by level (debug|info|warn|error); repeatable"},
 		&cli.StringSliceFlag{Name: "event-type", Aliases: []string{"t"}, Usage: "filter by exact event_type; repeatable"},
@@ -68,7 +75,7 @@ func logsTail() *cli.Command {
 When stdout is a terminal and --follow / --json are not used,
 output is paged through $PAGER (default: less -FRX). Set
 TREEMAN_NO_PAGER=1 to disable.`,
-		Flags: append(filterFlags(),
+		Flags: append(logsFilterFlags(),
 			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
 		),
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -127,7 +134,7 @@ func logsGrep() *cli.Command {
   treeman logs grep "snapshot cache"
   treeman logs grep "^prepare" --regex
   treeman logs grep checksum --search-payload --level info`,
-		Flags: append(filterFlags(),
+		Flags: append(logsFilterFlags(),
 			&cli.BoolFlag{Name: "regex", Aliases: []string{"e"}, Usage: "treat the pattern as a Go regexp instead of a substring"},
 			&cli.BoolFlag{Name: "search-payload", Usage: "search the payload_json column instead of the message"},
 			&cli.BoolFlag{Name: "no-pager", Usage: "disable the pager even when stdout is a TTY"},
@@ -222,9 +229,10 @@ func newPagerIfEligible(c *cli.Command, follow, asJSON bool) *ui.Pager {
 
 func logsHooks() *cli.Command {
 	return &cli.Command{
-		Name:      "hooks",
-		Usage:     "show recent hook_runs (precreate/postcreate/predelete/postdelete) for a worktree",
-		ArgsUsage: "[worktree]",
+		Name:          "hooks",
+		Usage:         "show recent hook_runs (precreate/postcreate/predelete/postdelete) for a worktree",
+		ArgsUsage:     worktreeArgUsage,
+		ShellComplete: completeWorktrees,
 		Description: `Examples:
   treeman logs hooks                # cwd-resolved worktree
   treeman logs hooks PROJ-1234
@@ -241,7 +249,6 @@ captured merged stdout+stderr to stdout verbatim — ANSI escapes
 included, so the original terminal colors round-trip.`,
 		Flags: []cli.Flag{
 			&cli.IntFlag{Name: "n", Value: 20, Usage: "max rows"},
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "repo root override"},
 			&cli.BoolFlag{Name: "all", Aliases: []string{"A"}, Usage: "show hook runs from every worktree (skips cwd auto-resolve)"},
 			&cli.IntFlag{Name: "show", Usage: "render captured stdout+stderr for the given hook_run id"},
 			&cli.BoolFlag{
@@ -294,53 +301,29 @@ included, so the original terminal colors round-trip.`,
 }
 
 // resolveHooksScope resolves the worktree id + display name to scope
-// `logs hooks` to, honoring --repo/--all and cwd auto-detection. Returns
-// (0, "", nil) for the --all span (no single worktree).
+// `logs hooks` to: the named worktree, else every worktree with --all,
+// else the worktree containing the cwd. Returns (0, "", nil) for the
+// --all span.
 func resolveHooksScope(ctx context.Context, st *store.Store, c *cli.Command, all bool) (int64, string, error) {
-	repoID := int64(0)
-	var err error
-	switch {
-	case c.String("repo") != "":
-		repoID, err = lookupExplicitRepoID(ctx, st, c.String("repo"))
-	case !all:
-		repoID, err = resolveShowRepoID(ctx, st, "")
-	}
+	selector, err := worktreeArg(c, 0)
 	if err != nil {
 		return 0, "", err
 	}
-
-	if c.NArg() >= 1 {
-		name := c.Args().First()
-		wtID, lookupErr := st.LookupWorktreeID(ctx, repoID, name)
-		if lookupErr != nil {
-			return 0, "", lookupErr
+	if selector != "" {
+		row, err := targetWorktree(ctx, st, selector)
+		if err != nil {
+			return 0, "", err
 		}
-		if wtID == 0 {
-			return 0, "", fmt.Errorf("no worktree matches %q (try `treeman worktree list`)", name)
-		}
-		return wtID, name, nil
+		return row.ID, selector, nil
 	}
 	if all {
 		return 0, "", nil
 	}
-
-	cwd, err := os.Getwd()
+	row, err := targetWorktree(ctx, st, wt.SelectorCwd)
 	if err != nil {
-		return 0, "", fmt.Errorf("resolve the current directory to find its worktree: %w", err)
+		return 0, "", fmt.Errorf("%w (pass --all to span every worktree)", err)
 	}
-	row, err := lookupWorktreeContainingCwd(ctx, st, cwd)
-	if err != nil {
-		return 0, "", err
-	}
-	if row.ID == 0 {
-		return 0, "", errors.New(
-			"usage: treeman logs hooks [worktree] (cwd is not inside a registered worktree; pass --all to span every worktree)",
-		)
-	}
-	name := row.Slug
-	if name == "" {
-		name = row.Branch
-	}
+	name := cmp.Or(row.Slug, row.Branch)
 	if !c.Bool("json") {
 		fmt.Fprintf(os.Stderr, "# scope: worktree=%s (--all to widen)\n", name)
 	}
@@ -489,103 +472,42 @@ func buildFilterWithScope(ctx context.Context, c *cli.Command) (filterScope, err
 	defer closer()
 
 	all := c.Bool("all")
-	repoOverride := c.String("repo")
 	wantWT := c.String("worktree")
 
-	// --all (with no narrower override) means "show everything" — skip
-	// cwd-based scoping entirely so the caller doesn't get silently
-	// filtered to the repo / worktree they happen to be standing in.
-	if all && repoOverride == "" && wantWT == "" {
+	// --all with no --worktree means "show everything": skip cwd-based
+	// scoping so the caller isn't silently filtered to the repo or
+	// worktree they happen to be standing in.
+	if all && wantWT == "" {
 		return scope, nil
 	}
 
-	// Resolve repo ID from --repo or cwd. An explicit --repo is also a
-	// signal to skip the cwd→worktree auto-resolve below: the caller
-	// asked for "this repo's events", not "this repo's events filtered
-	// to whichever worktree my shell happens to be in".
-	if scope.Filter.RepoID, err = resolveShowRepoID(ctx, st, repoOverride); err != nil {
-		return scope, err
-	}
-
-	// Explicit --worktree wins over cwd auto-resolve.
 	if wantWT != "" {
-		id, err := st.LookupWorktreeID(ctx, scope.Filter.RepoID, wantWT)
+		row, err := targetWorktree(ctx, st, wantWT)
 		if err != nil {
 			return scope, err
 		}
-		if id == 0 {
-			return scope, fmt.Errorf("no worktree matches %q (try `treeman worktree list`)", wantWT)
-		}
-		scope.Filter.WorktreeID = id
+		scope.Filter.RepoID, scope.Filter.WorktreeID = row.RepoID, row.ID
 		scope.WorktreeName = wantWT
 		return scope, nil
 	}
 
-	// --all OR explicit --repo both short-circuit the cwd-worktree
-	// resolver: the user gave us a scope already.
-	if all || repoOverride != "" {
-		return scope, nil
-	}
-
-	// Auto-resolve: cwd → worktree row.
-	cwd, err := os.Getwd()
-	if err != nil {
-		return scope, fmt.Errorf("resolve the current directory to scope the logs to its worktree: %w", err)
-	}
-	row, err := lookupWorktreeContainingCwd(ctx, st, cwd)
+	where, err := cwdScope(ctx, st)
 	if err != nil {
 		return scope, err
 	}
-	if row.ID == 0 {
+	scope.Filter.RepoID = where.RepoID
+	row, err := wt.Resolve(ctx, st, where, wt.SelectorCwd)
+	if kind, ok := clierr.KindOf(err); ok && kind == clierr.KindNotFound {
 		return scope, nil
 	}
-	scope.Filter.WorktreeID = row.ID
-	if row.RepoID > 0 {
-		scope.Filter.RepoID = row.RepoID
+	if err != nil {
+		return scope, err
 	}
-	scope.WorktreeName = row.Slug
-	if scope.WorktreeName == "" {
-		scope.WorktreeName = row.Branch
-	}
+	scope.Filter.RepoID, scope.Filter.WorktreeID = row.RepoID, row.ID
+	scope.WorktreeName = cmp.Or(row.Slug, row.Branch)
 	scope.WorktreePath = row.Path
 	scope.AutoResolved = true
 	return scope, nil
-}
-
-// lookupWorktreeContainingCwd finds the worktree row whose `path`
-// is a prefix of (or equal to) cwd. The longest prefix wins so
-// nested worktrees resolve to the most specific row. Returns the
-// zero value when no row matches — callers treat that as
-// "logs scope = all worktrees".
-func lookupWorktreeContainingCwd(ctx context.Context, st *store.Store, cwd string) (store.WorktreeRow, error) {
-	row, err := st.LookupActiveWorktreeByPath(ctx, cwd)
-	if err != nil {
-		return store.WorktreeRow{}, fmt.Errorf("look up the worktree at %s: %w", cwd, err)
-	}
-	if row.ID != 0 {
-		return row, nil
-	}
-	rows, err := st.DB.QueryContext(ctx, `
-		SELECT id, repo_id, path, slug, COALESCE(branch, ''), COALESCE(admin_dir, ''), 0
-		FROM worktrees
-		WHERE deleted_at IS NULL AND ? LIKE path || '/%' COLLATE NOCASE
-		ORDER BY length(path) DESC
-		LIMIT 1`, cwd)
-	if err != nil {
-		return store.WorktreeRow{}, fmt.Errorf("find the worktree containing %s: %w", cwd, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var w store.WorktreeRow
-	if rows.Next() {
-		var deleted int
-		if err := rows.Scan(&w.ID, &w.RepoID, &w.Path, &w.Slug, &w.Branch, &w.AdminDir, &deleted); err != nil {
-			return store.WorktreeRow{}, fmt.Errorf("scan the worktree containing %s: %w", cwd, err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return store.WorktreeRow{}, fmt.Errorf("find the worktree containing %s: %w", cwd, err)
-	}
-	return w, nil
 }
 
 // printScopePreamble writes a one-line scope hint to stderr when the

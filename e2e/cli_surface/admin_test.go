@@ -35,7 +35,7 @@ func TestRegistryRemove(t *testing.T) {
 		repo, _, _ := makeWorktreeFixture(t, e)
 		// `registry remove` confirms before dropping; without --yes and
 		// without stdin attached it should refuse and exit non-zero.
-		res := e.run(t, repo, "registry", "remove", "--repo", repo)
+		res := e.run(t, t.TempDir(), "-C", repo, "registry", "remove")
 		if res.err == nil {
 			t.Errorf("expected registry remove to refuse without --yes")
 		}
@@ -44,7 +44,7 @@ func TestRegistryRemove(t *testing.T) {
 	t.Run("--force --yes drops the repo row", func(t *testing.T) {
 		e := newEnv(t)
 		repo, _, _ := makeWorktreeFixture(t, e)
-		res := e.run(t, repo, "registry", "remove", "--repo", repo, "--force", "--yes")
+		res := e.run(t, t.TempDir(), "-C", repo, "registry", "remove", "--force", "--yes")
 		if res.err != nil {
 			t.Fatalf("registry remove --force --yes: %v\nstderr:\n%s", res.err, res.stderr)
 		}

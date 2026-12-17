@@ -65,7 +65,7 @@ func TestPrepareNoDaemon(t *testing.T) {
 				old := ui.Out
 				ui.Out = &output
 				t.Cleanup(func() { ui.Out = old })
-				args := []string{"treeman", "prepare", "--no-daemon", "--repo", repo, "--worktree", repo}
+				args := []string{"treeman", "prepare", "--no-daemon", repo}
 				if strings.Contains(mode, "foreground") {
 					args = append(args, "--foreground")
 				}

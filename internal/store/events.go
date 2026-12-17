@@ -273,55 +273,33 @@ const WorktreeNotTearingDown = `NOT EXISTS (
 		WHERE e2.worktree_id = w.id
 		AND e2.event_type IN ('` + EvtWorktreeDeleteEnd + `','` + EvtWorktreeDeleteError + `')), 0))`
 
+// MatchKind names the column a WorktreeMatch was found by.
+type MatchKind string
+
+// The columns LookupWorktreeMatches matches a name against.
+const (
+	MatchBranch   MatchKind = "branch"
+	MatchSlug     MatchKind = "slug"
+	MatchBasename MatchKind = "basename"
+)
+
 // WorktreeMatch is one candidate row returned by LookupWorktreeMatches.
-// Kind records WHICH column produced the hit so callers can apply
-// match-rank precedence (branch beats slug, slug beats path).
 type WorktreeMatch struct {
-	ID     int64
-	Slug   string
-	Branch string
-	Path   string
-	Kind   string // "slug" | "branch" | "basename"
+	Row  WorktreeRow
+	Kind MatchKind
 }
 
-// LookupWorktreeID returns the worktree id whose slug, branch, or
-// basename matches `name` (or 0 if no match). With ambiguous slugs
-// (two tickets, two worktrees, one slug) this surfaces a non-nil
-// error AND a zero id so callers can render the candidate list
-// instead of the historic misleading "no worktree matches".
-//
-// Match ranking: exact branch > exact slug > basename. Multiple
-// rows tying at the same rank produce an ambiguous-match error;
-// otherwise the top-ranked row wins regardless of how many rows
-// match at lower ranks (a branch hit beats N slug hits).
-func (s *Store) LookupWorktreeID(ctx context.Context, repoID int64, name string) (int64, error) {
-	matches, err := s.LookupWorktreeMatches(ctx, repoID, name)
-	if err != nil {
-		return 0, err
-	}
-	if len(matches) == 0 {
-		return 0, nil
-	}
-	winners := pickByRank(matches)
-	if len(winners) == 1 {
-		return winners[0].ID, nil
-	}
-	return 0, ambiguousMatchError(name, winners)
-}
-
-// LookupWorktreeMatches returns every active worktree row whose
-// slug, branch, or basename matches `name`. Rows are returned newest-
-// id first within each match kind; callers that want a single winner
-// should run them through `pickByRank` (see LookupWorktreeID).
-//
-// Used by the lookup paths that need to surface candidates on
-// ambiguity instead of silently picking one.
+// LookupWorktreeMatches returns every active worktree row of repoID (of
+// every repo when repoID is 0) whose branch, slug, or directory
+// basename equals name, newest first, each tagged with the column it
+// matched by (branch before slug before basename when several do).
+// Choosing among them is the caller's: no rank is applied here.
 func (s *Store) LookupWorktreeMatches(ctx context.Context, repoID int64, name string) ([]WorktreeMatch, error) {
-	q := `SELECT id, slug, COALESCE(branch,''), path,
+	q := `SELECT id, repo_id, path, slug, COALESCE(branch,''), COALESCE(admin_dir, ''), is_main,
 		     CASE
-		       WHEN branch = ?       THEN 'branch'
-		       WHEN slug = ?         THEN 'slug'
-		       ELSE                       'basename'
+		       WHEN branch = ? THEN '` + string(MatchBranch) + `'
+		       WHEN slug = ?   THEN '` + string(MatchSlug) + `'
+		       ELSE                 '` + string(MatchBasename) + `'
 		     END AS kind
 		FROM worktrees WHERE deleted_at IS NULL AND
 		(slug = ? OR branch = ? OR path LIKE ? COLLATE NOCASE)`
@@ -333,54 +311,58 @@ func (s *Store) LookupWorktreeMatches(ctx context.Context, repoID int64, name st
 	q += " ORDER BY id DESC"
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("look up worktrees named %q: %w", name, err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []WorktreeMatch
 	for rows.Next() {
 		var m WorktreeMatch
-		if err := rows.Scan(&m.ID, &m.Slug, &m.Branch, &m.Path, &m.Kind); err != nil {
-			return nil, err
+		if err := rows.Scan(&m.Row.ID, &m.Row.RepoID, &m.Row.Path, &m.Row.Slug, &m.Row.Branch,
+			&m.Row.AdminDir, &m.Row.IsMain, &m.Kind); err != nil {
+			return nil, fmt.Errorf("look up worktrees named %q: %w", name, err)
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("look up worktrees named %q: %w", name, err)
+	}
+	return out, nil
 }
 
-// pickByRank returns the subset of matches at the highest-priority
-// kind (branch > slug > basename). Ties at the top rank are returned
-// verbatim so callers can detect ambiguity.
-func pickByRank(matches []WorktreeMatch) []WorktreeMatch {
-	for _, kind := range []string{"branch", "slug", "basename"} {
-		var hit []WorktreeMatch
-		for _, m := range matches {
-			if m.Kind == kind {
-				hit = append(hit, m)
-			}
-		}
-		if len(hit) > 0 {
-			return hit
-		}
-	}
-	return nil
+// WorktreeName is the pair of names a person types for a worktree.
+type WorktreeName struct {
+	Branch string
+	Slug   string
 }
 
-// ambiguousMatchError formats the "you asked for X, here are the
-// candidates" message used when the lookup ranking left more than
-// one row tied at the top. Worktree paths are included so the user
-// can disambiguate by typing a unique branch or path component.
-func ambiguousMatchError(name string, matches []WorktreeMatch) error {
-	var b strings.Builder
-	b.WriteString("ambiguous worktree ")
-	fmt.Fprintf(&b, "%q", name)
-	b.WriteString(" — ")
-	fmt.Fprintf(&b, "%d candidates:", len(matches))
-	for _, m := range matches {
-		b.WriteString("\n  ")
-		fmt.Fprintf(&b, "id=%d slug=%s branch=%s path=%s", m.ID, m.Slug, m.Branch, m.Path)
+// ActiveWorktreeNames returns the branch and slug of every active
+// worktree of repoID (of every repo when repoID is 0), oldest first: the
+// vocabulary for completion and "did you mean" hints.
+func (s *Store) ActiveWorktreeNames(ctx context.Context, repoID int64) ([]WorktreeName, error) {
+	q := `SELECT COALESCE(branch, ''), slug FROM worktrees WHERE deleted_at IS NULL`
+	var args []any
+	if repoID > 0 {
+		q += " AND repo_id = ?"
+		args = append(args, repoID)
 	}
-	b.WriteString("\n(pass a more specific branch name or path to disambiguate)")
-	return fmt.Errorf("%s", b.String())
+	q += " ORDER BY id"
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list worktree names: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []WorktreeName
+	for rows.Next() {
+		var n WorktreeName
+		if err := rows.Scan(&n.Branch, &n.Slug); err != nil {
+			return nil, fmt.Errorf("list worktree names: %w", err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list worktree names: %w", err)
+	}
+	return out, nil
 }
 
 // HookRun is one row from the `hook_runs` table.

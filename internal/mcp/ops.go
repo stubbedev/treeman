@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -71,69 +70,74 @@ func requestCwd(ctx context.Context) (string, error) {
 	return os.Getwd()
 }
 
-// resolveWorktree maps the MCP `worktree` argument to an absolute
-// worktree path plus its branch. The argument may be:
-//
-//   - ""                                 → the current working directory
-//   - a registered slug / branch / basename → that worktree's path
-//   - a filesystem path                  → canonicalised to absolute
-//
-// A registered name is resolved against the repo inferred from cwd and
-// wins over the raw-path interpretation, so a bare name like "develop"
-// resolves to the tracked worktree instead of being mis-read as
-// <cwd>/develop — a non-existent path that downstream registration
-// would otherwise persist as a phantom worktree row (plus per-branch
-// databases that no teardown reclaims). Branch is read from .git/HEAD.
-//
-// An unresolvable non-empty argument is an error: the absolute form is
-// still returned (callers that only need a path for a slug computation
-// may ignore it), but every caller that acts on the worktree must fail
-// instead of operating on <cwd>/<name>.
-func resolveWorktree(ctx context.Context, path string) (wt, branch string, err error) {
-	cwd, cwdErr := requestCwd(ctx)
-	if path == "" {
-		if cwdErr != nil {
-			return "", "", fmt.Errorf("resolve the worktree: %w", cwdErr)
+// requestScope is the worktree-selector scope of a request: the
+// explicit repo (a tool's `repo` param) when given, else the request's
+// workspace root (requestCwd).
+func requestScope(ctx context.Context, st *store.Store, repoOverride string) (wtpkg.Scope, error) {
+	dir := repoOverride
+	if dir == "" {
+		cwd, err := requestCwd(ctx)
+		if err != nil {
+			return wtpkg.Scope{}, err
 		}
-		wt = fspath.Canonical(cwd)
-		return wt, detectBranch(wt), nil
+		dir = cwd
 	}
-	switch {
-	case filepath.IsAbs(path):
-		wt = filepath.Clean(path)
-	case cwdErr != nil:
-		return "", "", fmt.Errorf("resolve worktree %q against the workspace root: %w", path, cwdErr)
-	default:
-		wt = filepath.Join(cwd, path)
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return wtpkg.Scope{}, fmt.Errorf("resolve %s: %w", dir, err)
 	}
-	fi, statErr := os.Stat(wt)
-	switch {
-	case statErr == nil && fi.IsDir():
-		wt = fspath.Canonical(wt)
-		return wt, detectBranch(wt), nil
-	case statErr != nil && !errors.Is(statErr, fs.ErrNotExist):
-		return "", "", fmt.Errorf("resolve worktree %q: %w", path, statErr)
-	}
-	if cwdErr == nil {
-		if repoRoot, rootErr := gitenv.MainRoot(ctx, cwd); rootErr == nil {
-			p, ok, err := wtpkg.LookupWorktree(ctx, repoRoot, path, wtpkg.NoopSink{})
-			if err != nil {
-				return "", "", err
-			}
-			if ok {
-				return p, detectBranch(p), nil
-			}
-		}
-	}
-	return wt, detectBranch(wt), &noWorktreeMatchError{name: path}
+	return wtpkg.ScopeAt(ctx, st, abs)
 }
 
-type noWorktreeMatchError struct {
-	name string
+// resolveWorktreeRow resolves a `worktree`/`name` argument, a worktree
+// selector as the CLI accepts it, to its registered row.
+func resolveWorktreeRow(ctx context.Context, st *store.Store, repoOverride, selector string) (store.WorktreeRow, error) {
+	scope, err := requestScope(ctx, st, repoOverride)
+	if err != nil {
+		return store.WorktreeRow{}, err
+	}
+	return wtpkg.Resolve(ctx, st, scope, selector)
 }
 
-func (e *noWorktreeMatchError) Error() string {
-	return fmt.Sprintf("no worktree matches %q (try worktree_list)", e.name)
+// resolveWorktree maps a `worktree` argument, a worktree selector as the
+// CLI accepts it, to the checkout it names plus its branch. As in the
+// CLI, an empty argument is the worktree containing the request's
+// workspace root, and a directory or "main" may name a checkout the
+// registry does not know yet.
+func resolveWorktree(ctx context.Context, selector string) (wt, branch string, err error) {
+	st, err := openStore(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = st.Close() }()
+	co, err := resolveCheckout(ctx, st, "", selector)
+	if err != nil {
+		return "", "", err
+	}
+	return co.Path, detectBranch(co.Path), nil
+}
+
+// resolveCheckout resolves a worktree selector to the checkout it names,
+// from the repo when given, else from the request's workspace root.
+func resolveCheckout(ctx context.Context, st *store.Store, repoOverride, selector string) (wtpkg.Checkout, error) {
+	scope, err := requestScope(ctx, st, repoOverride)
+	if err != nil {
+		return wtpkg.Checkout{}, fmt.Errorf("resolve worktree %q: %w", selector, err)
+	}
+	return wtpkg.ResolveCheckout(ctx, st, scope, selector)
+}
+
+// requestPath resolves a filesystem path argument against the request's
+// workspace root.
+func requestPath(ctx context.Context, path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return fspath.Canonical(path), nil
+	}
+	cwd, err := requestCwd(ctx)
+	if err != nil {
+		return "", fmt.Errorf("resolve %q against the workspace root: %w", path, err)
+	}
+	return fspath.Canonical(filepath.Join(cwd, path)), nil
 }
 
 func detectBranch(worktree string) string {

@@ -9,7 +9,7 @@ import (
 )
 
 // TestOneSharedHandlePerInvocation pins the #79 acceptance criterion:
-// a `wt` invocation's helpers — LookupWorktree, teardownInFlight,
+// a `wt` invocation's helpers — teardownInFlight,
 // inlineTeardown, Create — all land on ONE process-wide SQLite handle.
 // The delete/create paths switched from store.Open (private handle +
 // close) to store.OpenShared, so repeated helper calls against the
@@ -29,9 +29,6 @@ func TestOneSharedHandlePerInvocation(t *testing.T) {
 
 	repo := t.TempDir()
 	for range 3 {
-		if _, _, err := LookupWorktree(ctx, repo, "whatever", nil); err != nil {
-			t.Fatal(err)
-		}
 		if inFlight, err := teardownInFlight(ctx, repo, filepath.Join(repo, "wt-a")); err != nil || inFlight {
 			t.Errorf("teardownInFlight must answer false on a fresh store")
 		}

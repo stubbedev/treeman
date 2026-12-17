@@ -32,7 +32,7 @@ func TestDeleteRefusesWorktreeInUse(t *testing.T) {
 
 	_, err := Delete(context.Background(), DeleteRequest{
 		RepoRoot: repoRoot,
-		Target:   wtPath,
+		WtPath:   wtPath,
 		Force:    true,
 		Detached: true,
 	}, NoopSink{})

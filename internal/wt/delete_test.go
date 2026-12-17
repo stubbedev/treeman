@@ -14,29 +14,28 @@ import (
 func TestDeleteValidation(t *testing.T) {
 	ctx := context.Background()
 	_, err := Delete(ctx, DeleteRequest{}, NoopSink{})
-	if err == nil || !strings.Contains(err.Error(), "target is required") {
-		t.Fatalf("missing target should error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "wt_path is required") {
+		t.Fatalf("missing wt_path should error, got %v", err)
 	}
-	_, err = Delete(ctx, DeleteRequest{Target: "x"}, NoopSink{})
+	_, err = Delete(ctx, DeleteRequest{WtPath: "/x"}, NoopSink{})
 	if err == nil || !strings.Contains(err.Error(), "repo_root is required") {
 		t.Fatalf("missing repo_root should error, got %v", err)
 	}
 }
 
-func TestDeleteNoMatchWithoutForce(t *testing.T) {
+func TestDeleteOfAMissingDirectoryNeedsForce(t *testing.T) {
 	withTempStore(t)
-	// Repo root that exists; target that doesn't match anything.
 	repoRoot := t.TempDir()
 	missingPath := filepath.Join(repoRoot, "does-not-exist")
 	_, err := Delete(context.Background(), DeleteRequest{
 		RepoRoot: repoRoot,
-		Target:   missingPath,
+		WtPath:   missingPath,
 	}, NoopSink{})
 	if err == nil {
 		t.Fatal("expected error for missing target without --force")
 	}
-	if !strings.Contains(err.Error(), "no worktree matches") {
-		t.Errorf("error should mention 'no worktree matches', got: %v", err)
+	if !strings.Contains(err.Error(), missingPath) {
+		t.Errorf("error should name the missing directory, got: %v", err)
 	}
 	if !strings.Contains(err.Error(), "--force") {
 		t.Errorf("error should hint at --force, got: %v", err)
@@ -52,7 +51,7 @@ func TestDeleteRefusesMainWorktree(t *testing.T) {
 	repoRoot := t.TempDir()
 	_, err := Delete(context.Background(), DeleteRequest{
 		RepoRoot: repoRoot,
-		Target:   repoRoot,
+		WtPath:   repoRoot,
 		Force:    true, // force must NOT bypass the main-worktree guard
 	}, NoopSink{})
 	if err == nil || !strings.Contains(err.Error(), "main worktree") {
@@ -79,19 +78,10 @@ func TestDeleteRefusesTeardownInFlight(t *testing.T) {
 	}
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeDeleteStart, "start", repoID, wtID, "", 0, nil)
 
-	// By slug: LookupWorktree skips tearing-down rows, so the target
-	// resolves to nothing — no second teardown fires.
-	_, err = Delete(ctx, DeleteRequest{RepoRoot: repoRoot, Target: "app_feature-x"}, NoopSink{})
-	if err == nil || !strings.Contains(err.Error(), "no worktree matches") {
-		t.Fatalf("slug of tearing-down worktree must not resolve, got %v", err)
-	}
-
-	// By explicit path: bypasses the lookup, so the path guard must
-	// catch it.
 	if err := os.MkdirAll(wtPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Delete(ctx, DeleteRequest{RepoRoot: repoRoot, Target: wtPath}, NoopSink{})
+	_, err = Delete(ctx, DeleteRequest{RepoRoot: repoRoot, WtPath: wtPath}, NoopSink{})
 	if err == nil || !strings.Contains(err.Error(), "teardown already in progress") {
 		t.Fatalf("path of tearing-down worktree must be refused, got %v", err)
 	}
@@ -112,7 +102,7 @@ func TestInlineDeleteOfDirtyWorktreeRemovesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Delete(ctx, DeleteRequest{RepoRoot: repo, Target: wtPath, Detached: true}, NoopSink{})
+	res, err := Delete(ctx, DeleteRequest{RepoRoot: repo, WtPath: wtPath, Detached: true}, NoopSink{})
 	if err != nil {
 		t.Fatalf("delete: %v", err)
 	}

@@ -26,18 +26,15 @@ func MainCmd() *cli.Command {
 		Usage: "manage main-worktree enrollment (per-branch DBs at repo root)",
 		Commands: []*cli.Command{
 			{
-				Name:  "enable",
-				Usage: "opt the repo root into the watcher lifecycle",
-				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
-				},
+				Name:   "enable",
+				Usage:  "opt the repo root into the watcher lifecycle",
+				Flags:  []cli.Flag{},
 				Action: mainEnableAction,
 			},
 			{
 				Name:  "disable",
 				Usage: "remove the repo root from the watcher lifecycle",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 					&cli.BoolFlag{
 						Name:  "purge",
 						Usage: "after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection.",
@@ -49,7 +46,6 @@ func MainCmd() *cli.Command {
 				Name:  "status",
 				Usage: "show main-worktree enrollment state",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 					&cli.BoolFlag{Name: "json"},
 				},
 				Action: mainStatusAction,
@@ -59,7 +55,7 @@ func MainCmd() *cli.Command {
 }
 
 func mainEnableAction(ctx context.Context, c *cli.Command) error {
-	repoRoot, err := resolveRepo(c.String("repo"))
+	repoRoot, err := resolveRepo()
 	if err != nil {
 		return err
 	}
@@ -91,7 +87,7 @@ func mainEnableAction(ctx context.Context, c *cli.Command) error {
 }
 
 func mainDisableAction(ctx context.Context, c *cli.Command) error {
-	repoRoot, err := resolveRepo(c.String("repo"))
+	repoRoot, err := resolveRepo()
 	if err != nil {
 		return err
 	}
@@ -117,7 +113,7 @@ func mainDisableAction(ctx context.Context, c *cli.Command) error {
 }
 
 func mainStatusAction(ctx context.Context, c *cli.Command) error {
-	repoRoot, err := resolveRepo(c.String("repo"))
+	repoRoot, err := resolveRepo()
 	if err != nil {
 		return err
 	}

@@ -73,6 +73,16 @@ func MainRoot(ctx context.Context, start string) (string, error) {
 	}
 }
 
+// WorktreeTop returns the top-level directory of the working tree (main
+// checkout or linked worktree) that contains dir.
+func WorktreeTop(ctx context.Context, dir string) (string, error) {
+	top, err := gitcmd.String(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("find the git worktree containing %s: %w", dir, err)
+	}
+	return top, nil
+}
+
 // IsLinkedWorktree returns true when `path` is a linked worktree
 // (its `.git` is a regular file gitlink, not a directory).
 func IsLinkedWorktree(path string) bool {

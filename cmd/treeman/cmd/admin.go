@@ -40,11 +40,10 @@ func RegistryCmd() *cli.Command {
 				Name:  "repair",
 				Usage: "reconcile the SQLite registry with `git worktree list` (register drift / mark missing)",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 					&cli.BoolFlag{Name: "json"},
 				},
 				Action: func(ctx context.Context, c *cli.Command) error {
-					repoRoot, err := resolveRepo(c.String("repo"))
+					repoRoot, err := resolveRepo()
 					if err != nil {
 						return err
 					}
@@ -107,12 +106,11 @@ Examples:
   treeman registry remove --repo /abs/path --force
   treeman registry remove --repo /abs/path --yes`,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "repo path; defaults to current cwd's repo root"},
 			&cli.BoolFlag{Name: "force", Aliases: []string{"f"}, Usage: "remove even when active worktrees exist"},
 			&cli.BoolFlag{Name: "json"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			repoRoot, err := resolveRepo(c.String("repo"))
+			repoRoot, err := resolveRepo()
 			if err != nil {
 				return err
 			}
@@ -209,11 +207,10 @@ func SnapshotsCmd() *cli.Command {
 				Name:  "list",
 				Usage: "list cached snapshots (template DBs) for this repo",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 					&cli.BoolFlag{Name: "json"},
 				},
 				Action: func(ctx context.Context, c *cli.Command) error {
-					repoRoot, err := resolveRepo(c.String("repo"))
+					repoRoot, err := resolveRepo()
 					if err != nil {
 						return err
 					}
@@ -276,12 +273,11 @@ func SnapshotsCmd() *cli.Command {
 				Name:  "purge",
 				Usage: "drop every cached snapshot for this repo and force the next prepare to rebuild",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 					&cli.BoolFlag{Name: "json"},
 					foregroundFlag(),
 				},
 				Action: func(ctx context.Context, c *cli.Command) error {
-					repoRoot, err := resolveRepo(c.String("repo"))
+					repoRoot, err := resolveRepo()
 					if err != nil {
 						return err
 					}
@@ -353,12 +349,11 @@ func snapshotsPruneCmd() *cli.Command {
 		Name:  "prune",
 		Usage: "delete snapshot rows whose engine-side template no longer exists (orphans); live templates untouched",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.BoolFlag{Name: "json"},
 			foregroundFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			repoRoot, err := resolveRepo(c.String("repo"))
+			repoRoot, err := resolveRepo()
 			if err != nil {
 				return err
 			}
@@ -387,8 +382,8 @@ never wipe the whole table.
   treeman logs purge --worktree PROJ-1234
   treeman logs purge --level debug --older-than 7d`,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
-			&cli.StringFlag{Name: "worktree", Aliases: []string{"w"}},
+			repoFilterFlag("events"),
+			worktreeFilterFlag(),
 			&cli.StringFlag{Name: "older-than", Usage: "duration (24h, 7d) or RFC3339 cutoff"},
 			&cli.StringSliceFlag{Name: "level", Aliases: []string{"l"}},
 			&cli.StringSliceFlag{Name: "event-type", Aliases: []string{"t"}},
@@ -416,15 +411,23 @@ never wipe the whole table.
 				}
 				params["until_ms"] = strconv.FormatInt(t.UnixMilli(), 10)
 			}
-			if r := c.String("repo"); r != "" {
-				repoAbs, err := resolveRepo(r)
+			if r := c.String(repoFilterFlagName); r != "" {
+				repoAbs, err := absPath(r)
 				if err != nil {
 					return err
 				}
-				params["repo"] = repoAbs
+				params[rpc.ParamRepo] = repoAbs
 			}
 			if w := c.String("worktree"); w != "" {
-				params["worktree"] = w
+				st, err := openSharedStore(ctx)
+				if err != nil {
+					return err
+				}
+				row, err := targetWorktree(ctx, st, w)
+				if err != nil {
+					return err
+				}
+				params[rpc.ParamWorktreeID] = strconv.FormatInt(row.ID, 10)
 			}
 			task := rpc.Task{Type: rpc.TaskLogsPurge, Params: params}
 			if c.Bool("json") {
@@ -459,7 +462,6 @@ Examples:
   treeman config set worktrees.links '["./.env", "./.envrc"]'
   treeman config set --global snapshots.gc_interval_minutes 30`,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 			&cli.BoolFlag{Name: "json"},
 			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},
 		},
@@ -469,7 +471,7 @@ Examples:
 			}
 			path := c.Args().Get(0)
 			rawValue := c.Args().Get(1)
-			p, histRoot, layer, err := resolveConfigScope(c.String("repo"), c.Bool("global"))
+			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
 			if err != nil {
 				return err
 			}
@@ -575,7 +577,7 @@ func decodePrevJSON(prev *yaml.Node) string {
 // user-global config — mirroring the MCP tools' resolveConfigTarget so
 // both surfaces agree on path rules and generation-history keying
 // (the global config is keyed by its own parent dir).
-func resolveConfigScope(repoFlag string, global bool) (path, histRoot, layer string, err error) {
+func resolveConfigScope(global bool) (path, histRoot, layer string, err error) {
 	if global {
 		gp, ok := config.GlobalConfigPath()
 		if !ok {
@@ -583,7 +585,7 @@ func resolveConfigScope(repoFlag string, global bool) (path, histRoot, layer str
 		}
 		return gp, filepath.Dir(gp), "global", nil
 	}
-	repoRoot, err := resolveRepo(repoFlag)
+	repoRoot, err := resolveRepo()
 	if err != nil {
 		return "", "", "", err
 	}

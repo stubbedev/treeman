@@ -15,6 +15,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/stubbedev/treeman/cmd/treeman/cmd"
 	"github.com/stubbedev/treeman/internal/treemanapp"
 )
 
@@ -27,8 +28,8 @@ var shellIntegrationSection = strings.Join([]string{
 	"### Completions",
 	"",
 	"urfave/cli ships a `completion` generator; treeman keeps it visible and",
-	"its per-command `ShellComplete` hooks fill live worktree names into",
-	"`worktree go`, `worktree delete`, and `worktree show` arguments:",
+	"every `[worktree]` argument completes the repo's worktree branches, then",
+	"their slugs:",
 	"",
 	"    source <(treeman completion zsh)     # zsh",
 	"    source <(treeman completion bash)    # bash",
@@ -62,11 +63,45 @@ var shellIntegrationSection = strings.Join([]string{
 	"| Code | Meaning |",
 	"|---|---|",
 	"| 0 | Command succeeded — including informational results like `daemon status` reporting the daemon down (a status, not a failure) |",
-	"| 1 | Command failed: unreachable engine, denied confirmation, any hard error |",
-	"| 2 | Usage: a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |",
+	"| 1 | Command failed: unreachable engine, denied confirmation, a worktree name that matches several worktrees, any hard error |",
+	"| 2 | Usage: an unknown flag (a removed spelling such as `--repo` names its replacement), an extra argument, or a picker or confirmation was needed without a terminal. Pickers name the argument to pass instead; confirmations name `--yes` and what needed confirming. Commands that are interactive by nature (`tui`, `git add`, `git log`, `git fixup`, `git discard`, `git branch-delete`) say they need a terminal |",
 	"| 3 | Daemon unavailable — only from `treeman daemon status --fail-if-down` (or `--json` with the flag): a CI gate signal distinct from 1, so \"daemon down\" never reads as \"command broken\" |",
+	"| 4 | Not found: a `[worktree]` (or `-w`) that matches no registered worktree; the message lists up to five close names |",
 	"",
 	"`--json` output shape is part of the same contract: a failing command's\nJSON (when any) lands on stdout, human diagnostics on stderr. `daemon\nstatus --json` always emits a JSON object with a `status` field of\n`running`, `not-running`, or `protocol-mismatch`.",
+	"",
+	"",
+}, "\n")
+
+// namingSection documents the worktree selector every [worktree]
+// argument takes; commands that take one link here.
+var namingSection = strings.Join([]string{
+	"## Naming a worktree",
+	"",
+	"Every command whose object is a worktree takes it as an optional",
+	"`[worktree]` argument (`worktree delete` takes several), and `-w` on the",
+	"log commands accepts the same words. All of them are resolved by one",
+	"function, in the repo of the current directory (see `-C`):",
+	"",
+	"| Selector | Meaning |",
+	"|---|---|",
+	"| empty or `.` | the worktree containing the current directory |",
+	"| `-` | the previously visited worktree of the repo |",
+	"| `main` | the repo's main worktree, unless a worktree has the branch `main` (the branch wins) |",
+	"| `#<id>` | the registry id, as `worktree list` and `worktree show` print it |",
+	"| a path: absolute, or starting with `./`, `../` or `~/` | the registered worktree containing that directory |",
+	"| anything else | a name: an exact branch, else an exact slug, else a directory basename |",
+	"",
+	"A selector that matches nothing exits 4 with the closest names; a name",
+	"that matches several worktrees at the same rank exits 1 listing them",
+	"with their paths. A name is never read as a path. `prepare`, `db`,",
+	"`hook run`, `worktree finalize` and `worktree delete` also accept a",
+	"directory (or `main`) whose checkout is not registered yet.",
+	"",
+	"Run a command for another repo, or from outside one, with the global",
+	"`-C <dir>`, as with git. `--repo` remains only where it filters a",
+	"command that spans every registered repo (`status`, `worktree list`,",
+	"`worktree gc`, `logs purge`, `daemon reload`).",
 	"",
 	"",
 }, "\n")
@@ -80,6 +115,7 @@ func main() {
 	b.WriteString("## Global flags\n\n")
 	b.WriteString("Valid on every command, before or after the subcommand.\n\n")
 	renderFlags(&b, visibleFlags(app))
+	b.WriteString(namingSection)
 	b.WriteString("## Commands\n\n")
 
 	for _, sub := range app.Commands {
@@ -110,6 +146,12 @@ func renderCommand(b *strings.Builder, c *cli.Command, parents []string) {
 	}
 	if c.Usage != "" {
 		fmt.Fprintf(b, "%s\n\n", c.Usage)
+	}
+	if c.ArgsUsage != "" {
+		fmt.Fprintf(b, "Usage: `%s %s`\n\n", path, c.ArgsUsage)
+	}
+	if cmd.TakesWorktree(c) {
+		b.WriteString("The worktree is named as in [Naming a worktree](#naming-a-worktree).\n\n")
 	}
 	if c.Description != "" {
 		fmt.Fprintf(b, "```\n%s\n```\n\n", strings.TrimSpace(c.Description))

@@ -68,7 +68,7 @@ func WtGcCmd() *cli.Command {
 With no selector, --stale 30d applies (the safe default). --dry-run
 prints the plan and reclaimable bytes without touching anything.`,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "scope to one repo (path)"},
+			repoFilterFlag("worktrees"),
 			&cli.StringFlag{
 				Name:  "merged",
 				Usage: "delete worktrees whose branch is merged into the default branch (or =<ref>)",
@@ -95,7 +95,7 @@ func runWorktreeGc(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	if repo := c.String("repo"); repo != "" {
+	if repo := c.String(repoFilterFlagName); repo != "" {
 		repoRoot, err := absPath(repo)
 		if err != nil {
 			return err
@@ -355,7 +355,7 @@ func gcExecute(ctx context.Context, cands []gcCandidate) error {
 		case "delete":
 			if _, err := wt.Delete(ctx, wt.DeleteRequest{
 				RepoRoot: cand.repoPath,
-				Target:   cand.row.Path,
+				WtPath:   cand.row.Path,
 				Env:      CaptureInheritedEnv(),
 			}, cliSink{}); err != nil {
 				errs = append(errs, fmt.Errorf("delete %s: %w", cand.row.Path, err))

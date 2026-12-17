@@ -26,7 +26,67 @@ func New() *cli.Command {
 	root := newTree()
 	rejectStrayArgs(root)
 	nameCommandInUsageErrors(root)
+	explainUsageErrors(root)
 	return root
+}
+
+// DirFlagName is the global flag that runs treeman as if it was started
+// in another directory, as `git -C` does.
+const DirFlagName = "C"
+
+func dirFlag() cli.Flag {
+	return &cli.StringFlag{
+		Name:      DirFlagName,
+		Usage:     "run as if treeman was started in this directory instead of the current one (as git -C)",
+		TakesFile: true,
+	}
+}
+
+// enterDir moves the process into the -C directory, so everything that
+// reads the working directory (repo discovery, the [worktree] argument,
+// relative paths) sees it.
+func enterDir(c *cli.Command) error {
+	dir := c.String(DirFlagName)
+	if dir == "" {
+		return nil
+	}
+	if err := os.Chdir(dir); err != nil {
+		return clierr.Usagef("-%s %s: %v", DirFlagName, dir, err)
+	}
+	return nil
+}
+
+// removedFlags names the replacement of each flag spelling #309
+// removed, for the usage error of a command that no longer takes it.
+// A flag a command still declares (status --repo, logs tail -w) never
+// reaches this table.
+var removedFlags = map[string]string{
+	"repo":     "--repo was removed: run the command in the repo with -C <dir>, as with git",
+	"r":        "-r was removed: run the command in the repo with -C <dir>, as with git",
+	"worktree": "--worktree was removed: name the worktree as the command's [worktree] argument",
+	"w":        "-w was removed: name the worktree as the command's [worktree] argument",
+}
+
+// undefinedFlagPrefix is how urfave/cli words a flag the command does
+// not declare.
+const undefinedFlagPrefix = "flag provided but not defined: -"
+
+// explainUsageErrors makes every command's flag-parsing failure a usage
+// error (exit 2) that names the command and its usage line, and, for a
+// removed flag spelling, the spelling that replaced it.
+func explainUsageErrors(c *cli.Command) {
+	for _, sub := range c.Commands {
+		explainUsageErrors(sub)
+	}
+	c.OnUsageError = func(_ context.Context, cmd *cli.Command, err error, _ bool) error {
+		msg := err.Error()
+		if flag, ok := strings.CutPrefix(msg, undefinedFlagPrefix); ok {
+			if hint, removed := removedFlags[strings.TrimLeft(flag, "-")]; removed {
+				msg = hint
+			}
+		}
+		return clierr.InCommand(clierr.Usagef("%s", msg), cmd.FullName(), usageLine(cmd))
+	}
 }
 
 // nameCommandInUsageErrors makes every command's usage error say which
@@ -97,6 +157,7 @@ func newTree() *cli.Command {
 		},
 		Suggest: true,
 		Flags: []cli.Flag{
+			dirFlag(),
 			&cli.StringFlag{Name: "config", Usage: "user-global config file (overrides TREEMAN_CONFIG)"},
 			&cli.StringFlag{Name: "color", Value: "auto", Usage: "when to colorize output: auto | always | never (NO_COLOR beats always)"},
 			&cli.BoolFlag{
@@ -110,6 +171,9 @@ func newTree() *cli.Command {
 			},
 		},
 		Before: func(ctx context.Context, c *cli.Command) (context.Context, error) {
+			if err := enterDir(c); err != nil {
+				return ctx, err
+			}
 			if err := ui.SetColorMode(c.String("color")); err != nil {
 				return ctx, err
 			}

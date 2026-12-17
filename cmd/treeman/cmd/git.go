@@ -55,21 +55,14 @@ func GitCmd() *cli.Command {
 	}
 }
 
-// gitWorkdir resolves the directory git commands run in: the explicit
-// --repo override, else cwd. git resolves the enclosing repo itself and
-// these verbs are repo-wide, so we don't pay a `rev-parse --show-toplevel`
-// fork here — only gitAdd needs the toplevel (its porcelain paths are
-// repo-root-relative) and resolves it directly.
-func gitWorkdir(c *cli.Command) (string, error) {
-	if r := c.String("repo"); r != "" {
-		return absPath(r)
-	}
+// gitWorkdir is the directory git commands run in: the working
+// directory, which the global -C has already moved. git resolves the
+// enclosing repo itself and these verbs are repo-wide, so we don't pay
+// a `rev-parse --show-toplevel` fork here — only gitAdd needs the
+// toplevel (its porcelain paths are repo-root-relative) and resolves it
+// directly.
+func gitWorkdir() (string, error) {
 	return os.Getwd()
-}
-
-// repoFlag is the shared --repo/-r flag for git verbs.
-func repoFlag() cli.Flag {
-	return &cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "worktree/repo dir (default: cwd)"}
 }
 
 // currentBranch returns the branch checked out in the worktree that
@@ -100,9 +93,8 @@ func gitCommit() *cli.Command {
 		Name:      "commit",
 		Usage:     "commit with auto ticket prefix (trailing \\ opens editor)",
 		ArgsUsage: "[initial message words...]",
-		Flags:     []cli.Flag{repoFlag()},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -163,9 +155,8 @@ func gitPush() *cli.Command {
 	return &cli.Command{
 		Name:  "push",
 		Usage: "push -u origin <branch> (guards protected branches + divergence)",
-		Flags: []cli.Flag{repoFlag()},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -217,16 +208,15 @@ func gitAdd() *cli.Command {
 		Name:      "add",
 		Usage:     "interactively stage files (M→patch, D→removal, A→untracked)",
 		ArgsUsage: "[paths to pre-stage...]",
-		Flags:     []cli.Flag{repoFlag()},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			base, err := gitWorkdir(c)
+			base, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
 			// Stage from the worktree root: `git status --porcelain` paths
 			// are repo-root-relative, so `git add` must run there to resolve
 			// them (a subdir cwd would misinterpret them).
-			dir, err := gitWorktreeRoot(base)
+			dir, err := gitenv.WorktreeTop(ctx, base)
 			if err != nil {
 				return err
 			}
@@ -330,13 +320,12 @@ func gitDiff() *cli.Command {
 		Usage:     "working-tree diff, or three-dot diff vs a branch (--pick, --patch)",
 		ArgsUsage: "[branch]",
 		Flags: []cli.Flag{
-			repoFlag(),
 			&cli.BoolFlag{Name: "pick", Usage: "pick the comparison branch interactively"},
 			&cli.BoolFlag{Name: "patch", Usage: "write the diff to <cur>--<target>.diff instead of paging"},
 		},
 		ShellComplete: branchArgComplete,
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -394,9 +383,8 @@ func gitStatus() *cli.Command {
 	return &cli.Command{
 		Name:  "status",
 		Usage: "short status",
-		Flags: []cli.Flag{repoFlag()},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -413,13 +401,12 @@ func gitPull() *cli.Command {
 		Name:  "pull",
 		Usage: "pull current branch (--all, --pick an origin branch, or --base for the branch it was forked off)",
 		Flags: []cli.Flag{
-			repoFlag(),
 			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "pull all branches"},
 			&cli.BoolFlag{Name: "pick", Usage: "pull a selected origin branch"},
 			&cli.BoolFlag{Name: "base", Usage: "pull the origin branch the current branch was forked off"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -482,11 +469,10 @@ func gitFetch() *cli.Command {
 		Name:  "fetch",
 		Usage: "fetch (--all for all remotes)",
 		Flags: []cli.Flag{
-			repoFlag(),
 			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -504,14 +490,12 @@ func gitStash() *cli.Command {
 	return &cli.Command{
 		Name:  "stash",
 		Usage: "stash all local changes",
-		Flags: []cli.Flag{repoFlag()},
 		Commands: []*cli.Command{
 			{
 				Name:  "pop",
 				Usage: "pop a selected stash",
-				Flags: []cli.Flag{repoFlag()},
 				Action: func(ctx context.Context, c *cli.Command) error {
-					dir, err := gitWorkdir(c)
+					dir, err := gitWorkdir()
 					if err != nil {
 						return err
 					}
@@ -538,9 +522,8 @@ func gitStash() *cli.Command {
 			{
 				Name:  "clear",
 				Usage: "drop the entire stash stack (with confirmation)",
-				Flags: []cli.Flag{repoFlag()},
 				Action: func(ctx context.Context, c *cli.Command) error {
-					dir, err := gitWorkdir(c)
+					dir, err := gitWorkdir()
 					if err != nil {
 						return err
 					}
@@ -559,7 +542,7 @@ func gitStash() *cli.Command {
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -575,11 +558,10 @@ func gitWipe() *cli.Command {
 		Name:  "wipe",
 		Usage: "wipe local changes (stash + drop; --all also clears the stash stack)",
 		Flags: []cli.Flag{
-			repoFlag(),
 			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -654,13 +636,12 @@ func gitLog() *cli.Command {
 		Usage:     "interactive log (Enter: show, Ctrl+X: cherry-pick, Ctrl+R: revert, Ctrl+Y: copy hash)",
 		ArgsUsage: "[filter words...]",
 		Flags: []cli.Flag{
-			repoFlag(),
 			// The picker holds the whole list in memory (fzf streamed;
 			// we don't) — cap it so huge histories stay instant.
 			&cli.IntFlag{Name: "limit", Aliases: []string{"n"}, Value: 300, Usage: "number of commits to load"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}

@@ -83,11 +83,7 @@ formats are all configured under the global config's status: block.`,
 				Value:   "",
 				Usage:   "table | icon | hover | waybar | json | <name from status.formats> (default: table on a TTY, else icon)",
 			},
-			&cli.StringFlag{
-				Name:  "repo",
-				Value: "",
-				Usage: "limit the summary to the repo rooted at <path> (default: all registered repos)",
-			},
+			repoFilterFlag("worktrees"),
 			&cli.BoolFlag{
 				Name:  "watch",
 				Usage: "re-render in place on an interval until Ctrl-C (terminal formats only; see --watch-interval)",
@@ -120,9 +116,9 @@ formats are all configured under the global config's status: block.`,
 				case "json", "waybar":
 					return fmt.Errorf("--watch is for terminal formats (table/icon/hover); --format %s is a one-shot machine shape", format)
 				}
-				return watchStatus(ctx, c.String("repo"), format, gcfg.Status, c.Duration("watch-interval"))
+				return watchStatus(ctx, c.String(repoFilterFlagName), format, gcfg.Status, c.Duration("watch-interval"))
 			}
-			data, err := collectStatus(ctx, c.String("repo"))
+			data, err := collectStatus(ctx, c.String(repoFilterFlagName))
 			if err != nil {
 				return err
 			}

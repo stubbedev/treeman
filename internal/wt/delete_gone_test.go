@@ -46,7 +46,7 @@ func TestInlineDeleteOfWorktreeWhoseDirectoryIsGone(t *testing.T) {
 	gitRunT(t, repo, "worktree", "prune")
 
 	// What `worktree prune` sends for each registered path that is gone.
-	res, err := Delete(ctx, DeleteRequest{RepoRoot: repo, Target: wtPath, Force: true, Detached: true}, NoopSink{})
+	res, err := Delete(ctx, DeleteRequest{RepoRoot: repo, WtPath: wtPath, Force: true, Detached: true}, NoopSink{})
 	if err != nil {
 		t.Fatalf("delete of a worktree whose directory is gone: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestInlineDeleteOfWorktreeWhoseDirectoryIsGone(t *testing.T) {
 	}
 
 	// A second run finds the row already deleted and is a no-op.
-	if _, err := Delete(ctx, DeleteRequest{RepoRoot: repo, Target: wtPath, Force: true, Detached: true}, NoopSink{}); err != nil {
+	if _, err := Delete(ctx, DeleteRequest{RepoRoot: repo, WtPath: wtPath, Force: true, Detached: true}, NoopSink{}); err != nil {
 		t.Fatalf("second delete: %v", err)
 	}
 }

@@ -1260,23 +1260,41 @@ func (s *Store) TouchWorktreeVisitedByPath(ctx context.Context, path string) err
 	return s.TouchWorktreeVisited(ctx, id)
 }
 
-// PrevVisitedWorktree returns the most-recently-visited worktree path
-// for `repoID`, excluding `exceptPath`. Empty string + false when
-// there's no candidate.
-func (s *Store) PrevVisitedWorktree(ctx context.Context, repoID int64, exceptPath string) (string, bool, error) {
+// PrevVisitedWorktree returns the most recently visited active worktree
+// of repoID other than the one at exceptPath, or a zero-value row when
+// no other worktree has been visited. Served by
+// idx_worktrees_repo_visited.
+func (s *Store) PrevVisitedWorktree(ctx context.Context, repoID int64, exceptPath string) (WorktreeRow, error) {
 	row := s.DB.QueryRowContext(ctx, `
-		SELECT path FROM worktrees
-		WHERE repo_id = ? AND deleted_at IS NULL AND path != ?
+		SELECT id, repo_id, path, slug, COALESCE(branch, ''), COALESCE(admin_dir, ''), is_main, last_visited_at
+		FROM worktrees
+		WHERE repo_id = ? AND deleted_at IS NULL AND path != ? COLLATE NOCASE
 		  AND last_visited_at IS NOT NULL
 		ORDER BY last_visited_at DESC LIMIT 1`, repoID, exceptPath)
-	var p string
-	if err := row.Scan(&p); err != nil {
+	var w WorktreeRow
+	if err := row.Scan(&w.ID, &w.RepoID, &w.Path, &w.Slug, &w.Branch, &w.AdminDir, &w.IsMain, &w.LastVisitedMs); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", false, nil
+			return WorktreeRow{}, nil
 		}
-		return "", false, fmt.Errorf("find the previously visited worktree of repo %d: %w", repoID, err)
+		return WorktreeRow{}, fmt.Errorf("find the previously visited worktree of repo %d: %w", repoID, err)
 	}
-	return p, true, nil
+	return w, nil
+}
+
+// ActiveWorktreeByID returns the active worktree row with primary key
+// id, or a zero-value row when there is none or it was deleted.
+func (s *Store) ActiveWorktreeByID(ctx context.Context, id int64) (WorktreeRow, error) {
+	row := s.DB.QueryRowContext(ctx, `
+		SELECT id, repo_id, path, slug, COALESCE(branch, ''), COALESCE(admin_dir, ''), is_main
+		FROM worktrees WHERE id = ? AND deleted_at IS NULL`, id)
+	var w WorktreeRow
+	if err := row.Scan(&w.ID, &w.RepoID, &w.Path, &w.Slug, &w.Branch, &w.AdminDir, &w.IsMain); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return WorktreeRow{}, nil
+		}
+		return WorktreeRow{}, fmt.Errorf("read worktree #%d: %w", id, err)
+	}
+	return w, nil
 }
 
 func (s *Store) RepoPath(ctx context.Context, repoID int64) (string, error) {

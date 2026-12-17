@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -518,37 +517,17 @@ func worktreeShowTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in worktre
 	}
 	defer func() { _ = st.Close() }()
 
-	var w worktreeRow
-	var id int64
-	if in.Name == "" {
-		// No name — resolve the worktree containing the current dir.
-		row, rerr := worktreeRowFromCwd(ctx, st)
-		if rerr != nil {
-			return nil, worktreeShowOut{}, rerr
-		}
-		id = row.ID
-		w = row
-	} else {
-		repoRoot, rerr := resolveRepo(ctx, in.Repo)
-		if rerr != nil {
-			return nil, worktreeShowOut{}, rerr
-		}
-		repoID, err := lookupRepoID(ctx, st, repoRoot)
-		if err != nil {
-			return nil, worktreeShowOut{}, err
-		}
-		id, err = st.LookupWorktreeID(ctx, repoID, in.Name)
-		if err != nil {
-			return nil, worktreeShowOut{}, fmt.Errorf("look up worktree %q in %s: %w", in.Name, repoRoot, err)
-		}
-		if id == 0 {
-			return nil, worktreeShowOut{}, fmt.Errorf("no worktree matches %q", in.Name)
-		}
-		w.RepoPath = repoRoot
-		if err := st.DB.QueryRowContext(ctx, `SELECT id, slug, COALESCE(branch,''), path, created_at FROM worktrees WHERE id = ?`, id).
-			Scan(&w.ID, &w.Slug, &w.Branch, &w.Path, &w.CreatedAt); err != nil {
-			return nil, worktreeShowOut{}, err
-		}
+	row, err := resolveWorktreeRow(ctx, st, in.Repo, in.Name)
+	if err != nil {
+		return nil, worktreeShowOut{}, err
+	}
+	id := row.ID
+	w := worktreeRow{ID: row.ID, Slug: row.Slug, Branch: row.Branch, Path: row.Path}
+	if w.RepoPath, err = st.RepoPath(ctx, row.RepoID); err != nil {
+		return nil, worktreeShowOut{}, err
+	}
+	if err := st.DB.QueryRowContext(ctx, `SELECT created_at FROM worktrees WHERE id = ?`, id).Scan(&w.CreatedAt); err != nil {
+		return nil, worktreeShowOut{}, fmt.Errorf("read the creation time of worktree #%d: %w", id, err)
 	}
 
 	ports, err := st.LoadWorktreePorts(ctx, id)
@@ -586,43 +565,6 @@ func branchScopedStatusTool(
 		return nil, branchScopedStatusOut{}, err
 	}
 	return nil, branchScopedStatusOut{Databases: dbs}, nil
-}
-
-// worktreeRowFromCwd resolves the worktree row containing the current
-// working directory by walking parent dirs. Mirrors the CLI's
-// argument-free `wt show`.
-func worktreeRowFromCwd(ctx context.Context, st *store.Store) (worktreeRow, error) {
-	// requestCwd, not os.Getwd: over the shared HTTP transport the "current"
-	// directory is the requesting client's workspace root, not the daemon's.
-	cwd, err := requestCwd(ctx)
-	if err != nil {
-		return worktreeRow{}, err
-	}
-	dir, err := filepath.Abs(cwd)
-	if err != nil {
-		return worktreeRow{}, err
-	}
-	for {
-		row, err := st.LookupActiveWorktreeByPath(ctx, dir)
-		if err != nil {
-			return worktreeRow{}, err
-		}
-		if row.ID != 0 {
-			return worktreeRow{
-				ID:     row.ID,
-				Slug:   row.Slug,
-				Branch: row.Branch,
-				Path:   row.Path,
-			}, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return worktreeRow{}, errors.New(
-				"not inside a tracked worktree (run from inside one, or pass a worktree name — see `treeman worktree list`)",
-			)
-		}
-		dir = parent
-	}
 }
 
 // ─── logs_query / logs_hooks ──────────────────────────────────────
@@ -752,9 +694,8 @@ func lookupRepoID(ctx context.Context, st *store.Store, root string) (int64, err
 // applyRepoWorktreeFilter resolves the optional repo/worktree scope onto
 // an EventFilter. An explicit repo or worktree must resolve, or the
 // call errors: a typo must never silently widen the query (or, for
-// logs_purge, the delete). With only a worktree given, the repo is
-// taken from the request's workspace when it resolves, and the
-// worktree lookup spans every repo otherwise.
+// logs_purge, the delete). The worktree is a selector resolved from the
+// repo when given, else from the request's workspace root.
 func applyRepoWorktreeFilter(ctx context.Context, st *store.Store, f *store.EventFilter, repo, worktree string) error {
 	if repo == "" && worktree == "" {
 		return nil
@@ -769,39 +710,27 @@ func applyRepoWorktreeFilter(ctx context.Context, st *store.Store, f *store.Even
 			return err
 		}
 		f.RepoID = rid
-	} else if repoRoot, err := resolveRepo(ctx, ""); err == nil {
-		rid, err := st.LookupRepoID(ctx, repoRoot)
-		if err != nil {
-			return fmt.Errorf("look up workspace repo %s: %w", repoRoot, err)
-		}
-		f.RepoID = rid
 	}
 	if worktree != "" {
-		wid, err := st.LookupWorktreeID(ctx, f.RepoID, worktree)
+		row, err := resolveWorktreeRow(ctx, st, repo, worktree)
 		if err != nil {
 			return err
 		}
-		if wid == 0 {
-			return fmt.Errorf("no worktree matches %q", worktree)
-		}
-		f.WorktreeID = wid
+		f.RepoID, f.WorktreeID = row.RepoID, row.ID
 	}
 	return nil
 }
 
 type logsHooksIn struct {
 	Repo     string `json:"repo,omitempty"`
-	Worktree string `json:"worktree"        jsonschema:"slug, branch, or basename"`
-	Limit    int    `json:"limit,omitempty" jsonschema:"default 50"`
+	Worktree string `json:"worktree,omitempty" jsonschema:"worktree selector as the CLI's [worktree] (branch, slug, basename, path, #id, main, -); defaults to the worktree containing the workspace root"`
+	Limit    int    `json:"limit,omitempty"    jsonschema:"default 50"`
 }
 type logsHooksOut struct {
 	Runs []store.HookRunJSON `json:"runs"`
 }
 
 func logsHooksTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in logsHooksIn) (*mcpsdk.CallToolResult, logsHooksOut, error) {
-	if in.Worktree == "" {
-		return nil, logsHooksOut{}, errors.New("worktree is required")
-	}
 	limit := in.Limit
 	if limit <= 0 {
 		limit = 50
@@ -811,21 +740,11 @@ func logsHooksTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in logsHooksI
 		return nil, logsHooksOut{}, err
 	}
 	defer func() { _ = st.Close() }()
-	repoRoot, err := resolveRepo(ctx, in.Repo)
+	row, err := resolveWorktreeRow(ctx, st, in.Repo, in.Worktree)
 	if err != nil {
 		return nil, logsHooksOut{}, err
 	}
-	repoID, err := lookupRepoID(ctx, st, repoRoot)
-	if err != nil {
-		return nil, logsHooksOut{}, fmt.Errorf("lookup repo %s: %w", repoRoot, err)
-	}
-	wid, err := st.LookupWorktreeID(ctx, repoID, in.Worktree)
-	if err != nil {
-		return nil, logsHooksOut{}, fmt.Errorf("look up worktree %q in %s: %w", in.Worktree, repoRoot, err)
-	}
-	if wid == 0 {
-		return nil, logsHooksOut{}, fmt.Errorf("no worktree matches %q", in.Worktree)
-	}
+	wid := row.ID
 	runs, err := st.QueryHookRuns(ctx, wid, limit)
 	if err != nil {
 		return nil, logsHooksOut{}, err
@@ -878,10 +797,11 @@ type slugComputeOut struct {
 }
 
 func slugComputeTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in slugComputeIn) (*mcpsdk.CallToolResult, slugComputeOut, error) {
-	wt, branch, err := resolveWorktree(ctx, in.Path)
-	if _, unregistered := errors.AsType[*noWorktreeMatchError](err); err != nil && !unregistered {
+	wt, err := requestPath(ctx, in.Path)
+	if err != nil {
 		return nil, slugComputeOut{}, err
 	}
+	branch := detectBranch(wt)
 	st, err := openStore(ctx)
 	if err != nil {
 		return nil, slugComputeOut{}, err

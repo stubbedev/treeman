@@ -113,7 +113,6 @@ type spawnOpts struct {
 // reads exactly these).
 func switchFlags() []cli.Flag {
 	return []cli.Flag{
-		&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
 		&cli.StringFlag{Name: "from", Usage: "base branch when creating"},
 		&cli.BoolFlag{Name: "no-fetch", Usage: "skip the pre-checkout fetch"},
 		&cli.BoolFlag{Name: "foreground", Aliases: []string{"wait"}, Usage: foregroundUsage},
@@ -293,7 +292,7 @@ func switchAction(ctx context.Context, c *cli.Command) error {
 }
 
 func runSwitch(ctx context.Context, c *cli.Command, route switchRoute) error {
-	repoRoot, err := resolveRepo(c.String("repo"))
+	repoRoot, err := resolveRepo()
 	if err != nil {
 		return err
 	}
@@ -589,7 +588,7 @@ func currentWorktreeTop() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve the current directory to find its worktree: %w", err)
 	}
-	top, _ := gitWorktreeRoot(cwd)
+	top, _ := gitenv.WorktreeTop(context.Background(), cwd)
 	return top, nil
 }
 
@@ -643,46 +642,13 @@ func pickWorktrees(ctx context.Context, repoRoot, prompt string) ([]string, erro
 	return picked, nil
 }
 
-// worktreeArgComplete emits the branch names of live linked worktrees
-// for `<TAB>` completion.
-func worktreeArgComplete(_ context.Context, c *cli.Command) {
-	if c.NArg() > 0 {
-		return
-	}
-	worktreeArgsComplete(context.Background(), c)
-}
-
-// worktreeArgsComplete is worktreeArgComplete for commands taking a
-// variadic target list (`worktree delete`): it keeps completing past the
-// first argument, minus the names already on the line.
-func worktreeArgsComplete(_ context.Context, c *cli.Command) {
-	repoRoot, err := resolveRepo(c.String("repo"))
-	if err != nil {
-		return
-	}
-	typed := make(map[string]bool, c.NArg())
-	for _, a := range c.Args().Slice() {
-		typed[a] = true
-	}
-	occ, err := branchOccupancy(context.Background(), repoRoot)
-	if err != nil {
-		warnCompletion(err)
-		return
-	}
-	for branch, p := range occ {
-		if p != repoRoot && !typed[branch] {
-			_, _ = fmt.Fprintln(os.Stdout, branch)
-		}
-	}
-}
-
 // branchArgComplete emits branch names for `<TAB>` completion of a
 // branch-position argument.
 func branchArgComplete(_ context.Context, c *cli.Command) {
 	if c.NArg() > 0 {
 		return
 	}
-	dir, err := gitWorkdir(c)
+	dir, err := gitWorkdir()
 	if err != nil {
 		warnCompletion(err)
 		return

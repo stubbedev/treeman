@@ -39,7 +39,7 @@ func DoctorCmd() *cli.Command {
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			repoRoot, repoErr := resolveRepo("")
+			repoRoot, repoErr := resolveRepo()
 			results := doctor.Run(ctx, repoRoot, repoErr, doctorCommands)
 
 			if c.Bool("fix") {

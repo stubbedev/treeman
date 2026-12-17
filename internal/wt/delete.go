@@ -19,13 +19,13 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-// DeleteRequest is the input to Delete. Target may be a path,
-// branch, slug, or basename — Delete resolves it against the
-// registry first, falling back to interpreting it as a path
-// when no match is found (gated by Force when the path is gone).
+// DeleteRequest is the input to Delete. WtPath is the absolute path of
+// the worktree, as Resolve or ResolveCheckout found it; a path whose
+// directory is gone is accepted only with Force (a stale registry
+// entry).
 type DeleteRequest struct {
 	RepoRoot string
-	Target   string
+	WtPath   string
 	Force    bool
 	Env      map[string]string
 
@@ -67,35 +67,16 @@ func Delete(ctx context.Context, req DeleteRequest, sink Sink) (DeleteResult, er
 	if sink == nil {
 		sink = NoopSink{}
 	}
-	if req.Target == "" {
-		return DeleteResult{}, errors.New("target is required")
+	if req.WtPath == "" {
+		return DeleteResult{}, errors.New("wt_path is required")
 	}
 	if req.RepoRoot == "" {
 		return DeleteResult{}, errors.New("repo_root is required")
 	}
-
-	// Registry lookup wins over path interpretation. With Force we
-	// fall back to path-as-typed even when the directory is gone.
-	var wtPath string
-	p, ok, err := LookupWorktree(ctx, req.RepoRoot, req.Target, sink)
-	if err != nil {
-		return DeleteResult{}, err
-	}
-	if ok {
-		wtPath = p
-	} else {
-		abs, err := filepath.Abs(req.Target)
-		if err != nil {
-			return DeleteResult{}, err
-		}
-		wtPath = abs
-		if _, statErr := os.Stat(wtPath); statErr != nil && !req.Force {
-			return DeleteResult{}, fmt.Errorf(
-				"no worktree matches %q in %s (use --force to remove a stale registry entry)",
-				req.Target,
-				req.RepoRoot,
-			)
-		}
+	wtPath := req.WtPath
+	if _, err := os.Stat(wtPath); err != nil && !req.Force {
+		return DeleteResult{}, fmt.Errorf(
+			"worktree directory %s is unavailable (use --force to remove a stale registry entry): %w", wtPath, err)
 	}
 
 	// Refuse to delete the repo's primary checkout. The main worktree IS
@@ -114,9 +95,7 @@ func Delete(ctx context.Context, req DeleteRequest, sink Sink) (DeleteResult, er
 
 	// Double-delete guard: a teardown already in flight for this path
 	// means the daemon is mid DB-drop/hooks — dispatching a second one
-	// would race it. LookupWorktree above already skips tearing-down
-	// rows, but an explicit path target bypasses the lookup, so check
-	// the path directly. Force stays as the escape hatch for a
+	// would race it. Force stays as the escape hatch for a
 	// teardown that hung without landing delete:end / delete:error.
 	if !req.Force {
 		inFlight, err := teardownInFlight(ctx, req.RepoRoot, wtPath)

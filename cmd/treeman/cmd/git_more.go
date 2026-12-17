@@ -11,6 +11,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/gitx"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
@@ -28,11 +29,10 @@ func gitAmend() *cli.Command {
 		Name:  "amend",
 		Usage: "amend the last commit (--no-edit keeps its message)",
 		Flags: []cli.Flag{
-			repoFlag(),
 			&cli.BoolFlag{Name: "no-edit", Usage: "keep the existing message; just fold in staged changes"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -51,9 +51,8 @@ func gitUndo() *cli.Command {
 	return &cli.Command{
 		Name:  "undo",
 		Usage: "uncommit the last commit, keeping its changes staged (reset --soft HEAD~1)",
-		Flags: []cli.Flag{repoFlag()},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -76,13 +75,12 @@ func gitDiscard() *cli.Command {
 	return &cli.Command{
 		Name:  "discard",
 		Usage: "discard working-tree changes on selected files (irreversible)",
-		Flags: []cli.Flag{repoFlag()},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			base, err := gitWorkdir(c)
+			base, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
-			dir, err := gitWorktreeRoot(base) // porcelain paths are root-relative
+			dir, err := gitenv.WorktreeTop(ctx, base) // porcelain paths are root-relative
 			if err != nil {
 				return err
 			}
@@ -141,9 +139,8 @@ func gitBranchDelete() *cli.Command {
 	return &cli.Command{
 		Name:  "branch-delete",
 		Usage: "delete local branches (picker; merged branches marked)",
-		Flags: []cli.Flag{repoFlag()},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -204,12 +201,11 @@ func gitSyncBranch() *cli.Command {
 		Name:  "sync-branch",
 		Usage: "update the current branch from its base (fetch + merge/rebase base in)",
 		Flags: []cli.Flag{
-			repoFlag(),
 			&cli.StringFlag{Name: "base", Usage: "base branch (default: repo default branch)"},
 			&cli.BoolFlag{Name: "rebase", Usage: "rebase onto the base instead of merging"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}
@@ -239,11 +235,10 @@ func gitFixup() *cli.Command {
 		Name:  "fixup",
 		Usage: "commit staged changes as a fixup! of a picked commit, then autosquash",
 		Flags: []cli.Flag{
-			repoFlag(),
 			&cli.BoolFlag{Name: "no-rebase", Usage: "create the fixup! commit but skip the autosquash rebase"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			dir, err := gitWorkdir(c)
+			dir, err := gitWorkdir()
 			if err != nil {
 				return err
 			}

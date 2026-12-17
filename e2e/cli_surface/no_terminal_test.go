@@ -17,7 +17,10 @@ import (
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-var usageExit = clierr.KindUsage.ExitCode()
+var (
+	usageExit    = clierr.KindUsage.ExitCode()
+	notFoundExit = clierr.KindNotFound.ExitCode()
+)
 
 // noTerminalDeadline is how long a command run without a terminal may
 // take to refuse: it must fail at once, never wait for a key press.
@@ -175,7 +178,7 @@ func TestNoTerminalNeverPrompts(t *testing.T) {
 			f.repo,
 			[]string{"worktree", "delete"},
 			[]string{
-				"treeman worktree delete: <path-or-branch> is required when not running in a terminal",
+				"treeman worktree delete: <worktree> is required when not running in a terminal",
 				"usage: treeman worktree delete",
 			},
 		},

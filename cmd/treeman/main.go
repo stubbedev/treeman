@@ -12,8 +12,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/cmd/treeman/cmd"
 	"github.com/stubbedev/treeman/internal/clierr"
+	"github.com/stubbedev/treeman/internal/suggest"
 	"github.com/stubbedev/treeman/internal/treemanapp"
 	"github.com/stubbedev/treeman/internal/ui"
 )
@@ -45,7 +45,7 @@ func wireCommandNotFound(c *cli.Command) {
 			helpPath = parent.Name + " --help"
 		}
 		fmt.Fprintf(os.Stderr, "treeman: unknown command %q for `%s`\n", typed, path)
-		if hints := cmd.SuggestNearestCommands(typed, names, 3); len(hints) > 0 {
+		if hints := suggest.Nearest(typed, names, 3); len(hints) > 0 {
 			fmt.Fprintf(os.Stderr, "  did you mean: %s ?\n", strings.Join(hints, ", "))
 		}
 		fmt.Fprintf(os.Stderr, "  run `treeman %s` for available commands\n", helpPath)

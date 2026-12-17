@@ -306,9 +306,9 @@ func TestLogsCLI(t *testing.T) {
 			notStdout:  []string{"wt2a snapshot warn"},
 		},
 		{
-			name:       "tail/--repo overrides cwd discovery",
+			name:       "tail/-C runs in another repo",
 			cwd:        fx.wt1aPath,
-			args:       []string{"logs", "tail", "-n", "50", "--repo", fx.repo2Dir},
+			args:       []string{"-C", fx.repo2Dir, "logs", "tail", "-n", "50"},
 			wantStdout: []string{"wt2a snapshot warn", "wt2a finalize done"},
 			notStdout:  []string{"wt1a recent error needle"},
 		},
@@ -492,7 +492,7 @@ func TestLogsCLI(t *testing.T) {
 			name:        "hooks/outside any repo without --all errors",
 			cwd:         outsideDir,
 			args:        []string{"logs", "hooks"},
-			wantStderr:  []string{"cwd is not inside a registered worktree"},
+			wantStderr:  []string{"is not inside a registered worktree", "pass --all"},
 			wantExitErr: true,
 		},
 		{
