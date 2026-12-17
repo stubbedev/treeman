@@ -304,8 +304,13 @@ func TestFollowersStartAndStopWithTheAnchor(t *testing.T) {
 		EnvFunc:      helperEnv("body"),
 		LogDir:       filepath.Join(root, "logs"),
 	}, logs)
-	if got := getBody(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort)))); got != "body" {
+	webAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort)))
+	if got := getBody(t, webAddr); got != "body" {
 		t.Fatalf("web body = %q", got)
+	}
+	holdWebUp, err := net.Dial("tcp", webAddr)
+	if err != nil {
+		t.Fatal(err)
 	}
 	waitFor(t, "the portless follower to run", func() bool {
 		st, ok := statusOf(set, "queue")
@@ -320,6 +325,7 @@ func TestFollowersStartAndStopWithTheAnchor(t *testing.T) {
 	if apiPID.PID == 0 || queuePID.PID == 0 {
 		t.Fatal("followers have no pid")
 	}
+	_ = holdWebUp.Close()
 	waitEvent(t, logs, "web idle stop", func(ev Event) bool {
 		return ev.Kind == EventStop && ev.Service == "web" && ev.Reason == ReasonIdle
 	})
