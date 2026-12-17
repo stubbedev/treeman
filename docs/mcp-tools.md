@@ -61,7 +61,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `doctor` | ✓ | Run every `treeman doctor` health check — daemon, config load, JSON schema install, framework detection, create hooks, registry/git drift, pending teardowns, snapshot cache, engine reachability. |
+| `doctor` | ✓ | Run every `treeman doctor` health check — daemon, config load, unknown config keys per layer, JSON schema install, framework detection, create hooks, registry/git drift, pending teardowns, snapshot cache, engine reachability. |
 
 ## engine
 

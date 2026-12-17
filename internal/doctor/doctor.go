@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/initgen"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
@@ -50,6 +51,7 @@ const (
 	daemonCheck     = "daemon"
 	repoCheck       = "repo"
 	configCheck     = "config"
+	configKeysCheck = "config-keys"
 	schemaCheck     = "schema"
 	frameworkCheck  = "framework"
 	hooksCheck      = "hooks"
@@ -68,6 +70,7 @@ func Run(ctx context.Context, repoRoot string, repoErr error, cmds Commands) []R
 	}
 	return append(results,
 		checkConfig(repoRoot, cmds),
+		checkConfigKeys(repoRoot),
 		checkSchema(repoRoot, cmds),
 		checkFrameworks(repoRoot, cmds),
 		checkHooks(repoRoot),
@@ -280,6 +283,31 @@ func checkConfig(repoRoot string, cmds Commands) Result {
 		return Result{Name: configCheck, Status: StatusFail, Detail: err.Error()}
 	}
 	return Result{Name: configCheck, Status: StatusOK, Detail: fmt.Sprintf("loaded %s (%d databases)", p, len(cfg.Databases))}
+}
+
+// checkConfigKeys loads every config layer on its own, so the unknown
+// keys of all of them are reported at once instead of one per load.
+func checkConfigKeys(repoRoot string) Result {
+	files := config.LayerFiles(repoRoot)
+	var problems []string
+	for _, f := range files {
+		keys, err := config.UnknownKeysInFile(f)
+		if err != nil {
+			problems = append(problems, err.Error())
+		}
+		for _, k := range keys {
+			problems = append(problems, k.String())
+		}
+	}
+	if len(problems) > 0 {
+		return Result{
+			Name:   configKeysCheck,
+			Status: StatusFail,
+			Detail: strings.Join(problems, "; "),
+			Hint:   "rename or remove each key named; a removed key says what replaced it",
+		}
+	}
+	return Result{Name: configKeysCheck, Status: StatusOK, Detail: "no unknown keys in " + strings.Join(files, ", ")}
 }
 
 func checkSchema(repoRoot string, cmds Commands) Result {

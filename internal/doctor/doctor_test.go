@@ -52,7 +52,7 @@ func TestRunCoversEveryCheckInARepo(t *testing.T) {
 	repo := isolate(t)
 	got := names(Run(context.Background(), repo, nil, testCommands))
 	want := []string{
-		daemonCheck, configCheck, schemaCheck, frameworkCheck, hooksCheck,
+		daemonCheck, configCheck, configKeysCheck, schemaCheck, frameworkCheck, hooksCheck,
 		registryCheck, teardownsCheck, snapshotsCheck, enginesCheck,
 	}
 	if !slices.Equal(got, want) {
@@ -168,4 +168,45 @@ func repoEntries(t *testing.T, dir string) []string {
 		t.Fatalf("list %s: %v", dir, err)
 	}
 	return names
+}
+
+func TestConfigKeysReportsEveryLayerAtOnce(t *testing.T) {
+	repo := isolate(t)
+	global := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "treeman", "config.yaml")
+	files := map[string]string{
+		global:                               "daemon:\n  log_levl: debug\n",
+		filepath.Join(repo, ".treeman.yaml"): "databses: []\n",
+		filepath.Join(repo, ".treeman.local.yaml"): "hooks:\n  on-create-before-engines: []\n",
+	}
+	for p, body := range files {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := checkConfigKeys(repo)
+	if r.Status != StatusFail {
+		t.Fatalf("status = %s, want fail: %+v", r.Status, r)
+	}
+	for _, want := range []string{
+		global + `:2: unknown key "log_levl" in daemon`,
+		filepath.Join(repo, ".treeman.yaml") + `:1: unknown key "databses" at top level`,
+		filepath.Join(repo, ".treeman.local.yaml") + `:2: unknown key "on-create-before-engines" in hooks (renamed to hooks.create-before-engines)`,
+	} {
+		if !strings.Contains(r.Detail, want) {
+			t.Errorf("detail lacks %q:\n%s", want, r.Detail)
+		}
+	}
+}
+
+func TestConfigKeysPassesCleanLayers(t *testing.T) {
+	repo := isolate(t)
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte("debounce_ms: 300\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkConfigKeys(repo); r.Status != StatusOK {
+		t.Fatalf("clean layers: %+v", r)
+	}
 }

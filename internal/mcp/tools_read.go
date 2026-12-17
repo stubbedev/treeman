@@ -45,7 +45,7 @@ func registerReadTools(srv *mcpsdk.Server) {
 func registerCoreReadTools(srv *mcpsdk.Server) {
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "doctor",
-		Description: "Run every `treeman doctor` health check — daemon, config load, JSON schema install, framework detection, create hooks, registry/git drift, pending teardowns, snapshot cache, engine reachability. Call this first whenever something is wrong. Returns ok|warn|fail|skip per check + a remediation hint. Pass fix=true to auto-remediate the fixable checks (daemon start, config scaffold with yes=true, schema install, registry repair, orphan template drop) and re-probe.",
+		Description: "Run every `treeman doctor` health check — daemon, config load, unknown config keys per layer, JSON schema install, framework detection, create hooks, registry/git drift, pending teardowns, snapshot cache, engine reachability. Call this first whenever something is wrong. Returns ok|warn|fail|skip per check + a remediation hint. Pass fix=true to auto-remediate the fixable checks (daemon start, config scaffold with yes=true, schema install, registry repair, orphan template drop) and re-probe.",
 		Annotations: writeAnno("Run treeman doctor", false, true, true),
 	}, doctorTool)
 
