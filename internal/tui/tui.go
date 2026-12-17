@@ -205,11 +205,11 @@ type model struct {
 	items    []string
 	opts     Options
 	input    textinput.Model
-	filtered []int         // indices into items, post-filter
-	cursor   int           // index into filtered
-	marked   map[int]bool  // keyed by ORIGINAL item index
-	matched  map[int][]int // original index → rune offsets of the matched query runes
-	width    int           // terminal columns for row truncation (tea.WindowSizeMsg updates it)
+	filtered []int        // indices into items, post-filter
+	cursor   int          // index into filtered
+	marked   map[int]bool // keyed by ORIGINAL item index
+	query    query        // the parsed filter, for highlighting its literal occurrences
+	width    int          // terminal columns for row truncation (tea.WindowSizeMsg updates it)
 	action   string
 	canceled bool // Ctrl+C — cancel this step
 	aborted  bool // Esc — quit the whole command
@@ -251,8 +251,8 @@ func (m *model) applyUpdate(u itemUpdateMsg) tea.Cmd {
 
 func (m *model) refilter() {
 	m.filtered = m.filtered[:0]
-	m.matched = nil
 	q := parseQuery(m.input.Value())
+	m.query = q
 	if q.empty() {
 		for i := range m.items {
 			m.filtered = append(m.filtered, i)
@@ -269,10 +269,8 @@ func (m *model) refilter() {
 			}
 		}
 		slices.SortStableFunc(hits, func(a, b hit) int { return compareRank(a.rm, b.rm) })
-		m.matched = make(map[int][]int, len(hits))
 		for _, h := range hits {
 			m.filtered = append(m.filtered, h.idx)
-			m.matched[h.idx] = h.rm.positions
 		}
 	}
 	if m.cursor >= len(m.filtered) {
@@ -532,41 +530,88 @@ func (m *model) render() (string, *tea.Cursor) {
 	return b.String(), caret
 }
 
-// highlightMatch underlines every rune the fuzzy matcher paired
-// with a query rune (positions from the scorer, so non-adjacent
-// matches highlight too). Items that already carry ANSI styling
-// (pre-colored menu rows) are returned untouched — splicing codes
-// into them would garble the escapes.
+// highlightMatch marks, in reverse video, every place a query term
+// occurs literally in the row as displayed. Fuzzy-only matches stay
+// unmarked, so a row that merely resembles the query reads differently
+// from one that contains it. Existing styling is kept: escapes pass
+// through and reverse video is independent of colour, bold and dim.
 func (m *model) highlightMatch(orig int) string {
 	item := m.items[orig]
-	positions := m.matched[orig]
-	if positions == nil || !ui.ColorEnabled() || strings.ContainsRune(item, 0x1b) {
+	if m.query.empty() || !ui.ColorEnabled() {
 		return item
 	}
-	return underlinePositions(m.values()[orig], positions)
+	return highlightSpans(item, m.query)
 }
 
-// underlinePositions wraps the rune at each listed offset in
-// underline on/off escapes, merging adjacent offsets into runs.
-func underlinePositions(value string, positions []int) string {
-	var b strings.Builder
-	underlined := false
-	for i, r := range value {
-		on := slices.Contains(positions, i)
-		if on != underlined {
-			if on {
-				b.WriteString("\x1b[4m")
-			} else {
-				b.WriteString("\x1b[24m")
-			}
-			underlined = on
+const (
+	highlightOn  = "\x1b[7m"
+	highlightOff = "\x1b[27m"
+)
+
+func highlightSpans(item string, q query) string {
+	segments := splitEscapes(item)
+	var visible []rune
+	for _, seg := range segments {
+		if !seg.escape {
+			visible = append(visible, []rune(seg.text)...)
 		}
-		b.WriteRune(r)
 	}
-	if underlined {
-		b.WriteString("\x1b[24m")
+	spans := q.exactSpans(visible)
+	if len(spans) == 0 {
+		return item
+	}
+	var b strings.Builder
+	pos, span := 0, 0
+	for _, seg := range segments {
+		if seg.escape {
+			b.WriteString(seg.text)
+			continue
+		}
+		for _, r := range seg.text {
+			if span < len(spans) && pos == spans[span][0] {
+				b.WriteString(highlightOn)
+			}
+			b.WriteRune(r)
+			pos++
+			if span < len(spans) && pos == spans[span][1] {
+				b.WriteString(highlightOff)
+				span++
+			}
+		}
 	}
 	return b.String()
+}
+
+type segment struct {
+	text   string
+	escape bool
+}
+
+// splitEscapes cuts s into runs of visible text and CSI escape
+// sequences (ESC [ parameters final-byte), in order.
+func splitEscapes(s string) []segment {
+	var out []segment
+	text := 0
+	for i := 0; i < len(s); {
+		if s[i] != 0x1b || i+1 >= len(s) || s[i+1] != '[' {
+			i++
+			continue
+		}
+		end := i + 2
+		for end < len(s) && (s[end] < 0x40 || s[end] > 0x7e) {
+			end++
+		}
+		end = min(end+1, len(s))
+		if text < i {
+			out = append(out, segment{text: s[text:i]})
+		}
+		out = append(out, segment{text: s[i:end], escape: true})
+		i, text = end, end
+	}
+	if text < len(s) {
+		out = append(out, segment{text: s[text:]})
+	}
+	return out
 }
 
 // visible returns the window of filtered-row indices to draw, scrolled

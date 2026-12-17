@@ -116,6 +116,12 @@ checks a branch out in the main worktree; use git switch there. --wait
 blocks until the worktree's setup has finished, failing when it failed.
 --follow opens $SHELL in the worktree instead of printing it, so you land
 there without a shell shim; exit that shell to return.
+
+Without an argument a picker lists the worktrees and branches. Enter goes
+to the highlighted one; Ctrl+C, or Enter on a query nothing matches,
+creates a new branch's worktree through the branch wizard, seeded with
+the query (so a ticket key the fuzzy list buries still gets its own
+worktree); Esc quits.
 ```
 
 Examples:

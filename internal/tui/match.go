@@ -10,7 +10,8 @@ import (
 type matchTier int
 
 const (
-	tierOrdered matchTier = iota
+	tierExact matchTier = iota
+	tierOrdered
 	tierUnordered
 	tierTypo
 )
@@ -59,7 +60,11 @@ func (q query) match(value []rune) (rankedMatch, bool) {
 		return rankedMatch{}, true
 	}
 	if fm, ok := fuzzyMatchV2(q.caseSensitive, value, q.joined); ok {
-		return rankedMatch{fuzzyMatch: fm, tier: tierOrdered}, true
+		tier := tierOrdered
+		if q.containsEveryTerm(value) {
+			tier = tierExact
+		}
+		return rankedMatch{fuzzyMatch: fm, tier: tier}, true
 	}
 	r := rankedMatch{tier: tierUnordered}
 	for _, term := range q.terms {
@@ -80,6 +85,58 @@ func (q query) match(value []rune) (rankedMatch, bool) {
 	slices.Sort(r.positions)
 	r.positions = slices.Compact(r.positions)
 	return r, true
+}
+
+func (q query) containsEveryTerm(value []rune) bool {
+	folded := foldRunes(value, q.caseSensitive)
+	for _, term := range q.terms {
+		if indexRunes(folded, term, 0) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// exactSpans returns the merged, ascending [start, end) rune ranges of
+// visible where a query term occurs literally.
+func (q query) exactSpans(visible []rune) [][2]int {
+	folded := foldRunes(visible, q.caseSensitive)
+	covered := make([]bool, len(folded))
+	for _, term := range q.terms {
+		for at := indexRunes(folded, term, 0); at >= 0; at = indexRunes(folded, term, at+len(term)) {
+			for i := at; i < at+len(term); i++ {
+				covered[i] = true
+			}
+		}
+	}
+	var spans [][2]int
+	for i := 0; i < len(covered); i++ {
+		if !covered[i] {
+			continue
+		}
+		start := i
+		for i < len(covered) && covered[i] {
+			i++
+		}
+		spans = append(spans, [2]int{start, i})
+	}
+	return spans
+}
+
+func indexRunes(haystack, needle []rune, from int) int {
+	for at := from; at+len(needle) <= len(haystack); at++ {
+		if slices.Equal(haystack[at:at+len(needle)], needle) {
+			return at
+		}
+	}
+	return -1
+}
+
+func foldRunes(runes []rune, caseSensitive bool) []rune {
+	if caseSensitive {
+		return runes
+	}
+	return lowerRunes(runes)
 }
 
 func maxEdits(termLen int) int {

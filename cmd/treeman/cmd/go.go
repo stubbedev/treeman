@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,7 +35,13 @@ the branch's worktree is created and its path printed. treeman go never
 checks a branch out in the main worktree; use git switch there. --wait
 blocks until the worktree's setup has finished, failing when it failed.
 --follow opens $SHELL in the worktree instead of printing it, so you land
-there without a shell shim; exit that shell to return.`,
+there without a shell shim; exit that shell to return.
+
+Without an argument a picker lists the worktrees and branches. Enter goes
+to the highlighted one; Ctrl+C, or Enter on a query nothing matches,
+creates a new branch's worktree through the branch wizard, seeded with
+the query (so a ticket key the fuzzy list buries still gets its own
+worktree); Esc quits.`,
 		Flags: append([]cli.Flag{
 			&cli.BoolFlag{
 				Name:    followFlagName,
@@ -115,25 +122,61 @@ func pickGoTarget(ctx context.Context, opts goOptions) (string, error) {
 		return "", err
 	}
 	if len(menu.targets) == 0 {
-		ui.OutputFrom(ctx).Info("no worktrees or branches to go to")
-		return "", nil
+		return createFromWizard(ctx, repoRoot, "", opts)
 	}
 	res, err := selectWithMarkers(ctx, tui.Select, menu.worktrees, menu.branches,
-		tui.Options{Argument: goArgUsage, Prompt: "go", CancelHint: "cancel", Values: menu.targets})
-	switch {
-	case errors.Is(err, tui.ErrAborted), errors.Is(err, tui.ErrCanceled):
-		return "", nil
-	case err != nil:
+		tui.Options{Argument: goArgUsage, Prompt: "go", CancelHint: "create", Values: menu.targets})
+	pick, err := goPickOf(menu.targets, res, err)
+	if err != nil {
 		return "", err
 	}
-	target := res.Query
-	if res.Index >= 0 {
-		target = menu.targets[res.Index]
-	}
-	if target == "" {
+	switch pick.kind {
+	case goPickExisting:
+		return goTo(ctx, pick.target, opts)
+	case goPickCreate:
+		return createFromWizard(ctx, repoRoot, pick.target, opts)
+	default:
 		return "", nil
 	}
-	return goTo(ctx, target, opts)
+}
+
+type goPickKind int
+
+const (
+	goPickQuit goPickKind = iota
+	goPickExisting
+	goPickCreate
+)
+
+// goPick is what the go picker's outcome asks for: quit, go to the
+// listed target, or create a worktree through the wizard seeded with
+// target (the typed query).
+type goPick struct {
+	kind   goPickKind
+	target string
+}
+
+func goPickOf(targets []string, res tui.Result, err error) (goPick, error) {
+	switch {
+	case errors.Is(err, tui.ErrAborted):
+		return goPick{kind: goPickQuit}, nil
+	case errors.Is(err, tui.ErrCanceled), err == nil && res.Index < 0:
+		return goPick{kind: goPickCreate, target: res.Query}, nil
+	case err != nil:
+		return goPick{}, err
+	}
+	return goPick{kind: goPickExisting, target: targets[res.Index]}, nil
+}
+
+func createFromWizard(ctx context.Context, repoRoot, query string, opts goOptions) (string, error) {
+	if opts.noCreate {
+		return "", nil
+	}
+	branch, base, err := branchWizard(ctx, repoRoot, query)
+	if err != nil || branch == "" {
+		return "", err
+	}
+	return goSpawnWorktree(ctx, repoRoot, branch, spawnOpts{from: cmp.Or(opts.from, base), wait: opts.wait})
 }
 
 func goTo(ctx context.Context, selector string, opts goOptions) (string, error) {

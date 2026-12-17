@@ -105,9 +105,6 @@ func TestRefilterRanksAndKeepsOriginalIndices(t *testing.T) {
 			t.Fatalf("filtered = %v, want %v (best match first)", m.filtered, want)
 		}
 	}
-	if got := m.matched[1]; len(got) != len("usergo") {
-		t.Errorf("matched positions for user.go = %v, want 6 entries", got)
-	}
 }
 
 func TestRefilterEmptyQueryKeepsOrder(t *testing.T) {
@@ -136,34 +133,53 @@ func TestRefilterMatchesValuesNotDisplayRows(t *testing.T) {
 	}
 }
 
-func TestHighlightMatchUnderlinesEveryMatchedRune(t *testing.T) {
-	// "abc" over "a-xbxc" matches a, b, c at 0, 2, 4 — three separate
-	// underline runs, merged where adjacent.
-	m := newModel([]string{"a-xbxc"}, Options{Height: 10})
-	m.input.SetValue("abc")
+func highlighted(t *testing.T, items []string, values []string, input string) []string {
+	t.Helper()
+	m := newModel(items, Options{Height: 10, Values: values})
+	m.input.SetValue(input)
 	m.refilter()
-	if len(m.filtered) != 1 {
-		t.Fatal("expected match")
+	out := make([]string, len(m.filtered))
+	for i, orig := range m.filtered {
+		out[i] = highlightSpans(m.items[orig], m.query)
 	}
-	pos := m.matched[0]
-	if len(pos) != 3 {
-		t.Fatalf("positions = %v, want 3", pos)
+	return out
+}
+
+func TestHighlightMarksOnlyTheLiteralOccurrence(t *testing.T) {
+	got := highlighted(t, []string{"feature/KON-1234-fix"}, nil, "kon-1234")
+	if want := "feature/" + highlightOn + "KON-1234" + highlightOff + "-fix"; got[0] != want {
+		t.Fatalf("highlight = %q, want %q", got[0], want)
 	}
-	got := underlinePositions("a-xbxc", pos)
-	underlines := strings.Count(got, "\x1b[4m")
-	if underlines != 3 {
-		t.Errorf("highlight = %q, want 3 underline starts, got %d", got, underlines)
+}
+
+func TestHighlightLeavesFuzzyOnlyMatchesUnmarked(t *testing.T) {
+	got := highlighted(t, []string{"a-xbxc"}, nil, "abc")
+	if got[0] != "a-xbxc" {
+		t.Fatalf("highlight = %q, want a fuzzy-only match unmarked", got[0])
 	}
-	if strings.Count(got, "\x1b[24m") != 3 {
-		t.Errorf("highlight = %q, want 3 underline ends", got)
+}
+
+func TestHighlightKeepsTheStyledDisplayRow(t *testing.T) {
+	styled := "\x1b[36m[worktree] feature/KON-111\x1b[0m  →  \x1b[2m/repo/.worktrees/feature/KON-111\x1b[0m"
+	got := highlighted(t, []string{styled, "[branch]   feature/KON-222"}, []string{"feature/KON-111", "feature/KON-222"}, "KON-111")
+	want := "\x1b[36m[worktree] feature/" + highlightOn + "KON-111" + highlightOff + "\x1b[0m  →  \x1b[2m/repo/.worktrees/feature/" +
+		highlightOn + "KON-111" + highlightOff + "\x1b[0m"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("highlight = %q, want %q", got, want)
 	}
-	if !strings.HasPrefix(got, "\x1b[4ma\x1b[24m") {
-		t.Errorf("highlight = %q, first rune a should be underlined", got)
+	got = highlighted(t, []string{styled, "[branch]   feature/KON-222"}, []string{"feature/KON-111", "feature/KON-222"}, "KON-222")
+	if want := "[branch]   feature/" + highlightOn + "KON-222" + highlightOff; len(got) != 1 || got[0] != want {
+		t.Fatalf("branch row highlight = %q, want the [branch] prefix kept: %q", got, want)
 	}
-	merged := underlinePositions("abc", []int{0, 1})
-	// Adjacent offsets merge into one run.
-	if merged != "\x1b[4mab\x1b[24mc" {
-		t.Errorf("merged = %q", merged)
+}
+
+func TestExactMatchesRankBeforeFuzzyOnes(t *testing.T) {
+	items := []string{"feature/KON-1-2-3-4-other", "feature/KON-12345-another", "feature/KON-1234-mine"}
+	m := newModel(items, Options{Height: 10})
+	m.input.SetValue("KON-1234")
+	m.refilter()
+	if len(m.filtered) < 2 || m.filtered[0] != 1 && m.filtered[0] != 2 || m.filtered[1] != 1 && m.filtered[1] != 2 {
+		t.Fatalf("filtered = %v, want the two literal KON-1234 matches before the scattered one", m.filtered)
 	}
 }
 

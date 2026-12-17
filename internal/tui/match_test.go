@@ -6,9 +6,24 @@ import (
 )
 
 func TestOrderedTermsMatchAcrossSeparators(t *testing.T) {
-	rm := find(t, "feature/keep-token", "keep token")
+	rm := find(t, "feature/keep-token", "kep tkn")
 	if rm.tier != tierOrdered {
 		t.Errorf("tier = %v, want ordered", rm.tier)
+	}
+}
+
+func TestLiteralTermsMatchInExactTier(t *testing.T) {
+	for _, query := range []string{"keep token", "KON-1234", "token keep"} {
+		rm := find(t, "feature/KON-1234-keep-token", query)
+		if query == "token keep" {
+			if rm.tier != tierUnordered {
+				t.Errorf("%q: tier = %v, want unordered", query, rm.tier)
+			}
+			continue
+		}
+		if rm.tier != tierExact {
+			t.Errorf("%q: tier = %v, want exact", query, rm.tier)
+		}
 	}
 }
 
