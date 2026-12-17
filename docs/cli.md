@@ -484,7 +484,7 @@ See also: `treeman worktree list`, `treeman go`.
 
 ### `treeman service`
 
-inspect and control a worktree's on-demand services
+Inspect and control a worktree's on-demand services
 
 ### `treeman service ls [worktree]`
 
@@ -1200,7 +1200,7 @@ See also: `treeman init`, `treeman config validate`.
 
 ### `treeman config migrate [file...]`
 
-convert an old config to the current format (comments, key order and anchors preserved)
+Convert an old config to the current format
 
 ```
 With no file, converts every layer of the current repo that exists:
@@ -1212,6 +1212,16 @@ Default prints a unified diff per changed file and exits 0.
 in place (temp file + rename).
 --check exits 1 when any file would change.
 ```
+
+Examples:
+
+```
+treeman config migrate
+treeman config migrate --write
+treeman config migrate --check .treeman.yaml
+```
+
+See also: `treeman config show`, `treeman config history`.
 
 `--json`: see [treeman config migrate](cli-json.md#treeman-config-migrate).
 

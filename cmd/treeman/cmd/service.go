@@ -29,7 +29,7 @@ import (
 func ServiceCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "service",
-		Usage: "inspect and control a worktree's on-demand services",
+		Usage: "Inspect and control a worktree's on-demand services",
 		Commands: []*cli.Command{
 			serviceListCmd(),
 			serviceUpCmd(),

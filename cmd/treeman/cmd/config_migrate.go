@@ -21,10 +21,9 @@ import (
 )
 
 func configMigrate() *cli.Command {
-	return withResult[cli_out.ConfigMigration](&cli.Command{
-		Name:      "migrate",
-		Usage:     "convert an old config to the current format (comments, key order and anchors preserved)",
-		ArgsUsage: "[file...]",
+	return withSeeAlso(withExamples(withArgs(withResult[cli_out.ConfigMigration](&cli.Command{
+		Name:  "migrate",
+		Usage: "Convert an old config to the current format",
 		Description: `With no file, converts every layer of the current repo that exists:
 .treeman.yaml, .treeman.local.yaml, hierarchical fragments, the global
 config, and the files they include.
@@ -40,8 +39,14 @@ in place (temp file + rename).
 		Action: func(ctx context.Context, c *cli.Command) error {
 			return runConfigMigrate(ctx, c.Args().Slice(), c.Bool("write"), c.Bool("check"))
 		},
-	})
+	}), configMigrateSpec),
+		`treeman config migrate`,
+		`treeman config migrate --write`,
+		`treeman config migrate --check .treeman.yaml`,
+	), "treeman config show", "treeman config history")
 }
+
+var configMigrateSpec = argsSpec{usage: "[file...]", max: -1}
 
 type migrateTarget struct {
 	path     string

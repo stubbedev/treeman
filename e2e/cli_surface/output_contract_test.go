@@ -49,6 +49,8 @@ var sideEffectCommands = []string{
 	"treeman config schema", "treeman daemon start", "treeman daemon status",
 	"treeman init", "treeman registry repair", "treeman registry remove",
 	"treeman snapshots prune", "treeman snapshots purge", "treeman notify test",
+	"treeman service ls", "treeman service up", "treeman service down",
+	"treeman service restart", "treeman service open",
 }
 
 // contractFixture is a repo with two registered worktrees, a seeded

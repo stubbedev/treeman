@@ -69,7 +69,7 @@ func eventFilterFlags() []cli.Flag {
 			Aliases: []string{"f"},
 			Usage:   "stream new events as they arrive (with --json: one JSON object per line)",
 		},
-		&cli.StringSliceFlag{Name: "all", Aliases: []string{"A"}, Usage: "show events from every worktree (defeats the cwd auto-filter)"},
+		&cli.BoolFlag{Name: "all", Aliases: []string{"A"}, Usage: "show events from every worktree (defeats the cwd auto-filter)"},
 		levelFilterFlag(),
 		eventTypeFilterFlag(),
 		&cli.StringSliceFlag{Name: "phase", Aliases: []string{"p"}, Usage: "filter by phase (precreate|postcreate|...); repeatable"},
