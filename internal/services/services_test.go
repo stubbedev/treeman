@@ -804,6 +804,143 @@ func TestSweepOrphansKillsAGroupThatIgnoresTermAfterTheGrace(t *testing.T) {
 	}
 }
 
+func TestBeforeStartRunsOncePerStartBeforeTheProcessAndSkipsFollowers(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	apiPort := freePort(t)
+	logs := &eventLog{}
+	marker := filepath.Join(root, "setup-ready")
+	var mu sync.Mutex
+	calls := 0
+	before := func(context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		return os.WriteFile(marker, []byte("ok"), 0o644)
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+	guard := fmt.Sprintf("test -f %q && ", marker)
+	web := testService(guard+helperRun(), "web", "", time.Hour)
+	api := testService(guard+helperRun(), "api", "web", time.Hour)
+	queue := testService(guard+"sleep 300", "", "web", time.Minute)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web, "api": api, "queue": queue},
+		PublicPorts:  map[string]uint16{"web": webPort, "api": apiPort},
+		EnvFunc:      helperEnv("body"),
+		BeforeStart:  before,
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort)))
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("web body = %q", got)
+	}
+	waitFor(t, "the followers to run", func() bool {
+		a, aok := statusOf(set, "api")
+		q, qok := statusOf(set, "queue")
+		return aok && qok && a.State == StateRunning && q.State == StateRunning
+	})
+	if got := count(); got != 1 {
+		t.Fatalf("BeforeStart ran %d times; want once for the anchor start", got)
+	}
+	if err := set.Stop(t.Context(), "web"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the anchor and followers to stop", func() bool {
+		for _, name := range []string{"web", "api", "queue"} {
+			if st, _ := statusOf(set, name); st.State != StateStopped {
+				return false
+			}
+		}
+		return true
+	})
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("web body after restart = %q", got)
+	}
+	waitFor(t, "the followers to run again", func() bool {
+		a, aok := statusOf(set, "api")
+		q, qok := statusOf(set, "queue")
+		return aok && qok && a.State == StateRunning && q.State == StateRunning
+	})
+	if got := count(); got != 2 {
+		t.Fatalf("BeforeStart ran %d times after the restart; want one per start", got)
+	}
+}
+
+func TestReadyTimeoutDoesNotBoundBeforeStart(t *testing.T) {
+	root := t.TempDir()
+	port := freePort(t)
+	web := testService(helperRun(), "web", "", time.Hour)
+	web.Ready = config.Duration(100 * time.Millisecond)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("slow-setup"),
+		BeforeStart: func(context.Context) error {
+			time.Sleep(300 * time.Millisecond)
+			return nil
+		},
+		LogDir: filepath.Join(root, "logs"),
+	}, nil)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	if got := getBody(t, addr); got != "slow-setup" {
+		t.Fatalf("body = %q", got)
+	}
+	if st, _ := statusOf(set, "web"); st.State != StateRunning {
+		t.Fatalf("state = %s; want running", st.State)
+	}
+}
+
+func TestABeforeStartErrorClosesTheConnectionAndReportsIt(t *testing.T) {
+	root := t.TempDir()
+	port := freePort(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	logs := &eventLog{}
+	web := testService(helperRun(), "web", "", time.Hour)
+	newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("body"),
+		BeforeStart:  func(context.Context) error { return errors.New("setup boom") },
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the connection stayed open after BeforeStart failed")
+	}
+	_ = c.Close()
+	ev := waitEvent(t, logs, "the BeforeStart error", func(ev Event) bool {
+		return ev.Kind == EventError && ev.Service == "web"
+	})
+	if ev.Err == nil || !strings.Contains(ev.Err.Error(), "setup boom") {
+		t.Fatalf("error event = %v; want the BeforeStart error", ev.Err)
+	}
+	if logs.has(func(ev Event) bool { return ev.Kind == EventStart }) {
+		t.Fatal("the process started after BeforeStart failed")
+	}
+}
+
 func TestNewSetRejectsBadDefinitions(t *testing.T) {
 	root := t.TempDir()
 	base := SetSpec{

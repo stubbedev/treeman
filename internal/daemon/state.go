@@ -254,7 +254,7 @@ func NewState(bg context.Context, s *store.Store, lifecycleSlots uint) *State {
 		engineCleanups:    newEngineCleanups(),
 	}
 	st.privateServers = newPrivateServers(bg, s, st.newPrivateServer, st.IsTeardownInFlight)
-	st.services = newServiceManager(bg, s, st.IsTeardownInFlight)
+	st.services = newServiceManager(bg, st, st.IsTeardownInFlight)
 	return st
 }
 

@@ -1068,8 +1068,10 @@ up. Default 10m.
 
 #### `ready` *([Duration](#duration))*
 
-Ready is how long start plus the first accepted connection may
-take, as a Go duration (`60s`, `2m`). Default 60s.
+Ready is how long starting the process plus the first accepted
+connection may take, as a Go duration (`60s`, `2m`). It does not
+bound the setup of a dormant worktree, which runs before the
+process starts. Default 60s.
 
 #### `stop` *([Duration](#duration))*
 

@@ -1079,7 +1079,7 @@
         },
         "ready": {
           "$ref": "#/$defs/Duration",
-          "description": "Ready is how long start plus the first accepted connection may\ntake, as a Go duration (`60s`, `2m`). Default 60s."
+          "description": "Ready is how long starting the process plus the first accepted\nconnection may take, as a Go duration (`60s`, `2m`). It does not\nbound the setup of a dormant worktree, which runs before the\nprocess starts. Default 60s."
         },
         "stop": {
           "$ref": "#/$defs/Duration",

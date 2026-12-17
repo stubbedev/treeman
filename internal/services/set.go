@@ -28,6 +28,7 @@ type Set struct {
 	slug         string
 	logDir       string
 	envFunc      func(ctx context.Context, service string) ([]string, error)
+	beforeStart  func(ctx context.Context) error
 	onEvent      func(Event)
 	labels       Labels
 	bg           context.Context
@@ -181,19 +182,20 @@ func NewSet(spec SetSpec) (*Set, error) {
 	}
 	bg, endBg := context.WithCancel(context.Background())
 	s := &Set{
-		root:       spec.WorktreeRoot,
-		worktreeID: spec.WorktreeID,
-		slug:       spec.Slug,
-		logDir:     spec.LogDir,
-		envFunc:    spec.EnvFunc,
-		onEvent:    spec.OnEvent,
-		bg:         bg,
-		endBg:      endBg,
-		defs:       make(map[string]*Service, len(specs)),
-		followers:  followers,
-		intents:    make(chan followerIntent, 256),
-		dispatcher: make(chan struct{}),
-		closeDone:  make(chan struct{}),
+		root:        spec.WorktreeRoot,
+		worktreeID:  spec.WorktreeID,
+		slug:        spec.Slug,
+		logDir:      spec.LogDir,
+		envFunc:     spec.EnvFunc,
+		beforeStart: spec.BeforeStart,
+		onEvent:     spec.OnEvent,
+		bg:          bg,
+		endBg:       endBg,
+		defs:        make(map[string]*Service, len(specs)),
+		followers:   followers,
+		intents:     make(chan followerIntent, 256),
+		dispatcher:  make(chan struct{}),
+		closeDone:   make(chan struct{}),
 	}
 	for id, ns := range specs {
 		svc := &Service{id: id, set: s, spec: ns, state: StateStopped}
@@ -270,6 +272,12 @@ func (s *Set) getEnvFunc() func(ctx context.Context, service string) ([]string, 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.envFunc
+}
+
+func (s *Set) getBeforeStart() func(ctx context.Context) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.beforeStart
 }
 
 func (s *Set) getOnEvent() func(Event) {
@@ -437,6 +445,7 @@ func (s *Set) installDefs(
 	}
 	s.mu.Lock()
 	s.envFunc = newSpec.EnvFunc
+	s.beforeStart = newSpec.BeforeStart
 	s.onEvent = newSpec.OnEvent
 	s.labels = setLabels(newSpec.Labels)
 	s.logDir = newSpec.LogDir

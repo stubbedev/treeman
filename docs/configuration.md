@@ -673,6 +673,16 @@ unknown target, a malformed or non-positive duration, an absolute `cwd:`
 or one escaping the worktree, and an env template using an unknown
 placeholder.
 
+A connection to a service of a **dormant** worktree runs the worktree's
+setup first while the connection is held open, so the first request
+takes as long as setup does. The `ready:` timeout covers the service
+process, not that setup; setup is bounded by the finalize watchdog and
+the client decides how long it waits. Running `treeman worktree
+finalize` ahead of time avoids the wait. When setup fails, the held
+connections close, `service:error` carries the setup error, the
+worktree reads `error`, and later connections fail without rerunning
+setup until a `treeman worktree finalize` succeeds.
+
 ## Example: per-stack `stores:` entries
 
 `treeman init` writes these for you when it detects the matching

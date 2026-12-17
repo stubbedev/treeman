@@ -31,32 +31,44 @@ type serviceWorktree struct {
 }
 
 type serviceManager struct {
+	st          *State
 	bg          context.Context
-	store       *store.Store
 	tearingDown func(wtPath string) bool
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
 	sets  map[string]*services.Set
+
+	setupMu    sync.Mutex
+	setupLocks map[string]*sync.Mutex
 }
 
-func newServiceManager(bg context.Context, s *store.Store, tearingDown func(wtPath string) bool) *serviceManager {
+func newServiceManager(bg context.Context, st *State, tearingDown func(wtPath string) bool) *serviceManager {
 	return &serviceManager{
-		bg: bg, store: s, tearingDown: tearingDown,
-		locks: map[string]*sync.Mutex{},
-		sets:  map[string]*services.Set{},
+		st: st, bg: bg, tearingDown: tearingDown,
+		locks:      map[string]*sync.Mutex{},
+		sets:       map[string]*services.Set{},
+		setupLocks: map[string]*sync.Mutex{},
 	}
+}
+
+func lockPath(mu *sync.Mutex, locks map[string]*sync.Mutex, key string) *sync.Mutex {
+	mu.Lock()
+	defer mu.Unlock()
+	lock, ok := locks[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		locks[key] = lock
+	}
+	return lock
 }
 
 func (sm *serviceManager) lock(wtPath string) *sync.Mutex {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	mu, ok := sm.locks[wtPath]
-	if !ok {
-		mu = &sync.Mutex{}
-		sm.locks[wtPath] = mu
-	}
-	return mu
+	return lockPath(&sm.mu, sm.locks, wtPath)
+}
+
+func (sm *serviceManager) setupLock(wtPath string) *sync.Mutex {
+	return lockPath(&sm.setupMu, sm.setupLocks, wtPath)
 }
 
 func ServiceLogRoot() string {
@@ -67,6 +79,55 @@ func serviceLogDir(wtID int64) string {
 	return filepath.Join(ServiceLogRoot(), strconv.FormatInt(wtID, 10))
 }
 
+const serviceFinalizeWait = finalizeTimeout + watchdogInterval
+
+func (sm *serviceManager) beforeStart(w serviceWorktree) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		lock := sm.setupLock(w.wtPath)
+		lock.Lock()
+		defer lock.Unlock()
+		setUp, err := sm.settledSetUp(ctx, w)
+		if err != nil || setUp {
+			return err
+		}
+		env, err := sm.st.Store.LoadInheritedEnv(ctx, w.wtID)
+		if err != nil {
+			return fmt.Errorf("load the environment of %s before starting its service: %w", w.wtPath, err)
+		}
+		if err := SetUpWorktree(ctx, sm.st, w.repoPath, w.wtPath, env, false); err != nil {
+			return fmt.Errorf("set up %s before starting its service: %w", w.wtPath, err)
+		}
+		services.MarkSetupRan(ctx)
+		setUp, err = sm.settledSetUp(ctx, w)
+		if err != nil {
+			return err
+		}
+		if !setUp {
+			return fmt.Errorf("worktree %s is still not set up after its setup ran", w.wtPath)
+		}
+		return nil
+	}
+}
+
+func (sm *serviceManager) settledSetUp(ctx context.Context, w serviceWorktree) (bool, error) {
+	if err := sm.st.WaitFinalizeCleared(ctx, w.wtPath, serviceFinalizeWait); err != nil {
+		return false, fmt.Errorf("wait for the finalize of %s to end: %w", w.wtPath, err)
+	}
+	failure, failed, err := sm.st.Store.SetupFailure(ctx, w.wtID)
+	if err != nil {
+		return false, fmt.Errorf("read the setup failure of %s: %w", w.wtPath, err)
+	}
+	if failed {
+		return false, fmt.Errorf("worktree %s: the last setup failed (%s); run `treeman worktree finalize` before starting its service",
+			w.wtPath, failure.Message)
+	}
+	setUp, err := sm.st.Store.WorktreeSetUp(ctx, w.wtID)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s is set up: %w", w.wtPath, err)
+	}
+	return setUp, nil
+}
+
 func (sm *serviceManager) Ensure(ctx context.Context, w serviceWorktree, cfg *config.Config) error {
 	lock := sm.lock(w.wtPath)
 	lock.Lock()
@@ -74,7 +135,7 @@ func (sm *serviceManager) Ensure(ctx context.Context, w serviceWorktree, cfg *co
 	if sm.tearingDown(w.wtPath) {
 		return nil
 	}
-	ports, err := sm.store.LoadWorktreePorts(ctx, w.wtID)
+	ports, err := sm.st.Store.LoadWorktreePorts(ctx, w.wtID)
 	if err != nil {
 		err = fmt.Errorf("read the allocated ports of %s: %w", w.wtPath, err)
 		sm.report(w, "", err)
@@ -87,6 +148,7 @@ func (sm *serviceManager) Ensure(ctx context.Context, w serviceWorktree, cfg *co
 		Services:     cfg.Services,
 		PublicPorts:  ports,
 		EnvFunc:      sm.envFunc(w, cfg),
+		BeforeStart:  sm.beforeStart(w),
 		LogDir:       serviceLogDir(w.wtID),
 		OnEvent:      sm.onEvent(w),
 		Labels: services.Labels{
@@ -132,11 +194,11 @@ func (sm *serviceManager) Ensure(ctx context.Context, w serviceWorktree, cfg *co
 
 func (sm *serviceManager) envFunc(w serviceWorktree, cfg *config.Config) func(ctx context.Context, service string) ([]string, error) {
 	return func(ctx context.Context, service string) ([]string, error) {
-		inherited, err := sm.store.LoadInheritedEnv(ctx, w.wtID)
+		inherited, err := sm.st.Store.LoadInheritedEnv(ctx, w.wtID)
 		if err != nil {
 			return nil, fmt.Errorf("load the saved environment of %s: %w", w.wtPath, err)
 		}
-		hw, err := wt.HookWorktree(ctx, sm.store, cfg, w.repoPath, w.wtPath, wt.Identity{
+		hw, err := wt.HookWorktree(ctx, sm.st.Store, cfg, w.repoPath, w.wtPath, wt.Identity{
 			Slug: w.slug, WtID: w.wtID, IsMain: w.isMain,
 		})
 		if err != nil {
@@ -171,6 +233,9 @@ func (sm *serviceManager) onEvent(w serviceWorktree) func(services.Event) {
 		switch ev.Kind {
 		case services.EventStart:
 			level, eventType = store.LevelInfo, store.EvtServiceStart
+			if ev.Setup {
+				payload["setup"] = true
+			}
 			message = fmt.Sprintf("service %s started", ev.Service)
 		case services.EventReady:
 			level, eventType = store.LevelInfo, store.EvtServiceReady
@@ -201,13 +266,13 @@ func (sm *serviceManager) onEvent(w serviceWorktree) func(services.Event) {
 		default:
 			return
 		}
-		_ = sm.store.WriteEvent(ctx, level, eventType, message, w.repoID, w.wtID, "", durationMs, payload)
+		_ = sm.st.Store.WriteEvent(ctx, level, eventType, message, w.repoID, w.wtID, "", durationMs, payload)
 	}
 }
 
 func (sm *serviceManager) report(w serviceWorktree, service string, err error) {
 	payload := map[string]any{"worktree_id": w.wtID, "service": service, "error": err.Error()}
-	_ = sm.store.WriteEvent(context.WithoutCancel(sm.bg), store.LevelError, store.EvtServiceError,
+	_ = sm.st.Store.WriteEvent(context.WithoutCancel(sm.bg), store.LevelError, store.EvtServiceError,
 		err.Error(), w.repoID, w.wtID, "", 0, payload)
 }
 

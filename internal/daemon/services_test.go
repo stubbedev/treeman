@@ -68,35 +68,47 @@ func serviceFreePort(t *testing.T) uint16 {
 
 func serviceGetBody(t *testing.T, port uint16) string {
 	t.Helper()
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	c, err := dialer.DialContext(t.Context(), "tcp", addr)
+	body, err := serviceFetchBody(port)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return body
+}
+
+func serviceFetchBody(port uint16) (string, error) {
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	c, err := dialer.Dial("tcp", addr)
+	if err != nil {
+		return "", err
 	}
 	defer func() { _ = c.Close() }()
 	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	if _, err := io.WriteString(c, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"); err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	raw, err := io.ReadAll(c)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	idx := strings.Index(string(raw), "\r\n\r\n")
 	if idx < 0 {
-		t.Fatalf("response lacks header terminator: %q", raw)
+		return "", fmt.Errorf("response lacks header terminator: %q", raw)
 	}
-	return string(raw[idx+4:])
+	return string(raw[idx+4:]), nil
 }
 
 func serviceConfigYAML(port uint16, body, extra string) string {
+	return serviceConfigYAMLWithSetup(port, body, "on-create", extra)
+}
+
+func serviceConfigYAMLWithSetup(port uint16, body, setup, extra string) string {
 	return fmt.Sprintf(`auto_fetch:
   enabled: false
 worktrees:
-  setup: on-create
+  setup: %s
 ports:
   web:
     range: [%d, %d]
@@ -109,7 +121,7 @@ services:
     stop: 1s
     env:
       SERVICE_BODY: %q
-%s`, port, port, daemonServiceRun, body, extra)
+%s`, setup, port, port, daemonServiceRun, body, extra)
 }
 
 func cleanupDaemonServices(t *testing.T, st *State) {
@@ -353,6 +365,9 @@ func TestABlockedServicePortRecoversAfterTheSquatterExits(t *testing.T) {
 	}
 	wtID, err := st.Store.EnsureWorktree(ctx, repoID, wtPath, "feat", "feat")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Store.MarkWorktreeSetUp(ctx, wtID); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Store.SaveInheritedEnv(ctx, wtID, serviceTestEnv(t)); err != nil {

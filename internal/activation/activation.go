@@ -20,6 +20,49 @@ type Backend interface {
 	Stop(ctx context.Context) error
 }
 
+// DeferredReadyBackend is a Backend whose Start calls ArmReadyTimeout
+// once the work that must outlive ReadyTimeout has finished.
+type DeferredReadyBackend interface {
+	ArmsReadyTimeout()
+}
+
+type readyClockKey struct{}
+
+type readyClock struct {
+	mu      sync.Mutex
+	timeout time.Duration
+	cancel  context.CancelFunc
+	timer   *time.Timer
+	armed   bool
+}
+
+func (c *readyClock) arm() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.armed {
+		return
+	}
+	c.armed = true
+	c.timer = time.AfterFunc(c.timeout, c.cancel)
+}
+
+func (c *readyClock) stop() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.armed {
+		return true
+	}
+	return c.timer.Stop()
+}
+
+// ArmReadyTimeout starts the ready timeout clock of the activation
+// running the backend of ctx.
+func ArmReadyTimeout(ctx context.Context) {
+	if clock, ok := ctx.Value(readyClockKey{}).(*readyClock); ok {
+		clock.arm()
+	}
+}
+
 type Options struct {
 	Listen       []string
 	Idle         time.Duration
@@ -476,23 +519,29 @@ func awaitAttempt(ctx context.Context, at *attempt) (*instance, error) {
 func (a *Activator) runStart(at *attempt) {
 	defer a.wg.Done()
 	instCtx, cancel := context.WithCancel(a.life)
-	overran := time.AfterFunc(a.opts.ReadyTimeout, cancel)
+	clock := &readyClock{timeout: a.opts.ReadyTimeout, cancel: cancel}
+	if _, ok := a.backend.(DeferredReadyBackend); ok {
+		instCtx = context.WithValue(instCtx, readyClockKey{}, clock)
+	} else {
+		clock.arm()
+	}
 	addr, err := a.backend.Start(instCtx)
 	if err != nil {
-		overran.Stop()
+		clock.stop()
 		cancel()
 		a.finishStart(at, nil, fmt.Errorf("activation: start the backend: %w", err))
 		return
 	}
+	clock.arm()
 	err = awaitReady(instCtx, addr)
-	if err == nil && !overran.Stop() {
+	if err == nil && !clock.stop() {
 		err = errStartOverranReadiness
 	}
 	if err == nil {
 		a.finishStart(at, &instance{addr: addr, cancel: cancel}, nil)
 		return
 	}
-	overran.Stop()
+	clock.stop()
 	inst := &instance{addr: addr, cancel: cancel}
 	if stopErr := a.backend.Stop(a.life); stopErr != nil {
 		a.finishStart(at, inst, errors.Join(err, fmt.Errorf("activation: stop the backend that never became ready: %w", stopErr)))

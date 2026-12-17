@@ -68,6 +68,7 @@ type Event struct {
 	ExitCode   int
 	Duration   time.Duration
 	Unexpected bool
+	Setup      bool
 	Err        error
 }
 
@@ -102,9 +103,24 @@ type SetSpec struct {
 	Services     map[string]config.ServiceConfig
 	PublicPorts  map[string]uint16
 	EnvFunc      func(ctx context.Context, service string) ([]string, error)
+	BeforeStart  func(ctx context.Context) error
 	LogDir       string
 	OnEvent      func(Event)
 	Labels       Labels
+}
+
+type setupMarker struct {
+	ran bool
+}
+
+type setupMarkerKey struct{}
+
+// MarkSetupRan records on ctx, the context passed to SetSpec.BeforeStart,
+// that the start ran the worktree's setup.
+func MarkSetupRan(ctx context.Context) {
+	if m, ok := ctx.Value(setupMarkerKey{}).(*setupMarker); ok {
+		m.ran = true
+	}
 }
 
 type serviceSpec struct {
@@ -146,6 +162,11 @@ type Service struct {
 	backoff           *time.Timer
 	exitTimes         []time.Time
 	restarts          int
+
+	beforeDone    chan struct{}
+	beforePending bool
+	beforeErr     error
+	beforeSetup   bool
 }
 
 func (s *Service) hasPort() bool {
@@ -159,14 +180,115 @@ func (s *Service) isRemoved() bool {
 }
 
 func (s *Service) Start(ctx context.Context) (string, error) {
+	setup, err := s.prepareBeforeStart(ctx)
+	if err != nil {
+		return "", err
+	}
+	activation.ArmReadyTimeout(ctx)
 	port, err := activation.FreePort(ctx)
 	if err != nil {
 		return "", fmt.Errorf("service %s: %w", s.id, err)
 	}
-	if err := s.set.launchProcess(ctx, s, port); err != nil {
+	if err := s.set.launchProcess(ctx, s, port, setup); err != nil {
 		return "", err
 	}
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), nil
+}
+
+func (s *Service) ArmsReadyTimeout() {}
+
+func (s *Service) rootAnchor() *Service {
+	cur := s
+	for cur.spec.anchor != "" {
+		next := s.set.service(cur.spec.anchor)
+		if next == nil {
+			return nil
+		}
+		cur = next
+	}
+	return cur
+}
+
+func (s *Service) prepareBeforeStart(ctx context.Context) (bool, error) {
+	if root := s.rootAnchor(); root != nil && root != s {
+		if done, waiting, setup, err := root.followerBeforeStart(); waiting {
+			if done != nil {
+				select {
+				case <-done:
+				case <-ctx.Done():
+					return false, fmt.Errorf("service %s: wait for the anchor's setup: %w", s.id, ctx.Err())
+				}
+				setup, err = root.completedBeforeStart()
+			}
+			return setup, err
+		}
+	}
+	before := s.set.getBeforeStart()
+	if before == nil {
+		if s.spec.anchor == "" {
+			s.finishRootBeforeStart(false, nil)
+		}
+		return false, nil
+	}
+	return s.runBeforeStart(ctx, before)
+}
+
+func (s *Service) runBeforeStart(ctx context.Context, before func(context.Context) error) (bool, error) {
+	marker := &setupMarker{}
+	err := before(context.WithValue(ctx, setupMarkerKey{}, marker))
+	if err != nil {
+		err = fmt.Errorf("service %s before start: %w", s.id, err)
+	}
+	if s.spec.anchor == "" {
+		s.finishRootBeforeStart(marker.ran, err)
+	}
+	return marker.ran, err
+}
+
+func (s *Service) followerBeforeStart() (done <-chan struct{}, waiting bool, setup bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != StateStarting && s.state != StateRunning {
+		return nil, false, false, nil
+	}
+	if s.beforeDone == nil {
+		return nil, false, false, nil
+	}
+	if s.beforePending {
+		return s.beforeDone, true, false, nil
+	}
+	return nil, true, s.beforeSetup, s.beforeErr
+}
+
+func (s *Service) completedBeforeStart() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.beforeSetup, s.beforeErr
+}
+
+func (s *Service) beginRootBeforeStartLocked() {
+	s.beforeDone = make(chan struct{})
+	s.beforePending = true
+	s.beforeErr = nil
+	s.beforeSetup = false
+}
+
+func (s *Service) finishRootBeforeStart(setup bool, err error) {
+	s.mu.Lock()
+	done := s.beforeDone
+	s.beforePending = false
+	s.beforeErr = err
+	s.beforeSetup = setup
+	if done == nil {
+		done = make(chan struct{})
+		s.beforeDone = done
+	}
+	s.mu.Unlock()
+	select {
+	case <-done:
+	default:
+		close(done)
+	}
 }
 
 func (s *Service) Stop(ctx context.Context) error {
@@ -201,7 +323,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	return nil
 }
 
-func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16) error {
+func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16, setup bool) error {
 	env, err := s.getEnvFunc()(ctx, svc.id)
 	if err != nil {
 		return fmt.Errorf("service %s: %w", svc.id, err)
@@ -244,7 +366,7 @@ func (s *Set) launchProcess(ctx context.Context, svc *Service, port uint16) erro
 	svc.exited = false
 	svc.crashed = false
 	svc.mu.Unlock()
-	s.emit(Event{Kind: EventStart, Service: svc.id})
+	s.emit(Event{Kind: EventStart, Service: svc.id, Setup: setup})
 	safego.Go(s.getLabels().Exit, svc.id, func() { s.waitExit(svc, g, gen, done) })
 	return nil
 }
@@ -427,18 +549,13 @@ func (s *Set) startPortless(ctx context.Context, svc *Service) error {
 	svc.startedAt = time.Now()
 	svc.mu.Unlock()
 	s.notifyStarting(svc)
-	if err := s.launchProcess(ctx, svc, 0); err != nil {
-		svc.mu.Lock()
-		svc.state = StateStopped
-		svc.mu.Unlock()
-		s.emit(Event{Kind: EventError, Service: svc.id, Err: err})
-		s.notifyStopped(svc)
-		if s.anchorRunning(svc.spec.anchor) {
-			svc.mu.Lock()
-			gen := svc.gen
-			svc.mu.Unlock()
-			s.scheduleRestart(svc, gen)
-		}
+	setup, err := svc.prepareBeforeStart(ctx)
+	if err != nil {
+		s.prepareFailed(svc, err)
+		return err
+	}
+	if err := s.launchProcess(ctx, svc, 0, setup); err != nil {
+		s.prepareFailed(svc, err)
 		return err
 	}
 	svc.mu.Lock()
@@ -447,6 +564,20 @@ func (s *Set) startPortless(ctx context.Context, svc *Service) error {
 	svc.mu.Unlock()
 	s.emit(Event{Kind: EventReady, Service: svc.id, Duration: duration})
 	return nil
+}
+
+func (s *Set) prepareFailed(svc *Service, err error) {
+	svc.mu.Lock()
+	svc.state = StateStopped
+	svc.mu.Unlock()
+	s.emit(Event{Kind: EventError, Service: svc.id, Err: err})
+	s.notifyStopped(svc)
+	if s.anchorRunning(svc.spec.anchor) {
+		svc.mu.Lock()
+		gen := svc.gen
+		svc.mu.Unlock()
+		s.scheduleRestart(svc, gen)
+	}
 }
 
 func (s *Set) stopPortless(ctx context.Context, svc *Service, reason string) error {
@@ -525,6 +656,9 @@ func (s *Set) onActivationEvent(svc *Service, e activation.Event) {
 		svc.startedAt = time.Now()
 		svc.pendingStopReason = ""
 		svc.exited = false
+		if svc.spec.anchor == "" {
+			svc.beginRootBeforeStartLocked()
+		}
 		svc.mu.Unlock()
 		s.notifyStarting(svc)
 	case activation.Running:
