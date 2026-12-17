@@ -516,15 +516,28 @@ func dbStatusCmd() *cli.Command {
 				return err
 			}
 			defer closer()
-			row, err := targetWorktree(ctx, st, worktreeSelector(c))
+			target, err := targetCheckout(ctx, worktreeSelector(c))
 			if err != nil {
 				return err
 			}
-			view, err := worktree.ViewOf(ctx, st, row.ID)
+			cfg, err := resolve.LoadResolved(target.RepoRoot)
 			if err != nil {
 				return err
 			}
-			docs, err := storeStatuses(ctx, st, row.ID, view)
+			repoID, err := st.EnsureRepo(ctx, target.RepoRoot, filepath.Base(target.RepoRoot))
+			if err != nil {
+				return fmt.Errorf("register repo %s: %w", target.RepoRoot, err)
+			}
+			branch := detectBranchOfWorktree(target.Path)
+			id, err := worktree.ResolveIdentity(ctx, st, &cfg, target.RepoRoot, target.Path, branch, repoID)
+			if err != nil {
+				return err
+			}
+			view, err := worktree.ViewOf(ctx, st, id.WtID)
+			if err != nil {
+				return err
+			}
+			docs, err := storeStatuses(ctx, st, id.WtID, view)
 			if err != nil {
 				return err
 			}

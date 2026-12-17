@@ -104,16 +104,16 @@ func TestPortsAllocateAndRenderAndShow(t *testing.T) {
 		t.Errorf("WEBPACK_PORT=%d out of declared range [3200,3299]\n%s", webpack, envBody)
 	}
 
-	// `wt show <branch>` reports the ports.
+	// `worktree show <branch>` reports the ports.
 	show := runTreeman(t, binDir, repoRoot, "worktree", "show", branch)
-	if !strings.Contains(show, "octane="+strconv.Itoa(octane)) {
-		t.Errorf("wt show missing octane port:\n%s", show)
+	if !strings.Contains(show, "octane") || !strings.Contains(show, "http://localhost:"+strconv.Itoa(octane)) {
+		t.Errorf("worktree show missing octane port:\n%s", show)
 	}
 
-	// Argument-free `wt show` from inside the worktree resolves via cwd.
+	// Argument-free `worktree show` from inside the worktree resolves via cwd.
 	showCwd := runTreeman(t, binDir, wtPath, "worktree", "show")
-	if !strings.Contains(showCwd, "octane="+strconv.Itoa(octane)) {
-		t.Errorf("cwd-aware wt show missing octane port:\n%s", showCwd)
+	if !strings.Contains(showCwd, "octane") || !strings.Contains(showCwd, "http://localhost:"+strconv.Itoa(octane)) {
+		t.Errorf("cwd-aware worktree show missing octane port:\n%s", showCwd)
 	}
 }
 
