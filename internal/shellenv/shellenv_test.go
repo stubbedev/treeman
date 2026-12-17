@@ -3,6 +3,7 @@ package shellenv
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -321,4 +322,12 @@ func sleepBin(t *testing.T) string {
 		t.Fatalf("find sleep for the fake direnv: %v", err)
 	}
 	return bin
+}
+
+func TestFromEnvironSplitsAtTheFirstEquals(t *testing.T) {
+	got := FromEnviron([]string{"A=1", "B=x=y", "C=", "NOEQUALS"})
+	want := map[string]string{"A": "1", "B": "x=y", "C": ""}
+	if !maps.Equal(got, want) {
+		t.Errorf("FromEnviron = %v, want %v", got, want)
+	}
 }

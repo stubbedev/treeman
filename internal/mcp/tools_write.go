@@ -26,6 +26,7 @@ import (
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/schema"
+	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
@@ -970,7 +971,7 @@ func worktreeCreateTool(
 		SkipHooks:   in.SkipHooks,
 		SkipPrepare: in.SkipPrepare,
 		Setup:       in.Setup,
-	}.Task(repoRoot, inheritedEnv())
+	}.Task(repoRoot, shellenv.Inherited())
 	res, err := dispatchCreatePlan(ctx, task)
 	return nil, res, err
 }
@@ -1424,7 +1425,7 @@ func repairPorts(ctx context.Context, st *store.Store, cfg *config.Config, repoI
 // finalize inline (a synchronous in-process cold build could block
 // the MCP tool call for minutes). Caller can follow with prepare_run.
 func repairFinalize(ctx context.Context, repoRoot, wtPath string) repairAction {
-	queued := wt.DispatchFinalize(ctx, repoRoot, wtPath, captureEnv(), wt.NoopSink{})
+	queued := wt.DispatchFinalize(ctx, repoRoot, wtPath, shellenv.Inherited(), wt.NoopSink{})
 	if !queued {
 		return repairAction{
 			Action: "finalize",

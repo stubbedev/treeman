@@ -232,18 +232,31 @@ func lookPathIn(name, pathList string) string {
 // terminal had loaded, as `cd` would.
 const direnvStatePrefix = "DIRENV_"
 
+// FromEnviron parses `KEY=value` entries, as os.Environ returns them,
+// into a map. An entry without `=` is skipped.
+func FromEnviron(environ []string) map[string]string {
+	out := make(map[string]string, len(environ))
+	for _, kv := range environ {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// Inherited snapshots this process's environment, the inheritedEnv a
+// CLI or MCP process ships to the daemon so hook and migrate
+// subprocesses see the user's shell.
+func Inherited() map[string]string {
+	return FromEnviron(os.Environ())
+}
+
 // baseEnv returns the foundational env map: daemon floor, overlaid with
 // the user's inheritedEnv, with the login-shell PATH always merged into
 // PATH.
 func baseEnv(inheritedEnv map[string]string) map[string]string {
-	merged := make(map[string]string, len(inheritedEnv)+32)
-	for _, kv := range os.Environ() {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok || strings.HasPrefix(k, direnvStatePrefix) {
-			continue
-		}
-		merged[k] = v
-	}
+	merged := Inherited()
+	maps.DeleteFunc(merged, func(k, _ string) bool { return strings.HasPrefix(k, direnvStatePrefix) })
 	daemonPATH := merged["PATH"]
 	maps.Copy(merged, inheritedEnv)
 	if p := inheritedEnv["PATH"]; p != "" {

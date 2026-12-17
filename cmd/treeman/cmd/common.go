@@ -58,23 +58,6 @@ func DiscoverRepoRoot(start string) (string, error) {
 	return root, nil
 }
 
-// CaptureInheritedEnv snapshots os.Environ() into a BTreeMap-shaped
-// map[string]string. Sent over the RPC wire so the daemon's hook +
-// migrate subprocesses see the interactive shell's $PATH.
-func CaptureInheritedEnv() map[string]string {
-	env := os.Environ()
-	out := make(map[string]string, len(env))
-	for _, kv := range env {
-		for i := range len(kv) {
-			if kv[i] == '=' {
-				out[kv[:i]] = kv[i+1:]
-				break
-			}
-		}
-	}
-	return out
-}
-
 // absPath resolves p against the current working directory, failing
 // with an error naming p when that directory cannot be determined.
 func absPath(p string) (string, error) {

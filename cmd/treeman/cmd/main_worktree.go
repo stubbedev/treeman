@@ -11,6 +11,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/yamlpatch"
@@ -96,7 +97,7 @@ func mainDisableAction(ctx context.Context, c *cli.Command) error {
 	if c.Bool("purge") {
 		if err := dispatchTask(ctx, rpc.Task{
 			Type: rpc.TaskMainPurgeDBs, RepoPath: repoRoot,
-			InheritedEnv: CaptureInheritedEnv(),
+			InheritedEnv: shellenv.Inherited(),
 		}, true, "main purge"); err != nil {
 			ui.OutputFrom(ctx).Warn("purge: %v", err)
 			ui.OutputFrom(ctx).Hint("config left enabled; re-run `treeman main disable --purge` after fixing the engine reachability issue")

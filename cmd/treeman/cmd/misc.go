@@ -34,6 +34,7 @@ import (
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/runid"
 	"github.com/stubbedev/treeman/internal/schema"
+	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
@@ -83,7 +84,7 @@ the per-database outcomes.`,
 			if c.Bool("dry-run") {
 				return previewPrepare(ctx, wtPath, repoRoot)
 			}
-			task := rpc.PrepareArgs{Fresh: c.Bool("fresh")}.Task(repoRoot, wtPath, CaptureInheritedEnv())
+			task := rpc.PrepareArgs{Fresh: c.Bool("fresh")}.Task(repoRoot, wtPath, shellenv.Inherited())
 			if c.Bool("no-daemon") {
 				resp, err := daemon.RunPlanInProcess(ctx, *rpc.Plan(true, rpc.One(task)).RunPlan)
 				if err != nil {
@@ -238,7 +239,7 @@ func decodeTaskResult(resp rpc.Response, label string, v any) error {
 // finalizeTask is the worktree-finalize tail (setup hooks + prepare) —
 // used by `wt finalize` and `main enable`.
 func finalizeTask(repoRoot, wtPath string) rpc.Task {
-	return rpc.WorktreeFinalizeTask(repoRoot, wtPath, CaptureInheritedEnv())
+	return rpc.WorktreeFinalizeTask(repoRoot, wtPath, shellenv.Inherited())
 }
 
 // writeConfig persists a CLI-rendered config body through the daemon —
@@ -441,7 +442,7 @@ func dbResetCmd() *cli.Command {
 			task := rpc.Task{
 				Type: rpc.TaskDBReset, RepoPath: repoRoot, WorktreePath: wtPath,
 				Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
-				InheritedEnv: CaptureInheritedEnv(),
+				InheritedEnv: shellenv.Inherited(),
 			}
 			return runResultTask[cliout.Preparation](ctx, task, c.Bool("foreground"), "db reset")
 		},
@@ -474,7 +475,7 @@ func dbSaveCmd() *cli.Command {
 			task := rpc.Task{
 				Type: rpc.TaskDBSave, RepoPath: repoRoot, WorktreePath: wtPath,
 				Params:       map[string]string{rpc.ParamEngineFilter: strings.ToLower(c.String("engine"))},
-				InheritedEnv: CaptureInheritedEnv(),
+				InheritedEnv: shellenv.Inherited(),
 			}
 			return runResultTask[cliout.BranchSaves](ctx, task, c.Bool("foreground"), "db save")
 		},
@@ -580,7 +581,7 @@ func HookCmd() *cli.Command {
 				task := rpc.Task{
 					Type: rpc.TaskHookRun, RepoPath: repoRoot, WorktreePath: wtPath,
 					Params:       map[string]string{rpc.ParamPhase: phase},
-					InheritedEnv: CaptureInheritedEnv(),
+					InheritedEnv: shellenv.Inherited(),
 				}
 				return runResultTask[cliout.HookTriggerRun](ctx, task, c.Bool("foreground"), "hook "+phase)
 			},

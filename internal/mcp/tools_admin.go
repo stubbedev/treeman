@@ -16,6 +16,7 @@ import (
 	"github.com/stubbedev/treeman/internal/notify"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/yamlpatch"
 	"github.com/stubbedev/treeman/pkg/rpc"
@@ -50,24 +51,11 @@ func registerAdminGapTools(srv *mcpsdk.Server) {
 	}, notifyTestTool)
 }
 
-// inheritedEnv snapshots os.Environ() into a map so a daemon-dispatched
-// finalize sees the agent's PATH / shims, not the daemon's bare env.
-func inheritedEnv() map[string]string {
-	env := os.Environ()
-	out := make(map[string]string, len(env))
-	for _, kv := range env {
-		if i := strings.IndexByte(kv, '='); i > 0 {
-			out[kv[:i]] = kv[i+1:]
-		}
-	}
-	return out
-}
-
 // finalizePlan wraps the worktree-finalize tail as a fire-and-forget
 // run_plan request — the generic channel the daemon uses for every
 // offloaded mutation.
 func finalizePlan(repoRoot, wtPath string) rpc.Request {
-	return rpc.Plan(false, rpc.One(rpc.WorktreeFinalizeTask(repoRoot, wtPath, inheritedEnv())))
+	return rpc.Plan(false, rpc.One(rpc.WorktreeFinalizeTask(repoRoot, wtPath, shellenv.Inherited())))
 }
 
 // submitMCPPlan dispatches a plan to the daemon, falling back to running

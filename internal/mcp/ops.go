@@ -17,6 +17,7 @@ import (
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/store"
 	wtpkg "github.com/stubbedev/treeman/internal/wt"
 )
@@ -162,22 +163,6 @@ func detectBranch(worktree string) string {
 	return ""
 }
 
-// captureEnv snapshots os.Environ() so hook + prepare subprocesses
-// see the invoking shell's $PATH.
-func captureEnv() map[string]string {
-	env := os.Environ()
-	out := make(map[string]string, len(env))
-	for _, kv := range env {
-		for i := range len(kv) {
-			if kv[i] == '=' {
-				out[kv[:i]] = kv[i+1:]
-				break
-			}
-		}
-	}
-	return out
-}
-
 // writeMCPEvent records that an MCP tool emitted `eventType` (a
 // store.EvtMCP* constant) against `repoID` (optional). Best-effort:
 // failures are swallowed so an audit-log glitch doesn't fail the
@@ -285,7 +270,7 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) (engineRun, 
 	if queued, err := queueSetupIfDormant(ctx, sc); err != nil || queued {
 		return engineRun{SetupQueued: queued}, err
 	}
-	outs, err := prepare.Run(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, captureEnv())
+	outs, err := prepare.Run(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shellenv.Inherited())
 	if err != nil {
 		return engineRun{Outcomes: outs}, err
 	}
@@ -301,7 +286,7 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) (engineRun, 
 // react to fresh data (cache flushes) must run here too. The first
 // failing trigger stops the rest.
 func runPostEngineHooks(ctx context.Context, sc *worktreeScope, triggers ...hooks.Trigger) error {
-	env := captureEnv()
+	env := shellenv.Inherited()
 	for _, trigger := range triggers {
 		if _, _, err := hooks.RunTrigger(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, trigger.Actions(&sc.cfg.Hooks),
 			sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env); err != nil {
@@ -328,7 +313,7 @@ func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string
 	if queued, err := queueSetupIfDormant(ctx, sc); err != nil || queued {
 		return engineRun{SetupQueued: queued}, err
 	}
-	outs, err := prepare.ResetAndReseed(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, captureEnv(),
+	outs, err := prepare.ResetAndReseed(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, shellenv.Inherited(),
 		engineFilter, prepare.RunOptions{})
 	if err != nil {
 		return engineRun{Outcomes: outs}, err
@@ -418,7 +403,7 @@ func runHookPhase(ctx context.Context, trigger hooks.Trigger, worktree string, e
 		return hooks.RunOutcome{}, err
 	}
 	defer func() { _ = sc.st.Close() }()
-	env := captureEnv()
+	env := shellenv.Inherited()
 	maps.Copy(env, envOverrides)
 	out, _, err := hooks.RunTrigger(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, trigger.Actions(&sc.cfg.Hooks),
 		sc.repoRoot, sc.wt, sc.id.Slug.Value, sc.id.IsMain, env)

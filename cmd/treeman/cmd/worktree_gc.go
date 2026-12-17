@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/gitcmd"
+	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
 	"github.com/stubbedev/treeman/internal/wt"
@@ -383,7 +384,7 @@ func gcExecute(ctx context.Context, cands []gcCandidate) (cliout.Reclaim, error)
 			if _, err := wt.Delete(ctx, wt.DeleteRequest{
 				RepoRoot: cand.repoPath,
 				WtPath:   cand.row.Path,
-				Env:      CaptureInheritedEnv(),
+				Env:      shellenv.Inherited(),
 			}, cliSink{out}); err != nil {
 				errs = append(errs, fmt.Errorf("delete %s: %w", cand.row.Path, err))
 				continue

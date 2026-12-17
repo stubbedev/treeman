@@ -24,6 +24,7 @@ import (
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
@@ -187,7 +188,7 @@ func wtPrune() *cli.Command {
 					continue // directory still present
 				}
 				if _, delErr := wt.Delete(ctx, wt.DeleteRequest{
-					RepoRoot: repoRoot, WtPath: p, Force: true, Env: CaptureInheritedEnv(),
+					RepoRoot: repoRoot, WtPath: p, Force: true, Env: shellenv.Inherited(),
 				}, cliSink{out}); delErr != nil {
 					out.Warn("prune %s: %v", p, delErr)
 					failed++
@@ -377,7 +378,7 @@ func registeredWorktree(ctx context.Context, path string) (cliout.Worktree, bool
 func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreateArgs, foreground bool) (string, error) {
 	out := ui.OutputFrom(ctx)
 	if !foreground {
-		res, err := createWorktree(ctx, args.Task(repoRoot, CaptureInheritedEnv()))
+		res, err := createWorktree(ctx, args.Task(repoRoot, shellenv.Inherited()))
 		if err != nil {
 			return "", err
 		}
@@ -385,7 +386,7 @@ func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreate
 		return res.WtPath, nil
 	}
 	args.Wait = true
-	if err := foregroundTask(ctx, args.Task(repoRoot, CaptureInheritedEnv()), "worktree create"); err != nil {
+	if err := foregroundTask(ctx, args.Task(repoRoot, shellenv.Inherited()), "worktree create"); err != nil {
 		return "", err
 	}
 	path, ok, err := registryWorktreeForBranch(ctx, repoRoot, args.Branch)
@@ -798,7 +799,7 @@ func deleteWorktreeTarget(ctx context.Context, opts deleteOptions, target wt.Che
 		RepoRoot: repoRoot,
 		WtPath:   wtPath,
 		Force:    opts.force,
-		Env:      CaptureInheritedEnv(),
+		Env:      shellenv.Inherited(),
 		Detached: opts.detached,
 	}
 	// --foreground: anchor a teardown poll BEFORE dispatch (the row may
@@ -1581,7 +1582,7 @@ func runLocalFinalizeFlow(ctx context.Context, repoRoot, wtPath string) error {
 		st,
 		repoID,
 		id.WtID,
-		CaptureInheritedEnv(),
+		shellenv.Inherited(),
 		false,
 		cliSink{ui.OutputFrom(ctx)},
 	)

@@ -20,6 +20,7 @@ import (
 	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/shellenv"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/ui"
@@ -216,7 +217,7 @@ func SnapshotsCmd() *cli.Command {
 					}
 					task := rpc.Task{
 						Type: rpc.TaskSnapshotsPurge, RepoPath: repoRoot,
-						InheritedEnv: CaptureInheritedEnv(),
+						InheritedEnv: shellenv.Inherited(),
 					}
 					return runResultTask[cliout.SnapshotsPurge](ctx, task, c.Bool("foreground"), "snapshots purge")
 				},
@@ -359,7 +360,7 @@ func snapshotsPruneCmd() *cli.Command {
 			}
 			task := rpc.Task{
 				Type: rpc.TaskSnapshotsPrune, RepoPath: repoRoot,
-				InheritedEnv: CaptureInheritedEnv(),
+				InheritedEnv: shellenv.Inherited(),
 			}
 			return runResultTask[cliout.SnapshotsPrune](ctx, task, c.Bool("foreground"), "snapshots prune")
 		},
