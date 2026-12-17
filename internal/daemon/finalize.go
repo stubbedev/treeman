@@ -426,13 +426,13 @@ func finalizeWorktree(
 	if len(cfg.Ports) > 0 {
 		allocatePortsWithEvents(ctx, st, &cfg, wtRoot, repoID, wtID)
 	}
-	st.privateServers.reconcile(ctx, privateWorktree{
-		repoPath: repoRoot, wtPath: wtRoot, repoID: repoID, wtID: wtID, isMain: isMain,
-	}, &cfg)
+	st.reconcileFinalizePrivateServers(ctx, repoRoot, wtRoot, repoID, wtID, isMain, &cfg)
 
 	if len(cfg.PatchRules()) > 0 && !isMain {
 		applyFinalizePatches(ctx, st, &cfg, wtRoot, sl, repoID, wtID)
 	}
+
+	st.ensureFinalizeServices(ctx, repoRoot, wtRoot, repoID, wtID, sl, isMain, &cfg)
 
 	if scope == scopeCheckout {
 		return finishDormant(ctx, st, repoID, wtID)
@@ -451,6 +451,7 @@ func finalizeWorktree(
 	if err != nil || done {
 		return err
 	}
+	st.restartServices(lease.ctx, wtRoot)
 
 	summary.Emit(lease.ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
 	return nil
@@ -1212,6 +1213,7 @@ func rePrepareForWatch(
 		}
 		return nil
 	}
+	st.restartServices(ctx, wtRoot)
 	summary.Emit(ctx, st.Store, repoID, wtID, watchRePrepareCompleteMessage)
 	return nil
 }
@@ -1258,6 +1260,9 @@ func TeardownWorktree(
 	defer st.UnmarkTeardownInFlight(wtRoot)
 
 	preemptFinalize(ctx, st, wtRoot)
+	if err := st.services.closeWorktree(ctx, wtRoot); err != nil {
+		slog.Warn("teardown: services not stopped; the next daemon start sweeps their pidfiles", "wt", wtRoot, "err", err)
+	}
 	if err := st.privateServers.closeWorktree(ctx, wtRoot); err != nil {
 		slog.Warn("teardown: private servers not removed; the next daemon start removes them", "wt", wtRoot, "err", err)
 	}

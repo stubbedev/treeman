@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/prepare"
+	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/pkg/safego"
 )
@@ -100,6 +101,7 @@ type State struct {
 	engineCleanups *engineCleanups
 
 	privateServers *privateServers
+	services       *serviceManager
 
 	// lifecycleSlots caps the finalizes and teardowns running at once
 	// across every repo (#223).
@@ -252,6 +254,7 @@ func NewState(bg context.Context, s *store.Store, lifecycleSlots uint) *State {
 		engineCleanups:    newEngineCleanups(),
 	}
 	st.privateServers = newPrivateServers(bg, s, st.newPrivateServer, st.IsTeardownInFlight)
+	st.services = newServiceManager(bg, s, st.IsTeardownInFlight)
 	return st
 }
 
@@ -602,6 +605,9 @@ const (
 	lblWatchActions      = "watch:actions"
 	lblWatchFinalize     = "watch:finalize"
 	lblPrivateServer     = "private-server"
+	lblServiceActivator  = services.GoLabelActivator
+	lblServiceExit       = services.GoLabelExit
+	lblServiceFollower   = services.GoLabelFollower
 	lblCreateRetry       = "worktree:create:retry"
 	lblNotify            = "notify:dispatch"
 	lblPlanLane          = "plan:lane"

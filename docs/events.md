@@ -40,6 +40,16 @@ that emits it.
 | `hooks:start` | `store.EvtHooksStart` |
 | `hooks:end` | `store.EvtHooksEnd` |
 
+## services: on-demand service supervision
+
+| Event | Constant |
+|-------|----------|
+| `service:start` | `store.EvtServiceStart` |
+| `service:ready` | `store.EvtServiceReady` |
+| `service:stop` | `store.EvtServiceStop` |
+| `service:exit` | `store.EvtServiceExit` |
+| `service:error` | `store.EvtServiceError` |
+
 ## stores — prepare pipeline
 
 | Event | Constant |

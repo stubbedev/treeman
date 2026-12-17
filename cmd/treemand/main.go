@@ -219,7 +219,7 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	// No private server survives a daemon restart: remove what the
 	// previous daemon left running before the resume below listens on
 	// the worktrees' private server ports again.
-	daemon.SweepPrivateServers(ctx, st)
+	sweepBeforeResume(ctx, st)
 	safego.Go(lblCatchUpCleanup, "", func() { daemon.DropCatchUpCopies(st.BgCtx, st) })
 
 	// Auto-resume per-worktree fsnotify watchers. Migrations and
@@ -297,6 +297,16 @@ func resumeTeardowns(st *daemon.State) {
 	daemon.RetryPendingTeardowns(st.BgCtx, st)
 }
 
+func sweepBeforeResume(ctx context.Context, st *daemon.State) {
+	daemon.SweepPrivateServers(ctx, st)
+	if err := daemon.SweepOrphanServices(); err != nil {
+		slog.Warn("sweep orphaned service process groups", "err", err)
+	}
+	if err := daemon.EnsureWorktreeServices(ctx, st); err != nil {
+		slog.Warn("ensure worktree services at boot", "err", err)
+	}
+}
+
 func drainInFlight(st *daemon.State) {
 	drainCtx, cancelDrain := context.WithTimeout(context.Background(), shutdownDrainTimeout)
 	defer cancelDrain()
@@ -308,6 +318,9 @@ func drainInFlight(st *daemon.State) {
 	}
 	if stuck := st.WaitFinalizesDrained(drainCtx); len(stuck) > 0 {
 		slog.Error("finalizes still running at shutdown; the next daemon start fails them for an automatic re-run", "worktrees", stuck)
+	}
+	if err := st.CloseServices(drainCtx); err != nil {
+		slog.Error("services not stopped at shutdown; the next daemon start sweeps their pidfiles", "err", err)
 	}
 	if err := st.ClosePrivateServers(drainCtx); err != nil {
 		slog.Error("private servers not removed at shutdown; the next daemon start removes them", "err", err)

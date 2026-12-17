@@ -1,0 +1,845 @@
+//go:build unix
+
+package services
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stubbedev/treeman/internal/activation"
+	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/procgroup"
+)
+
+func TestServiceHelperProcess(t *testing.T) {
+	if os.Getenv("SERVICE_HELPER") != "1" {
+		return
+	}
+	body := os.Getenv("SERVICE_BODY")
+	if body == "" {
+		body = "ok"
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+	addr := net.JoinHostPort("127.0.0.1", os.Getenv("PORT"))
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+type eventLog struct {
+	mu     sync.Mutex
+	events []Event
+}
+
+func (l *eventLog) add(ev Event) {
+	l.mu.Lock()
+	l.events = append(l.events, ev)
+	l.mu.Unlock()
+}
+
+func (l *eventLog) all() []Event {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.events)
+}
+
+func (l *eventLog) has(pred func(Event) bool) bool {
+	return slices.ContainsFunc(l.all(), pred)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitEvent(t *testing.T, log *eventLog, what string, pred func(Event) bool) Event {
+	t.Helper()
+	deadline := time.Now().Add(25 * time.Second)
+	for {
+		for _, ev := range log.all() {
+			if pred(ev) {
+				return ev
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s; events=%+v", what, log.all())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func testService(run, port, with string, idle time.Duration) config.ServiceConfig {
+	return config.ServiceConfig{
+		Run:   run,
+		Port:  port,
+		With:  with,
+		Idle:  config.IdleSetting{Duration: idle},
+		Ready: config.Duration(5 * time.Second),
+		Stop:  config.Duration(300 * time.Millisecond),
+	}
+}
+
+func helperRun() string {
+	return `exec "$SERVICE_HELPER_BIN" -test.run=^TestServiceHelperProcess$`
+}
+
+func helperEnv(body string) func(context.Context, string) ([]string, error) {
+	bin, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		bin = os.Args[0]
+	}
+	return func(context.Context, string) ([]string, error) {
+		env := map[string]string{
+			"PATH":               os.Getenv("PATH"),
+			"SERVICE_HELPER":     "1",
+			"SERVICE_HELPER_BIN": bin,
+			"SERVICE_BODY":       body,
+		}
+		out := make([]string, 0, len(env))
+		for _, k := range sortedKeys(env) {
+			out = append(out, k+"="+env[k])
+		}
+		return out, nil
+	}
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func freePort(t *testing.T) uint16 {
+	t.Helper()
+	port, err := activation.FreePort(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func newTestSet(t *testing.T, spec SetSpec, logs *eventLog) *Set {
+	t.Helper()
+	if logs != nil {
+		spec.OnEvent = logs.add
+	}
+	set, err := NewSet(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := set.Close(ctx); err != nil {
+			t.Errorf("close set: %v", err)
+		}
+	})
+	return set
+}
+
+func getBody(t *testing.T, addr string) string {
+	t.Helper()
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	c, err := dialer.DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(c, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := strings.Index(string(raw), "\r\n\r\n")
+	if idx < 0 {
+		t.Fatalf("response lacks a header terminator: %q", raw)
+	}
+	return string(raw[idx+4:])
+}
+
+func statusOf(set *Set, name string) (Status, bool) {
+	for _, st := range set.Snapshot() {
+		if st.Name == name {
+			return st, true
+		}
+	}
+	return Status{}, false
+}
+
+func portClosed(addr string) bool {
+	c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+	if err != nil {
+		return true
+	}
+	_ = c.Close()
+	return false
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return syscall.Kill(pid, 0) == nil
+}
+
+func TestStartOnConnectReadyAndIdleStop(t *testing.T) {
+	const body = "hello-web"
+	root := t.TempDir()
+	logDir := filepath.Join(root, "logs")
+	port := freePort(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	logs := &eventLog{}
+	cfg := testService(helperRun(), "web", "", 120*time.Millisecond)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": cfg},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv(body),
+		LogDir:       logDir,
+	}, logs)
+	if got := getBody(t, addr); got != body {
+		t.Fatalf("body = %q; want %q", got, body)
+	}
+	st, ok := statusOf(set, "web")
+	if !ok || st.State != StateRunning || st.PID <= 0 {
+		t.Fatalf("status = %+v, ok=%v; want running with a pid", st, ok)
+	}
+	pid := st.PID
+	if _, err := os.Stat(filepath.Join(logDir, "web.pid")); err != nil {
+		t.Fatalf("pidfile missing while running: %v", err)
+	}
+	waitEvent(t, logs, "service:stop idle", func(ev Event) bool {
+		return ev.Kind == EventStop && ev.Service == "web" && ev.Reason == ReasonIdle
+	})
+	waitFor(t, "the idle process to exit", func() bool { return !processAlive(pid) })
+	waitFor(t, "the service to read stopped", func() bool {
+		st, ok := statusOf(set, "web")
+		return ok && st.State == StateStopped
+	})
+	if _, err := os.Stat(filepath.Join(logDir, "web.pid")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pidfile must be gone after stop, stat err = %v", err)
+	}
+	if !logs.has(func(ev Event) bool { return ev.Kind == EventStart && ev.Service == "web" }) {
+		t.Fatal("no service:start event was emitted")
+	}
+	ready := waitEvent(t, logs, "service:ready", func(ev Event) bool {
+		return ev.Kind == EventReady && ev.Service == "web"
+	})
+	if ready.Duration <= 0 {
+		t.Fatalf("ready duration = %s; want positive", ready.Duration)
+	}
+}
+
+func TestTheFirstConnectionWaitsForReadiness(t *testing.T) {
+	root := t.TempDir()
+	port := freePort(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	logs := &eventLog{}
+	run := `sleep 0.25; ` + helperRun()
+	cfg := testService(run, "web", "", time.Minute)
+	newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": cfg},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("slow"),
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	started := time.Now()
+	if got := getBody(t, addr); got != "slow" {
+		t.Fatalf("body = %q; want slow", got)
+	}
+	if elapsed := time.Since(started); elapsed < 200*time.Millisecond {
+		t.Fatalf("the first connection returned after %s, before the backend slept 250ms", elapsed)
+	}
+}
+
+func TestFollowersStartAndStopWithTheAnchor(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	apiPort := freePort(t)
+	logs := &eventLog{}
+	web := testService(helperRun(), "web", "", 80*time.Millisecond)
+	api := testService(helperRun(), "api", "web", time.Minute)
+	queue := testService("sleep 300", "", "web", time.Minute)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web, "api": api, "queue": queue},
+		PublicPorts:  map[string]uint16{"web": webPort, "api": apiPort},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	if got := getBody(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort)))); got != "body" {
+		t.Fatalf("web body = %q", got)
+	}
+	waitFor(t, "the portless follower to run", func() bool {
+		st, ok := statusOf(set, "queue")
+		return ok && st.State == StateRunning && processAlive(st.PID)
+	})
+	waitFor(t, "the ported follower to run", func() bool {
+		st, ok := statusOf(set, "api")
+		return ok && st.State == StateRunning && processAlive(st.PID)
+	})
+	queuePID, _ := statusOf(set, "queue")
+	apiPID, _ := statusOf(set, "api")
+	if apiPID.PID == 0 || queuePID.PID == 0 {
+		t.Fatal("followers have no pid")
+	}
+	waitEvent(t, logs, "web idle stop", func(ev Event) bool {
+		return ev.Kind == EventStop && ev.Service == "web" && ev.Reason == ReasonIdle
+	})
+	waitFor(t, "both followers to stop", func() bool {
+		q, qok := statusOf(set, "queue")
+		a, aok := statusOf(set, "api")
+		return qok && aok && q.State == StateStopped && a.State == StateStopped &&
+			!processAlive(queuePID.PID) && !processAlive(apiPID.PID)
+	})
+	for _, name := range []string{"queue", "api"} {
+		waitEvent(t, logs, name+" anchor stop", func(ev Event) bool {
+			return ev.Kind == EventStop && ev.Service == name && ev.Reason == ReasonAnchor
+		})
+	}
+}
+
+func TestFollowerRestartsWithBackoffAndGivesUp(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	logs := &eventLog{}
+	web := testService(helperRun(), "web", "", time.Hour)
+	web.Idle = config.IdleSetting{Never: true}
+	crasher := testService("exit 3", "", "web", time.Minute)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web, "crasher": crasher},
+		PublicPorts:  map[string]uint16{"web": webPort},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	_ = getBody(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort))))
+	firstExit := waitEvent(t, logs, "the first crasher exit", func(ev Event) bool {
+		return ev.Kind == EventExit && ev.Service == "crasher"
+	})
+	if !firstExit.Unexpected || firstExit.ExitCode != 3 {
+		t.Fatalf("first exit event = %+v; want unexpected exit code 3", firstExit)
+	}
+	firstAt := time.Now()
+	second := waitEvent(t, logs, "the second crasher exit", func(ev Event) bool {
+		return ev.Kind == EventExit && ev.Service == "crasher"
+	})
+	if second.Kind != EventExit {
+		t.Fatal("unreachable")
+	}
+	waitFor(t, "a restart after the first backoff", func() bool {
+		st, ok := statusOf(set, "crasher")
+		return ok && st.Restarts >= 1
+	})
+	elapsed := time.Since(firstAt)
+	if elapsed < 800*time.Millisecond {
+		t.Fatalf("the first restart came after %s; want about 1s", elapsed)
+	}
+	waitEvent(t, logs, "the give-up error", func(ev Event) bool {
+		return ev.Kind == EventError && ev.Service == "crasher"
+	})
+	exits := 0
+	for _, ev := range logs.all() {
+		if ev.Kind == EventExit && ev.Service == "crasher" {
+			exits++
+		}
+	}
+	if exits != maxFailures {
+		t.Fatalf("crasher exited %d times; want %d before giving up", exits, maxFailures)
+	}
+	st, ok := statusOf(set, "crasher")
+	if !ok || st.State != StateStopped || st.Restarts != maxFailures-1 {
+		t.Fatalf("crasher status after give-up = %+v, ok=%v", st, ok)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	after := 0
+	for _, ev := range logs.all() {
+		if ev.Kind == EventExit && ev.Service == "crasher" {
+			after++
+		}
+	}
+	if after != exits {
+		t.Fatalf("crasher kept restarting after giving up: exits %d -> %d", exits, after)
+	}
+}
+
+func TestReconcileAddsRemovesAndRestartsChangedServices(t *testing.T) {
+	root := t.TempDir()
+	webPort := freePort(t)
+	apiPort := freePort(t)
+	apiPort2 := freePort(t)
+	logDir := filepath.Join(root, "logs")
+	logs := &eventLog{}
+	body := "one"
+	envFunc := func(context.Context, string) ([]string, error) {
+		return helperEnv(body)(context.Background(), "")
+	}
+	web := testService(helperRun(), "web", "", time.Hour)
+	web.Idle = config.IdleSetting{Never: true}
+	web.Env = map[string]string{"SERVICE_BODY": "one"}
+	spec := SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": webPort},
+		EnvFunc:      envFunc,
+		LogDir:       logDir,
+		OnEvent:      logs.add,
+	}
+	set := newTestSet(t, spec, nil)
+	webAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort)))
+	if got := getBody(t, webAddr); got != "one" {
+		t.Fatalf("web body = %q; want one", got)
+	}
+	first, _ := statusOf(set, "web")
+	if err := set.Reconcile(spec); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if st, _ := statusOf(set, "web"); st.PID != first.PID || st.State != StateRunning {
+		t.Fatalf("an unchanged reconcile restarted web: before=%+v after=%+v", first, st)
+	}
+
+	body = "two"
+	web.Env = map[string]string{"SERVICE_BODY": "two"}
+	api := testService(helperRun(), "api", "", time.Hour)
+	api.Idle = config.IdleSetting{Never: true}
+	spec.Services = map[string]config.ServiceConfig{"web": web, "api": api}
+	spec.PublicPorts = map[string]uint16{"web": webPort, "api": apiPort}
+	if err := set.Reconcile(spec); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "web to restart with its changed env", func() bool {
+		st, ok := statusOf(set, "web")
+		return ok && st.State == StateRunning && st.PID != first.PID
+	})
+	if got := getBody(t, webAddr); got != "two" {
+		t.Fatalf("web body after env change = %q; want two", got)
+	}
+	apiAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(apiPort)))
+	if got := getBody(t, apiAddr); got != "two" {
+		t.Fatalf("new api body = %q; want two", got)
+	}
+	waitFor(t, "api to run", func() bool {
+		st, ok := statusOf(set, "api")
+		return ok && st.State == StateRunning
+	})
+
+	spec.PublicPorts["api"] = apiPort2
+	if err := set.Reconcile(spec); err != nil {
+		t.Fatal(err)
+	}
+	apiAddr2 := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(apiPort2)))
+	waitFor(t, "the api listener to move to its new port", func() bool { return portClosed(apiAddr) })
+	if got := getBody(t, apiAddr2); got != "two" {
+		t.Fatalf("api body on the new public port = %q; want two", got)
+	}
+
+	delete(spec.Services, "web")
+	if err := set.Reconcile(spec); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := statusOf(set, "web"); ok {
+		t.Fatal("the removed service is still in Snapshot")
+	}
+	if !portClosed(webAddr) {
+		t.Fatal("the removed service's public port still accepts connections")
+	}
+	waitFor(t, "the removed service process to exit", func() bool { return !processAlive(first.PID) })
+	waitEvent(t, logs, "reload stop", func(ev Event) bool {
+		return ev.Kind == EventStop && ev.Service == "web" && ev.Reason == ReasonReload
+	})
+}
+
+func TestLogRotatesBeforeStart(t *testing.T) {
+	root := t.TempDir()
+	logDir := filepath.Join(root, "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logDir, "web.log")
+	if err := os.WriteFile(logPath, make([]byte, logMaxBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath+".1", []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	web := testService(`echo started; `+helperRun(), "web", "", time.Hour)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       logDir,
+	}, nil)
+	if got := getBody(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))); got != "body" {
+		t.Fatalf("body = %q", got)
+	}
+	fi, err := os.Stat(logPath + ".1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() <= logMaxBytes {
+		t.Fatalf("rotated log size = %d; want the old large file", fi.Size())
+	}
+	waitFor(t, "the new log to carry the service output", func() bool {
+		raw, err := os.ReadFile(logPath)
+		return err == nil && strings.Contains(string(raw), "started")
+	})
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := statusOf(set, "web"); st.State != StateRunning {
+		t.Fatalf("state = %s; want running", st.State)
+	}
+}
+
+func TestPidfileLifecycleAndRestartAfterCrash(t *testing.T) {
+	root := t.TempDir()
+	logDir := filepath.Join(root, "logs")
+	port := freePort(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	logs := &eventLog{}
+	web := testService(helperRun(), "web", "", time.Hour)
+	web.Idle = config.IdleSetting{Never: true}
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       logDir,
+	}, logs)
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("body = %q", got)
+	}
+	st, _ := statusOf(set, "web")
+	pidPath := filepath.Join(logDir, "web.pid")
+	raw, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) != 2 {
+		t.Fatalf("pidfile = %q; want two fields", raw)
+	}
+	pgid, err := strconv.Atoi(fields[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	startWant, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := st.PID
+	if pgid != pid {
+		t.Fatalf("pidfile pgid = %d; want running pid %d", pgid, pid)
+	}
+	startGot, err := procgroup.StartTime(pgid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if startGot != startWant {
+		t.Fatalf("pidfile start time = %d; want %d", startWant, startGot)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitEvent(t, logs, "unexpected exit", func(ev Event) bool {
+		return ev.Kind == EventExit && ev.Service == "web" && ev.Unexpected
+	})
+	waitFor(t, "the crashed service to read stopped", func() bool {
+		st, ok := statusOf(set, "web")
+		return ok && st.State == StateStopped && !processAlive(pid)
+	})
+	if _, err := os.Stat(pidPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pidfile must be gone after the crash, stat err = %v", err)
+	}
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("body after reconnect = %q", got)
+	}
+	waitFor(t, "a fresh process after the crash", func() bool {
+		st, ok := statusOf(set, "web")
+		return ok && st.State == StateRunning && st.PID != pid
+	})
+}
+
+func TestStopRemovesPidfileAndKeepsListener(t *testing.T) {
+	root := t.TempDir()
+	logDir := filepath.Join(root, "logs")
+	port := freePort(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	logs := &eventLog{}
+	web := testService(helperRun(), "web", "", time.Hour)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       logDir,
+	}, logs)
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("body = %q", got)
+	}
+	st, _ := statusOf(set, "web")
+	if err := set.Stop(t.Context(), "web"); err != nil {
+		t.Fatal(err)
+	}
+	if processAlive(st.PID) {
+		t.Fatal("Stop left the process alive")
+	}
+	if _, err := os.Stat(filepath.Join(logDir, "web.pid")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pidfile must be gone after Stop, stat err = %v", err)
+	}
+	waitEvent(t, logs, "requested stop", func(ev Event) bool {
+		return ev.Kind == EventStop && ev.Service == "web" && ev.Reason == ReasonRequested
+	})
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("the listener must start the service again, body = %q", got)
+	}
+}
+
+func TestBlockedPortIsRetriedAfterTheSquatterExits(t *testing.T) {
+	root := t.TempDir()
+	port := freePort(t)
+	squatter, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &eventLog{}
+	web := testService(helperRun(), "web", "", time.Hour)
+	spec := SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       filepath.Join(root, "logs"),
+		OnEvent:      logs.add,
+	}
+	set := newTestSet(t, spec, nil)
+	st, ok := statusOf(set, "web")
+	if !ok || st.State != StateBlocked || st.Error == "" {
+		t.Fatalf("blocked status = %+v, ok=%v", st, ok)
+	}
+	if !logs.has(func(ev Event) bool { return ev.Kind == EventError && ev.Service == "web" }) {
+		t.Fatal("the blocked bind did not emit service:error")
+	}
+	_ = squatter.Close()
+	if err := set.Reconcile(spec); err != nil {
+		t.Fatal(err)
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	if got := getBody(t, addr); got != "body" {
+		t.Fatalf("body after the port became free = %q", got)
+	}
+}
+
+func TestUpRetriesABlockedPort(t *testing.T) {
+	root := t.TempDir()
+	port := freePort(t)
+	squatter, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := testService(helperRun(), "web", "", time.Hour)
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web},
+		PublicPorts:  map[string]uint16{"web": port},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       filepath.Join(root, "logs"),
+	}, nil)
+	_ = squatter.Close()
+	if err := set.Up(t.Context(), "web"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the retried service to run", func() bool {
+		st, ok := statusOf(set, "web")
+		return ok && st.State == StateRunning
+	})
+}
+
+func TestSweepOrphansKillsOnlyAMatchingStartTime(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	matching, err := procgroup.Start(procgroup.Spec{Shell: "sleep 300", Dir: root, Env: os.Environ()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = matching.Stop(ctx, 100*time.Millisecond)
+	})
+	other, err := procgroup.Start(procgroup.Spec{Shell: "sleep 300", Dir: root, Env: os.Environ()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = other.Stop(ctx, 100*time.Millisecond)
+	})
+	startMatching, err := procgroup.StartTime(matching.PID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startOther, err := procgroup.StartTime(other.PID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchPath := filepath.Join(dir, "match.pid")
+	otherPath := filepath.Join(dir, "other.pid")
+	if err := writePidfile(matchPath, matching.PID(), startMatching); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePidfile(otherPath, other.PID(), startOther+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweepOrphans(t.Context(), root, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the matching orphan to die", func() bool { return !procgroup.Alive(matching.PID()) })
+	if !procgroup.Alive(other.PID()) {
+		t.Fatal("the sweep killed a process whose start time did not match")
+	}
+	for _, path := range []string{matchPath, otherPath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("pidfile %s not removed, stat err = %v", path, err)
+		}
+	}
+}
+
+func TestSweepOrphansKillsAGroupThatIgnoresTermAfterTheGrace(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "2")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(root, "ready")
+	group, err := procgroup.Start(procgroup.Spec{Shell: "trap '' TERM; touch " + ready + "; sleep 300", Dir: root, Env: os.Environ()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = group.Stop(ctx, 100*time.Millisecond)
+	})
+	waitFor(t, "the trap to install", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
+	start, err := procgroup.StartTime(group.PID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "stubborn.pid")
+	if err := writePidfile(path, group.PID(), start); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if err := sweepOrphans(t.Context(), root, 150*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed < 140*time.Millisecond {
+		t.Fatalf("the sweep returned after %s, before the grace period", elapsed)
+	}
+	waitFor(t, "the stubborn group to die", func() bool { return !procgroup.Alive(group.PID()) })
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pidfile not removed, stat err = %v", err)
+	}
+}
+
+func TestNewSetRejectsBadDefinitions(t *testing.T) {
+	root := t.TempDir()
+	base := SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		LogDir:       filepath.Join(root, "logs"),
+		EnvFunc:      helperEnv("x"),
+		PublicPorts:  map[string]uint16{"web": 12345},
+	}
+	bad := []struct {
+		name string
+		svc  map[string]config.ServiceConfig
+	}{
+		{"unknown with", map[string]config.ServiceConfig{"a": testService("true", "", "missing", time.Minute)}},
+		{"cycle", map[string]config.ServiceConfig{
+			"a": testService("true", "web", "b", time.Minute),
+			"b": testService("true", "", "a", time.Minute),
+		}},
+		{"no port in chain", map[string]config.ServiceConfig{
+			"a": testService("true", "", "b", time.Minute),
+			"b": testService("true", "", "", time.Minute),
+		}},
+		{"bad cwd", map[string]config.ServiceConfig{"a": testService("true", "web", "", time.Minute)}},
+	}
+	bad[3].svc["a"] = func() config.ServiceConfig {
+		c := testService("true", "web", "", time.Minute)
+		c.Cwd = "../outside"
+		return c
+	}()
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := base
+			spec.Services = tc.svc
+			if _, err := NewSet(spec); err == nil {
+				t.Fatal("NewSet accepted an invalid definition")
+			}
+		})
+	}
+}

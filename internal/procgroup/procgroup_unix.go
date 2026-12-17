@@ -5,6 +5,7 @@ package procgroup
 import (
 	"errors"
 	"fmt"
+	"os"
 	"syscall"
 )
 
@@ -18,4 +19,10 @@ func Signal(pgid int, sig syscall.Signal) error {
 func Alive(pgid int) bool {
 	err := syscall.Kill(-pgid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// ProcessGone reports whether err from a process probe means the
+// process no longer exists.
+func ProcessGone(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }

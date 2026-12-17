@@ -344,14 +344,17 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) error 
 	}
 	var loadErrs []error
 	var reload []store.ActiveWorktree
+	cfgs := map[int64]config.Config{}
 	for _, wt := range wts {
 		if wt.RepoPath != repoPath {
 			continue
 		}
-		if _, err := resolve.LoadResolvedForWorktree(repoPath, wt.WorktreePath); err != nil {
+		cfg, err := resolve.LoadResolvedForWorktree(repoPath, wt.WorktreePath)
+		if err != nil {
 			loadErrs = append(loadErrs, fmt.Errorf("config reload of %s kept its running watcher: %w", wt.WorktreePath, err))
 			continue
 		}
+		cfgs[wt.ID] = cfg
 		cr.st.UnregisterWtWatcher(wt.WorktreePath)
 		reload = append(reload, wt)
 	}
@@ -361,6 +364,12 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) error 
 	}
 	if err := StartWorktreeWatchers(ctx, cr.st, reload); err != nil {
 		loadErrs = append(loadErrs, fmt.Errorf("config reload of %s: %w", repoPath, err))
+	}
+	for _, wt := range reload {
+		cfg := cfgs[wt.ID]
+		if err := cr.st.ensureServicesForActive(ctx, wt, &cfg); err != nil {
+			loadErrs = append(loadErrs, fmt.Errorf("config reload of %s: %w", wt.WorktreePath, err))
+		}
 	}
 	return errors.Join(loadErrs...)
 }

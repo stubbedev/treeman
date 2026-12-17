@@ -8,6 +8,6 @@ declare -A E2E_BATCHES=(
     [watcher]="autofetch branchscoped deltawatch headwatcher hook_cwd lifecycle main_worktree main_worktree_db oncheckout onfilechange onfilechange_redis watcher"
     [features]="clones_auto coldbuild_siblings compression ctrrestart extras fanout log_level logs misc patches poolmax race recover retention sighup snapshot_gc switchback teardown worktrees_root"
     [cli]="cli cli_engine cli_surface db_query mcp mcp_write mongo_dump"
-    [lite]="cli_surface logs notifications file_engine"
+    [lite]="cli_surface logs notifications file_engine services"
 )
 E2E_ORDER=(engines fw1 fw2 matrix watcher features cli)

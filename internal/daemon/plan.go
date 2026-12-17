@@ -286,6 +286,7 @@ func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if err := runTriggerActions(ctx, st, hooks.Ready, &id.cfg, id.hookTarget(task), task.InheritedEnv); err != nil {
 		return nil, err
 	}
+	st.restartServices(ctx, task.WorktreePath)
 	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
 }
 
@@ -327,6 +328,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		id.hookTarget(task), task.InheritedEnv); err != nil {
 		return nil, err
 	}
+	st.restartServices(ctx, task.WorktreePath)
 	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
 }
 

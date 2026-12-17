@@ -31,6 +31,13 @@ const (
 	EvtHooksStart = "hooks:start"
 	EvtHooksEnd   = "hooks:end"
 
+	// services: on-demand service supervision
+	EvtServiceStart = "service:start"
+	EvtServiceReady = "service:ready"
+	EvtServiceStop  = "service:stop"
+	EvtServiceExit  = "service:exit"
+	EvtServiceError = "service:error"
+
 	// stores — prepare pipeline
 	EvtPrepareStart               = "prepare:start"
 	EvtPreparePhase               = "prepare:phase"
