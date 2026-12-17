@@ -10,8 +10,12 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/db/s3"
+	enginepkg "github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/schema"
+	"github.com/stubbedev/treeman/internal/slug"
+	"github.com/stubbedev/treeman/internal/template"
 )
 
 func renderDetected(dir string) string {
@@ -404,6 +408,48 @@ func TestAppendEngines(t *testing.T) {
 	// Unknown engines are rejected with the known list.
 	if err := AppendEngines(path, []string{"oracle"}); err == nil || !strings.Contains(err.Error(), "oracle") {
 		t.Errorf("unknown engine should be rejected, got %v", err)
+	}
+}
+
+// TestEveryEngineScaffoldValidates runs `init --engine` for every
+// engine in a repo with a short and with a long, bucket-hostile name:
+// each scaffold must load and validate, and an S3 store's name must
+// render a valid bucket even for the longest slug.
+func TestEveryEngineScaffoldValidates(t *testing.T) {
+	longestSlug := template.FromSlug(slug.Slug{Value: strings.Repeat("a", slug.MaxLen-9) + "_0123abcd"}, slug.DefaultRedisDBRange())
+	for _, repo := range []string{"ab", "My_Very.Long--Repository Name_that_keeps_going_well_past_a_bucket_name"} {
+		for _, eng := range enginepkg.Known {
+			t.Run(repo+"/"+eng, func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), repo)
+				path := filepath.Join(dir, ".treeman.yaml")
+				writeFile(t, path, "worktrees:\n  root: .worktrees\n")
+				if err := AppendEngines(path, []string{eng}); err != nil {
+					t.Fatalf("AppendEngines: %v", err)
+				}
+				body, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg, err := config.Parse(body, path)
+				if err != nil {
+					t.Fatalf("scaffold does not load: %v\n%s", err, body)
+				}
+				if err := cfg.Validate(); err != nil {
+					t.Fatalf("scaffold does not validate: %v\n%s", err, body)
+				}
+				fam, _ := enginepkg.Canonical(eng)
+				if fam != enginepkg.FamilyS3 {
+					return
+				}
+				bucket, err := template.Render(cfg.Stores[string(fam)].Name, longestSlug)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s3.ValidateBucketName(bucket); err != nil {
+					t.Fatalf("scaffolded bucket: %v", err)
+				}
+			})
+		}
 	}
 }
 

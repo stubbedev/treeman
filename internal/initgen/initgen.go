@@ -25,6 +25,7 @@ import (
 	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/migrations/framework"
 	"github.com/stubbedev/treeman/internal/schema"
+	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/yamlpatch"
 )
 
@@ -133,10 +134,15 @@ func storeID(fam enginepkg.Family) string {
 // engineEntry builds one stores: entry for `engine`. The shape
 // follows the template path in RenderTemplate: name-scoped engines
 // (mysql/postgres/mongo) get a name + workers; prefix-scoped engines
-// (redis/es/s3) get a name alone. The spare-capable families also
-// scaffold prewarm, where the knob is valid.
+// (redis/es/s3) get a name alone, a bucket name for S3. The
+// spare-capable families also scaffold prewarm, where the knob is
+// valid.
 func engineEntry(name, engine string, fam enginepkg.Family) *yaml.Node {
 	db := mapNode("engine", scalar(engine))
+	if fam == enginepkg.FamilyS3 {
+		mapSet(db, "name", scalar(bucketName(name)))
+		return db
+	}
 	if fam.Scope() == enginepkg.ScopePrefix {
 		mapSet(db, "name", scalar(name+"_{slug}:"))
 		return db
@@ -145,6 +151,41 @@ func engineEntry(name, engine string, fam enginepkg.Family) *yaml.Node {
 	mapSet(db, "workers", scalar("auto"))
 	scaffoldPrewarm(db, fam)
 	return db
+}
+
+// bucketName is the name template of a scaffolded S3 store: the repo
+// name in the characters a bucket allows, then `-{slug_dash}`. A short
+// repo name is padded so the literal prefix reaches
+// config.MinS3LiteralPrefix, and a long one is cut so the longest slug
+// still fits a bucket name.
+func bucketName(repo string) string {
+	literal := bucketSafe(repo)
+	if len(literal)+1 < config.MinS3LiteralPrefix {
+		literal = strings.TrimPrefix(literal+"-bucket", "-")
+	}
+	maxLiteral := config.MaxS3BucketNameLen - slug.MaxLen - 1
+	literal = strings.TrimRight(literal[:min(len(literal), maxLiteral)], "-")
+	return literal + "-{slug_dash}"
+}
+
+// bucketSafe lowercases s and turns every run of characters a bucket
+// name does not allow into one hyphen, trimmed from both ends.
+func bucketSafe(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	dash := false
+	for _, r := range strings.ToLower(s) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+			dash = false
+			continue
+		}
+		if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
 }
 
 // testingName is the name template of the scaffolded test store.

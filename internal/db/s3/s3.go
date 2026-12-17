@@ -805,7 +805,7 @@ func eqStrPtr(a, b *string) bool {
 // like "dev" or "test" would reap unrelated buckets. Callers should
 // also enforce this at config-load time on the literal portion of
 // the store `name` (everything before the first template token).
-const MinDropPrefixLen = 6
+const MinDropPrefixLen = config.MinS3LiteralPrefix
 
 // listConcurrency is the number of prefix-shard workers walkShards runs
 // in parallel — each lists one "/"-delimited prefix at a time and
@@ -862,8 +862,8 @@ var (
 // treeman error instead of a downstream `InvalidBucketName` from
 // CreateBucket.
 func ValidateBucketName(name string) error {
-	if n := len(name); n < 3 || n > 63 {
-		return fmt.Errorf("bucket name %q: length %d, must be 3-63 chars", name, n)
+	if n := len(name); n < 3 || n > config.MaxS3BucketNameLen {
+		return fmt.Errorf("bucket name %q: length %d, must be 3-%d chars", name, n, config.MaxS3BucketNameLen)
 	}
 	if !bucketNameRE.MatchString(name) {
 		return fmt.Errorf(

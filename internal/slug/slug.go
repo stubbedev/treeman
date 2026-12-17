@@ -101,13 +101,17 @@ func (s Slug) RedisIndices(window RedisDBRange) (queueDB, cacheDB uint8) {
 	return
 }
 
+// MaxLen is the longest slug: every engine's name template must fit
+// one inside its identifier budget.
+const MaxLen = 32
+
 var slugRe = regexp.MustCompile(`^[a-z0-9_]+_[0-9a-f]{8}$`)
 
 func Parse(v string) (Slug, error) {
-	if len(v) > 32 || !slugRe.MatchString(v) {
+	if len(v) > MaxLen || !slugRe.MatchString(v) {
 		return Slug{}, fmt.Errorf(
-			"invalid slug %q: want at most 32 lowercase letters, digits and underscores ending in _<8 hex digits>, like wt_65bee91d",
-			v,
+			"invalid slug %q: want at most %d lowercase letters, digits and underscores ending in _<8 hex digits>, like wt_65bee91d",
+			v, MaxLen,
 		)
 	}
 	return Slug{Value: v}, nil
@@ -196,10 +200,10 @@ func tag(s string) string {
 // can't collide two distinct inputs.
 func composeTicket(readable, tag string) string {
 	out := readable + "_" + tag
-	if len(out) <= 32 {
+	if len(out) <= MaxLen {
 		return out
 	}
-	keep := max(32-1-len(tag), 1)
+	keep := max(MaxLen-1-len(tag), 1)
 	return strings.TrimRight(readable[:keep], "_") + "_" + tag
 }
 

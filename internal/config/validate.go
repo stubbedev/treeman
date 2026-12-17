@@ -381,6 +381,14 @@ func (d StoreConfig) validateS3(path string) error {
 	return nil
 }
 
+const (
+	// MinS3LiteralPrefix is the shortest literal an S3 store's name may
+	// start with, and the shortest prefix teardown drops buckets by.
+	MinS3LiteralPrefix = 6
+	// MaxS3BucketNameLen is the longest name S3 accepts for a bucket.
+	MaxS3BucketNameLen = 63
+)
+
 // validateS3Name enforces a non-trivial literal prefix (everything
 // before the first `{` template token) on a bucket name template.
 // Teardown matches buckets by literal prefix across the whole AWS
@@ -388,14 +396,13 @@ func (d StoreConfig) validateS3(path string) error {
 // Mirrors the runtime guard in s3.Driver.DropMatching.
 func validateS3Name(path, tmpl string) error {
 	literal, _, _ := strings.Cut(tmpl, "{")
-	const minLiteral = 6
-	if len(literal) < minLiteral {
+	if len(literal) < MinS3LiteralPrefix {
 		return fmt.Errorf(
 			"%s: literal portion %q is too short (%d < %d) — S3 buckets share an account-wide namespace; use a project-specific literal like \"myapp-{slug}\" so teardown can't reap unrelated buckets",
 			path,
 			literal,
 			len(literal),
-			minLiteral,
+			MinS3LiteralPrefix,
 		)
 	}
 	return nil
