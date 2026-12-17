@@ -71,7 +71,7 @@ hooks:
 	if _, err := daemon.EnrollMainWorktree(context.Background(), state, repoRoot); err != nil {
 		t.Fatalf("enroll: %v", err)
 	}
-	if err := daemon.ResumeWorktreeWatcher(context.Background(), state, repoRoot, repoRoot); err != nil {
+	if err := daemon.StartWorktreeWatcher(context.Background(), state, repoRoot, repoRoot); err != nil {
 		t.Fatalf("resume wt watcher: %v", err)
 	}
 	time.Sleep(500 * time.Millisecond) // let HEAD watcher seed
@@ -181,7 +181,7 @@ hooks:
 			if _, err := daemon.EnrollMainWorktree(context.Background(), state, repoRoot); err != nil {
 				t.Fatalf("enroll: %v", err)
 			}
-			if err := daemon.ResumeWorktreeWatcher(context.Background(), state, repoRoot, repoRoot); err != nil {
+			if err := daemon.StartWorktreeWatcher(context.Background(), state, repoRoot, repoRoot); err != nil {
 				t.Fatalf("resume wt watcher: %v", err)
 			}
 			time.Sleep(500 * time.Millisecond) // fsnotify subscribe + HEAD seed
@@ -266,7 +266,7 @@ hooks:
 	if _, err := daemon.EnrollMainWorktree(context.Background(), state, repoRoot); err != nil {
 		t.Fatalf("enroll: %v", err)
 	}
-	if err := daemon.ResumeWorktreeWatcher(context.Background(), state, repoRoot, repoRoot); err != nil {
+	if err := daemon.StartWorktreeWatcher(context.Background(), state, repoRoot, repoRoot); err != nil {
 		t.Fatalf("resume wt watcher: %v", err)
 	}
 	time.Sleep(500 * time.Millisecond)

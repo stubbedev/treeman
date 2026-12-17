@@ -51,6 +51,7 @@ type finalizeFixture struct {
 
 func newFinalizeFixture(t *testing.T) finalizeFixture {
 	t.Helper()
+	withoutDaemon(t)
 	ctx := context.Background()
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "tm.db"))

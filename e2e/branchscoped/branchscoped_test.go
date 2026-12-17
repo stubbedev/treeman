@@ -329,7 +329,7 @@ databases:
 	}
 	mainWtID := mainRow.ID
 
-	if err := daemon.ResumeWorktreeWatcher(ctx, state, repoRoot, repoRoot); err != nil {
+	if err := daemon.StartWorktreeWatcher(ctx, state, repoRoot, repoRoot); err != nil {
 		t.Fatalf("resume wt watcher: %v", err)
 	}
 	time.Sleep(700 * time.Millisecond) // let HEAD watcher seed lastSeen

@@ -31,6 +31,24 @@ func DispatchTeardown(ctx context.Context, repoRoot, wtPath string, force bool, 
 		"teardown + DB teardown + git remove detached to daemon — follow with `treeman logs tail --follow`", sink)
 }
 
+// startDaemonWatchers asks a running daemon to start the watchers of
+// the worktree at wtPath, so one set up in this process watches its
+// inputs at once. Without a running daemon there is nothing to do: the
+// daemon starts every worktree's watchers from the store at boot.
+func startDaemonWatchers(ctx context.Context, repoRoot, wtPath string) error {
+	resp, err := rpc.Call(ctx, rpc.WatcherStart(repoRoot, wtPath))
+	if errors.Is(err, rpc.ErrDaemonUnreachable) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ask the daemon to watch the inputs of %s: %w", wtPath, err)
+	}
+	if resp.Kind == rpc.KindError {
+		return fmt.Errorf("ask the daemon to watch the inputs of %s: %s", wtPath, resp.Message)
+	}
+	return nil
+}
+
 // CallWithStart issues an RPC and, on a connection failure, starts the
 // daemon once and retries. This is the single home of the "autostart
 // treemand" policy — CLI and MCP both route their plan submissions

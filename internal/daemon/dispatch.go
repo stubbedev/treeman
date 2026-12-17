@@ -136,13 +136,17 @@ func handleWatcherList(st *State) rpc.Response {
 	return rpc.Response{Kind: rpc.KindWatcherList, Repos: out}
 }
 
-// handleWatcherStart validates args and spins up the per-repo watcher.
+// handleWatcherStart starts the watchers of one worktree.
 func handleWatcherStart(ctx context.Context, st *State, req rpc.Request) rpc.Response {
-	if req.WatcherStart == nil {
+	args := req.WatcherStart
+	if args == nil {
 		return errResp("watcher_start: missing args")
 	}
-	if err := startRepoWatcher(ctx, st, req.WatcherStart.RepoPath); err != nil {
-		return errResp(err.Error())
+	if args.RepoPath == "" {
+		return errResp("watcher_start: empty repo_path")
+	}
+	if err := StartWorktreeWatcher(ctx, st, args.RepoPath, args.WorktreePath); err != nil {
+		return errResp(fmt.Sprintf("watcher_start of %s: %v", args.WorktreePath, err))
 	}
 	return rpc.Response{Kind: rpc.KindOk}
 }
@@ -626,15 +630,15 @@ func listWorktreePaths(ctx context.Context, st *State, repoPath string) ([]strin
 
 // ResumeRepoWatcher is the public boot-time entrypoint; daemon main
 // loops over `ListRepoPaths` and calls this. Delegates to the same
-// path the WatcherStart RPC uses.
+// path config reload uses.
 func ResumeRepoWatcher(ctx context.Context, st *State, repoPath string) error {
 	return startRepoWatcher(ctx, st, repoPath)
 }
 
-// ResumeWorktreeWatcher starts the watchers of one live worktree: its
+// StartWorktreeWatcher starts the watchers of one live worktree: its
 // HEAD watcher, and its inputs watcher when it is set up. No-op for
 // the watchers already registered.
-func ResumeWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath string) error {
+func StartWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath string) error {
 	if err := startHeadWatcher(ctx, st, repoPath, wtPath); err != nil {
 		return err
 	}

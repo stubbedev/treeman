@@ -111,8 +111,8 @@ func startWatcher(t *testing.T, repoRoot string) {
 	if state == nil {
 		t.Fatal("startWatcher needs runFinalize first")
 	}
-	if err := daemon.ResumeWorktreeWatcher(context.Background(), state, repoRoot, repoRoot); err != nil {
-		t.Fatalf("ResumeWorktreeWatcher: %v", err)
+	if err := daemon.StartWorktreeWatcher(context.Background(), state, repoRoot, repoRoot); err != nil {
+		t.Fatalf("StartWorktreeWatcher: %v", err)
 	}
 }
 

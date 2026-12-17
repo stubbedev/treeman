@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 const inputsDir = "db/migrations"
@@ -140,6 +141,36 @@ func rePrepareEnded(t *testing.T, st *State, wtID, startID int64) bool {
 	}
 	state, _ := store.DeriveWorktreeState(last)
 	return last.ID > startID && state == store.StateReady
+}
+
+func TestWatcherStartRequestStartsTheWatchersOfOneWorktree(t *testing.T) {
+	r := newLazyRepo(t)
+	dormant, _ := r.addWorktree(t, "dormant")
+	setUp, setUpID := r.addWorktree(t, "setup")
+	if err := r.st.Store.MarkWorktreeSetUp(t.Context(), setUpID); err != nil {
+		t.Fatal(err)
+	}
+	for _, wtPath := range []string{dormant, setUp} {
+		resp := Dispatch(t.Context(), r.st, make(chan struct{}, 1), rpc.WatcherStart(r.repo, wtPath))
+		if resp.Kind != rpc.KindOk {
+			t.Fatalf("watcher_start of %s = %+v", wtPath, resp)
+		}
+	}
+	assertWatchers(t, r.st, dormant, false)
+	assertWatchers(t, r.st, setUp, true)
+}
+
+func TestWatcherStartRequestRefusesMissingPaths(t *testing.T) {
+	st := newTestState(t)
+	for _, req := range []rpc.Request{
+		{Method: rpc.MethodWatcherStart},
+		rpc.WatcherStart("", "/wt"),
+		rpc.WatcherStart("/repo", ""),
+	} {
+		if resp := Dispatch(t.Context(), st, make(chan struct{}, 1), req); resp.Kind != rpc.KindError {
+			t.Errorf("watcher_start %+v = %+v, want an error", req.WatcherStart, resp)
+		}
+	}
 }
 
 func TestConfigReloadKeepsTheDormantWorktreesOffTheirInputs(t *testing.T) {

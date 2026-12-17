@@ -173,8 +173,8 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	daemon.SweepStalePreparing(ctx, st)
 
 	// Auto-resume per-repo watchers on boot. Each known repo gets
-	// its watchers re-spawned via the same path the
-	// watcher_start RPC takes. Failures per-repo are logged + skipped
+	// its watchers re-spawned via the same path config reload
+	// takes. Failures per-repo are logged + skipped
 	// — a missing or moved repo dir shouldn't abort daemon startup.
 	//
 	// Parallelised with a bounded worker pool: each repo load reads
@@ -309,7 +309,7 @@ func drainInFlight(st *daemon.State) {
 const shutdownDrainTimeout = 30 * time.Second
 
 // resumeRepoWatchers re-spawns per-repo watchers on boot via the same
-// path the watcher_start RPC takes. Failures per-repo are logged +
+// path config reload takes. Failures per-repo are logged +
 // skipped — a missing or moved repo dir shouldn't abort startup.
 func resumeRepoWatchers(ctx context.Context, st *daemon.State, repoPaths []string) {
 	parallelFor(repoPaths, 8, func(p string) {

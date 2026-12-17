@@ -48,7 +48,6 @@ The `kind` field on every response.
 | `pong` | `rpc.KindPong` |  |
 | `status` | `rpc.KindStatus` |  |
 | `repo_registered` | `rpc.KindRepoRegistered` |  |
-| `watcher_started` | `rpc.KindWatcherStarted` |  |
 | `watcher_stopped` | `rpc.KindWatcherStopped` |  |
 | `watcher_list` | `rpc.KindWatcherList` |  |
 | `worktree_list` | `rpc.KindWorktreeList` |  |

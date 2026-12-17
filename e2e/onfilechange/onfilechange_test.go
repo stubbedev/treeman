@@ -111,8 +111,8 @@ hooks:
 	}
 
 	// Spin up the per-worktree watchers (HEAD + FS).
-	if err := daemon.ResumeWorktreeWatcher(ctx, state, repoRoot, repoRoot); err != nil {
-		t.Fatalf("ResumeWorktreeWatcher: %v", err)
+	if err := daemon.StartWorktreeWatcher(ctx, state, repoRoot, repoRoot); err != nil {
+		t.Fatalf("StartWorktreeWatcher: %v", err)
 	}
 	time.Sleep(500 * time.Millisecond) // let fsnotify subscribe
 

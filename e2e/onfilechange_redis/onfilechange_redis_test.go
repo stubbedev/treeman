@@ -91,8 +91,8 @@ hooks:
 	if err := daemon.FinalizeWorktree(ctx, state, repoRoot, repoRoot, env, false); err != nil {
 		t.Fatalf("initial finalize: %v", err)
 	}
-	if err := daemon.ResumeWorktreeWatcher(ctx, state, repoRoot, repoRoot); err != nil {
-		t.Fatalf("ResumeWorktreeWatcher: %v", err)
+	if err := daemon.StartWorktreeWatcher(ctx, state, repoRoot, repoRoot); err != nil {
+		t.Fatalf("StartWorktreeWatcher: %v", err)
 	}
 	time.Sleep(500 * time.Millisecond) // let fsnotify subscribe
 

@@ -228,15 +228,28 @@ type RepoRegisterArgs struct {
 	Name string `json:"name"`
 }
 
-// WatcherStartArgs / WatcherStopArgs — control the per-repo watcher.
+// WatcherStartArgs starts the watchers of one worktree: its HEAD
+// watcher, and its inputs watcher when it is set up. A process that
+// sets a worktree up outside the daemon sends it.
+// WatcherStopArgs stops the per-repo watcher.
 type (
 	WatcherStartArgs struct {
-		RepoPath string `json:"repo_path"`
+		RepoPath     string `json:"repo_path"`
+		WorktreePath string `json:"worktree_path"`
 	}
 	WatcherStopArgs struct {
 		RepoPath string `json:"repo_path"`
 	}
 )
+
+// WatcherStart is the request that starts the watchers of the
+// worktree at worktreePath in the repo at repoPath.
+func WatcherStart(repoPath, worktreePath string) Request {
+	return Request{
+		Method:       MethodWatcherStart,
+		WatcherStart: &WatcherStartArgs{RepoPath: repoPath, WorktreePath: worktreePath},
+	}
+}
 
 // WorktreeListArgs — list the watched linked-worktrees for a repo.
 type WorktreeListArgs struct {
@@ -511,7 +524,6 @@ const (
 	KindPong           = "pong"
 	KindStatus         = "status"
 	KindRepoRegistered = "repo_registered"
-	KindWatcherStarted = "watcher_started"
 	KindWatcherStopped = "watcher_stopped"
 	KindWatcherList    = "watcher_list"
 	KindWorktreeList   = "worktree_list"

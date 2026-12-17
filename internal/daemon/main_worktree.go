@@ -17,7 +17,7 @@ import (
 //
 //   - enabled=true  → upsert a worktrees row with is_main=1, current
 //     branch, branch-aware slug. ListActiveWorktrees then surfaces
-//     it and ResumeWorktreeWatcher attaches HEAD + file watchers the
+//     it and StartWorktreeWatchers attaches its watchers the
 //     same way it does for any linked wt.
 //   - enabled=false → if a live main-wt row exists, mark it deleted
 //     so the next watcher reload tears its watchers down. Per-branch
