@@ -473,7 +473,7 @@ func finalizeWorktree(
 	if err != nil || done {
 		return err
 	}
-	st.restartServices(lease.ctx, wtRoot)
+	st.restartServices(wtRoot)
 
 	summary.Emit(lease.ctx, st.Store, repoID, wtID, finalizeCompleteMessage)
 	return nil
@@ -1235,7 +1235,7 @@ func rePrepareForWatch(
 		}
 		return nil
 	}
-	st.restartServices(ctx, wtRoot)
+	st.restartServices(wtRoot)
 	summary.Emit(ctx, st.Store, repoID, wtID, watchRePrepareCompleteMessage)
 	return nil
 }

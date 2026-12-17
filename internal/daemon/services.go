@@ -465,7 +465,7 @@ func (sm *serviceManager) running(wtPath string) []string {
 	return names
 }
 
-func (st *State) restartServices(ctx context.Context, wtRoot string) {
+func (st *State) restartServices(wtRoot string) {
 	names := st.services.running(wtRoot)
 	if len(names) == 0 {
 		return
@@ -476,9 +476,11 @@ func (st *State) restartServices(ctx context.Context, wtRoot string) {
 	if set == nil {
 		return
 	}
-	if err := set.Restart(ctx, names...); err != nil {
-		slog.Warn("services: restart after setup", "wt", wtRoot, "err", err)
-	}
+	safeGo(lblServiceRestart, wtRoot, func() {
+		if err := set.Restart(st.services.bg, names...); err != nil {
+			slog.Warn("services: restart after setup", "wt", wtRoot, "err", err)
+		}
+	})
 }
 
 func (st *State) ensureFinalizeServices(

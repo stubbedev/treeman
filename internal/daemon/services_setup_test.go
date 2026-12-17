@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/treeman/internal/services"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -327,4 +328,57 @@ func TestAServiceStartWaitsForAnInFlightFinalize(t *testing.T) {
 	if count := setupRunCount(t, wt); count != 0 {
 		t.Fatalf("the service ran setup itself (%d runs) instead of waiting for the finalize", count)
 	}
+}
+
+func followerServiceYAML(port uint16) string {
+	return fmt.Sprintf(`auto_fetch:
+  enabled: false
+ports:
+  web:
+    range: [%d, %d]
+services:
+  web:
+    run: '%s'
+    port: web
+    idle: 1h
+    ready: 10s
+    stop: 1s
+    env:
+      SERVICE_BODY: "ready"
+  worker:
+    run: 'sleep 300'
+    with: web
+    stop: 1s
+`, port, port, daemonServiceRun)
+}
+
+func TestASetupRestartsARunningPortlessFollowerWithoutWaitingForItself(t *testing.T) {
+	requireGitAutofetch(t)
+	port := serviceFreePort(t)
+	st, repo, wt := newUnregisteredWorktreeWithConfig(t, followerServiceYAML(port))
+	cleanupDaemonServices(t, st)
+	if err := FinalizeWorktree(t.Context(), st, repo, wt, serviceTestEnv(t), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := serviceGetBody(t, port); got != "ready" {
+		t.Fatalf("service body = %q", got)
+	}
+	waitService(t, "the follower to run with its anchor", func() bool {
+		return serviceStatus(t, st, wt, "worker").State == services.StateRunning
+	})
+	before := serviceStatus(t, st, wt, "worker").PID
+	finished := make(chan error, 1)
+	go func() { finished <- SetUpWorktree(t.Context(), st, repo, wt, serviceTestEnv(t), false) }()
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the setup did not return: restarting its services waited for the setup itself to end")
+	}
+	waitService(t, "the follower to run again after the setup", func() bool {
+		st := serviceStatus(t, st, wt, "worker")
+		return st.State == services.StateRunning && st.PID != before
+	})
 }

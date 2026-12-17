@@ -608,6 +608,7 @@ const (
 	lblServiceActivator  = services.GoLabelActivator
 	lblServiceExit       = services.GoLabelExit
 	lblServiceFollower   = services.GoLabelFollower
+	lblServiceRestart    = "service:restart"
 	lblCreateRetry       = "worktree:create:retry"
 	lblNotify            = "notify:dispatch"
 	lblPlanLane          = "plan:lane"
