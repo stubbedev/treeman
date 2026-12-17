@@ -3,6 +3,9 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# The files `sync-docs` writes.
+generated_docs := "docs/cli.md docs/cli-json.md docs/config-reference.md docs/mcp-tools.md docs/events.md docs/frameworks.md docs/rpc-reference.md"
+
 # Default — list recipes.
 default:
     @just --list --unsorted
@@ -181,11 +184,16 @@ sync-docs:
     go run ./cmd/treeman-gen-events-docs docs/events.md
     go run ./cmd/treeman-gen-frameworks-docs docs/frameworks.md
     go run ./cmd/treeman-gen-rpc-docs docs/rpc-reference.md
-    if [ -n "$(git status --porcelain docs/cli.md docs/cli-json.md docs/config-reference.md docs/mcp-tools.md docs/events.md docs/frameworks.md docs/rpc-reference.md)" ]; then
+    if [ -n "$(git status --porcelain {{ generated_docs }})" ]; then
         echo "sync-docs: regenerated generated docs"
     else
         echo "sync-docs: generated docs already in sync"
     fi
+
+# Print the files sync-docs generates, one per line — the list CI
+# checks for drift and commits.
+generated-docs:
+    @printf '%s\n' {{ generated_docs }}
 
 # Regenerate `schemas/treeman.schema.json` from the current
 # config.Config Go types. Cheap (pure reflection) so we run it on
