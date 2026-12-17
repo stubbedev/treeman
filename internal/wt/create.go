@@ -87,43 +87,6 @@ type CreateResult struct {
 	Ports      map[string]uint16 `json:"ports,omitempty"`
 }
 
-// Create runs the full worktree-create lifecycle: git worktree add,
-// patch application, sqlite registration, and dispatch of the
-// hooks+prepare tail to the daemon (hard-fails if the daemon is
-// unreachable — there is no shell-spawn fallback).
-//
-// Output (status lines) is routed through sink so the CLI can color
-// + redirect them while MCP receives only the structured result.
-//
-// The caller is responsible for resolving req.RepoRoot to an
-// absolute path before calling.
-func Create(ctx context.Context, req CreateRequest, sink Sink) (CreateResult, error) {
-	if sink == nil {
-		sink = NoopSink{}
-	}
-	if err := req.validate(); err != nil {
-		return CreateResult{}, err
-	}
-	st, err := openSharedDefaultStore(ctx)
-	if err != nil {
-		return CreateResult{}, err
-	}
-
-	res, tail, err := CreateInStore(ctx, req, st, sink)
-	if err != nil {
-		return res, err
-	}
-	if tail.Refresh != nil {
-		if err := tail.Refresh.Apply(ctx, req.RepoRoot, res.WtPath); err != nil {
-			sink.Warn("%v", err)
-		}
-	}
-	if !tail.Finalize {
-		return res, nil
-	}
-	return finishCreate(ctx, req, res, sink)
-}
-
 func (r CreateRequest) validate() error {
 	if r.Branch == "" {
 		return errors.New("branch is required")
@@ -521,27 +484,6 @@ func registerAndAllocate(
 		portMap[a.Name] = a.Port
 	}
 	return registration{repoID: repoID, wtID: wtID, allocs: allocs, portMap: portMap}, nil
-}
-
-// finishCreate dispatches the hooks+prepare tail for the in-process
-// Create path (used by tests + any non-daemon caller): daemon RPC over
-// the socket, and a hard error when the daemon is unreachable (no
-// shell-spawn fallback). The daemon itself never reaches here — its
-// worktree_create task runs FinalizeWorktree directly instead.
-func finishCreate(ctx context.Context, req CreateRequest, result CreateResult, sink Sink) (CreateResult, error) {
-	if queued := DispatchFinalize(ctx, req.RepoRoot, result.WtPath, req.Env, sink); queued {
-		result.Status = CreatedQueued
-		return result, nil
-	}
-	// The worktree + registry row exist, but the daemon — the async
-	// finalize worker — could not be reached even after an autostart
-	// attempt (see CallWithStart/EnsureDaemon). We do not fork a CLI
-	// child to run the tail; report it so the user can start the daemon
-	// and re-run finalize.
-	return result, fmt.Errorf(
-		"daemon unreachable — worktree %q created but setup + prepare did not run; "+
-			"start the daemon and run `treeman worktree finalize %s`; %s",
-		result.WtPath, result.WtPath, daemonDebugHint())
 }
 
 // applyPatches runs every configured top-level patch against the new

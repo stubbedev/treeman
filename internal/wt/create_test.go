@@ -2,9 +2,7 @@ package wt
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,18 +36,11 @@ func (r *recordingSink) joined() string {
 
 func TestCreateValidation(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "treeman.db")
-	t.Setenv("TREEMAN_DB_PATH", dbPath)
-	t.Cleanup(func() {
-		if _, err := os.Stat(dbPath); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("an invalid request opened the treeman store at %s (stat err %v)", dbPath, err)
-		}
-	})
-	_, err := Create(ctx, CreateRequest{}, NoopSink{})
+	_, _, err := CreateInStore(ctx, CreateRequest{}, nil, NoopSink{})
 	if err == nil || !strings.Contains(err.Error(), "branch is required") {
 		t.Fatalf("missing branch should error, got %v", err)
 	}
-	_, err = Create(ctx, CreateRequest{Branch: "x"}, NoopSink{})
+	_, _, err = CreateInStore(ctx, CreateRequest{Branch: "x"}, nil, NoopSink{})
 	if err == nil || !strings.Contains(err.Error(), "repo_root is required") {
 		t.Fatalf("missing repo_root should error, got %v", err)
 	}
@@ -59,7 +50,7 @@ func TestCreateExistingPathNonMatchingErrors(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	withTempStore(t)
+	st := withTempStore(t)
 	repo := gitRepo(t, "main")
 	// Pre-create the destination as a plain directory holding a file
 	// (NOT a git worktree) — the leftover-teardown case. The file makes
@@ -71,10 +62,10 @@ func TestCreateExistingPathNonMatchingErrors(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wtDir, "notes.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Create(context.Background(), CreateRequest{
+	_, _, err := CreateInStore(context.Background(), CreateRequest{
 		RepoRoot: repo,
 		Branch:   "feature-x",
-	}, NoopSink{})
+	}, st, NoopSink{})
 	if err == nil || !strings.Contains(err.Error(), "not a git worktree") {
 		t.Fatalf("expected 'not a git worktree' for plain dir, got %v", err)
 	}
@@ -85,11 +76,11 @@ func TestCreateExistingPathNonMatchingErrors(t *testing.T) {
 	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-b", "occupied", other).CombinedOutput(); err != nil {
 		t.Fatalf("git worktree add: %v: %s", err, out)
 	}
-	_, err = Create(context.Background(), CreateRequest{
+	_, _, err = CreateInStore(context.Background(), CreateRequest{
 		RepoRoot: repo,
 		Branch:   "feature-x",
 		Path:     other,
-	}, NoopSink{})
+	}, st, NoopSink{})
 	if err == nil || !strings.Contains(err.Error(), "destination path already exists") {
 		t.Fatalf("expected 'destination path already exists', got %v", err)
 	}
@@ -99,18 +90,18 @@ func TestCreateRemovesDirOnlyLeftover(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	withTempStore(t)
+	st := withTempStore(t)
 	repo := gitRepo(t, "main")
 	wtDir := filepath.Join(repo, ".worktrees", "feature-y")
 	if err := os.MkdirAll(filepath.Join(wtDir, "docker", "mysql", "conf.d"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	sink := &recordingSink{}
-	res, err := Create(context.Background(), CreateRequest{
+	res, _, err := CreateInStore(context.Background(), CreateRequest{
 		RepoRoot:  repo,
 		Branch:    "feature-y",
 		SkipHooks: true,
-	}, sink)
+	}, st, sink)
 	if err != nil {
 		t.Fatalf("Create: %v\nsink:\n%s", err, sink.joined())
 	}
@@ -129,7 +120,7 @@ func TestCreateMovesAsideUndeletableDirOnlyLeftover(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses the directory permissions this test relies on")
 	}
-	withTempStore(t)
+	st := withTempStore(t)
 	repo := gitRepo(t, "main")
 	worktrees := filepath.Join(repo, ".worktrees")
 	wtDir := filepath.Join(worktrees, "develop")
@@ -145,11 +136,11 @@ func TestCreateMovesAsideUndeletableDirOnlyLeftover(t *testing.T) {
 		}
 	})
 	sink := &recordingSink{}
-	res, err := Create(context.Background(), CreateRequest{
+	res, _, err := CreateInStore(context.Background(), CreateRequest{
 		RepoRoot:  repo,
 		Branch:    "develop",
 		SkipHooks: true,
-	}, sink)
+	}, st, sink)
 	if err != nil {
 		t.Fatalf("Create: %v\nsink:\n%s", err, sink.joined())
 	}
@@ -183,14 +174,14 @@ func TestCreateSkipHooksReturnsNoFinalize(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	withTempStore(t)
+	st := withTempStore(t)
 	repo := gitRepo(t, "main")
 	sink := &recordingSink{}
-	res, err := Create(context.Background(), CreateRequest{
+	res, _, err := CreateInStore(context.Background(), CreateRequest{
 		RepoRoot:  repo,
 		Branch:    "feature-skiphooks",
 		SkipHooks: true,
-	}, sink)
+	}, st, sink)
 	if err != nil {
 		t.Fatalf("Create: %v\nsink:\n%s", err, sink.joined())
 	}
@@ -213,10 +204,10 @@ func TestCreateIdempotentNoop(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	withTempStore(t)
+	st := withTempStore(t)
 	repo := gitRepo(t, "main")
 	req := CreateRequest{RepoRoot: repo, Branch: "feature-idem", SkipHooks: true}
-	first, err := Create(context.Background(), req, NoopSink{})
+	first, _, err := CreateInStore(context.Background(), req, st, NoopSink{})
 	if err != nil {
 		t.Fatalf("first Create: %v", err)
 	}
@@ -225,7 +216,7 @@ func TestCreateIdempotentNoop(t *testing.T) {
 	}
 	// Same call again — should detect the existing matching worktree
 	// and return a noop.
-	second, err := Create(context.Background(), req, NoopSink{})
+	second, _, err := CreateInStore(context.Background(), req, st, NoopSink{})
 	if err != nil {
 		t.Fatalf("second Create: %v", err)
 	}
@@ -247,7 +238,7 @@ func TestCreateForkedBranchDoesNotTrackBase(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	withTempStore(t)
+	st := withTempStore(t)
 	repo := gitRepo(t, "develop")
 	git := func(args ...string) string {
 		t.Helper()
@@ -264,7 +255,7 @@ func TestCreateForkedBranchDoesNotTrackBase(t *testing.T) {
 	git("branch", "-D", "feature-remote") // now remote-only
 
 	ctx := context.Background()
-	if _, err := Create(ctx, CreateRequest{RepoRoot: repo, Branch: "feature-new", SkipHooks: true}, NoopSink{}); err != nil {
+	if _, _, err := CreateInStore(ctx, CreateRequest{RepoRoot: repo, Branch: "feature-new", SkipHooks: true}, st, NoopSink{}); err != nil {
 		t.Fatalf("Create(feature-new): %v", err)
 	}
 	if out, err := exec.Command("git", "-C", repo, "rev-parse", "--abbrev-ref", "feature-new@{upstream}").CombinedOutput(); err == nil {
@@ -274,9 +265,9 @@ func TestCreateForkedBranchDoesNotTrackBase(t *testing.T) {
 		t.Errorf("recorded base = %q, want develop", got)
 	}
 
-	if _, err := Create(ctx, CreateRequest{
+	if _, _, err := CreateInStore(ctx, CreateRequest{
 		RepoRoot: repo, Branch: "feature-remote", From: "feature-remote", SkipHooks: true,
-	}, NoopSink{}); err != nil {
+	}, st, NoopSink{}); err != nil {
 		t.Fatalf("Create(feature-remote): %v", err)
 	}
 	if got := git("rev-parse", "--abbrev-ref", "feature-remote@{upstream}"); got != "origin/feature-remote" {

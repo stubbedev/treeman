@@ -2,9 +2,9 @@
 
 // Package worktreesroot_e2e covers a non-default `worktrees.root`: every
 // other e2e leaves it at the ".worktrees" default. Drives the real
-// wt.Create (git worktree add) and asserts the worktree lands under the
-// overridden root. No docker: no databases declared, so Create skips the
-// engine prepare tail (CreatedNoFinalize).
+// wt.CreateInStore (git worktree add) and asserts the worktree lands
+// under the overridden root. No docker: no databases declared, so the
+// create needs no finalize tail (CreatedNoFinalize).
 package worktreesroot_e2e
 
 import (
@@ -16,6 +16,7 @@ import (
 
 	_ "github.com/stubbedev/treeman/e2e/harness"
 
+	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/testsock"
 	"github.com/stubbedev/treeman/internal/wt"
 )
@@ -26,7 +27,8 @@ func TestWorktreesRootOverride(t *testing.T) {
 	}
 	// Isolate the store + global config so Create doesn't touch the
 	// developer's real DB (it resolves store.DefaultDBPath()).
-	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "tm.db"))
+	dbPath := filepath.Join(t.TempDir(), "tm.db")
+	t.Setenv("TREEMAN_DB_PATH", dbPath)
 	t.Setenv("TREEMAN_SOCKET", testsock.Path(t, "tm.sock"))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
@@ -40,13 +42,18 @@ func TestWorktreesRootOverride(t *testing.T) {
 	mustGit(t, repo, "add", "-A")
 	mustGit(t, repo, "commit", "-q", "-m", "init")
 
-	res, err := wt.Create(context.Background(), wt.CreateRequest{
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	res, _, err := wt.CreateInStore(context.Background(), wt.CreateRequest{
 		RepoRoot: repo,
 		Branch:   "feature/x",
 		NoFetch:  true,
-	}, nil)
+	}, st, nil)
 	if err != nil {
-		t.Fatalf("wt.Create: %v", err)
+		t.Fatalf("wt.CreateInStore: %v", err)
 	}
 
 	want := filepath.Join(repo, "custom-wts", "feature/x")
