@@ -582,12 +582,20 @@ func (s *Set) startPortlessReason(ctx context.Context, svc *Service, reason stri
 		s.prepareFailed(svc, err, reason)
 		return err
 	}
+	s.markLaunched(svc)
+	return nil
+}
+
+func (s *Set) markLaunched(svc *Service) {
 	svc.mu.Lock()
+	if svc.exited {
+		svc.mu.Unlock()
+		return
+	}
 	svc.state = StateRunning
 	duration := time.Since(svc.startedAt)
 	svc.mu.Unlock()
 	s.emit(Event{Kind: EventReady, Service: svc.id, Duration: duration})
-	return nil
 }
 
 func (s *Set) prepareFailed(svc *Service, err error, reason string) {

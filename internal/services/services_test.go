@@ -162,6 +162,17 @@ func newTestSet(t *testing.T, spec SetSpec, logs *eventLog) *Set {
 	return set
 }
 
+func holdOpen(t *testing.T, addr string) net.Conn {
+	t.Helper()
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	c, err := dialer.DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
 func getBody(t *testing.T, addr string) string {
 	t.Helper()
 	dialer := net.Dialer{Timeout: 5 * time.Second}
@@ -232,6 +243,7 @@ func TestStartOnConnectReadyAndIdleStop(t *testing.T) {
 	if got := getBody(t, addr); got != body {
 		t.Fatalf("body = %q; want %q", got, body)
 	}
+	holdWebUp := holdOpen(t, addr)
 	st, ok := statusOf(set, "web")
 	if !ok || st.State != StateRunning || st.PID <= 0 {
 		t.Fatalf("status = %+v, ok=%v; want running with a pid", st, ok)
@@ -240,6 +252,7 @@ func TestStartOnConnectReadyAndIdleStop(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(logDir, "web.pid")); err != nil {
 		t.Fatalf("pidfile missing while running: %v", err)
 	}
+	_ = holdWebUp.Close()
 	waitEvent(t, logs, "service:stop idle", func(ev Event) bool {
 		return ev.Kind == EventStop && ev.Service == "web" && ev.Reason == ReasonIdle
 	})
@@ -308,10 +321,7 @@ func TestFollowersStartAndStopWithTheAnchor(t *testing.T) {
 	if got := getBody(t, webAddr); got != "body" {
 		t.Fatalf("web body = %q", got)
 	}
-	holdWebUp, err := net.Dial("tcp", webAddr)
-	if err != nil {
-		t.Fatal(err)
-	}
+	holdWebUp := holdOpen(t, webAddr)
 	waitFor(t, "the portless follower to run", func() bool {
 		st, ok := statusOf(set, "queue")
 		return ok && st.State == StateRunning && processAlive(st.PID)
@@ -339,6 +349,39 @@ func TestFollowersStartAndStopWithTheAnchor(t *testing.T) {
 		waitEvent(t, logs, name+" anchor stop", func(ev Event) bool {
 			return ev.Kind == EventStop && ev.Service == name && ev.Reason == ReasonAnchor
 		})
+	}
+}
+
+func TestAFollowerThatExitsBeforeItsLaunchIsMarkedIsNotReportedRunning(t *testing.T) {
+	root := t.TempDir()
+	logs := &eventLog{}
+	web := testService(helperRun(), "web", "", time.Hour)
+	web.Idle = config.IdleSetting{Never: true}
+	set := newTestSet(t, SetSpec{
+		WorktreeRoot: root,
+		WorktreeID:   1,
+		Slug:         "wt",
+		Services:     map[string]config.ServiceConfig{"web": web, "crasher": testService("exit 3", "", "web", time.Minute)},
+		PublicPorts:  map[string]uint16{"web": freePort(t)},
+		EnvFunc:      helperEnv("body"),
+		LogDir:       filepath.Join(root, "logs"),
+	}, logs)
+	set.mu.RLock()
+	crasher := set.defs["crasher"]
+	set.mu.RUnlock()
+	if err := set.launchProcess(t.Context(), crasher, 0, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	crasher.mu.Lock()
+	exited := crasher.exitDone
+	crasher.mu.Unlock()
+	<-exited
+	set.markLaunched(crasher)
+	if st, _ := statusOf(set, "crasher"); st.State == StateRunning {
+		t.Fatalf("crasher status = %+v after its process exited; a dead process must not read running", st)
+	}
+	if logs.has(func(ev Event) bool { return ev.Kind == EventReady && ev.Service == "crasher" }) {
+		t.Fatalf("a ready event was emitted for a process that already exited; events=%+v", logs.all())
 	}
 }
 
@@ -1013,7 +1056,7 @@ func TestWakeStartsAPortlessServiceWithoutItsAnchorAndStopsAfterIdle(t *testing.
 	logs := &eventLog{}
 	web := testService(helperRun(), "web", "", time.Hour)
 	web.Idle = config.IdleSetting{Never: true}
-	queue := testService("sleep 300", "", "web", 300*time.Millisecond)
+	queue := testService("sleep 300", "", "web", time.Second)
 	queue.Wake = wakeConfig()
 	set := newTestSet(t, SetSpec{
 		WorktreeRoot: root,
@@ -1050,9 +1093,10 @@ func TestWakeStartsAPortlessServiceWithoutItsAnchorAndStopsAfterIdle(t *testing.
 }
 
 func TestWakeResetsTheIdleTimerOnEachEvent(t *testing.T) {
+	const idle = time.Second
 	root := t.TempDir()
 	webPort := freePort(t)
-	queue := testService("sleep 300", "", "web", 400*time.Millisecond)
+	queue := testService("sleep 300", "", "web", idle)
 	queue.Wake = wakeConfig()
 	set := newTestSet(t, SetSpec{
 		WorktreeRoot: root,
@@ -1069,11 +1113,11 @@ func TestWakeResetsTheIdleTimerOnEachEvent(t *testing.T) {
 	if err := set.Wake(t.Context(), "queue"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(idle * 6 / 10)
 	if err := set.Wake(t.Context(), "queue"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(idle * 6 / 10)
 	if st, _ := statusOf(set, "queue"); st.State != StateRunning {
 		t.Fatalf("state after reset = %s; want running", st.State)
 	}
@@ -1176,15 +1220,15 @@ func TestAWakeFollowerStopsIdleAfterItsAnchorStops(t *testing.T) {
 }
 
 func TestAWakeEventAfterTheAnchorStopsPushesTheIdleOut(t *testing.T) {
-	const idle = 600 * time.Millisecond
+	const idle = time.Second
 	set, logs := startWakeFollowerWithItsAnchor(t, wakeFollower(idle))
 	anchorStopped := stopTheAnchor(t, set)
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(idle * 6 / 10)
 	woken := time.Now()
 	if err := set.Wake(t.Context(), "queue"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(idle * 6 / 10)
 	if st, _ := statusOf(set, "queue"); st.State != StateRunning {
 		t.Fatalf("queue state = %s %s after its anchor stopped and %s after a wake event; want running",
 			st.State, time.Since(anchorStopped), time.Since(woken))
