@@ -134,7 +134,9 @@ them live, `treeman worktree show <name>` summarises one worktree, and
 ## The daemon
 
 `treemand` is a per-user daemon that runs hooks and prepares, watches
-inputs with fsnotify, fetches upstream on a timer (`auto_fetch`),
+every worktree's HEAD and the inputs of the set-up ones with fsnotify
+(a dormant worktree costs one watched directory, its git dir), fetches
+upstream on a timer (`auto_fetch`),
 sweeps old snapshots and logs, and serialises work per worktree. At
 most `daemon.lifecycle_slots` setups and deletes (default 3) run at
 once across every repo; the rest wait in the `queued` state. A create

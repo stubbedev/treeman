@@ -1722,7 +1722,8 @@ type DatabaseConfig struct {
 	// template state. Each entry:
 	//   1. Contributes a hash to the snapshot fingerprint (so any
 	//      change auto-invalidates the cached template).
-	//   2. Subscribes fsnotify so changes trigger a re-prep.
+	//   2. Subscribes fsnotify in a set-up worktree so changes trigger
+	//      a re-prep; a dormant worktree does not watch its inputs.
 	//   3. Carries an optional `label:` that `hooks.file-change`
 	//      actions can match against.
 	//

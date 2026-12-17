@@ -140,7 +140,7 @@ func measureIdleDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ensureWorktreeWatcher(ctx, st, repo, wt, repoID, wtID)
+	headWatcher().ensure(ctx, st, repo, wt, repoID, wtID)
 	if !st.HasWtWatcher(wt) {
 		t.Fatal("the worktree watcher did not start")
 	}

@@ -12,10 +12,14 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/hooks"
@@ -627,18 +631,81 @@ func ResumeRepoWatcher(ctx context.Context, st *State, repoPath string) error {
 	return startRepoWatcher(ctx, st, repoPath)
 }
 
-// ResumeWorktreeWatcher (re)spawns the per-worktree fsnotify watcher
-// for a live worktree on daemon boot. No-op when already registered.
+// ResumeWorktreeWatcher starts the watchers of one live worktree: its
+// HEAD watcher, and its inputs watcher when it is set up. No-op for
+// the watchers already registered.
 func ResumeWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath string) error {
-	return startWorktreeWatcher(ctx, st, repoPath, wtPath)
+	if err := startHeadWatcher(ctx, st, repoPath, wtPath); err != nil {
+		return err
+	}
+	setUp, err := st.Store.WorktreeAtPathSetUp(ctx, repoPath, wtPath)
+	if err != nil || !setUp {
+		return err
+	}
+	return startInputsWatcher(ctx, st, repoPath, wtPath)
+}
+
+// StartWorktreeWatchers starts the watchers of every worktree in wts
+// whose checkout exists, eight at a time since each inputs watcher
+// walks its directories: the HEAD watcher of each, then the inputs
+// watcher of the set-up ones. Which ones are set up is read in one
+// query once every HEAD watcher is registered, so a setup that lands
+// meanwhile either is in that read or finds the HEAD watcher to attach
+// its own inputs watcher to. A worktree whose watcher fails to start
+// is logged and skipped; the error is the failed read of the setup
+// state, which leaves every inputs watcher unstarted.
+func StartWorktreeWatchers(ctx context.Context, st *State, wts []store.ActiveWorktree) error {
+	live := make([]store.ActiveWorktree, 0, len(wts))
+	for _, w := range wts {
+		if _, err := os.Stat(w.WorktreePath); err != nil {
+			slog.Warn("worktree watchers not started (checkout missing)", "wt", w.WorktreePath, "err", err)
+			continue
+		}
+		live = append(live, w)
+	}
+	forEachWorktree(ctx, live, func(ctx context.Context, w store.ActiveWorktree) {
+		if err := startHeadWatcher(ctx, st, w.RepoPath, w.WorktreePath); err != nil {
+			slog.Warn("start HEAD watcher", "wt", w.WorktreePath, "err", err)
+		}
+	})
+	ids := make([]int64, len(live))
+	for i, w := range live {
+		ids[i] = w.ID
+	}
+	dormant, err := st.Store.DormantWorktrees(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("start the inputs watchers of %d worktrees: %w", len(live), err)
+	}
+	setUp := slices.DeleteFunc(live, func(w store.ActiveWorktree) bool {
+		_, isDormant := dormant[w.ID]
+		return isDormant
+	})
+	forEachWorktree(ctx, setUp, func(ctx context.Context, w store.ActiveWorktree) {
+		if err := startInputsWatcher(ctx, st, w.RepoPath, w.WorktreePath); err != nil {
+			slog.Warn("start inputs watcher", "wt", w.WorktreePath, "err", err)
+		}
+	})
+	return nil
+}
+
+func forEachWorktree(ctx context.Context, wts []store.ActiveWorktree, fn func(context.Context, store.ActiveWorktree)) {
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(8)
+	for _, w := range wts {
+		g.Go(func() error {
+			fn(gctx, w)
+			return nil
+		})
+	}
+	_ = g.Wait()
 }
 
 // startRepoWatcher attaches the per-repo background services that
 // don't live per-worktree: the config reloader subscription and the
 // lifecycle watcher (which observes `git worktree add/remove` events
 // fired outside the treeman CLI). Filesystem-event watching lives
-// per-worktree in `startWorktreeWatcher` because migrations and
-// dumps follow each worktree's branch checkout.
+// per-worktree in `startHeadWatcher` and `startInputsWatcher` because
+// migrations and dumps follow each worktree's branch checkout.
 //
 // Runs until the WatcherEntry's cancel is invoked or the daemon
 // shuts down. State tracking lets `watcher_list` / `status` report
@@ -677,17 +744,14 @@ func startRepoWatcher(ctx context.Context, st *State, repoPath string) error {
 	return nil
 }
 
-// startWorktreeWatcher spawns the per-worktree watchers:
+// startHeadWatcher spawns the HEAD watcher every worktree has: it
+// tails the worktree's git dir and re-runs finalize when the user
+// switches branches inside it, so patches re-evaluate against the new
+// branch's slug and a set-up worktree's prepare picks up new
+// migrations or a new dump. It also runs the patched-index hook.
 //
-//   - HEAD watcher (always-on): tails .git/HEAD and re-runs finalize
-//     when the user switches branches inside an existing worktree, so
-//     patches re-evaluate against the new branch's slug and prepare
-//     picks up any new migrations / dump.
-//   - FS watcher (when `watcher.paths` is non-empty): watches the
-//     configured globs and re-runs finalize on edits.
-//
-// Idempotent — a second call for the same wtPath is a no-op.
-func startWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath string) error {
+// Idempotent: a second call for the same wtPath is a no-op.
+func startHeadWatcher(ctx context.Context, st *State, repoPath, wtPath string) error {
 	if wtPath == "" {
 		return errors.New("watcher_start: empty worktree_path")
 	}
@@ -695,8 +759,8 @@ func startWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath strin
 		return nil
 	}
 	// A teardown in flight will rm -rf this checkout shortly; starting
-	// a watcher now just feeds the dispatcher REMOVE events that
-	// re-spawn FinalizeWorktree against a dying tree.
+	// a watcher now just feeds REMOVE events that re-spawn
+	// FinalizeWorktree against a dying tree.
 	if st.IsTeardownInFlight(wtPath) {
 		return nil
 	}
@@ -709,15 +773,11 @@ func startWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath strin
 		return fmt.Errorf("ensure repo: %w", err)
 	}
 
-	wctx, cancel := context.WithCancel(st.BgCtx)
-	// Compound stop: closes both watchers when the entry is unregistered.
-	stoppers := []func(){cancel}
-
-	// HEAD watcher — always-on. 100ms debounce is plenty: git
-	// rewrites HEAD atomically (tmp file + rename = one fsnotify
-	// event), so we only need to coalesce against the rare ref-pack
-	// race. A tight window means `git checkout` → prefetch starts
-	// within ~100ms instead of ~500ms perceived latency.
+	// 100ms debounce is plenty: git rewrites HEAD atomically (tmp
+	// file + rename = one fsnotify event), so we only need to coalesce
+	// against the rare ref-pack race. A tight window means `git
+	// checkout` → prefetch starts within ~100ms instead of ~500ms
+	// perceived latency.
 	hw, err := NewHeadWatcher(wtPath, 100*time.Millisecond, func(_ context.Context, newRef string) {
 		rid := runid.New()
 		evCtx := runid.With(st.BgCtx, rid)
@@ -749,48 +809,70 @@ func startWorktreeWatcher(ctx context.Context, st *State, repoPath, wtPath strin
 		})
 	}, patchedIndexHook(wtPath, repoPath, &cfg))
 	if err != nil {
-		slog.Warn("head watcher init failed", "wt", wtPath, "err", err)
-	} else {
-		stoppers = append(stoppers, hw.Stop)
-		safeGo(lblWatcherHead, wtPath, func() {
-			if err := hw.Start(wctx); err != nil {
-				slog.Warn("head watcher exit", "wt", wtPath, "err", err)
-			}
-		})
+		return fmt.Errorf("head watcher init: %w", err)
 	}
-
-	// FS watcher — aggregate every per-DB `databases[i].watch[]`
-	// entry (tagged with i = DBIndex) into a single list the fsnotify
-	// driver subscribes to. Only spawn when at least one glob is
-	// declared across the whole config.
-	aggregatedPaths := aggregateWatches(&cfg)
-	if len(aggregatedPaths) > 0 {
-		dispatch := makeWtFSDispatcher(st, repoPath, repoID, wtPath)
-		w, err := watcher.New(wtPath, aggregatedPaths, cfg.DebounceMs, dispatch)
-		if err != nil {
-			cancel()
-			return fmt.Errorf("fsnotify watcher init: %w", err)
-		}
-		stoppers = append(stoppers, w.Stop)
-		safeGo(lblWatcherFS, wtPath, func() {
-			if err := w.Start(wctx); err != nil {
-				slog.Warn("fsnotify watcher exit", "wt", wtPath, "err", err)
-			}
-		})
-	}
-
-	entry := &WatcherEntry{
+	wctx, cancel := context.WithCancel(st.BgCtx)
+	st.RegisterWtWatcher(wtPath, &WatcherEntry{
 		RepoPath: repoPath,
 		Cancel: func() {
-			// Cancel context first so any running dispatch sees ctx.Done()
-			// before the underlying watchers tear down their channels.
-			for _, fn := range stoppers {
-				fn()
-			}
+			// Cancel the context first so a running callback sees
+			// ctx.Done() before the watcher closes its channels.
+			cancel()
+			hw.Stop()
 		},
+	})
+	safeGo(lblWatcherHead, wtPath, func() {
+		if err := hw.Start(wctx); err != nil {
+			slog.Warn("head watcher exit", "wt", wtPath, "err", err)
+		}
+	})
+	slog.Info("worktree HEAD watcher started", "repo", repoPath, "wt", wtPath)
+	return nil
+}
+
+// startInputsWatcher adds the fsnotify watcher over every database's
+// inputs to the registered HEAD watcher of wtPath. Only a set-up
+// worktree runs it: its directories are what the daemon's inotify
+// watches mostly go to, and a dormant worktree ignores input changes
+// anyway. Without a HEAD watcher (a teardown is in flight) or without
+// any declared input there is nothing to start.
+//
+// Idempotent: a second call for the same wtPath is a no-op.
+func startInputsWatcher(ctx context.Context, st *State, repoPath, wtPath string) error {
+	if !st.HasWtWatcher(wtPath) || st.HasInputsWatcher(wtPath) || st.IsTeardownInFlight(wtPath) {
+		return nil
 	}
-	st.RegisterWtWatcher(wtPath, entry)
-	slog.Info("worktree watcher started", "repo", repoPath, "wt", wtPath)
+	cfg, err := resolve.LoadResolvedForWorktree(repoPath, wtPath)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	paths := aggregateWatches(&cfg)
+	if len(paths) == 0 {
+		return nil
+	}
+	repoID, err := st.Store.EnsureRepo(ctx, repoPath, filepath.Base(repoPath))
+	if err != nil {
+		return fmt.Errorf("ensure repo: %w", err)
+	}
+	w, err := watcher.New(wtPath, paths, cfg.DebounceMs, makeWtFSDispatcher(st, repoPath, repoID, wtPath))
+	if err != nil {
+		return fmt.Errorf("fsnotify watcher init: %w", err)
+	}
+	wctx, cancel := context.WithCancel(st.BgCtx)
+	stop := func() {
+		cancel()
+		w.Stop()
+	}
+	if !st.attachInputsWatcher(wtPath, stop) {
+		stop()
+		return nil
+	}
+	safeGo(lblWatcherFS, wtPath, func() {
+		if err := w.Start(wctx); err != nil {
+			slog.Warn("fsnotify watcher exit", "wt", wtPath, "err", err)
+		}
+	})
+	slog.Info("worktree inputs watcher started", "repo", repoPath, "wt", wtPath)
 	return nil
 }
 

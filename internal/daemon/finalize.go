@@ -31,6 +31,8 @@ import (
 
 const preemptWait = hooks.StopGrace + 20*time.Second
 
+const watchRePrepareStartMessage = "watch re-prepare beginning"
+
 // withRetryHint surfaces the recovery path on a terminal create:error so a
 // `failed` worktree isn't a dead end (#18): RecoverStaleWorktree already
 // reset the namespaces, so `treeman worktree finalize` cold-rebuilds
@@ -353,9 +355,7 @@ func finalizeWorktree(
 		// re-run when the op clears, and stay deferred forever. The
 		// regular path starts it near the end; here it's the only thing
 		// that keeps recovery alive. Idempotent.
-		if err := startWorktreeWatcher(ctx, st, repoRoot, wtRoot); err != nil {
-			slog.Warn("start worktree watcher (deferred)", "wt", wtRoot, "err", err)
-		}
+		headWatcher().ensure(ctx, st, repoRoot, wtRoot, repoID, wtID)
 		return nil
 	}
 
@@ -379,7 +379,7 @@ func finalizeWorktree(
 	// after it succeeds: a merge started while a setup hook runs must
 	// re-run finalize once it is committed, including when that hook
 	// fails against the half-merged tree (#168).
-	ensureWorktreeWatcher(ctx, st, repoRoot, wtRoot, repoID, wtID)
+	headWatcher().ensure(ctx, st, repoRoot, wtRoot, repoID, wtID)
 
 	// Bring in worktrees.links / worktrees.copies. Offloaded from the CLI
 	// (`wt create`) to here so the CLI returns immediately instead of
@@ -454,16 +454,39 @@ func finalizeWorktree(
 	return nil
 }
 
-func ensureWorktreeWatcher(ctx context.Context, st *State, repoRoot, wtRoot string, repoID, wtID int64) {
-	if st.HasWtWatcher(wtRoot) {
+// worktreeWatcher is one of the two watchers a worktree can run: the
+// HEAD watcher every worktree has, and the inputs watcher of a set-up
+// one.
+type worktreeWatcher struct {
+	name    string
+	running func(st *State, wtPath string) bool
+	start   func(ctx context.Context, st *State, repoPath, wtPath string) error
+}
+
+func headWatcher() worktreeWatcher {
+	return worktreeWatcher{name: "HEAD", running: (*State).HasWtWatcher, start: startHeadWatcher}
+}
+
+func inputsWatcher() worktreeWatcher {
+	return worktreeWatcher{name: "inputs", running: (*State).HasInputsWatcher, start: startInputsWatcher}
+}
+
+// ensure starts the watcher for wtRoot unless it runs, recording a
+// watch:start event when it starts. A failure to start is logged: the
+// finalize it serves carries on without it.
+func (w worktreeWatcher) ensure(ctx context.Context, st *State, repoRoot, wtRoot string, repoID, wtID int64) {
+	if w.running(st, wtRoot) {
 		return
 	}
-	if err := startWorktreeWatcher(ctx, st, repoRoot, wtRoot); err != nil {
-		slog.Warn("start worktree watcher", "wt", wtRoot, "err", err)
+	if err := w.start(ctx, st, repoRoot, wtRoot); err != nil {
+		slog.Warn("start worktree "+w.name+" watcher", "wt", wtRoot, "err", err)
+		return
+	}
+	if !w.running(st, wtRoot) {
 		return
 	}
 	_ = st.Store.WriteEvent(ctx, store.LevelDebug, store.EvtWatchStart,
-		"per-worktree fsnotify watcher active",
+		"per-worktree "+w.name+" watcher active",
 		repoID, wtID, "", 0, nil)
 }
 
@@ -678,6 +701,7 @@ func runFinalizeSetupPipeline(
 	if err := st.Store.MarkWorktreeSetUp(ctx, wtID); err != nil {
 		return false, err
 	}
+	inputsWatcher().ensure(ctx, st, repoRoot, wtRoot, repoID, wtID)
 	if err := runTriggerActions(ctx, st, hooks.CreateBeforeEngines,
 		&cfg.Hooks, repoRoot, wtRoot, sl.Value,
 		isMain, repoID, wtID, inheritedEnv); err != nil {
@@ -1167,7 +1191,7 @@ func rePrepareForWatch(
 	// worktree must read `preparing`, then `ready` or `error`, never a
 	// `ready` that hides a rebuild in flight or one that failed (#169).
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateStart,
-		"watch re-prepare beginning", repoID, wtID, "", 0, triggerPayload(ctx))
+		watchRePrepareStartMessage, repoID, wtID, "", 0, triggerPayload(ctx))
 	// The fingerprint hashes every declared input + dump + the
 	// migrate/seed run-strings. If anything changed, prepare cold-
 	// builds; otherwise cache-hits. No separate force-rebuild knob.

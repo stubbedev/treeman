@@ -206,13 +206,15 @@ type WatchRerun struct {
 	RunID    string
 }
 
-// WatcherEntry — per-repo watcher placeholder. Phase 10 fills in the
-// actual fsnotify guts; for now this carries cancel + worktree
-// counts so the RPC layer can answer `WatcherList`.
+// WatcherEntry is a running watcher: its repo, the worktree count the
+// RPC layer reports through `WatcherList`, and the stop of everything
+// it started. For a worktree, Inputs reports whether the fsnotify
+// watcher over the databases' inputs runs next to the HEAD watcher.
 type WatcherEntry struct {
 	RepoPath      string
 	WorktreeCount uint32
 	Cancel        context.CancelFunc
+	Inputs        bool
 }
 
 // NewState constructs a fresh daemon state. `bg` is the
@@ -702,13 +704,45 @@ func (st *State) ListWatchers() []WatcherSummary {
 	return out
 }
 
-// HasWtWatcher reports whether a per-worktree fsnotify watcher is
-// currently registered for `wtPath`.
+// HasWtWatcher reports whether the HEAD watcher of `wtPath` is
+// registered.
 func (st *State) HasWtWatcher(wtPath string) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	_, ok := st.wtWatchers[wtPath]
 	return ok
+}
+
+// HasInputsWatcher reports whether the inputs watcher of `wtPath` is
+// registered.
+func (st *State) HasInputsWatcher(wtPath string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	e, ok := st.wtWatchers[wtPath]
+	return ok && e.Inputs
+}
+
+// attachInputsWatcher adds stop to the registered watcher entry of
+// wtPath and marks it as running the inputs watcher. It reports false,
+// attaching nothing, when wtPath has no entry or its entry already runs
+// one; the caller then owns stop.
+func (st *State) attachInputsWatcher(wtPath string, stop func()) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	e, ok := st.wtWatchers[wtPath]
+	if !ok || e.Inputs {
+		return false
+	}
+	headStop := e.Cancel
+	st.wtWatchers[wtPath] = &WatcherEntry{
+		RepoPath: e.RepoPath,
+		Cancel: func() {
+			headStop()
+			stop()
+		},
+		Inputs: true,
+	}
+	return true
 }
 
 // RegisterWtWatcher inserts a per-worktree watcher entry, cancelling

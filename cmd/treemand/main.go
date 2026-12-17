@@ -338,28 +338,18 @@ func enrollMainWorktrees(ctx context.Context, st *daemon.State, repoPaths []stri
 	}
 }
 
-// resumeWorktreeWatchers re-spawns per-worktree fsnotify watchers on
-// boot. Migrations and dumps live in the worktree, so the file watcher
-// is rooted there.
+// resumeWorktreeWatchers re-spawns the per-worktree watchers on boot:
+// the HEAD watcher of every live worktree and the inputs watcher of the
+// set-up ones.
 func resumeWorktreeWatchers(ctx context.Context, s *store.Store, st *daemon.State) {
 	wts, err := s.ListActiveWorktrees(ctx)
 	if err != nil {
 		slog.Error("list active worktrees at boot: worktree watchers are not resumed", "err", err)
 		return
 	}
-	parallelFor(wts, 8, func(w store.ActiveWorktree) {
-		if _, err := os.Stat(w.WorktreePath); err != nil {
-			slog.Warn("resume wt watcher skipped (path missing)",
-				"wt", w.WorktreePath, "err", err)
-			return
-		}
-		if err := daemon.ResumeWorktreeWatcher(ctx, st, w.RepoPath, w.WorktreePath); err != nil {
-			slog.Warn("resume wt watcher failed",
-				"wt", w.WorktreePath, "err", err)
-			return
-		}
-		slog.Info("resumed wt watcher", "wt", w.WorktreePath)
-	})
+	if err := daemon.StartWorktreeWatchers(ctx, st, wts); err != nil {
+		slog.Error("resume worktree watchers at boot", "err", err)
+	}
 }
 
 // resumeLifecycleWatchers re-spawns lifecycle watchers for every

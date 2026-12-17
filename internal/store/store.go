@@ -1360,15 +1360,16 @@ func (s *Store) LookupRepoID(ctx context.Context, path string) (int64, error) {
 // paths. Used by the daemon at boot to resume per-worktree fsnotify
 // watchers.
 type ActiveWorktree struct {
+	ID           int64
 	RepoPath     string
 	WorktreePath string
 }
 
-// ListActiveWorktrees returns every (repo path, worktree path) pair
-// whose worktree row has `deleted_at IS NULL`. Ordered by worktree id.
+// ListActiveWorktrees returns the id, repo path and worktree path of
+// every worktree row with `deleted_at IS NULL`. Ordered by worktree id.
 func (s *Store) ListActiveWorktrees(ctx context.Context) ([]ActiveWorktree, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT r.path, w.path
+		SELECT w.id, r.path, w.path
 		FROM worktrees w
 		JOIN repos r ON r.id = w.repo_id
 		WHERE w.deleted_at IS NULL
@@ -1380,7 +1381,7 @@ func (s *Store) ListActiveWorktrees(ctx context.Context) ([]ActiveWorktree, erro
 	var out []ActiveWorktree
 	for rows.Next() {
 		var a ActiveWorktree
-		if err := rows.Scan(&a.RepoPath, &a.WorktreePath); err != nil {
+		if err := rows.Scan(&a.ID, &a.RepoPath, &a.WorktreePath); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

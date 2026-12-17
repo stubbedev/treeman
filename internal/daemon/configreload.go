@@ -291,10 +291,11 @@ func (cr *ConfigReloader) reportReloadFailure(ctx context.Context, err error, me
 
 // reloadOne cancels every live watcher attached to `repoPath` and then
 // re-runs the boot-time spawn paths. The cancel order matters: the
-// lifecycle watcher lives on the repo entry, the per-worktree fsnotify
-// watchers live on each worktree path. Killing them all first means
-// `startRepoWatcher` / `startWorktreeWatcher` can run their normal
-// "skip when already registered" guards without leaking goroutines.
+// lifecycle watcher lives on the repo entry, the per-worktree HEAD and
+// inputs watchers live on each worktree path. Killing them all first
+// means `startRepoWatcher` / `StartWorktreeWatchers` can run their
+// normal "skip when already registered" guards without leaking
+// goroutines.
 //
 // The new config is loaded before anything is cancelled: when the
 // repo's config fails to load, every watcher of the repo keeps running
@@ -342,7 +343,7 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) error 
 		slog.Warn("config reload: list active worktrees failed", "err", err)
 	}
 	var loadErrs []error
-	var reload []string
+	var reload []store.ActiveWorktree
 	for _, wt := range wts {
 		if wt.RepoPath != repoPath {
 			continue
@@ -352,28 +353,15 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) error 
 			continue
 		}
 		cr.st.UnregisterWtWatcher(wt.WorktreePath)
-		reload = append(reload, wt.WorktreePath)
+		reload = append(reload, wt)
 	}
 
 	if err := startRepoWatcher(ctx, cr.st, repoPath); err != nil {
 		slog.Warn("config reload: startRepoWatcher", "repo", repoPath, "err", err)
 	}
-	// Per-worktree spawns fan out — each one pays a full addAllDirs walk,
-	// and serialising them stretched the reload by the sum.
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
-	for _, wtPath := range reload {
-		if _, err := os.Stat(wtPath); err != nil {
-			continue
-		}
-		g.Go(func() error {
-			if err := startWorktreeWatcher(gctx, cr.st, repoPath, wtPath); err != nil {
-				slog.Warn("config reload: startWorktreeWatcher", "wt", wtPath, "err", err)
-			}
-			return nil
-		})
+	if err := StartWorktreeWatchers(ctx, cr.st, reload); err != nil {
+		loadErrs = append(loadErrs, fmt.Errorf("config reload of %s: %w", repoPath, err))
 	}
-	_ = g.Wait()
 	return errors.Join(loadErrs...)
 }
 
