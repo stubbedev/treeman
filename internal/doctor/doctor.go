@@ -402,17 +402,26 @@ func teardowns(ctx context.Context, st *store.Store, repoRoot string) Result {
 	if err != nil {
 		return Result{Name: teardownsCheck, Status: StatusFail, Detail: fmt.Sprintf("list the pending teardowns of %s: %v", repoRoot, err)}
 	}
-	if len(pending) == 0 {
-		return Result{Name: teardownsCheck, Status: StatusOK, Detail: "no failed database teardowns pending"}
-	}
-	lines := make([]string, 0, len(pending))
+	var inProgress int
+	failed := make([]string, 0, len(pending))
 	for _, p := range pending {
-		lines = append(lines, fmt.Sprintf("%s (%s)", p.Path, p.Error))
+		if p.HooksOwed() {
+			inProgress++
+			continue
+		}
+		failed = append(failed, fmt.Sprintf("%s (%s)", p.Path, p.Error))
+	}
+	if len(failed) == 0 {
+		detail := "no failed database teardowns pending"
+		if inProgress > 0 {
+			detail += fmt.Sprintf("; %d deleted worktree(s) still have their engine cleanup to run", inProgress)
+		}
+		return Result{Name: teardownsCheck, Status: StatusOK, Detail: detail}
 	}
 	return Result{
 		Name:   teardownsCheck,
 		Status: StatusWarn,
-		Detail: fmt.Sprintf("%d deleted worktree(s) still hold databases: %s", len(pending), strings.Join(lines, "; ")),
+		Detail: fmt.Sprintf("%d deleted worktree(s) still hold databases: %s", len(failed), strings.Join(failed, "; ")),
 		Hint:   "the daemon retries these every snapshots.gc_interval_minutes; fix the error shown so the retry can succeed",
 	}
 }
