@@ -17,7 +17,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/stubbedev/treeman/e2e/harness"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/daemon"
+	"github.com/stubbedev/treeman/internal/hooks"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -152,6 +155,129 @@ hooks:
 	}
 	waitFor(t, filepath.Join(touchstones, "03_before_delete"), 10*time.Second)
 	waitFor(t, filepath.Join(touchstones, "04_after_delete"), 10*time.Second)
+}
+
+// TestDormantWorktreeIsSetUpOnFirstUse drives a linked worktree through
+// the dormant lifecycle against a real engine: the create tail leaves it
+// dormant (no hooks, no database), the setup `worktree go` dispatches
+// makes it ready, and a later branch switch runs the full pipeline
+// again because the worktree is now set up.
+func TestDormantWorktreeIsSetUpOnFirstUse(t *testing.T) {
+	harness.SkipIfNoDocker(t)
+	composeDir := harness.MustAbs(".")
+	t.Cleanup(harness.ComposeUp(t, composeDir))
+	harness.WaitForReady(t, "mysql:13316", 60*time.Second, func() error {
+		c, err := net.DialTimeout("tcp", "127.0.0.1:13316", 1*time.Second)
+		if err != nil {
+			return err
+		}
+		_ = c.Close()
+		return nil
+	})
+
+	repoRoot := t.TempDir()
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("", "init", "-q", "-b", "main", repoRoot)
+	if err := os.WriteFile(filepath.Join(repoRoot, ".env"), []byte("MYSQL_E2E_PW=rootpw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	yaml := `
+auto_fetch:
+  enabled: false
+env_sources:
+  - .env
+connections:
+  mysql:
+    host: 127.0.0.1
+    port: 13316
+    user: root
+    password: $MYSQL_E2E_PW
+databases:
+  - engine: mysql
+    name_template: tm_dormant_{slug}
+hooks:
+  create-before-engines:
+    - run: "echo before >> setup-ran"
+`
+	if err := os.WriteFile(filepath.Join(repoRoot, ".treeman.yaml"), []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(repoRoot, "commit", "-q", "--allow-empty", "-m", "init")
+	wtPath := filepath.Join(repoRoot, ".worktrees", "feat")
+	git(repoRoot, "worktree", "add", "-q", "-b", "feat", wtPath)
+	if err := os.WriteFile(filepath.Join(wtPath, ".env"), []byte("MYSQL_E2E_PW=rootpw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MYSQL_E2E_PW", "rootpw")
+
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "tm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	daemonState := daemon.NewState(ctx, st, config.DefaultLifecycleSlots)
+	repoID, err := st.EnsureRepo(ctx, repoRoot, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtID, err := st.EnsureWorktree(ctx, repoID, wtPath, "feat", "feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"PATH": os.Getenv("PATH"), "MYSQL_E2E_PW": "rootpw"}
+	assertState := func(want string) {
+		t.Helper()
+		st.FlushEvents(ctx)
+		last, err := st.LatestWorktreeStateEvent(ctx, wtID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := store.DeriveWorktreeState(last); got != want {
+			t.Fatalf("state = %q (%s: %s), want %q", got, last.EventType, last.Message, want)
+		}
+	}
+	setupRuns := func() int {
+		t.Helper()
+		runs, err := st.QueryHookRuns(ctx, wtID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(slices.DeleteFunc(runs, func(r store.HookRun) bool { return r.Phase != hooks.CreateBeforeEngines.String() }))
+	}
+	t.Cleanup(func() { _ = daemon.TeardownWorktree(ctx, daemonState, repoRoot, wtPath, true, env) })
+
+	if err := daemon.FinalizeWorktree(ctx, daemonState, repoRoot, wtPath, env, false); err != nil {
+		t.Fatalf("create tail: %v", err)
+	}
+	assertState(store.StateDormant)
+	if n := setupRuns(); n != 0 {
+		t.Fatalf("the create tail of a dormant worktree ran %d setup hook(s)", n)
+	}
+
+	if err := daemon.SetUpWorktree(ctx, daemonState, repoRoot, wtPath, env, false); err != nil {
+		t.Fatalf("setup on first use: %v", err)
+	}
+	assertState(store.StateReady)
+	if n := setupRuns(); n != 1 {
+		t.Fatalf("first use ran %d setup hook(s), want 1", n)
+	}
+
+	git(wtPath, "switch", "-q", "-c", "feat-2")
+	if err := daemon.FinalizeWorktreeForHead(ctx, daemonState, repoRoot, wtPath, env); err != nil {
+		t.Fatalf("branch switch: %v", err)
+	}
+	assertState(store.StateReady)
+	if n := setupRuns(); n != 2 {
+		t.Fatalf("a branch switch of a set-up worktree ran %d setup hook(s) in all, want the full pipeline again (2)", n)
+	}
 }
 
 func waitFor(t *testing.T, path string, timeout time.Duration) {

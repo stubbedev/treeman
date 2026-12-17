@@ -213,7 +213,7 @@ func runOneTask(ctx context.Context, st *State, task rpc.Task) (json.RawMessage,
 }
 
 func runTaskWorktreeFinalize(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
-	return nil, FinalizeWorktree(ctx, st, task.RepoPath, task.WorktreePath, task.InheritedEnv,
+	return nil, SetUpWorktree(ctx, st, task.RepoPath, task.WorktreePath, task.InheritedEnv,
 		rpc.FlagParam(task, rpc.ParamSkipPrepare))
 }
 
@@ -247,10 +247,33 @@ func resolveTaskIdentity(ctx context.Context, st *State, repoPath, wtPath string
 	return taskIdentity{cfg: cfg, sl: id.Slug, repoID: repoID, wtID: id.WtID, isMain: id.IsMain}, nil
 }
 
+// engineTaskResult is the payload of a prepare or db reset task: the
+// per-database outcomes, or SetUp when the worktree was dormant and the
+// task set it up instead.
+type engineTaskResult struct {
+	Outcomes []prepare.Outcome `json:"outcomes"`
+	SetUp    bool              `json:"set_up,omitempty"`
+}
+
+// setUpDormant sets the task's worktree up when it never was and
+// reports whether it did. A dormant worktree has neither its
+// dependencies nor its databases, so a prepare or db reset alone would
+// run migrations without what the create-before-engines hooks install.
+func setUpDormant(ctx context.Context, st *State, task rpc.Task) (bool, error) {
+	setUp, err := st.Store.WorktreeAtPathSetUp(ctx, task.RepoPath, task.WorktreePath)
+	if err != nil || setUp {
+		return false, err
+	}
+	return true, SetUpWorktree(ctx, st, task.RepoPath, task.WorktreePath, task.InheritedEnv, false)
+}
+
 func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
 	id, err := resolveTaskIdentity(ctx, st, task.RepoPath, task.WorktreePath)
 	if err != nil {
 		return nil, err
+	}
+	if ranSetup, err := setUpDormant(ctx, st, task); err != nil || ranSetup {
+		return setUpResult(err)
 	}
 	outs, err := lockedPrepare(ctx, st, id, task)
 	if err != nil {
@@ -263,7 +286,14 @@ func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		id.sl.Value, id.isMain, id.repoID, id.wtID, task.InheritedEnv); err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"outcomes": outs})
+	return json.Marshal(engineTaskResult{Outcomes: outs})
+}
+
+func setUpResult(err error) (json.RawMessage, error) {
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(engineTaskResult{SetUp: true})
 }
 
 // lockedPrepare runs prepare.RunFiltered for a task under the worktree's
@@ -281,6 +311,9 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if err != nil {
 		return nil, err
 	}
+	if ranSetup, err := setUpDormant(ctx, st, task); err != nil || ranSetup {
+		return setUpResult(err)
+	}
 	var outs []prepare.Outcome
 	st.withWorktreePrepare(task.WorktreePath, func() {
 		outs, err = prepare.ResetAndReseed(ctx, &id.cfg, task.WorktreePath, id.sl, st.Store, id.repoID, id.wtID,
@@ -295,7 +328,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		id.sl.Value, id.isMain, id.repoID, id.wtID, task.InheritedEnv); err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"outcomes": outs})
+	return json.Marshal(engineTaskResult{Outcomes: outs})
 }
 
 func runTaskDBSave(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
@@ -578,6 +611,9 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 		}
 		if !tail.Finalize {
 			return nil
+		}
+		if args.Setup {
+			return SetUpWorktree(ctx, st, repoRoot, wtPath, env, req.SkipPrepare)
 		}
 		return FinalizeWorktree(ctx, st, repoRoot, wtPath, env, req.SkipPrepare)
 	}

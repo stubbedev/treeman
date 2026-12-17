@@ -27,7 +27,7 @@ import (
 func registerAdminGapTools(srv *mcpsdk.Server) {
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "worktree_finalize",
-		Description: "Re-run a worktree's setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). The recovery/repeat counterpart to worktree_create's tail: use after a failed prepare, a config change, or to (re)materialize DBs without recreating the git worktree. Requires treemand running (daemon_control action=start).",
+		Description: "Set a worktree up now: run its setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). Sets up a dormant worktree (one created without setup=true and not used since), and is the recovery/repeat path: use after a failed prepare, a config change, or to (re)materialize DBs without recreating the git worktree. Requires treemand running (daemon_control action=start).",
 		Annotations: writeAnno("Finalize worktree", false, false, true),
 	}, worktreeFinalizeTool)
 
@@ -67,12 +67,7 @@ func inheritedEnv() map[string]string {
 // run_plan request — the generic channel the daemon uses for every
 // offloaded mutation.
 func finalizePlan(repoRoot, wtPath string) rpc.Request {
-	return rpc.Plan(false, rpc.One(rpc.Task{
-		Type:         rpc.TaskWorktreeFinalize,
-		RepoPath:     repoRoot,
-		WorktreePath: wtPath,
-		InheritedEnv: inheritedEnv(),
-	}))
+	return rpc.Plan(false, rpc.One(rpc.WorktreeFinalizeTask(repoRoot, wtPath, inheritedEnv())))
 }
 
 // submitMCPPlan dispatches a plan to the daemon, falling back to running

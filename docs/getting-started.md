@@ -89,9 +89,10 @@ per-worktree databases. Review it, then commit it. The
 treeman worktree create PROJ-123
 #   git worktree add .worktrees/PROJ-123 -b PROJ-123 origin/HEAD
 #   copies .env, links node_modules, patches env files to the new DB names
-#   daemon: create hooks → prepare (ensure → dump → migrate → snapshot → test clones)
+#   the worktree is dormant: no create hooks, no databases yet
 
 cd "$(treeman worktree go PROJ-123)"
+#   first use: daemon runs create hooks → prepare (ensure → dump → migrate → snapshot → test clones)
 treeman worktree show PROJ-123     # databases, recent events, hook runs
 treeman worktree logs              # event log for the current worktree
 
@@ -99,9 +100,14 @@ treeman worktree delete PROJ-123   # delete hooks → drop databases → git wor
 cd "$(treeman worktree back --remove)"   # back to the main checkout, removing this worktree if clean
 ```
 
-`worktree create` returns as soon as the work is dispatched. Add
-`--foreground` to stream progress and block until it is ready, or run
-`treeman worktree wait PROJ-123` later. `treeman status` and
+`worktree create` returns as soon as the work is dispatched, and leaves
+the worktree dormant until it is first used: going into it, `treeman
+prepare` or `treeman db reset` in it, or `treeman worktree finalize`.
+Creating twenty worktrees to read code costs twenty checkouts, not
+twenty dependency installs. `treeman worktree create PROJ-123 --setup`
+sets it up right away; add `--foreground` to stream progress and block
+until its databases exist, or run `treeman worktree wait PROJ-123`
+later. `treeman status` and
 `treeman tui` show every worktree's health at a glance.
 
 When migrations, dumps or lockfiles change, the daemon notices and

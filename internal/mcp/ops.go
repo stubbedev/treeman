@@ -247,20 +247,48 @@ func worktreeRepoRoot(ctx context.Context, wt, repoOverride string) (string, err
 	return gitenv.MainRoot(ctx, wt)
 }
 
-func runPrepare(ctx context.Context, worktree, repoOverride string) ([]prepare.Outcome, error) {
+// engineRun is what an MCP prepare or db_reset did: the per-database
+// outcomes, or SetupQueued when the worktree was dormant and its setup
+// was handed to the daemon instead.
+type engineRun struct {
+	Outcomes    []prepare.Outcome
+	SetupQueued bool
+}
+
+// queueSetupIfDormant hands a dormant worktree's setup to the daemon
+// and reports whether it did. A dormant worktree has neither its
+// dependencies nor its databases, so a bare prepare would run
+// migrations without what the create-before-engines hooks install; the
+// daemon's finalize runs those hooks first, and keeps the worktree's
+// lifecycle state in one place.
+func queueSetupIfDormant(ctx context.Context, sc *worktreeScope) (bool, error) {
+	setUp, err := sc.st.WorktreeAtPathSetUp(ctx, sc.repoRoot, sc.wt)
+	if err != nil || setUp {
+		return false, err
+	}
+	if err := submitMCPPlan(ctx, finalizePlan(sc.repoRoot, sc.wt)).Failure(); err != nil {
+		return false, fmt.Errorf("queue the setup of the dormant worktree %s: %w", sc.wt, err)
+	}
+	return true, nil
+}
+
+func runPrepare(ctx context.Context, worktree, repoOverride string) (engineRun, error) {
 	sc, err := openWorktreeScope(ctx, worktree, repoOverride)
 	if err != nil {
-		return nil, err
+		return engineRun{}, err
 	}
 	defer func() { _ = sc.st.Close() }()
+	if queued, err := queueSetupIfDormant(ctx, sc); err != nil || queued {
+		return engineRun{SetupQueued: queued}, err
+	}
 	outs, err := prepare.Run(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, captureEnv())
 	if err != nil {
-		return outs, err
+		return engineRun{Outcomes: outs}, err
 	}
 	if err := runPostEngineHooks(ctx, sc, hooks.CreateAfterEngines); err != nil {
-		return outs, err
+		return engineRun{Outcomes: outs}, err
 	}
-	return outs, nil
+	return engineRun{Outcomes: outs}, nil
 }
 
 // runPostEngineHooks fires the triggers, in order, after an MCP-driven
@@ -287,21 +315,24 @@ func runPostEngineHooks(ctx context.Context, sc *worktreeScope, triggers ...hook
 // and reset-after-engines. engineFilter (lowercased) restricts the reset
 // to one engine family when non-empty. Returns only the branch_scoped
 // outcomes the reset actually re-seeded.
-func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string) ([]prepare.Outcome, error) {
+func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string) (engineRun, error) {
 	sc, err := openWorktreeScope(ctx, worktree, repoOverride)
 	if err != nil {
-		return nil, err
+		return engineRun{}, err
 	}
 	defer func() { _ = sc.st.Close() }()
+	if queued, err := queueSetupIfDormant(ctx, sc); err != nil || queued {
+		return engineRun{SetupQueued: queued}, err
+	}
 	outs, err := prepare.ResetAndReseed(ctx, &sc.cfg, sc.wt, sc.id.Slug, sc.st, sc.repoID, sc.id.WtID, captureEnv(),
 		engineFilter, prepare.RunOptions{})
 	if err != nil {
-		return outs, err
+		return engineRun{Outcomes: outs}, err
 	}
 	if err := runPostEngineHooks(ctx, sc, hooks.CreateAfterEngines, hooks.ResetAfterEngines); err != nil {
-		return outs, err
+		return engineRun{Outcomes: outs}, err
 	}
-	return outs, nil
+	return engineRun{Outcomes: outs}, nil
 }
 
 // runDbSave captures a worktree's branch_scoped active namespaces into

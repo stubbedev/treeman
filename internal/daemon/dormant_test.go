@@ -25,7 +25,7 @@ func dormantTestConfig(setup string) string {
 		"hooks:\n  create-before-engines:\n    - run: touch " + dormantHookWitness + "\n" +
 		"  checkout:\n    - run: touch " + dormantHookWitness + "\n" +
 		"databases:\n  - engine: sqlite\n    name_template: data/{slug}.db\n" +
-		"    migrate:\n      run: 'mkdir -p data && touch \"$TREEMAN_TARGET_DB\"'\n"
+		"    migrate:\n      run: 'test -f " + dormantHookWitness + " && mkdir -p data && touch \"$TREEMAN_TARGET_DB\"'\n"
 }
 
 func newDormantWorktree(t *testing.T, setup string) (st *State, repo, wtPath string, wtID int64) {
@@ -175,15 +175,18 @@ func TestWatchRePrepareOfADormantWorktreeDoesNothing(t *testing.T) {
 
 func TestWaitedCreateReportsHowItsTailEnded(t *testing.T) {
 	for _, tc := range []struct {
+		name  string
 		setup string
+		now   bool
 		want  wt.CreateStatus
 	}{
-		{setup: "on-use", want: wt.CreatedDormant},
-		{setup: "on-create", want: wt.CreatedReady},
+		{name: "on-use", setup: "on-use", want: wt.CreatedDormant},
+		{name: "on-use with --setup", setup: "on-use", now: true, want: wt.CreatedReady},
+		{name: "on-create", setup: "on-create", want: wt.CreatedReady},
 	} {
-		t.Run(tc.setup, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			st, repo, _, _ := newDormantWorktree(t, tc.setup)
-			task := rpc.WorktreeCreateArgs{Branch: "second", NoFetch: true, Wait: true}.Task(repo, nil)
+			task := rpc.WorktreeCreateArgs{Branch: "second", NoFetch: true, Setup: tc.now, Wait: true}.Task(repo, nil)
 			out, err := runTaskWorktreeCreate(t.Context(), st, task)
 			if err != nil {
 				t.Fatal(err)
@@ -194,6 +197,10 @@ func TestWaitedCreateReportsHowItsTailEnded(t *testing.T) {
 			}
 			if res.Status != tc.want {
 				t.Fatalf("create status = %q, want %q", res.Status, tc.want)
+			}
+			_, err = os.Stat(filepath.Join(res.WtPath, dormantHookWitness))
+			if ranHooks := err == nil; ranHooks != (tc.want == wt.CreatedReady) {
+				t.Fatalf("create-before-engines ran = %v for a %q create (stat err %v)", ranHooks, tc.want, err)
 			}
 		})
 	}

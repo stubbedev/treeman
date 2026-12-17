@@ -542,21 +542,31 @@ func (st *State) SnapshotInFlightFinalizes() map[string]time.Time {
 // cleanup observes a stable, post-finalize state of the DB and
 // registry.
 func (st *State) WaitFinalizeCleared(ctx context.Context, wtPath string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		if !st.IsFinalizeInFlight(wtPath) {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("finalize still in flight for %s after %s", wtPath, timeout)
-		}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := st.awaitFinalizeCleared(waitCtx, wtPath)
+	if err != nil && ctx.Err() == nil {
+		return fmt.Errorf("finalize still in flight for %s after %s", wtPath, timeout)
+	}
+	return err
+}
+
+// awaitFinalizeCleared blocks until no FinalizeWorktree is in flight
+// for wtPath or ctx is done.
+func (st *State) awaitFinalizeCleared(ctx context.Context, wtPath string) error {
+	ticker := time.NewTicker(finalizeClearedPoll)
+	defer ticker.Stop()
+	for st.IsFinalizeInFlight(wtPath) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-ticker.C:
 		}
 	}
+	return nil
 }
+
+const finalizeClearedPoll = 100 * time.Millisecond
 
 // Goroutine labels for safeGo's panic logs. Same colon-hierarchy style
 // as the event types in store/eventtypes.go — one constant per

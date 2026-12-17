@@ -139,7 +139,7 @@ func worktreeRoute(ctx context.Context, repoRoot, branch string, opts spawnOpts)
 		return err
 	}
 	if ok {
-		landExisting(ctx, path)
+		landExisting(ctx, repoRoot, path)
 		return nil
 	}
 	// Remote-only branch: seed the worktree from its remote tip, not

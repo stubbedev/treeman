@@ -6,6 +6,7 @@ import (
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/resolve"
+	"github.com/stubbedev/treeman/internal/store"
 )
 
 type setupIntent int
@@ -33,7 +34,7 @@ func setupScope(ctx context.Context, st *State, repoRoot, wtRoot string, intent 
 	if intent == setupNow {
 		return scopeSetup, nil
 	}
-	setUp, err := worktreeSetUp(ctx, st, repoRoot, wtRoot)
+	setUp, err := st.Store.WorktreeAtPathSetUp(ctx, repoRoot, wtRoot)
 	if err != nil {
 		return scopeCheckout, err
 	}
@@ -50,20 +51,19 @@ func setupScope(ctx context.Context, st *State, repoRoot, wtRoot string, intent 
 	return scopeCheckout, nil
 }
 
-func worktreeSetUp(ctx context.Context, st *State, repoRoot, wtRoot string) (bool, error) {
-	if wtRoot == repoRoot {
-		return true, nil
+func setUpAndReady(ctx context.Context, st *State, repoRoot, wtRoot string) (bool, error) {
+	setUp, err := st.Store.WorktreeAtPathSetUp(ctx, repoRoot, wtRoot)
+	if err != nil || !setUp {
+		return false, err
 	}
 	row, err := st.Store.LookupActiveWorktreeByPath(ctx, wtRoot)
 	if err != nil {
-		return false, fmt.Errorf("look up the worktree at %s to read whether it is set up: %w", wtRoot, err)
+		return false, fmt.Errorf("look up the worktree at %s to read its state: %w", wtRoot, err)
 	}
-	if row.ID == 0 {
-		return false, nil
-	}
-	setUp, err := st.Store.WorktreeSetUp(ctx, row.ID)
+	last, err := st.Store.LatestWorktreeStateEvent(ctx, row.ID)
 	if err != nil {
-		return false, fmt.Errorf("read whether the worktree at %s is set up: %w", wtRoot, err)
+		return false, fmt.Errorf("read the state of the worktree at %s: %w", wtRoot, err)
 	}
-	return setUp, nil
+	state, _ := store.DeriveWorktreeState(last)
+	return state == store.StateReady, nil
 }

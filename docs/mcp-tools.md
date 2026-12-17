@@ -189,9 +189,9 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `worktree_create` | ✓ | Create a new git worktree under .worktrees/<branch> + dispatch setup hooks + prepare via the daemon. |
+| `worktree_create` | ✓ | Create a new git worktree under .worktrees/<branch>, left dormant (links, copies, ports and patches only; no setup hooks, no databases) until first use unless setup=true. |
 | `worktree_delete` |  | Tear down a worktree end-to-end: teardown hooks → drop DBs/redis prefixes/ES indices → remove the git worktree dir. |
-| `worktree_finalize` |  | Re-run a worktree's setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). |
+| `worktree_finalize` |  | Set a worktree up now: run its setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). |
 | `worktree_list` | ✓ | List active worktrees (slug, branch, path) from the registry. |
 | `worktree_repair` |  | Recover one stuck/broken worktree end-to-end: ensure registry row, ensure ports allocated, dispatch finalize via the daemon (or run prepare inline when the daemon is unreachable), and check each snapshot for orphan templates. |
 | `worktree_show` |  | Show the full dossier for one worktree: slug, branch, path, ports, branch_scoped active-namespace, recent events. |

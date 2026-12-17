@@ -143,7 +143,7 @@ func worktreeActionPicker(ctx context.Context, c *cli.Command, repoRoot string) 
 			return nil
 		}
 		// cd-shim contract: stdout carries only the resolved path.
-		landExisting(ctx, path)
+		landExisting(ctx, repoRoot, path)
 		return nil
 	}
 }
@@ -270,20 +270,28 @@ func wtCreate() *cli.Command {
 		Usage:     "create a worktree end-to-end",
 		ArgsUsage: "<branch>",
 		Description: `Creates a linked worktree, patches the env files, registers it
-in SQLite, then dispatches setup hooks + prepare to the daemon.
-Default is dispatch-and-return; --foreground subscribes to the run's
-events and blocks until finalize completes (its live progress lines
-are plain text on stderr, machine-parseable when piped).
+in SQLite, then hands the rest to the daemon: links, copies and ports.
+The worktree stays dormant (no setup hooks, no databases) until it is
+first used: ` + "`treeman worktree go`" + ` into it, ` + "`treeman prepare`" + `,
+` + "`treeman db reset`" + ` or ` + "`treeman worktree finalize`" + ` sets it up.
+--setup sets it up right away instead. Default is dispatch-and-return;
+--foreground subscribes to the run's events and blocks until finalize
+completes (its live progress lines are plain text on stderr,
+machine-parseable when piped).
 
 Examples:
   treeman worktree create PROJ-1234
   treeman worktree create feature/x --from origin/develop
-  treeman worktree create feature/x --foreground   # block until ready
+  treeman worktree create feature/x --setup --foreground   # block until its databases exist
   cd "$(treeman worktree create feat --print-path)"`,
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "from", Usage: "base branch"},
 			&cli.StringFlag{Name: "path", Usage: "explicit worktree path"},
 			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}, Usage: "repo root override"},
+			&cli.BoolFlag{
+				Name:  "setup",
+				Usage: "run setup now instead of on first use",
+			},
 			&cli.BoolFlag{
 				Name:  "skip-hooks",
 				Usage: "checkout only: no create hooks, no databases (links/copies/patches still applied inline)",
@@ -331,6 +339,7 @@ Examples:
 				NoFetch:     c.Bool("no-fetch"),
 				SkipHooks:   c.Bool("skip-hooks"),
 				SkipPrepare: c.Bool("skip-prepare"),
+				Setup:       c.Bool("setup"),
 			}
 			path, err := spawnWorktree(ctx, repoRoot, createArgs, c.Bool("foreground"))
 			if err != nil {
@@ -372,6 +381,18 @@ func spawnWorktree(ctx context.Context, repoRoot string, args rpc.WorktreeCreate
 		path = args.Path
 	default:
 		return "", errors.New("create finished but the worktree row is not visible yet — check `worktree list`")
+	}
+	st, err := openSharedStore(ctx)
+	if err != nil {
+		return "", fmt.Errorf("open the treeman store to read whether %s was set up: %w", path, err)
+	}
+	setUp, err := st.WorktreeAtPathSetUp(ctx, repoRoot, path)
+	if err != nil {
+		return "", err
+	}
+	if !setUp {
+		ui.Success("%s: %s (treeman worktree finalize)", path, wt.DormantMessage)
+		return path, nil
 	}
 	ui.Success("ready: %s", path)
 	return path, nil
@@ -1468,7 +1489,7 @@ func lastLabel(headTs, visitedTs int64) string {
 func wtFinalize() *cli.Command {
 	return &cli.Command{
 		Name:      "finalize",
-		Usage:     "rerun setup + prepare for a worktree (default via daemon; --local runs inline)",
+		Usage:     "set a worktree up now: setup hooks + prepare, also for a dormant one (default via daemon; --local runs inline)",
 		ArgsUsage: "[path|slug|branch]",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},
@@ -1779,8 +1800,7 @@ func wtPrev() *cli.Command {
 			if !ok {
 				return fmt.Errorf("no previously-visited worktree on record for %s", repoRoot)
 			}
-			touchVisitedByPath(ctx, path)
-			fmt.Println(path)
+			landExisting(ctx, repoRoot, path)
 			return nil
 		},
 	}
@@ -1850,7 +1870,7 @@ which may check out in the main repo). To always land in a worktree, use
 				return err
 			}
 			if ok {
-				landExisting(ctx, path)
+				landExisting(ctx, repoRoot, path)
 				return nil
 			}
 			path, ok, err = registryWorktreeForBranch(ctx, repoRoot, target)
@@ -1858,7 +1878,7 @@ which may check out in the main repo). To always land in a worktree, use
 				return err
 			}
 			if ok {
-				landExisting(ctx, path)
+				landExisting(ctx, repoRoot, path)
 				return nil
 			}
 
@@ -1908,7 +1928,7 @@ func goCheckout(ctx context.Context, repoRoot, branch string, create bool, opts 
 		return err
 	}
 	if ok && path != cwdTop {
-		landExisting(ctx, path)
+		landExisting(ctx, repoRoot, path)
 		return nil
 	}
 
@@ -2006,7 +2026,7 @@ func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpt
 	prevOut := ui.Out
 	ui.Out = os.Stderr
 	path, err := spawnWorktree(ctx, repoRoot,
-		rpc.WorktreeCreateArgs{Branch: branch, From: opts.from, NoFetch: opts.noFetch}, opts.foreground)
+		rpc.WorktreeCreateArgs{Branch: branch, From: opts.from, NoFetch: opts.noFetch, Setup: true}, opts.foreground)
 	ui.Out = prevOut
 	if err != nil {
 		return err
@@ -2016,42 +2036,85 @@ func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpt
 	return nil
 }
 
-// landExisting prints an existing worktree's path for the cd shim and
-// warns on stderr when that worktree's last setup failed, so switching
-// into it doesn't hide the failure (#129).
-func landExisting(ctx context.Context, path string) {
+// landExisting prints an existing worktree's path for the cd shim. A
+// person is about to work there, so a dormant worktree's setup starts in
+// the background; and it warns on stderr when the worktree's last setup
+// failed, so switching into it doesn't hide the failure (#129).
+func landExisting(ctx context.Context, repoRoot, path string) {
 	touchVisitedByPath(ctx, path)
-	msg, failed, err := failedSetup(ctx, path)
+	land, err := readLanding(ctx, repoRoot, path)
 	if err != nil {
-		PrintWarn("could not check the last setup of %s: %v", path, err)
+		PrintWarn("could not check the setup of %s: %v", path, err)
 	}
-	if failed {
-		PrintWarn("last setup of %s failed: %s", path, msg)
+	if land.failed {
+		PrintWarn("last setup of %s failed: %s", path, land.message)
 		PrintHint("fix the cause, then run `treeman worktree finalize` in it")
+	}
+	if land.needsSetup {
+		setUpInBackground(ctx, repoRoot, path)
 	}
 	fmt.Println(path)
 }
 
-// failedSetup reports whether the latest finalize of the worktree at
-// path failed, with its error message.
-func failedSetup(ctx context.Context, path string) (msg string, failed bool, err error) {
+// landing is what arriving in a worktree has to act on: whether its
+// last setup failed (with that failure's message) and whether its setup
+// still has to start.
+type landing struct {
+	message    string
+	failed     bool
+	needsSetup bool
+}
+
+func readLanding(ctx context.Context, repoRoot, path string) (landing, error) {
 	st, err := openSharedStore(ctx)
 	if err != nil {
-		return "", false, fmt.Errorf("open the treeman store: %w", err)
+		return landing{}, fmt.Errorf("open the treeman store: %w", err)
 	}
 	row, err := st.LookupActiveWorktreeByPath(ctx, path)
 	if err != nil {
-		return "", false, fmt.Errorf("look up the worktree at %s: %w", path, err)
+		return landing{}, fmt.Errorf("look up the worktree at %s: %w", path, err)
 	}
 	if row.ID == 0 {
-		return "", false, nil
+		return landing{}, nil
 	}
 	last, err := st.LatestWorktreeStateEvent(ctx, row.ID)
 	if err != nil {
-		return "", false, fmt.Errorf("read the setup state of %s: %w", path, err)
+		return landing{}, fmt.Errorf("read the setup state of %s: %w", path, err)
+	}
+	setUp, err := st.WorktreeAtPathSetUp(ctx, repoRoot, path)
+	if err != nil {
+		return landing{}, err
 	}
 	state, _ := store.DeriveWorktreeState(last)
-	return last.Message, state == store.StateError, nil
+	return landing{message: last.Message, failed: state == store.StateError, needsSetup: setupDueOnLanding(setUp, state)}, nil
+}
+
+// setupDueOnLanding reports whether arriving in a worktree starts its
+// setup: it was never set up, and it is either dormant or in a run that
+// may only do checkout-level work. A queued run is already a setup (an
+// explicit finalize, or one waiting for a lifecycle slot), and a failed
+// one waits for `treeman worktree finalize` once its cause is fixed.
+func setupDueOnLanding(setUp bool, state string) bool {
+	if setUp {
+		return false
+	}
+	return state == store.StateDormant || state == store.StatePreparing
+}
+
+// setUpInBackground queues the setup of the worktree at path on the
+// daemon. It never runs the setup inline and never fails the landing:
+// the cd must still happen.
+func setUpInBackground(ctx context.Context, repoRoot, path string) {
+	resp, err := wt.CallWithStart(ctx, rpc.Plan(false, rpc.One(finalizeTask(repoRoot, path))))
+	if err == nil {
+		err = resp.Failure()
+	}
+	if err != nil {
+		PrintWarn("could not start the setup of %s: %v", path, err)
+		PrintHint("run `treeman worktree finalize` in it")
+		return
+	}
+	_, _ = fmt.Fprintf(ui.Err, "setting up %s in the background (treeman worktree wait)\n", path)
 }
 
 // registryWorktreeForBranch finds the live worktree on <branch> for

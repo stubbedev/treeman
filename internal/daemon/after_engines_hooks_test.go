@@ -148,6 +148,9 @@ func TestDBResetFiresResetAfterEnginesOnceReseeded(t *testing.T) {
 	st := newTestState(t)
 	ctx := t.Context()
 	witness := filepath.Join(wt, "reset-fired")
+	if err := st.Store.MarkWorktreeSetUp(ctx, registerWorktree(t, st, repo, wt)); err != nil {
+		t.Fatal(err)
+	}
 
 	release := holdWorktreePrepare(t, st, wt)
 	done := make(chan error, 1)

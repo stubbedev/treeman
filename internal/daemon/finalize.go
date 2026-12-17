@@ -156,6 +156,48 @@ func FinalizeWorktree(
 		func(cancel context.CancelCauseFunc) bool { return st.MarkFinalizeInFlight(worktreePath, cancel) })
 }
 
+// SetUpWorktree is FinalizeWorktree for an explicit request to set the
+// worktree up now (`worktree finalize`, `worktree create --setup`, the
+// first `worktree go`, a prepare or db reset of a dormant worktree): it
+// runs the setup pipeline whether or not setup is due. When another
+// finalize of the worktree is running it waits for that run to end
+// rather than being dropped, since the running one may only do
+// checkout-level work; it returns without repeating the work when that
+// run set up a worktree that was not set up before.
+func SetUpWorktree(
+	ctx context.Context,
+	st *State,
+	repoPath, worktreePath string,
+	inheritedEnv map[string]string, skipPrepare bool,
+) error {
+	setUpBefore, err := st.Store.WorktreeAtPathSetUp(ctx, repoPath, worktreePath)
+	if err != nil {
+		return err
+	}
+	for {
+		claimed := false
+		err := finalizeWorktree(ctx, st, repoPath, worktreePath, inheritedEnv, skipPrepare,
+			setupNow, nil,
+			func(cancel context.CancelCauseFunc) bool {
+				claimed = st.MarkFinalizeInFlight(worktreePath, cancel)
+				return claimed
+			})
+		if claimed || err != nil {
+			return err
+		}
+		if err := st.awaitFinalizeCleared(ctx, worktreePath); err != nil {
+			return fmt.Errorf("wait for the running finalize of %s to end before setting it up: %w", worktreePath, err)
+		}
+		if setUpBefore {
+			continue
+		}
+		done, err := setUpAndReady(ctx, st, repoPath, worktreePath)
+		if err != nil || done {
+			return err
+		}
+	}
+}
+
 // FinalizeWorktreeForHead is FinalizeWorktree for a HEAD or git-op
 // change: when another finalize of the worktree is running, the change
 // is queued and replayed after it instead of being dropped, since the
@@ -999,7 +1041,7 @@ func FinalizeWorktreeForWatch(
 	dbIdx int,
 	inheritedEnv map[string]string,
 ) error {
-	setUp, err := worktreeSetUp(ctx, st, repoPath, worktreePath)
+	setUp, err := st.Store.WorktreeAtPathSetUp(ctx, repoPath, worktreePath)
 	if err != nil {
 		return err
 	}

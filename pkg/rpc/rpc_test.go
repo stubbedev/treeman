@@ -265,7 +265,7 @@ func TestEnvelopeV2Keys(t *testing.T) {
 func TestWorktreeCreateArgsRoundTrip(t *testing.T) {
 	for _, in := range []WorktreeCreateArgs{
 		{Branch: "feature/x"},
-		{Branch: "feature/x", From: "origin/develop", Path: "/w/x", NoFetch: true, SkipHooks: true, SkipPrepare: true},
+		{Branch: "feature/x", From: "origin/develop", Path: "/w/x", NoFetch: true, SkipHooks: true, SkipPrepare: true, Setup: true, Wait: true},
 	} {
 		task := in.Task("/repo", map[string]string{"PATH": "/bin"})
 		if task.Type != TaskWorktreeCreate || task.RepoPath != "/repo" || task.InheritedEnv["PATH"] != "/bin" {

@@ -72,7 +72,7 @@ var allPrompts = []promptSpec{
 		def: &mcpsdk.Prompt{
 			Name:        "worktree-setup",
 			Title:       "Create a worktree end-to-end",
-			Description: "Walk through picking an unoccupied branch, computing the slug, creating the worktree (which triggers prepare + setup hooks), waiting for finalize, and reporting the result. Use when the user says \"set me up a worktree for branch X\" but hasn't decided how to verify success.",
+			Description: "Walk through picking an unoccupied branch, computing the slug, creating the worktree with setup=true (so it runs its setup hooks + prepare instead of staying dormant), waiting for finalize, and reporting the result. Use when the user says \"set me up a worktree for branch X\" but hasn't decided how to verify success.",
 			Arguments: []*mcpsdk.PromptArgument{
 				{
 					Name:        "branch",
@@ -350,7 +350,7 @@ func worktreeSetupPrompt(_ context.Context, req *mcpsdk.GetPromptRequest) (*mcps
 
 3. slug_compute (path=".worktrees/<branch>") — preview the slug so you can tell the user which database/redis prefix/index suffix the new worktree will get.
 
-4. worktree_create (branch=%q, %s) — this BLOCKS until the cold-build finishes. May take minutes on first runs. Capture stdout/stderr.
+4. worktree_create (branch=%q, setup=true, %s) — setup=true runs the setup hooks + prepare; without it the worktree stays dormant with no databases. Returns once queued; logs_wait until its finalize ends. May take minutes on first runs.
 
 5. If worktree_create returned a non-zero exit code, IMMEDIATELY chain into the diagnose-prepare-failure prompt (pass run_id if visible in the output). Do NOT proceed to verify if create failed.
 
@@ -388,7 +388,7 @@ Execute these tool calls in order:
 
 2. daemon_status — confirm treemand is up. Start it if not.
 
-3. worktree_create (%sbranch=%q) — blocks until cold-build finishes. The migrate step runs as part of create.
+3. worktree_create (%sbranch=%q, setup=true) — setup=true runs the setup hooks + prepare, so the migrate step runs as part of create; logs_wait until its finalize ends.
 
 4. CAPTURE the run_id from worktree_create's output for later log queries.
 

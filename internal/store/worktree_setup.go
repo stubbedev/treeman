@@ -22,6 +22,20 @@ func (s *Store) WorktreeSetUp(ctx context.Context, worktreeID int64) (bool, erro
 	return !isDormant, nil
 }
 
+func (s *Store) WorktreeAtPathSetUp(ctx context.Context, repoRoot, wtRoot string) (bool, error) {
+	if wtRoot == repoRoot {
+		return true, nil
+	}
+	row, err := s.LookupActiveWorktreeByPath(ctx, wtRoot)
+	if err != nil {
+		return false, fmt.Errorf("look up the worktree at %s to read whether it is set up: %w", wtRoot, err)
+	}
+	if row.ID == 0 {
+		return false, nil
+	}
+	return s.WorktreeSetUp(ctx, row.ID)
+}
+
 func (s *Store) DormantWorktrees(ctx context.Context, wtIDs []int64) (map[int64]struct{}, error) {
 	dormant := make(map[int64]struct{}, len(wtIDs))
 	if len(wtIDs) == 0 {

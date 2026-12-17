@@ -212,6 +212,7 @@ const (
 	ParamSkipHooks    = "skip_hooks"
 	ParamSkipPrepare  = "skip_prepare"
 	ParamWait         = "wait"
+	ParamSetup        = "setup"
 	ParamFresh        = "fresh"
 	ParamLevels       = "levels"
 	ParamEventTypes   = "event_types"
@@ -372,6 +373,9 @@ type WorktreeCreateArgs struct {
 	NoFetch     bool
 	SkipHooks   bool
 	SkipPrepare bool
+	// Setup sets the worktree up (create hooks + engine prepare) right
+	// after the create instead of leaving it dormant until first use.
+	Setup bool
 	// Wait runs the hooks + prepare tail before the task returns and
 	// fails the task when it fails, instead of detaching it.
 	Wait bool
@@ -386,6 +390,7 @@ func (a WorktreeCreateArgs) Task(repoPath string, inheritedEnv map[string]string
 	setFlagParam(params, ParamNoFetch, a.NoFetch)
 	setFlagParam(params, ParamSkipHooks, a.SkipHooks)
 	setFlagParam(params, ParamSkipPrepare, a.SkipPrepare)
+	setFlagParam(params, ParamSetup, a.Setup)
 	setFlagParam(params, ParamWait, a.Wait)
 	return Task{Type: TaskWorktreeCreate, RepoPath: repoPath, Params: params, InheritedEnv: inheritedEnv}
 }
@@ -399,8 +404,16 @@ func WorktreeCreateArgsOf(t Task) WorktreeCreateArgs {
 		NoFetch:     FlagParam(t, ParamNoFetch),
 		SkipHooks:   FlagParam(t, ParamSkipHooks),
 		SkipPrepare: FlagParam(t, ParamSkipPrepare),
+		Setup:       FlagParam(t, ParamSetup),
 		Wait:        FlagParam(t, ParamWait),
 	}
+}
+
+// WorktreeFinalizeTask builds the TaskWorktreeFinalize that sets the
+// worktree at worktreePath in repoPath up now, carrying the caller's
+// inherited env.
+func WorktreeFinalizeTask(repoPath, worktreePath string, inheritedEnv map[string]string) Task {
+	return Task{Type: TaskWorktreeFinalize, RepoPath: repoPath, WorktreePath: worktreePath, InheritedEnv: inheritedEnv}
 }
 
 // PrepareArgs is the typed form of a TaskPrepare's Params, shared by

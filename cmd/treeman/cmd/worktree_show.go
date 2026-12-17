@@ -433,9 +433,14 @@ func wtLogs() *cli.Command {
 // wt wait FOO`.
 func wtWait() *cli.Command {
 	return &cli.Command{
-		Name:          "wait",
-		Usage:         "block until the daemon's finalize for a worktree completes",
-		ArgsUsage:     "<worktree>",
+		Name:      "wait",
+		Usage:     "block until the daemon's finalize for a worktree completes",
+		ArgsUsage: "<worktree>",
+		Description: `Returns when the worktree's newest finalize ends. The finalize that
+follows a plain create leaves the worktree dormant (no setup hooks, no
+databases), so the wait ends there. To block until its databases exist,
+run ` + "`treeman worktree create <branch> --setup --foreground`" + ` or
+` + "`treeman worktree finalize <worktree> --foreground`" + ` instead.`,
 		ShellComplete: worktreeArgComplete,
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "repo", Aliases: []string{"r"}},

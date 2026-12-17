@@ -11,12 +11,7 @@ import (
 // DispatchFinalize hands setup + prepare to the daemon. Returns true
 // when the daemon successfully queued the work.
 func DispatchFinalize(ctx context.Context, repoRoot, wtPath string, env map[string]string, sink Sink) bool {
-	req := rpc.Plan(false, rpc.One(rpc.Task{
-		Type:         rpc.TaskWorktreeFinalize,
-		RepoPath:     repoRoot,
-		WorktreePath: wtPath,
-		InheritedEnv: env,
-	}))
+	req := rpc.Plan(false, rpc.One(rpc.WorktreeFinalizeTask(repoRoot, wtPath, env)))
 	return dispatchToDaemon(ctx, req,
 		"setup + prepare detached to daemon — follow with `treeman logs tail --follow`", sink)
 }

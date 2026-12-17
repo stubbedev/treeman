@@ -213,12 +213,7 @@ func runResultJSON(ctx context.Context, task rpc.Task) error {
 // finalizeTask is the worktree-finalize tail (setup hooks + prepare) —
 // used by `wt finalize` and `main enable`.
 func finalizeTask(repoRoot, wtPath string) rpc.Task {
-	return rpc.Task{
-		Type:         rpc.TaskWorktreeFinalize,
-		RepoPath:     repoRoot,
-		WorktreePath: wtPath,
-		InheritedEnv: CaptureInheritedEnv(),
-	}
+	return rpc.WorktreeFinalizeTask(repoRoot, wtPath, CaptureInheritedEnv())
 }
 
 // writeConfig persists a CLI-rendered config body through the daemon —

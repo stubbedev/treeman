@@ -28,15 +28,19 @@ create a worktree end-to-end
 
 ```
 Creates a linked worktree, patches the env files, registers it
-in SQLite, then dispatches setup hooks + prepare to the daemon.
-Default is dispatch-and-return; --foreground subscribes to the run's
-events and blocks until finalize completes (its live progress lines
-are plain text on stderr, machine-parseable when piped).
+in SQLite, then hands the rest to the daemon: links, copies and ports.
+The worktree stays dormant (no setup hooks, no databases) until it is
+first used: `treeman worktree go` into it, `treeman prepare`,
+`treeman db reset` or `treeman worktree finalize` sets it up.
+--setup sets it up right away instead. Default is dispatch-and-return;
+--foreground subscribes to the run's events and blocks until finalize
+completes (its live progress lines are plain text on stderr,
+machine-parseable when piped).
 
 Examples:
   treeman worktree create PROJ-1234
   treeman worktree create feature/x --from origin/develop
-  treeman worktree create feature/x --foreground   # block until ready
+  treeman worktree create feature/x --setup --foreground   # block until its databases exist
   cd "$(treeman worktree create feat --print-path)"
 ```
 
@@ -45,6 +49,7 @@ Examples:
 | `--from` | base branch |
 | `--path` | explicit worktree path |
 | `-r`, `--repo` | repo root override |
+| `--setup` | run setup now instead of on first use |
 | `--skip-hooks` | checkout only: no create hooks, no databases (links/copies/patches still applied inline) |
 | `--skip-prepare` | run hooks/links/copies/patches but provision no databases |
 | `--no-fetch` | skip the pre-create `git fetch origin <base>` (defaults on so new branches pick up upstream commits) |
@@ -159,6 +164,14 @@ tail events scoped to a worktree (shorthand for `logs tail --worktree`)
 
 block until the daemon's finalize for a worktree completes
 
+```
+Returns when the worktree's newest finalize ends. The finalize that
+follows a plain create leaves the worktree dormant (no setup hooks, no
+databases), so the wait ends there. To block until its databases exist,
+run `treeman worktree create <branch> --setup --foreground` or
+`treeman worktree finalize <worktree> --foreground` instead.
+```
+
 | Flag | Usage |
 |---|---|
 | `-r`, `--repo` |  |
@@ -167,7 +180,7 @@ block until the daemon's finalize for a worktree completes
 
 ### `treeman worktree finalize`
 
-rerun setup + prepare for a worktree (default via daemon; --local runs inline)
+set a worktree up now: setup hooks + prepare, also for a dormant one (default via daemon; --local runs inline)
 
 | Flag | Usage |
 |---|---|

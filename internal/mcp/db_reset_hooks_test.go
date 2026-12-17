@@ -41,6 +41,7 @@ func TestDbResetFiresResetAfterEnginesAfterCreateAfterEngines(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	markWorktreeSetUp(t, dbPath, repo, wt)
 	if _, err := runDbReset(ctx, wt, repo, ""); err != nil {
 		t.Fatalf("runDbReset: %v", err)
 	}
@@ -68,5 +69,26 @@ func TestDbResetFiresResetAfterEnginesAfterCreateAfterEngines(t *testing.T) {
 	want := []string{hooks.CreateAfterEngines.String(), hooks.ResetAfterEngines.String()}
 	if !slices.Equal(got, want) {
 		t.Fatalf("recorded hook runs %v, want %v", got, want)
+	}
+}
+
+func markWorktreeSetUp(t *testing.T, dbPath, repo, wt string) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	repoID, err := st.EnsureRepo(ctx, repo, filepath.Base(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtID, err := st.EnsureWorktree(ctx, repoID, wt, filepath.Base(wt), filepath.Base(wt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkWorktreeSetUp(ctx, wtID); err != nil {
+		t.Fatal(err)
 	}
 }

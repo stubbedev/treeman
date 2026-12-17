@@ -145,14 +145,15 @@ type toolsOut struct {
 // context. Names tools that may need enabling first.
 const toolGuide = `Entry points (enable the named tool first if it isn't loaded):
 - "why did this fail" → doctor, then logs_query (or the diagnose-prepare-failure prompt).
-- "set up a worktree for branch X" → the worktree-setup prompt (branches_list → daemon_status → worktree_create → logs_wait).
+- "set up a worktree for branch X" → the worktree-setup prompt (branches_list → daemon_status → worktree_create setup=true → logs_wait).
 - "set up treeman from scratch" → the bootstrap-new-repo prompt.
 - "what's the daemon doing" → daemon_state; version/PID only → daemon_status.
 - "are engines reachable" → engine_status; probe one connection string → connection_probe.
 - "edit config" → config_locate → config_get → config_diff → config_set (surgical) or config_write (full); config_unset/config_delete/config_restore for the rest. scope=repo (.treeman.yaml) | global (~/.config/treeman/config.yaml).
 - "why cold-build not cache-hit" → inputs_fingerprint, then snapshots_inspect.
 - "what would prepare run" → prepare_dry_run. "stream progress" → logs_subscribe.
-- "worktree stuck" → worktree_repair. "re-run setup/prepare" → worktree_finalize.
+- a new worktree is dormant (no setup hooks, no databases) until prepare_run, db_reset or worktree_finalize runs in it, or it was created with setup=true.
+- "worktree stuck" → worktree_repair. "set up / re-run setup/prepare" → worktree_finalize.
 - "enroll repo root for per-branch DBs" → main_worktree action=enable|disable|status.
 - "read/write engine data" → db_query (SQL/Mongo/Redis) or es_request (Elasticsearch); reads free, writes need write=true+ack=true.
 - prompts (guided multi-step flows): diagnose-prepare-failure, scaffold-from-framework, cache-cleanup, worktree-setup, migration-trial, edit-config, bootstrap-new-repo — list them with prompts_list.

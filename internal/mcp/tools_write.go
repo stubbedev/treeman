@@ -44,13 +44,13 @@ import (
 func registerWriteTools(srv *mcpsdk.Server) {
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "prepare_run",
-		Description: "Run the full prepare pipeline for a worktree (ensure source DB → dump → migrate → seed → snapshot → fanout clones). BLOCKS until every engine returns; long on cold builds — pair with logs_wait to stream progress. The daemon's watcher already re-runs this on input edits; call manually only when an out-of-band schema/seed change must propagate.",
+		Description: "Run the full prepare pipeline for a worktree (ensure source DB → dump → migrate → seed → snapshot → fanout clones). BLOCKS until every engine returns; long on cold builds — pair with logs_wait to stream progress. The daemon's watcher already re-runs this on input edits; call manually only when an out-of-band schema/seed change must propagate. In a dormant worktree (never set up) it queues the full setup on the daemon instead (create hooks first, then every database) and returns setup_queued=true with no outcomes.",
 		Annotations: writeAnno("Run prepare", true, true, true),
 	}, prepareTool)
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "db_reset",
-		Description: "Reset a worktree's branch_scoped DBs to the base branch's data — drops the active namespace + current branch's durable copy, then re-seeds from the parent. DESTRUCTIVE for the current branch's working data (other branches' durable copies kept). Pass dry_run=true to preview which namespaces would be dropped. No-op when no DBs are branch_scoped.",
+		Description: "Reset a worktree's branch_scoped DBs to the base branch's data — drops the active namespace + current branch's durable copy, then re-seeds from the parent. DESTRUCTIVE for the current branch's working data (other branches' durable copies kept). Pass dry_run=true to preview which namespaces would be dropped. No-op when no DBs are branch_scoped. In a dormant worktree (never set up) it queues the full setup on the daemon instead and returns setup_queued=true.",
 		Annotations: writeAnno("Reset branch_scoped DBs", true, true, true),
 	}, dbResetTool)
 
@@ -142,7 +142,7 @@ func registerWriteTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "worktree_create",
-		Description: "Create a new git worktree under .worktrees/<branch> + dispatch setup hooks + prepare via the daemon. For the full guided flow (branches_list → daemon_status → create → wait) use the worktree-setup prompt. For one-off migration validation use the migration-trial prompt instead. Non-blocking — tail via logs_wait. For a throwaway checkout (review agent, git diff) pass skip_hooks=true so it costs a git add instead of a cold prepare + engine fanout.",
+		Description: "Create a new git worktree under .worktrees/<branch>, left dormant (links, copies, ports and patches only; no setup hooks, no databases) until first use unless setup=true. prepare_run, db_reset or worktree_finalize in it sets a dormant worktree up; pass setup=true to dispatch the setup hooks + prepare to the daemon right away, when you will run code or tests in it. For the full guided flow (branches_list → daemon_status → create → wait) use the worktree-setup prompt. For one-off migration validation use the migration-trial prompt instead. Non-blocking — tail via logs_wait. For a throwaway checkout (review agent, git diff) pass skip_hooks=true so it costs a git add and nothing else.",
 		Annotations: writeAnno("Create worktree", false, false, true),
 	}, worktreeCreateTool)
 
@@ -193,14 +193,21 @@ type prepareIn struct {
 }
 type prepareOut struct {
 	Outcomes []prepare.Outcome `json:"outcomes"`
+	setupQueuedOut
+}
+
+// setupQueuedOut reports that a prepare or db_reset found the worktree
+// dormant and queued its setup instead.
+type setupQueuedOut struct {
+	SetupQueued bool `json:"setup_queued,omitempty" jsonschema:"the worktree was dormant (never set up), so its full setup (create hooks, then every database) was queued on the daemon instead and outcomes is empty; follow with logs_wait"`
 }
 
 func prepareTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in prepareIn) (*mcpsdk.CallToolResult, prepareOut, error) {
-	outs, err := runPrepare(ctx, in.Worktree, in.Repo)
+	run, err := runPrepare(ctx, in.Worktree, in.Repo)
 	if err != nil {
 		return nil, prepareOut{}, err
 	}
-	return nil, prepareOut{Outcomes: outs}, nil
+	return nil, prepareOut{Outcomes: run.Outcomes, SetupQueued: run.SetupQueued}, nil
 }
 
 // ─── db_reset ─────────────────────────────────────────────────────
@@ -217,6 +224,7 @@ type dbResetOut struct {
 	DryRun    bool                     `json:"dry_run,omitempty"`
 	WouldDrop []prepare.BranchScopedDB `json:"would_drop,omitempty" jsonschema:"per-database state that would be dropped + re-seeded from the parent branch"`
 	Refused   string                   `json:"refused,omitempty"`
+	setupQueuedOut
 }
 
 func dbResetTool(ctx context.Context, req *mcpsdk.CallToolRequest, in dbResetIn) (*mcpsdk.CallToolResult, dbResetOut, error) {
@@ -241,11 +249,11 @@ func dbResetTool(ctx context.Context, req *mcpsdk.CallToolRequest, in dbResetIn)
 		"Reset branch_scoped DBs to the base branch? Current branch's working data will be DROPPED."); ask != nil || refused != "" {
 		return ask, dbResetOut{Refused: refused}, nil
 	}
-	outs, err := runDbReset(ctx, in.Worktree, in.Repo, strings.ToLower(in.Engine))
+	run, err := runDbReset(ctx, in.Worktree, in.Repo, strings.ToLower(in.Engine))
 	if err != nil {
 		return nil, dbResetOut{}, err
 	}
-	return nil, dbResetOut{Outcomes: outs}, nil
+	return nil, dbResetOut{Outcomes: run.Outcomes, SetupQueued: run.SetupQueued}, nil
 }
 
 // ─── db_save ──────────────────────────────────────────────────────
@@ -953,6 +961,7 @@ type worktreeCreateIn struct {
 	// engine fanout per worktree. Both flags mirror the CLI's.
 	SkipHooks   bool `json:"skip_hooks,omitempty"   jsonschema:"skip the create hooks and the daemon tail — links/copies/patches still applied inline, no databases provisioned. For throwaway checkouts (code review, git diff) where a cold prepare would cost minutes."`
 	SkipPrepare bool `json:"skip_prepare,omitempty" jsonschema:"run hooks/links/copies/patches but provision no databases. Use when the worktree needs its build deps but no engine state."`
+	Setup       bool `json:"setup,omitempty"        jsonschema:"set the worktree up now (create hooks, then its databases) instead of leaving it dormant until first use (a prepare_run, db_reset or worktree_finalize in it). Use when you will run code or tests in it."`
 }
 
 func worktreeCreateTool(
@@ -974,6 +983,7 @@ func worktreeCreateTool(
 		NoFetch:     in.NoFetch,
 		SkipHooks:   in.SkipHooks,
 		SkipPrepare: in.SkipPrepare,
+		Setup:       in.Setup,
 	}.Task(repoRoot, inheritedEnv())
 	res, err := dispatchCreatePlan(ctx, task)
 	return nil, res, err
