@@ -31,6 +31,7 @@ import (
 const (
 	lblWatchdog       = "loop:watchdog"
 	lblTeardownResume = "boot:teardown-resume"
+	lblCatchUpCleanup = "boot:catch-up-cleanup"
 	lblStageReap      = "boot:restore-stage-reap"
 	lblSnapshotGC     = "loop:snapshot-gc"
 	lblWALCheckpoint  = "loop:wal-checkpoint"
@@ -219,6 +220,7 @@ func run(dcfg config.DaemonConfig, nc config.NotificationsConfig) error {
 	// previous daemon left running before the resume below listens on
 	// the worktrees' private server ports again.
 	daemon.SweepPrivateServers(ctx, st)
+	safego.Go(lblCatchUpCleanup, "", func() { daemon.DropCatchUpCopies(st.BgCtx, st) })
 
 	// Auto-resume per-worktree fsnotify watchers. Migrations and
 	// dumps live in the worktree (each linked worktree has its own

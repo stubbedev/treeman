@@ -411,6 +411,57 @@ func TestNoPrivateServerSurvivesADaemonRestart(t *testing.T) {
 	})
 }
 
+// TestTheCatchUpCleanupDropsTheOldSharedCopiesOnce: the shared-server
+// copies a catch-up built for a worktree before private servers are
+// dropped at the first start, and never looked for again.
+func TestTheCatchUpCleanupDropsTheOldSharedCopiesOnce(t *testing.T) {
+	r := newPrivateRepo(t)
+	a := r.addWorktree(t, "a")
+	row, err := r.st.LookupActiveWorktreeByPath(r.ctx, a.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := privateStorePrefix + row.Slug
+	clones := []string{source + "_test_1", source + "_test_2"}
+	shared := openMySQL(t, sharedAddr, "")
+	defer func() { _ = shared.Close() }()
+	for _, name := range append([]string{source}, clones...) {
+		if _, err := shared.Exec("CREATE DATABASE `" + name + "`"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.st.RecordTestClones(r.ctx, store.CloneOwner{Engine: "mysql", Source: source}, clones); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.SetTemplateBuilt(r.ctx, a.id, source, "mysql", "", store.TemplateBuilt{Fingerprint: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.DB.ExecContext(r.ctx, "INSERT INTO catch_up_cleanup (worktree_id) VALUES (?)", a.id); err != nil {
+		t.Fatal(err)
+	}
+
+	daemon.DropCatchUpCopies(r.ctx, r.state)
+	assertNothingShared(t)
+	if _, built, err := r.st.GetTemplateBuilt(r.ctx, a.id, source, "mysql", ""); err != nil || built {
+		t.Fatalf("the built-at fingerprint survived the cleanup: %v, %v", built, err)
+	}
+	if n := eventCount(t, r, a.id, store.EvtDBDrop); n != 1 {
+		t.Fatalf("%d db:drop events, want one", n)
+	}
+	if queued, err := r.st.CatchUpCleanups(r.ctx); err != nil || len(queued) != 0 {
+		t.Fatalf("still queued after a successful cleanup: %v (err %v)", queued, err)
+	}
+
+	if _, err := shared.Exec("CREATE DATABASE `" + source + "`"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = shared.Exec("DROP DATABASE IF EXISTS `" + source + "`") })
+	daemon.DropCatchUpCopies(r.ctx, r.state)
+	if n := eventCount(t, r, a.id, store.EvtDBDrop); n != 1 {
+		t.Fatalf("the cleanup ran again: %d db:drop events", n)
+	}
+}
+
 func removeAllEphemerals(t *testing.T) {
 	t.Helper()
 	names, _ := ephemeral.Containers(context.Background(), "docker")

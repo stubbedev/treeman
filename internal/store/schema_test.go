@@ -34,6 +34,7 @@ func TestFreshDBHasExpectedSchema(t *testing.T) {
 		"active_branch_db",
 		"branch_db_migrated",
 		"branch_durables",
+		"catch_up_cleanup",
 		"config_generations",
 		"dir_hashes",
 		"ephemeral_servers",

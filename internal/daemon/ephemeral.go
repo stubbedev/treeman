@@ -18,6 +18,7 @@ import (
 	"github.com/stubbedev/treeman/internal/db/mysql/ephemeral"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/progress"
+	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
@@ -122,4 +123,45 @@ func removeServingContainers(ctx context.Context, rows []store.EphemeralServer, 
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// DropCatchUpCopies drops, for every linked worktree that predates
+// private servers, what the removed catch-up built for its
+// `server: private` stores on the shared server. A worktree leaves the
+// queue once its drop succeeded; a failure is retried at the next
+// start.
+func DropCatchUpCopies(ctx context.Context, st *State) {
+	queued, err := st.Store.CatchUpCleanups(ctx)
+	if err != nil {
+		slog.Warn("catch-up cleanup: list the queued worktrees", "err", err)
+		return
+	}
+	for _, c := range queued {
+		if err := st.dropCatchUpCopies(ctx, c); err != nil {
+			slog.Warn("catch-up cleanup: the shared server keeps the worktree's private store copies until the next start",
+				"wt", c.WorktreePath, "err", err)
+			continue
+		}
+		if err := st.Store.FinishCatchUpCleanup(ctx, c.WorktreeID); err != nil {
+			slog.Warn("catch-up cleanup", "wt", c.WorktreePath, "err", err)
+		}
+	}
+}
+
+func (st *State) dropCatchUpCopies(ctx context.Context, c store.CatchUpCleanup) error {
+	cfg, err := catchUpConfig(c)
+	if err != nil {
+		return err
+	}
+	return prepare.DropCatchUpCopies(ctx, &cfg, c.Slug, c.RepoID, c.WorktreeID, st.Store, st.cloneSlots)
+}
+
+// catchUpConfig is the config a queued worktree's stores were built
+// with: its own while its checkout exists, the repo's once it was
+// deleted.
+func catchUpConfig(c store.CatchUpCleanup) (config.Config, error) {
+	if c.Deleted {
+		return resolve.LoadResolved(c.RepoPath)
+	}
+	return resolve.LoadResolvedForWorktree(c.RepoPath, c.WorktreePath)
 }

@@ -499,3 +499,49 @@ func retireWorktreeEphemerals(ctx context.Context, st *store.Store, worktreeID i
 	}
 	return errors.Join(errs...)
 }
+
+// DropCatchUpCopies drops the source and worker databases the removed
+// catch-up built on the shared server for every `server: private`
+// store of linked worktree worktreeID, and forgets the fingerprints
+// they were built at. Each store's drop writes its `db:drop` event.
+func DropCatchUpCopies(
+	ctx context.Context,
+	cfg *config.Config,
+	sl string,
+	repoID, worktreeID int64,
+	st *store.Store,
+	slots *CloneSlots,
+) error {
+	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket}, cfg.RedisDBRange())
+	var errs []error
+	for _, id := range cfg.StoreIDs() {
+		d := cfg.Stores[id]
+		if d.Server != config.ServerPrivate {
+			continue
+		}
+		if err := dropCatchUpCopy(ctx, cfg, d, tplCtx, sl, repoID, worktreeID, st, slots); err != nil {
+			errs = append(errs, fmt.Errorf("stores.%s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func dropCatchUpCopy(
+	ctx context.Context,
+	cfg *config.Config,
+	d config.StoreConfig,
+	tplCtx template.Context,
+	sl string,
+	repoID, worktreeID int64,
+	st *store.Store,
+	slots *CloneSlots,
+) error {
+	if err := teardownOne(ctx, cfg, d, tplCtx, sl, repoID, worktreeID, "", st, slots); err != nil {
+		return err
+	}
+	source, err := template.Render(d.Name, tplCtx)
+	if err != nil {
+		return fmt.Errorf("render name: %w", err)
+	}
+	return st.ClearTemplateBuiltForKey(ctx, worktreeID, source)
+}
