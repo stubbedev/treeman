@@ -592,7 +592,25 @@ func (d DatabaseConfig) validate(path string, dbServers []bool) error {
 	errs = append(errs, d.validatePrewarm(path)...)
 	errs = append(errs, d.validatePhysicalCloneMinBytes(path)...)
 	errs = append(errs, d.validateEphemeralServer(path)...)
+	errs = append(errs, d.validateCapture(path)...)
 	return errors.Join(errs...)
+}
+
+func (d DatabaseConfig) validateCapture(path string) []error {
+	if d.Capture == CaptureAlways {
+		return nil
+	}
+	var errs []error
+	if fam, ok := engine.Canonical(d.Engine); !ok || fam != engine.FamilyMongo {
+		errs = append(errs, fmt.Errorf(
+			"%s: capture: %s is mongodb-only — engine %q either proves a capture redundant without it or cannot at all",
+			path, d.Capture, d.Engine))
+	}
+	if !d.BranchScoped {
+		errs = append(errs, fmt.Errorf(
+			"%s: capture: %s needs branch_scoped — only a branch_scoped database captures its data", path, d.Capture))
+	}
+	return errs
 }
 
 func (d DatabaseConfig) validateEphemeralServer(path string) []error {

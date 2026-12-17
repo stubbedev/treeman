@@ -736,7 +736,7 @@ func TestConnectBranchEngineMissingConn(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.engine, func(t *testing.T) {
-			eng, closeFn, err := connectBranchEngine(ctx, &config.Config{}, nil, c.engine, "", nil, nil)
+			eng, closeFn, err := connectBranchEngine(ctx, &config.Config{}, nil, c.engine, "")
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
@@ -762,7 +762,7 @@ func TestConnectBranchEngineUnswappable(t *testing.T) {
 	ctx := context.Background()
 	for _, engine := range []string{"sqlite", "", "made-up"} {
 		t.Run(engine, func(t *testing.T) {
-			eng, closeFn, err := connectBranchEngine(ctx, &config.Config{}, nil, engine, "", nil, nil)
+			eng, closeFn, err := connectBranchEngine(ctx, &config.Config{}, nil, engine, "")
 			if err != nil {
 				t.Fatalf("unswappable engine must not error, got %v", err)
 			}
@@ -1780,5 +1780,57 @@ func TestReseedFromUnknownFingerprintClearsAStaleRecord(t *testing.T) {
 	}
 	if fp, ok, err := f.st.GetBranchMigrated(ctx, f.worktreeID, f.active, "feature/x"); err != nil || ok {
 		t.Fatalf("stale fingerprint survived a re-seed from an unknown source: %q ok=%t err=%v", fp, ok, err)
+	}
+}
+
+type captureModeNS struct {
+	*fakeNS
+	mode config.CaptureMode
+}
+
+func (c captureModeNS) Watermark(ctx context.Context, ns string) (string, error) {
+	return captureModeWatermark(ctx, c.mode, c.fakeNS.Watermark, ns)
+}
+
+func TestCaptureModeGatesTheCaptureSkip(t *testing.T) {
+	const captures = 3
+	cases := []struct {
+		name      string
+		mode      config.CaptureMode
+		wantSkips int
+	}{
+		{"append-only", config.CaptureAppendOnly, 2},
+		{"always", config.CaptureAlways, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newBSFixture(t)
+			f.eng.drv = captureModeNS{fakeNS: f.fake, mode: c.mode}
+			f.set(f.active, map[string]string{"d": "1"})
+			f.run("develop")
+			calls := f.fake.captureCalls
+
+			f.run("feature")
+			f.run("develop")
+			if err := f.teardown(); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.eventCount(store.EvtBranchCaptureSkip); got != c.wantSkips {
+				t.Fatalf("%d %s events, want %d", got, store.EvtBranchCaptureSkip, c.wantSkips)
+			}
+			if got, want := f.fake.captureCalls-calls, captures-c.wantSkips; got != want {
+				t.Fatalf("%d captures over two switches and a teardown, want %d", got, want)
+			}
+			if dd := f.fake.data[f.durable("develop")]; dd["d"] != "1" {
+				t.Fatalf("durable(develop) = %v, want it intact", dd)
+			}
+		})
+	}
+}
+
+func TestCaptureModeWatermarkRejectsAnUnknownMode(t *testing.T) {
+	probe := func(context.Context, string) (string, error) { return "wm:1", nil }
+	if wm, err := captureModeWatermark(context.Background(), "sometimes", probe, "app"); err == nil || wm != "" {
+		t.Fatalf("unknown capture mode: watermark %q, err %v; want no watermark and an error", wm, err)
 	}
 }

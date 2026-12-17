@@ -3157,7 +3157,7 @@ func prepareMongo(
 		return runBranchScopedAt(ctx, version, branchScopedArgs{
 			cfg: cfg, d: d, dbIdx: dbIdx, tplCtx: tplCtx, worktreePath: worktreePath,
 			st: st, repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv,
-			eng: &branchEngine{drv: mongoNS{drv}, scope: scopeName, engine: "mongodb"},
+			eng: &branchEngine{drv: mongoNS{d: drv, capture: d.Capture}, scope: scopeName, engine: "mongodb"},
 			loadDump: func(ctx context.Context, active string, dump dumpFile) error {
 				// Per-entry SourceDB: each dump in the list can carry its own
 				// `source_db:` for `--nsFrom=<source_db>.* --nsTo=<active>.*`.

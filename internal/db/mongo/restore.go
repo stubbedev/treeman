@@ -569,7 +569,7 @@ func (m collMeta) skip() bool {
 	if err := bson.UnmarshalExtJSON([]byte(m.Metadata), false, &t); err != nil {
 		return false // unparseable metadata: still restore the data
 	}
-	return t.Type != "" && t.Type != "collection"
+	return t.Type != "" && t.Type != collectionType
 }
 
 func (a *archiveReader) readHeader() ([]collMeta, error) {

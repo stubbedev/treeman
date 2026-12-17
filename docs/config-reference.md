@@ -221,6 +221,7 @@ databases:
       physical_clone_min_bytes: 0
       ephemeral_server: false
       branch_scoped: false
+      capture: always
 # Lifecycle hooks fired around worktree create/delete/checkout,
 hooks:
     create-before-engines:
@@ -543,6 +544,10 @@ Opt-in only — keep the safe ff path as the default.
 
 _Allowed: `ff`, `rebase`_
 
+### CaptureMode
+
+`always` (default): copy the active namespace on every branch switch and teardown unless the engine proves it unwritten. `append-only`: the app never updates a document in place, so MongoDB may skip the copy when no collection's document count or newest `_id` moved. branch_scoped MongoDB only.
+
 ### ClonesSetting
 
 Number of test-clone databases to pre-warm. Either the literal string `auto` (treeman detects the test framework and uses the CPU count for per-worker runners) or a non-negative integer (0 disables pre-warming).
@@ -597,11 +602,10 @@ worktree.
 CustomFramework — `frameworks:` entry, lets users declare
 migration frameworks treeman doesn't know about natively. Added to
 the detector registry (via RegistryFor) consulted by `treeman
-frameworks detect`, `treeman doctor` and the `treeman init`
-scaffold; init reads the entries from the global config, since the
-repo config does not exist yet when it scaffolds. The MCP
-`fw_detect` tool uses only the built-in registry. At runtime
-treeman watches `databases[].inputs[]` directly.
+frameworks detect`, `treeman doctor`, the MCP `fw_detect` tool and
+the `treeman init` scaffold; init reads the entries from the global
+config, since the repo config does not exist yet when it scaffolds.
+At runtime treeman watches `databases[].inputs[]` directly.
 
 #### `markers` *(array of string)* — **required**
 
@@ -950,6 +954,18 @@ which needs exclusive access to its source):
     NOT force-terminate another worktree's connections). Close
     those connections, or set `dump.path` to seed from the dump.
 MySQL/MongoDB copy logically and have neither constraint.
+
+#### `capture` *([CaptureMode](#capturemode))*
+
+Capture decides when a branch_scoped database's switch or teardown
+may skip copying the active namespace into the branch's durable
+copy. `always` (default) copies unless the engine proves nothing
+was written. `append-only` declares that the app only inserts and
+deletes documents and never updates one in place, which lets
+MongoDB prove "nothing written" from each collection's document
+count and newest `_id`. Only valid on a branch_scoped MongoDB
+database: the other engines either expose a sound write signal
+without it or have none it could enable.
 
 ### DatabaseOverlay
 

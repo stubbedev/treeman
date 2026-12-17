@@ -1806,6 +1806,49 @@ type DatabaseConfig struct {
 	//     those connections, or set `dump.path` to seed from the dump.
 	// MySQL/MongoDB copy logically and have neither constraint.
 	BranchScoped bool `yaml:"branch_scoped,omitempty"`
+
+	// Capture decides when a branch_scoped database's switch or teardown
+	// may skip copying the active namespace into the branch's durable
+	// copy. `always` (default) copies unless the engine proves nothing
+	// was written. `append-only` declares that the app only inserts and
+	// deletes documents and never updates one in place, which lets
+	// MongoDB prove "nothing written" from each collection's document
+	// count and newest `_id`. Only valid on a branch_scoped MongoDB
+	// database: the other engines either expose a sound write signal
+	// without it or have none it could enable.
+	Capture CaptureMode `yaml:"capture,omitempty"`
+}
+
+type CaptureMode string
+
+const (
+	CaptureAlways     CaptureMode = ""
+	CaptureAppendOnly CaptureMode = "append-only"
+)
+
+const captureAlwaysName = "always"
+
+func (m *CaptureMode) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Value {
+	case "", captureAlwaysName:
+		*m = CaptureAlways
+	case string(CaptureAppendOnly):
+		*m = CaptureAppendOnly
+	default:
+		return fmt.Errorf("capture (line %d): want %q or %q, got %q",
+			node.Line, captureAlwaysName, CaptureAppendOnly, node.Value)
+	}
+	return nil
+}
+
+func (CaptureMode) JSONSchema() *jsonschema.Schema {
+	return &jsonschema.Schema{
+		Type:    "string",
+		Enum:    []any{captureAlwaysName, string(CaptureAppendOnly)},
+		Default: captureAlwaysName,
+		Description: "`always` (default): copy the active namespace on every branch switch and teardown unless the engine proves it unwritten. " +
+			"`append-only`: the app never updates a document in place, so MongoDB may skip the copy when no collection's document count or newest `_id` moved. branch_scoped MongoDB only.",
+	}
 }
 
 // Input declares one source of file state that contributes to the

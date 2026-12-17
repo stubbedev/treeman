@@ -333,7 +333,10 @@ func (a postgresNS) Watermark(ctx context.Context, ns string) (string, error) {
 	return a.d.WriteWatermark(ctx, ns)
 }
 
-type mongoNS struct{ d *dbmongo.Driver }
+type mongoNS struct {
+	d       *dbmongo.Driver
+	capture config.CaptureMode
+}
 
 func (a mongoNS) Exists(ctx context.Context, ns string) (bool, error) {
 	return a.d.DatabaseExists(ctx, ns)
@@ -366,10 +369,19 @@ func (a mongoNS) DropDurable(ctx context.Context, durable string) error {
 }
 
 func (a mongoNS) Watermark(ctx context.Context, ns string) (string, error) {
-	// No sound, cheap, per-database write counter in mongo (opcounters
-	// are server-wide and reset on restart; db.stats sizes can net to
-	// zero after offsetting writes). Decline to skip captures.
-	return "", nil
+	return captureModeWatermark(ctx, a.capture, a.d.WriteWatermark, ns)
+}
+
+type watermarkProbe func(ctx context.Context, ns string) (string, error)
+
+func captureModeWatermark(ctx context.Context, mode config.CaptureMode, appendOnlyProbe watermarkProbe, ns string) (string, error) {
+	switch mode {
+	case config.CaptureAppendOnly:
+		return appendOnlyProbe(ctx, ns)
+	case config.CaptureAlways:
+		return "", nil
+	}
+	return "", fmt.Errorf("watermark of %q: unknown capture mode %q", ns, mode)
 }
 
 // redisNS adapts the Redis driver. `keep` plays the same sibling-
@@ -548,34 +560,38 @@ func siblingKeep(siblings []string) func(string) bool {
 	return func(n string) bool { return !nameOwnedByOtherSlug(n, siblings) }
 }
 
-// connectBranchEngine dials `engine` and wraps it in a branchEngine.
-// Used by `treeman db reset`, which connects fresh (the prepare path
-// builds the adapter from its already-connected driver instead). The
+// connectBranchEngine dials an engine known only by its name and
+// connection, as a durable or pending row records it, with the
+// engine's default settings and no sibling filter: the reapers touch
+// only hash-derived durable namespaces, which never collide. The
 // returned close func releases the connection.
-//
-// `siblings` are the other worktrees' slugs; for prefix-scoped engines
-// they build the sibling-exclusion filter (see esNS.keep) so an op on a
-// bare main-worktree active prefix spares sibling-owned indices/keys.
-// Pass nil when the caller only touches hash-derived durable namespaces
-// (reap, status), which never collide.
-//
-// Unrecognised engines return (nil, no-op, nil) so iteration over a
-// mixed-engine config can skip non-participating entries quietly,
-// BUT log a warning so a typo'd engine name doesn't disappear
-// without a trace. Same observability principle as TeardownDatabases'
-// unknown-engine arm.
 func connectBranchEngine(
 	ctx context.Context,
 	cfg *config.Config,
 	st *store.Store,
 	eng string,
 	connection string,
-	siblings []string,
-	minPhysicalCloneBytes *int64,
 ) (*branchEngine, func(), error) {
-	be, closeEng, err := dialBranchEngine(ctx, cfg, st, eng, connection, siblings, minPhysicalCloneBytes)
+	return connectDatabaseEngine(ctx, cfg, st, config.DatabaseConfig{Engine: eng, Connection: connection}, nil)
+}
+
+// connectDatabaseEngine dials a configured database's engine and wraps
+// it in a branchEngine. `siblings` are the other worktrees' slugs; for
+// prefix-scoped engines they build the sibling-exclusion filter (see
+// esNS.keep) so an op on a bare main-worktree active prefix spares
+// sibling-owned indices/keys. Unrecognised engines return (nil, no-op,
+// nil) with a logged warning, so iteration over a mixed-engine config
+// skips them without a typo'd engine disappearing silently.
+func connectDatabaseEngine(
+	ctx context.Context,
+	cfg *config.Config,
+	st *store.Store,
+	d config.DatabaseConfig,
+	siblings []string,
+) (*branchEngine, func(), error) {
+	be, closeEng, err := dialBranchEngine(ctx, cfg, st, d, siblings)
 	if be != nil {
-		be.connection = connection
+		be.connection = d.Connection
 	}
 	return be, closeEng, err
 }
@@ -585,20 +601,18 @@ func dialBranchEngine(
 	ctx context.Context,
 	cfg *config.Config,
 	st *store.Store,
-	eng string,
-	connection string,
+	d config.DatabaseConfig,
 	siblings []string,
-	minPhysicalCloneBytes *int64,
 ) (*branchEngine, func(), error) {
-	scope, label, ok := branchScopeFor(eng)
+	scope, label, ok := branchScopeFor(d.Engine)
 	if !ok {
 		slog.Warn("connect branch engine: skipping unrecognised engine",
-			"engine", eng, "allowed", engine.KnownList())
+			"engine", d.Engine, "allowed", engine.KnownList())
 		return nil, func() {}, nil
 	}
 	switch label {
 	case "mysql":
-		mc, rerr := cfg.Connections.ResolveMysql(connection)
+		mc, rerr := cfg.Connections.ResolveMysql(d.Connection)
 		if rerr != nil || mc == nil {
 			return nil, func() {}, errors.New("connections.mysql not configured")
 		}
@@ -606,11 +620,11 @@ func dialBranchEngine(
 		if err != nil {
 			return nil, func() {}, err
 		}
-		drv.SetPhysicalCloneMinBytes(minPhysicalCloneBytes)
+		drv.SetPhysicalCloneMinBytes(d.PhysicalCloneMinBytes)
 		drv.RecordStagesIn(st.RestoreStageLedger(engine.FamilyMySQL))
 		return &branchEngine{drv: mysqlNS{drv}, scope: scope, engine: label}, func() { _ = drv.Close() }, nil
 	case "postgres":
-		pc, rerr := cfg.Connections.ResolvePostgres(connection)
+		pc, rerr := cfg.Connections.ResolvePostgres(d.Connection)
 		if rerr != nil || pc == nil {
 			return nil, func() {}, errors.New("connections.postgres not configured")
 		}
@@ -620,7 +634,7 @@ func dialBranchEngine(
 		}
 		return &branchEngine{drv: postgresNS{drv}, scope: scope, engine: label}, func() { _ = drv.Close() }, nil
 	case "mongodb":
-		mc, rerr := cfg.Connections.ResolveMongodb(connection)
+		mc, rerr := cfg.Connections.ResolveMongodb(d.Connection)
 		if rerr != nil || mc == nil {
 			return nil, func() {}, errors.New("connections.mongodb not configured")
 		}
@@ -628,9 +642,9 @@ func dialBranchEngine(
 		if err != nil {
 			return nil, func() {}, err
 		}
-		return &branchEngine{drv: mongoNS{drv}, scope: scope, engine: label}, func() { _ = drv.Close(ctx) }, nil
+		return &branchEngine{drv: mongoNS{d: drv, capture: d.Capture}, scope: scope, engine: label}, func() { _ = drv.Close(ctx) }, nil
 	case "redis":
-		rc, rerr := cfg.Connections.ResolveRedis(connection)
+		rc, rerr := cfg.Connections.ResolveRedis(d.Connection)
 		if rerr != nil || rc == nil {
 			return nil, func() {}, errors.New("connections.redis not configured")
 		}
@@ -644,7 +658,7 @@ func dialBranchEngine(
 			engine: label,
 		}, func() { _ = drv.Close() }, nil
 	case "elasticsearch":
-		ec, rerr := cfg.Connections.ResolveElasticsearch(connection)
+		ec, rerr := cfg.Connections.ResolveElasticsearch(d.Connection)
 		if rerr != nil || ec == nil {
 			return nil, func() {}, errors.New("connections.elasticsearch not configured")
 		}
@@ -661,7 +675,7 @@ func dialBranchEngine(
 }
 
 // connectS3Branch dials S3 for the branch-swap lifecycle. Extracted from
-// connectBranchEngine's switch to keep that function under the
+// dialBranchEngine's switch to keep that function under the
 // complexity gate. S3 ops are exact-bucket, so no sibling-keep filter
 // (see s3NS).
 func connectS3Branch(ctx context.Context, cfg *config.Config, scope bsScope, label string) (*branchEngine, func(), error) {
@@ -1787,15 +1801,7 @@ func teardownBranchScoped(
 	if serr != nil {
 		return serr
 	}
-	eng, closeEng, cerr := connectBranchEngine(
-		ctx,
-		cfg,
-		st,
-		d.Engine,
-		d.Connection,
-		others,
-		d.PhysicalCloneMinBytes,
-	)
+	eng, closeEng, cerr := connectDatabaseEngine(ctx, cfg, st, d, others)
 	if cerr != nil {
 		return cerr
 	}
@@ -1909,15 +1915,7 @@ func resetBranchScoped(
 		if serr != nil {
 			return serr
 		}
-		eng, closeEng, cerr := connectBranchEngine(
-			ctx,
-			cfg,
-			st,
-			d.Engine,
-			d.Connection,
-			others,
-			d.PhysicalCloneMinBytes,
-		)
+		eng, closeEng, cerr := connectDatabaseEngine(ctx, cfg, st, d, others)
 		if cerr != nil {
 			return cerr
 		}
@@ -2029,15 +2027,7 @@ func SaveBranchScoped(
 		if serr != nil {
 			return saves, serr
 		}
-		eng, closeEng, cerr := connectBranchEngine(
-			ctx,
-			cfg,
-			st,
-			d.Engine,
-			d.Connection,
-			others,
-			d.PhysicalCloneMinBytes,
-		)
+		eng, closeEng, cerr := connectDatabaseEngine(ctx, cfg, st, d, others)
 		if cerr != nil {
 			return saves, cerr
 		}
@@ -2171,7 +2161,7 @@ func BranchScopedStatus(
 		// Status only probes hash-derived durable namespaces (and reads the
 		// marker), never enumerates or drops the active prefix — so no
 		// sibling filter is needed.
-		eng, closeEng, cerr := connectBranchEngine(ctx, cfg, st, d.Engine, d.Connection, nil, d.PhysicalCloneMinBytes)
+		eng, closeEng, cerr := connectDatabaseEngine(ctx, cfg, st, d, nil)
 		if cerr != nil {
 			return nil, cerr
 		}

@@ -79,6 +79,15 @@
       "type": "object",
       "description": "AutoFetchConfig — `auto_fetch:` block. Periodic daemon-side\n`git fetch --all --prune` per registered repo, followed by a best-\neffort `git merge --ff-only @{u}` per active worktree. Pull is\nsafe: it skips when the working tree is dirty, when the branch\nhas no upstream, or when the merge would not be a fast-forward.\nEach failure logs a warning and the loop continues.\n\nUse `enabled: false` (per-repo `.treeman.yaml` override) to opt a\nrepo out, e.g. when a separate scheduler already pulls or when\nnetwork policy forbids unsolicited fetches."
     },
+    "CaptureMode": {
+      "type": "string",
+      "enum": [
+        "always",
+        "append-only"
+      ],
+      "description": "`always` (default): copy the active namespace on every branch switch and teardown unless the engine proves it unwritten. `append-only`: the app never updates a document in place, so MongoDB may skip the copy when no collection's document count or newest `_id` moved. branch_scoped MongoDB only.",
+      "default": "always"
+    },
     "ClonesSetting": {
       "oneOf": [
         {
@@ -270,7 +279,7 @@
         "migration_dirs",
         "file_pattern"
       ],
-      "description": "CustomFramework — `frameworks:` entry, lets users declare\nmigration frameworks treeman doesn't know about natively. Added to\nthe detector registry (via RegistryFor) consulted by `treeman\nframeworks detect`, `treeman doctor` and the `treeman init`\nscaffold; init reads the entries from the global config, since the\nrepo config does not exist yet when it scaffolds. The MCP\n`fw_detect` tool uses only the built-in registry. At runtime\ntreeman watches `databases[].inputs[]` directly."
+      "description": "CustomFramework — `frameworks:` entry, lets users declare\nmigration frameworks treeman doesn't know about natively. Added to\nthe detector registry (via RegistryFor) consulted by `treeman\nframeworks detect`, `treeman doctor`, the MCP `fw_detect` tool and\nthe `treeman init` scaffold; init reads the entries from the global\nconfig, since the repo config does not exist yet when it scaffolds.\nAt runtime treeman watches `databases[].inputs[]` directly."
     },
     "DaemonConfig": {
       "properties": {
@@ -372,6 +381,10 @@
         "branch_scoped": {
           "type": "boolean",
           "description": "BranchScoped turns this database into a git-for-databases\nworking copy: the app always talks to one stable ACTIVE\nnamespace, while treeman keeps a DURABLE per-branch copy of its\ncontents and swaps them in/out as the branch changes. One flag,\nthe whole lifecycle — no per-feature sub-fields, no\nuser-configured durable names (treeman derives them internally).\n\nThe active namespace is fixed per checkout, so the app's\nconnection string (`.env`) is patched once and never churns:\n  - main worktree → the `main_worktree.databases[].name_template`\n    overlay (typically a bare, unprefixed name the repo-root app\n    already points at, e.g. `kontainer`).\n  - linked worktree → `name_template` (or `key_prefix` for\n    prefix-scoped engines) rendered against the worktree's\n    branch-independent slug, so switching branches inside the\n    worktree doesn't rename its DB.\n\nLifecycle, driven by HEAD changes + create/delete:\n  - create / first switch onto a branch → seed the active\n    namespace from the branch's own durable copy (resume) or,\n    failing that, from its parent branch's data (tracked\n    upstream, via the main overlay or a sibling worktree), or\n    `dump.path`, or empty.\n  - switch off a branch → capture the active namespace into that\n    branch's durable copy first (manual data changes live on).\n  - switch back → restore that durable copy. `treeman db reset`\n    drops the durable copy + re-seeds from the live parent.\n\nEngine-agnostic: name-scoped engines (MySQL, Postgres, MongoDB)\nswap whole databases; prefix-scoped engines (Redis,\nElasticsearch/OpenSearch) swap the key/index namespace under the\nrendered `key_prefix`. All five participate.\n\nMutually exclusive with `test_clones` / `fanout`: a branch_scoped\ndatabase is a stateful per-branch snapshot the app mutates in\nplace, not a reproducible source for throwaway parallel-test\nclones. Config-load rejects the combination.\n\nPostgres caveats (both stem from `CREATE DATABASE … TEMPLATE`,\nwhich needs exclusive access to its source):\n  - Capturing a branch on a switch briefly force-disconnects every\n    session on the active database (the swap fences it and\n    terminates backends), so the app momentarily loses its DB\n    connections and must reconnect. Expected; not data loss.\n  - Seeding a branch from its parent branch's LIVE database fails\n    while other sessions are connected to the parent (treeman does\n    NOT force-terminate another worktree's connections). Close\n    those connections, or set `dump.path` to seed from the dump.\nMySQL/MongoDB copy logically and have neither constraint."
+        },
+        "capture": {
+          "$ref": "#/$defs/CaptureMode",
+          "description": "Capture decides when a branch_scoped database's switch or teardown\nmay skip copying the active namespace into the branch's durable\ncopy. `always` (default) copies unless the engine proves nothing\nwas written. `append-only` declares that the app only inserts and\ndeletes documents and never updates one in place, which lets\nMongoDB prove \"nothing written\" from each collection's document\ncount and newest `_id`. Only valid on a branch_scoped MongoDB\ndatabase: the other engines either expose a sound write signal\nwithout it or have none it could enable."
         }
       },
       "additionalProperties": false,

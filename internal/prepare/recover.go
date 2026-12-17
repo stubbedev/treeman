@@ -199,15 +199,7 @@ func recoverBranchScoped(
 	if serr != nil {
 		return serr
 	}
-	eng, closeEng, cerr := connectBranchEngine(
-		ctx,
-		cfg,
-		st,
-		d.Engine,
-		d.Connection,
-		others,
-		d.PhysicalCloneMinBytes,
-	)
+	eng, closeEng, cerr := connectDatabaseEngine(ctx, cfg, st, d, others)
 	if cerr != nil {
 		return cerr
 	}

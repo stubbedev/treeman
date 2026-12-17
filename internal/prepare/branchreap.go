@@ -82,7 +82,7 @@ func ReapBranchDurablesMany(ctx context.Context, cfg *config.Config, st *store.S
 		}
 		// Reap only touches hash-derived durable namespaces, which never
 		// collide with a sibling's prefix — no sibling filter needed.
-		eng, closeEng, err := connectBranchEngine(ctx, cfg, st, d.Engine, d.Connection, nil, d.PhysicalCloneMinBytes)
+		eng, closeEng, err := connectDatabaseEngine(ctx, cfg, st, d, nil)
 		if err != nil {
 			slog.Warn("reap durables: connect engine", "engine", d.Engine, "err", err)
 			closeEng()
@@ -249,7 +249,7 @@ func dropTrackedDurables(
 	engines := slices.Sorted(maps.Keys(byEngine))
 	for _, eng := range engines {
 		// Drops go by exact recorded name, so no sibling filter is needed.
-		be, closeEng, cerr := connectBranchEngine(ctx, cfg, st, eng, "", nil, nil)
+		be, closeEng, cerr := connectBranchEngine(ctx, cfg, st, eng, "")
 		if cerr != nil {
 			slog.Warn("drop tracked durables: connect engine", "engine", eng, "reason", reason, "err", cerr)
 			closeEng()
@@ -408,7 +408,7 @@ func ReapUntrackedDurables(ctx context.Context, cfg *config.Config, st *store.St
 	}
 	groups := pendingByTarget(pending, branchScopedTargets(cfg))
 	for _, t := range sortedTargets(groups) {
-		be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection, nil, nil)
+		be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection)
 		if err != nil {
 			slog.Warn("reap untracked durables: connect engine", "engine", t.engine, "connection", t.connection, "err", err)
 		}
@@ -430,7 +430,7 @@ func recoverPendingMoves(ctx context.Context, cfg *config.Config, st *store.Stor
 	}
 	groups := pendingByTarget(pending, branchScopedTargets(cfg))
 	for _, t := range sortedTargets(groups) {
-		be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection, nil, nil)
+		be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection)
 		if err != nil {
 			slog.Warn("recover interrupted moves: connect engine", "engine", t.engine, "connection", t.connection, "err", err)
 		}
@@ -566,7 +566,7 @@ func sweepLegacyEngine(
 	t durableTarget,
 	inFlight map[string]bool,
 ) ([]string, error) {
-	be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection, nil, nil)
+	be, closeEng, err := connectBranchEngine(ctx, cfg, st, t.engine, t.connection)
 	defer closeEng()
 	if err != nil {
 		return nil, err

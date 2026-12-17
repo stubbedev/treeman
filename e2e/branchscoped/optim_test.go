@@ -309,9 +309,10 @@ func TestCaptureGateElasticsearch(t *testing.T) {
 	esAssertVals(t, prefix, map[string]string{"a": "develop", "c": "extra"})
 }
 
-// TestCaptureNeverSkippedMongo locks the soundness floor: mongo exposes no
-// sound cheap watermark (Watermark→""), so a capture must NEVER be skipped
-// even on an otherwise-clean bounce — and isolation must still hold.
+// TestCaptureNeverSkippedMongo locks the soundness floor: without
+// `capture: append-only` mongo exposes no watermark (Watermark→""), so a
+// capture must NEVER be skipped even on an otherwise-clean bounce — and
+// isolation must still hold.
 func TestCaptureNeverSkippedMongo(t *testing.T) {
 	harness.SkipIfNoDocker(t)
 	waitMongo(t)
@@ -343,6 +344,53 @@ func TestCaptureNeverSkippedMongo(t *testing.T) {
 	if got := countEvents(t, st, wtID, "branch:capture:skip"); got != 0 {
 		t.Fatalf("mongo has no watermark; capture must never be skipped, got %d capture_skip", got)
 	}
+}
+
+func TestCaptureGateMongoAppendOnly(t *testing.T) {
+	harness.SkipIfNoDocker(t)
+	waitMongo(t)
+
+	wtPath := t.TempDir()
+	st := openStore(t)
+	repoID, wtID := registerWorktree(t, st, wtPath)
+
+	cfg := &config.Config{
+		Connections: config.ConnectionsConfig{
+			Mongodb: &config.MongoConn{URI: mongoURI},
+		},
+		Databases: []config.DatabaseConfig{{
+			Engine:       "mongodb",
+			NameTemplate: "tm_bscapmongoao_{slug}",
+			BranchScoped: true,
+			Capture:      config.CaptureAppendOnly,
+		}},
+	}
+
+	active := drivePrepare(t, st, cfg, wtPath, repoID, wtID, "develop")
+	mongoInsert(t, active, "develop")
+	drivePrepare(t, st, cfg, wtPath, repoID, wtID, "feature")
+	mongoInsert(t, active, "feature")
+	drivePrepare(t, st, cfg, wtPath, repoID, wtID, "develop")
+	mongoAssert(t, active, "develop")
+
+	skips := countEvents(t, st, wtID, "branch:capture:skip")
+	drivePrepare(t, st, cfg, wtPath, repoID, wtID, "feature")
+	mongoAssert(t, active, "develop", "feature")
+	if got := countEvents(t, st, wtID, "branch:capture:skip"); got != skips+1 {
+		t.Fatalf("clean bounce must skip a capture: capture_skip %d → %d (want +1)", skips, got)
+	}
+
+	drivePrepare(t, st, cfg, wtPath, repoID, wtID, "develop")
+	mongoAssert(t, active, "develop")
+	mongoInsert(t, active, "extra")
+	skips = countEvents(t, st, wtID, "branch:capture:skip")
+	drivePrepare(t, st, cfg, wtPath, repoID, wtID, "feature")
+	if got := countEvents(t, st, wtID, "branch:capture:skip"); got != skips {
+		t.Fatalf("an insert before switch must force a capture: capture_skip %d → %d (want +0)", skips, got)
+	}
+
+	drivePrepare(t, st, cfg, wtPath, repoID, wtID, "develop")
+	mongoAssert(t, active, "develop", "extra")
 }
 
 // TestMultiWorktreeCaptureGatePostgres proves the capture gate is
