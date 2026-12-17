@@ -1090,7 +1090,7 @@
         },
         "with": {
           "type": "string",
-          "description": "With names the service this one runs alongside: it starts when\nthat service starts and stops when it stops. The target must have\na `port:` directly or through its own `with:` chain's root; `with:`\nmay not form a cycle."
+          "description": "With names the service this one runs alongside: it starts when\nthat service starts and stops when it stops; a service with `wake:`\noutlives the anchor's stop and stops `idle` after the last wake\nevent instead. The target must have\na `port:` directly or through its own `with:` chain's root; `with:`\nmay not form a cycle."
         },
         "idle": {
           "$ref": "#/$defs/IdleSetting",
@@ -1117,7 +1117,7 @@
         },
         "wake": {
           "$ref": "#/$defs/WakeConfig",
-          "description": "Wake starts this portless service from an external event. Only\nvalid on a service without a `port:`; it is an optimisation on\ntop of `with:`, which keeps working."
+          "description": "Wake starts this portless service from an external event. Only\nvalid on a service without a `port:`. While the anchor runs the\nservice follows it; once the anchor stops, it keeps running and\nstops `idle` after the last matching event, counting from the\nanchor's stop."
         }
       },
       "additionalProperties": false,
@@ -1668,7 +1668,7 @@
         "pattern": "^[a-z][a-z0-9_-]*$"
       },
       "type": "object",
-      "description": "Services declares per-worktree long-running processes keyed by\nservice id (matching ^[a-z][a-z0-9_-]*$): dev servers, asset\nservers, websocket servers, queue workers. A service has a\n`port:` naming a `ports:` slot, a `with:` naming another service,\nor both; treemand listens on its public port and starts the\nprocess on a free internal loopback port passed as `$PORT` when a\nconnection arrives, stopping it `idle` after the last connection\nclosed. `with:` followers start and stop with their anchor. A\nportless service can also declare `wake:` to start from Redis\nkeyspace activity."
+      "description": "Services declares per-worktree long-running processes keyed by\nservice id (matching ^[a-z][a-z0-9_-]*$): dev servers, asset\nservers, websocket servers, queue workers. A service has a\n`port:` naming a `ports:` slot, a `with:` naming another service,\nor both; treemand listens on its public port and starts the\nprocess on a free internal loopback port passed as `$PORT` when a\nconnection arrives, stopping it `idle` after the last connection\nclosed. `with:` followers start and stop with their anchor. A\nportless service can also declare `wake:` to start from Redis\nkeyspace activity and to outlive its anchor until it idles."
     }
   },
   "additionalProperties": false,

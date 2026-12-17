@@ -793,5 +793,25 @@ func (s *Set) stopFollower(f *Service) {
 		_ = s.stopPorted(s.bg, f, ReasonAnchor)
 		return
 	}
+	if s.outliveAnchor(f) {
+		return
+	}
 	_ = s.stopPortless(s.bg, f, ReasonAnchor)
+}
+
+func (s *Set) outliveAnchor(f *Service) bool {
+	if f.spec.cfg.Wake == nil {
+		return false
+	}
+	f.mu.Lock()
+	active := f.state == StateRunning || f.state == StateStarting
+	if active {
+		f.lastWake = time.Now()
+	}
+	f.mu.Unlock()
+	if !active {
+		return false
+	}
+	s.updateWakeTimer(f)
+	return true
 }

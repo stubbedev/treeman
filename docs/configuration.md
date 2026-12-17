@@ -660,7 +660,8 @@ Rules:
     worktree's port in that slot and starts the service when a
     connection arrives.
   - `with: <service>` starts this service whenever that service starts
-    and stops it when that service stops. For a service that also has a
+    and stops it when that service stops, unless it also has `wake:`
+    (see below). For a service that also has a
     port, this pre-warms it. `with:` may not form a cycle, must name an
     existing service, and that service must have a port directly or
     through its own `with:` chain's root. A port slot is used by at most
@@ -676,11 +677,14 @@ Rules:
   `main:`; otherwise the service is not available there and `treeman
   doctor` says so.
 - `cwd:` is relative to the worktree root and must stay inside it.
-- `wake:` starts a portless service from an external event. It is an
-  optimisation on top of `with:`: when the anchor runs the service
-  follows the anchor and the wake timer is ignored; when the anchor does
-  not run, a matching event starts the service and it stops `idle:`
-  after the last matching event.
+- `wake:` starts a portless service from an external event. While the
+  anchor runs, the service follows the anchor and the wake timer is
+  ignored. When the anchor does not run, a matching event starts the
+  service, and it stops `idle:` after the last matching event. When the
+  anchor stops, a running wake service does not stop with it: it
+  switches to wake semantics and stops `idle:` after the last matching
+  event, the idle clock starting at the anchor's stop. A job that is
+  still running is not killed because the anchor idled out.
 - Environment of the process: the worktree's hook environment, `PORT`,
   the `TREEMAN_*` variables (including `TREEMAN_PORT_<SLOT>` and
   `TREEMAN_STORE_<ID>_*`), then the rendered `env:` map. Values in
@@ -693,8 +697,16 @@ A queue worker has no port of its own, so `with: web` runs it only
 while `web` runs. `wake.redis` wakes it from Redis keyspace activity
 instead: a push to a matching queue key starts the worker even when the
 app is down, and the worker stops `idle:` after the last matching event.
-The anchor is not started by a wake event; `with:` still governs the
-worker while the anchor runs.
+The anchor is not started by a wake event; `with:` still starts the
+worker with the anchor and keeps it running while the anchor runs. When
+the anchor stops, the worker keeps running and stops `idle:` after the
+last matching event (counting from the anchor's stop if none came
+since), so a long job is not cut off when the app goes quiet.
+
+Keyspace events fire only on writes, so a single job that runs longer
+than `idle:` produces no events while it runs. Set `idle:` above the
+longest expected job, and `stop:` above the worker's own shutdown grace
+so a stop never kills a job the worker would have finished.
 
 ```yaml
 connections:

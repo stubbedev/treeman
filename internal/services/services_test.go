@@ -1061,12 +1061,13 @@ func TestWakeResetsTheIdleTimerOnEachEvent(t *testing.T) {
 	})
 }
 
-func TestWakeIgnoresTheIdleTimerWhileTheAnchorRuns(t *testing.T) {
+func startWakeFollowerWithItsAnchor(t *testing.T, idle time.Duration) (*Set, *eventLog) {
+	t.Helper()
 	root := t.TempDir()
 	webPort := freePort(t)
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(webPort)))
 	logs := &eventLog{}
-	queue := testService("sleep 300", "", "web", 250*time.Millisecond)
+	queue := testService("sleep 300", "", "web", idle)
 	queue.Wake = wakeConfig()
 	web := testService(helperRun(), "web", "", time.Hour)
 	web.Idle = config.IdleSetting{Never: true}
@@ -1086,6 +1087,26 @@ func TestWakeIgnoresTheIdleTimerWhileTheAnchorRuns(t *testing.T) {
 		st, ok := statusOf(set, "queue")
 		return ok && st.State == StateRunning
 	})
+	return set, logs
+}
+
+func stopTheAnchor(t *testing.T, set *Set) time.Time {
+	t.Helper()
+	stopping := time.Now()
+	if err := set.Stop(t.Context(), "web"); err != nil {
+		t.Fatal(err)
+	}
+	return stopping
+}
+
+func isQueueStop(reason string) func(Event) bool {
+	return func(ev Event) bool {
+		return ev.Kind == EventStop && ev.Service == "queue" && ev.Reason == reason
+	}
+}
+
+func TestWakeIgnoresTheIdleTimerWhileTheAnchorRuns(t *testing.T) {
+	set, _ := startWakeFollowerWithItsAnchor(t, 250*time.Millisecond)
 	if err := set.Wake(t.Context(), "queue"); err != nil {
 		t.Fatal(err)
 	}
@@ -1093,16 +1114,61 @@ func TestWakeIgnoresTheIdleTimerWhileTheAnchorRuns(t *testing.T) {
 	if st, _ := statusOf(set, "queue"); st.State != StateRunning {
 		t.Fatalf("queue state = %s while anchor runs; want running", st.State)
 	}
-	if err := set.Stop(t.Context(), "web"); err != nil {
+}
+
+func TestAWakeFollowerIsNotStoppedWithItsAnchor(t *testing.T) {
+	set, logs := startWakeFollowerWithItsAnchor(t, 2*time.Second)
+	before, _ := statusOf(set, "queue")
+	stopTheAnchor(t, set)
+	time.Sleep(500 * time.Millisecond)
+	if logs.has(isQueueStop(ReasonAnchor)) {
+		t.Fatalf("queue was stopped with its anchor; events=%+v", logs.all())
+	}
+	after, _ := statusOf(set, "queue")
+	if after.State != StateRunning || after.PID != before.PID || !processAlive(after.PID) {
+		t.Fatalf("queue status after the anchor stopped = %+v; want the same running process %d", after, before.PID)
+	}
+}
+
+func TestAWakeFollowerStopsIdleAfterItsAnchorStops(t *testing.T) {
+	const idle = 400 * time.Millisecond
+	set, logs := startWakeFollowerWithItsAnchor(t, idle)
+	if err := set.Wake(t.Context(), "queue"); err != nil {
 		t.Fatal(err)
 	}
-	waitEvent(t, logs, "queue anchor stop", func(ev Event) bool {
-		return ev.Kind == EventStop && ev.Service == "queue" && ev.Reason == ReasonAnchor
-	})
-	waitFor(t, "queue to stop with its anchor", func() bool {
+	time.Sleep(idle + 200*time.Millisecond)
+	anchorStopped := stopTheAnchor(t, set)
+	waitEvent(t, logs, "queue idle stop", isQueueStop(ReasonIdle))
+	if elapsed := time.Since(anchorStopped); elapsed < idle {
+		t.Fatalf("queue stopped %s after its anchor; the idle clock must start at the anchor's stop (%s)", elapsed, idle)
+	}
+	waitFor(t, "queue to stop after idle", func() bool {
 		st, ok := statusOf(set, "queue")
 		return ok && st.State == StateStopped
 	})
+	if logs.has(isQueueStop(ReasonAnchor)) {
+		t.Fatalf("queue reported an anchor stop; events=%+v", logs.all())
+	}
+}
+
+func TestAWakeEventAfterTheAnchorStopsPushesTheIdleOut(t *testing.T) {
+	const idle = 600 * time.Millisecond
+	set, logs := startWakeFollowerWithItsAnchor(t, idle)
+	anchorStopped := stopTheAnchor(t, set)
+	time.Sleep(400 * time.Millisecond)
+	woken := time.Now()
+	if err := set.Wake(t.Context(), "queue"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if st, _ := statusOf(set, "queue"); st.State != StateRunning {
+		t.Fatalf("queue state = %s %s after its anchor stopped and %s after a wake event; want running",
+			st.State, time.Since(anchorStopped), time.Since(woken))
+	}
+	waitEvent(t, logs, "queue idle stop", isQueueStop(ReasonIdle))
+	if elapsed := time.Since(woken); elapsed < idle {
+		t.Fatalf("queue stopped %s after the last wake event; want at least %s", elapsed, idle)
+	}
 }
 
 func TestWakeRequestsAreRejectedWithoutAWakeDeclaration(t *testing.T) {

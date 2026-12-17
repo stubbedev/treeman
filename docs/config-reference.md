@@ -495,7 +495,7 @@ process on a free internal loopback port passed as `$PORT` when a
 connection arrives, stopping it `idle` after the last connection
 closed. `with:` followers start and stop with their anchor. A
 portless service can also declare `wake:` to start from Redis
-keyspace activity.
+keyspace activity and to outlive its anchor until it idles.
 
 ### `status` *([StatusConfig](#statusconfig))* _[global]_
 
@@ -1081,7 +1081,9 @@ connection arrives. A service has `port:`, `with:`, or both.
 #### `with` *(string)*
 
 With names the service this one runs alongside: it starts when
-that service starts and stops when it stops. The target must have
+that service starts and stops when it stops; a service with `wake:`
+outlives the anchor's stop and stops `idle` after the last wake
+event instead. The target must have
 a `port:` directly or through its own `with:` chain's root; `with:`
 may not form a cycle.
 
@@ -1117,8 +1119,10 @@ templates using the slug family, `{port.<slot>}` and
 #### `wake` *([WakeConfig](#wakeconfig))*
 
 Wake starts this portless service from an external event. Only
-valid on a service without a `port:`; it is an optimisation on
-top of `with:`, which keeps working.
+valid on a service without a `port:`. While the anchor runs the
+service follows it; once the anchor stops, it keeps running and
+stops `idle` after the last matching event, counting from the
+anchor's stop.
 
 ### SetupStep
 

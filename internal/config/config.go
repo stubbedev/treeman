@@ -166,7 +166,7 @@ type Config struct {
 	// connection arrives, stopping it `idle` after the last connection
 	// closed. `with:` followers start and stop with their anchor. A
 	// portless service can also declare `wake:` to start from Redis
-	// keyspace activity.
+	// keyspace activity and to outlive its anchor until it idles.
 	Services map[string]ServiceConfig `yaml:"services,omitempty" scope:"repo"`
 
 	// Status configures the `treeman status` widget output (icons,
@@ -2296,7 +2296,9 @@ type ServiceConfig struct {
 	Port string `yaml:"port,omitempty"`
 
 	// With names the service this one runs alongside: it starts when
-	// that service starts and stops when it stops. The target must have
+	// that service starts and stops when it stops; a service with `wake:`
+	// outlives the anchor's stop and stops `idle` after the last wake
+	// event instead. The target must have
 	// a `port:` directly or through its own `with:` chain's root; `with:`
 	// may not form a cycle.
 	With string `yaml:"with,omitempty"`
@@ -2326,8 +2328,10 @@ type ServiceConfig struct {
 	Env map[string]string `yaml:"env,omitempty"`
 
 	// Wake starts this portless service from an external event. Only
-	// valid on a service without a `port:`; it is an optimisation on
-	// top of `with:`, which keeps working.
+	// valid on a service without a `port:`. While the anchor runs the
+	// service follows it; once the anchor stops, it keeps running and
+	// stops `idle` after the last matching event, counting from the
+	// anchor's stop.
 	Wake *WakeConfig `yaml:"wake,omitempty"`
 }
 
