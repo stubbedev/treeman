@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -204,9 +206,9 @@ func (cr *ConfigReloader) scheduleReload(dir string) {
 		cr.timersMu.Unlock()
 		bg := cr.st.BgCtx
 		if isGlobal {
-			cr.ReloadAll(bg)
+			_ = cr.ReloadAll(bg)
 		} else {
-			cr.ReloadRepo(bg, key)
+			_ = cr.ReloadRepo(bg, key)
 		}
 	})
 	cr.timersMu.Unlock()
@@ -217,46 +219,74 @@ func (cr *ConfigReloader) scheduleReload(dir string) {
 // and by SIGHUP / `config_reload` RPC with empty repo path. Repos
 // reload concurrently (bounded): each one re-pays a full addAllDirs
 // walk per worktree, and serialising them made a reload of a
-// many-worktree setup take the sum instead of the max.
-func (cr *ConfigReloader) ReloadAll(ctx context.Context) {
+// many-worktree setup take the sum instead of the max. A config that
+// fails to load keeps the watchers it had; every such failure is
+// recorded as an error event and returned.
+func (cr *ConfigReloader) ReloadAll(ctx context.Context) error {
 	resolve.InvalidateConfigCache()
-	cr.reloadGlobal()
+	globalErr := cr.reloadGlobal(ctx)
 	paths, err := cr.st.Store.ListRepoPaths(ctx)
 	if err != nil {
-		slog.Warn("config reload: list repos failed", "err", err)
-		return
+		return errors.Join(globalErr, fmt.Errorf("config reload: list repos: %w", err))
 	}
+	errs := make([]error, len(paths), len(paths)+1)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(4)
-	for _, p := range paths {
+	for i, p := range paths {
 		g.Go(func() error {
-			cr.reloadOne(gctx, p)
+			errs[i] = cr.reloadRepoOrReport(gctx, p)
 			return nil
 		})
 	}
+	_ = g.Wait()
 	_ = cr.st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtConfigReload,
 		"config reload restarted watchers (all repos)", 0, 0, "", 0,
 		map[string]string{"scope": "all"})
+	errs = append(errs, globalErr)
+	return errors.Join(errs...)
 }
 
-func (cr *ConfigReloader) reloadGlobal() {
+func (cr *ConfigReloader) reloadGlobal(ctx context.Context) error {
 	gcfg, err := config.LoadGlobal()
 	if err != nil {
-		slog.Warn("config reload: load global config failed, keeping daemon.lifecycle_slots and notifications unchanged", "err", err)
-		return
+		err = fmt.Errorf("config reload kept daemon.lifecycle_slots and notifications unchanged: %w", err)
+		cr.reportReloadFailure(ctx, err, map[string]string{"scope": "global"})
+		return err
 	}
 	cr.st.lifecycleSlots.resize(gcfg.Daemon.LifecycleSlots)
 	RegisterNotifier(cr.st, gcfg.Notifications)
+	return nil
 }
 
 // ReloadRepo invalidates the resolved-config cache and reloads the
-// per-repo watchers for one repo.
-func (cr *ConfigReloader) ReloadRepo(ctx context.Context, repoPath string) {
+// per-repo watchers for one repo. A config that fails to load keeps the
+// watchers it had; the failure is recorded as an error event and
+// returned.
+func (cr *ConfigReloader) ReloadRepo(ctx context.Context, repoPath string) error {
 	resolve.InvalidateConfigCache()
-	cr.reloadOne(ctx, repoPath)
+	if err := cr.reloadRepoOrReport(ctx, repoPath); err != nil {
+		return err
+	}
 	_ = cr.st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtConfigReload,
 		"config reload restarted watchers", 0, 0, "", 0,
 		map[string]string{"repo": repoPath})
+	return nil
+}
+
+func (cr *ConfigReloader) reloadRepoOrReport(ctx context.Context, repoPath string) error {
+	err := cr.reloadOne(ctx, repoPath)
+	if err != nil {
+		cr.reportReloadFailure(ctx, err, map[string]string{"repo": repoPath})
+	}
+	return err
+}
+
+// reportReloadFailure records a reload that kept the running watchers
+// because a config failed to load, carrying the loader's message.
+func (cr *ConfigReloader) reportReloadFailure(ctx context.Context, err error, meta map[string]string) {
+	slog.Error("config reload failed, keeping the running watchers", "err", err)
+	_ = cr.st.Store.WriteEvent(ctx, store.LevelError, store.EvtConfigReload,
+		err.Error(), 0, 0, "", 0, meta)
 }
 
 // reloadOne cancels every live watcher attached to `repoPath` and then
@@ -265,13 +295,18 @@ func (cr *ConfigReloader) ReloadRepo(ctx context.Context, repoPath string) {
 // watchers live on each worktree path. Killing them all first means
 // `startRepoWatcher` / `startWorktreeWatcher` can run their normal
 // "skip when already registered" guards without leaking goroutines.
-func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) {
+//
+// The new config is loaded before anything is cancelled: when the
+// repo's config fails to load, every watcher of the repo keeps running
+// on the config it started with, and when one worktree's config fails,
+// that worktree keeps its watcher. The load errors are returned.
+func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) error {
 	if repoPath == "" {
-		return
+		return nil
 	}
 	if _, err := os.Stat(repoPath); err != nil {
 		slog.Warn("config reload: repo missing", "repo", repoPath, "err", err)
-		return
+		return nil
 	}
 	// Serialise per-repo. SIGHUP, the `config_reload` RPC, and the
 	// debounced fsnotify timer all reach this function; without a
@@ -284,6 +319,9 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) {
 	mu.Lock()
 	defer mu.Unlock()
 
+	if _, err := resolve.LoadResolved(repoPath); err != nil {
+		return fmt.Errorf("config reload of %s kept the running watchers: %w", repoPath, err)
+	}
 	slog.Info("config reload: restarting watchers", "repo", repoPath)
 
 	// Re-sync the main-wt row with the freshly-loaded config BEFORE
@@ -303,11 +341,18 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) {
 	if err != nil {
 		slog.Warn("config reload: list active worktrees failed", "err", err)
 	}
+	var loadErrs []error
+	var reload []string
 	for _, wt := range wts {
 		if wt.RepoPath != repoPath {
 			continue
 		}
+		if _, err := resolve.LoadResolvedForWorktree(repoPath, wt.WorktreePath); err != nil {
+			loadErrs = append(loadErrs, fmt.Errorf("config reload of %s kept its running watcher: %w", wt.WorktreePath, err))
+			continue
+		}
 		cr.st.UnregisterWtWatcher(wt.WorktreePath)
+		reload = append(reload, wt.WorktreePath)
 	}
 
 	if err := startRepoWatcher(ctx, cr.st, repoPath); err != nil {
@@ -317,22 +362,19 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) {
 	// and serialising them stretched the reload by the sum.
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(8)
-	for _, wt := range wts {
-		if wt.RepoPath != repoPath {
-			continue
-		}
-		if _, err := os.Stat(wt.WorktreePath); err != nil {
+	for _, wtPath := range reload {
+		if _, err := os.Stat(wtPath); err != nil {
 			continue
 		}
 		g.Go(func() error {
-			if err := startWorktreeWatcher(gctx, cr.st, repoPath, wt.WorktreePath); err != nil {
-				slog.Warn("config reload: startWorktreeWatcher",
-					"wt", wt.WorktreePath, "err", err)
+			if err := startWorktreeWatcher(gctx, cr.st, repoPath, wtPath); err != nil {
+				slog.Warn("config reload: startWorktreeWatcher", "wt", wtPath, "err", err)
 			}
 			return nil
 		})
 	}
 	_ = g.Wait()
+	return errors.Join(loadErrs...)
 }
 
 // lockRepo returns the per-repo reload mutex, lazily creating it on

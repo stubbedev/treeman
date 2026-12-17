@@ -161,10 +161,14 @@ func handleConfigReload(st *State, req rpc.Request) rpc.Response {
 	if st.ConfigReloader == nil {
 		return errResp("config_reload: reloader not initialised")
 	}
+	var err error
 	if repoPath == "" {
-		st.ConfigReloader.ReloadAll(st.BgCtx)
+		err = st.ConfigReloader.ReloadAll(st.BgCtx)
 	} else {
-		st.ConfigReloader.ReloadRepo(st.BgCtx, repoPath)
+		err = st.ConfigReloader.ReloadRepo(st.BgCtx, repoPath)
+	}
+	if err != nil {
+		return errResp(err.Error())
 	}
 	return rpc.Response{Kind: rpc.KindOk}
 }

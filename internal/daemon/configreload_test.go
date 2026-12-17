@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -122,9 +123,114 @@ func TestReloadAllResizesLifecycleSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cr.ReloadAll(ctx)
+	if err := cr.ReloadAll(ctx); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
 
 	if got := st.lifecycleSlots.capacity(); got != 5 {
 		t.Errorf("lifecycle slots after reload = %d, want 5", got)
+	}
+}
+
+// reloadFixture is a repo with one registered worktree, each holding a
+// watcher whose cancel the test observes, and a reloader over them.
+type reloadFixture struct {
+	st        *State
+	cr        *ConfigReloader
+	repo      string
+	wt        string
+	cancelled atomic.Int32
+}
+
+func newReloadFixture(t *testing.T) *reloadFixture {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("TREEMAN_CONFIG", "")
+	ctx := context.Background()
+	f := &reloadFixture{st: newTestState(t), repo: t.TempDir()}
+	f.wt = filepath.Join(f.repo, ".worktrees", "feat")
+	if err := os.MkdirAll(f.wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repoID, err := f.st.Store.EnsureRepo(ctx, f.repo, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Store.EnsureWorktree(ctx, repoID, f.wt, "feat", "feat"); err != nil {
+		t.Fatal(err)
+	}
+	cancel := func() { f.cancelled.Add(1) }
+	f.st.RegisterWatcher(f.repo, &WatcherEntry{RepoPath: f.repo, Cancel: cancel})
+	f.st.RegisterWtWatcher(f.wt, &WatcherEntry{RepoPath: f.repo, Cancel: cancel})
+	if f.cr, err = NewConfigReloader(f.st); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *reloadFixture) write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *reloadFixture) reloadErrors(t *testing.T) []store.Event {
+	t.Helper()
+	evs, err := f.st.Store.QueryEvents(context.Background(), store.EventFilter{
+		Levels:     []string{store.LevelError},
+		EventTypes: []string{store.EvtConfigReload},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs
+}
+
+// TestReloadKeepsWatchersWhenTheConfigHasAnUnknownKey pins that a
+// config the loader rejects neither stops the repo's watchers nor
+// passes silently: the reload fails, and an error event carries the
+// loader's message.
+func TestReloadKeepsWatchersWhenTheConfigHasAnUnknownKey(t *testing.T) {
+	f := newReloadFixture(t)
+	f.write(t, filepath.Join(f.repo, ".treeman.yaml"), "databses: []\n")
+
+	err := f.cr.ReloadRepo(context.Background(), f.repo)
+	if err == nil || !strings.Contains(err.Error(), `unknown key "databses"`) {
+		t.Fatalf("reload error = %v, want the unknown key", err)
+	}
+	if n := f.cancelled.Load(); n != 0 {
+		t.Errorf("%d watcher(s) cancelled by a failed reload", n)
+	}
+	if !f.st.HasWtWatcher(f.wt) || len(f.st.ListWatchers()) != 1 {
+		t.Errorf("watchers dropped: wt=%v repo watchers=%v", f.st.HasWtWatcher(f.wt), f.st.ListWatchers())
+	}
+	evs := f.reloadErrors(t)
+	if len(evs) != 1 || !strings.Contains(evs[0].Message, `unknown key "databses" at top level`) {
+		t.Fatalf("error events = %+v, want one carrying the loader's message", evs)
+	}
+}
+
+// TestReloadKeepsTheWatcherOfAWorktreeWithABadConfig pins that a
+// worktree whose own config fails to load keeps its watcher while the
+// repo's watchers restart.
+func TestReloadKeepsTheWatcherOfAWorktreeWithABadConfig(t *testing.T) {
+	f := newReloadFixture(t)
+	f.write(t, filepath.Join(f.wt, ".treeman.local.yaml"), "hooks:\n  chekout: []\n")
+
+	err := f.cr.ReloadAll(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `unknown key "chekout" in hooks`) {
+		t.Fatalf("reload error = %v, want the worktree's unknown key", err)
+	}
+	if !f.st.HasWtWatcher(f.wt) {
+		t.Error("the worktree's watcher was dropped")
+	}
+	if n := f.cancelled.Load(); n != 1 {
+		t.Errorf("cancelled %d watchers, want only the repo watcher restarted", n)
+	}
+	if evs := f.reloadErrors(t); len(evs) != 1 || !strings.Contains(evs[0].Message, f.wt) {
+		t.Fatalf("error events = %+v, want one naming the worktree", evs)
 	}
 }

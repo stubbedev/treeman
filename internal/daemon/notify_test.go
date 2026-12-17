@@ -104,7 +104,9 @@ func TestNotifierLiveReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new reloader: %v", err)
 	}
-	cr.ReloadAll(ctx)
+	if err := cr.ReloadAll(ctx); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
 
 	if err := st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateEnd, "", repoID, wtID, "", 0, nil); err != nil {
 		t.Fatalf("write event: %v", err)
@@ -116,7 +118,9 @@ func TestNotifierLiveReload(t *testing.T) {
 
 	// Edit again to disable, reload, and confirm the hook is gone.
 	writeGlobalConfig(t, cfgDir, "notifications:\n  enabled: false\n")
-	cr.ReloadAll(ctx)
+	if err := cr.ReloadAll(ctx); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
 	if err := st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateEnd, "", repoID, wtID, "", 0, nil); err != nil {
 		t.Fatalf("write event: %v", err)
 	}

@@ -520,7 +520,7 @@ func runTaskConfigWrite(ctx context.Context, st *State, task rpc.Task) (json.Raw
 		return nil, err
 	}
 	if st.ConfigReloader != nil && task.RepoPath != "" {
-		st.ConfigReloader.ReloadRepo(ctx, task.RepoPath)
+		_ = st.ConfigReloader.ReloadRepo(ctx, task.RepoPath)
 	}
 	return json.Marshal(map[string]any{"bytes": len(body)})
 }

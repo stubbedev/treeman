@@ -398,7 +398,7 @@ func hupReloadLoop(ctx context.Context, st *daemon.State, cr *daemon.ConfigReloa
 			// ReloadAll re-registers the desktop notifier from the
 			// refreshed global config, so SIGHUP picks up
 			// `notifications:` edits too.
-			cr.ReloadAll(st.BgCtx)
+			_ = cr.ReloadAll(st.BgCtx)
 		}
 	}
 }
