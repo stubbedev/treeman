@@ -827,6 +827,7 @@ func ConfigCmd() *cli.Command {
 			configHistory(),
 			configRestore(),
 			configSchema(),
+			configMigrate(),
 		},
 	}
 }

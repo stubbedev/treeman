@@ -27,8 +27,14 @@ const privateWorkers = 4
 
 const privateConfig = `auto_fetch:
   enabled: false
-worktrees:
-  links: ["vendor"]
+files:
+  vendor: link
+  .env.testing:
+    format: dotenv
+    set:
+      DB_DATABASE: "{store.testing.name}"
+      DB_HOST: "{store.testing.host}"
+      DB_PORT: "{store.testing.port}"
 connections:
   mysql:
     host: 127.0.0.1
@@ -56,13 +62,6 @@ stores:
     workers: 4
     server: private
     port: mysql_test
-patches:
-  - file: .env.testing
-    format: dotenv
-    set:
-      DB_DATABASE: "{store.testing.name}"
-      DB_HOST: "{store.testing.host}"
-      DB_PORT: "{store.testing.port}"
 `
 
 // TestLaravelParallelTestsRunAgainstAPrivateServer runs a Laravel-style

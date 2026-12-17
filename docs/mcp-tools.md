@@ -61,7 +61,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `doctor` | ✓ | Run every `treeman doctor` health check — daemon, config load, unknown config keys per layer, JSON schema install, framework detection, create hooks, registry/git drift, pending teardowns, snapshot cache, engine reachability. |
+| `doctor` | ✓ | Run every `treeman doctor` health check — daemon, config load, unknown config keys per layer, JSON schema install, framework detection, setup steps, registry/git drift, pending teardowns, snapshot cache, engine reachability. |
 
 ## engine
 
@@ -189,9 +189,9 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `worktree_create` | ✓ | Create a new git worktree under .worktrees/<branch>, left dormant (links, copies, ports and patches only; no setup hooks, no databases) until first use unless setup=true. |
+| `worktree_create` | ✓ | Create a new git worktree under .worktrees/<branch>, left dormant (files, ports and patches only; no setup steps, no databases) until first use unless setup=true. |
 | `worktree_delete` |  | Tear down a worktree end-to-end: teardown hooks → drop DBs/redis prefixes/ES indices → remove the git worktree dir. |
-| `worktree_finalize` |  | Set a worktree up now: run its setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). |
+| `worktree_finalize` |  | Set a worktree up now: run its setup steps + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). |
 | `worktree_list` | ✓ | List active worktrees (slug, branch, path) from the registry. |
 | `worktree_repair` |  | Recover one stuck/broken worktree end-to-end: ensure registry row, ensure ports allocated, dispatch finalize via the daemon (or run prepare inline when the daemon is unreachable), and check each snapshot for orphan templates. |
 | `worktree_show` |  | Show the identity card of one worktree: slug, branch, path, state, ports and stores. |

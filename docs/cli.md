@@ -823,6 +823,30 @@ Examples:
 | `--global` | with --install: write to the user-global path instead of <repo>/schemas/ |
 | `--url` | with --install: skip the file write and point the modeline at the upstream URL |
 
+### `treeman config migrate`
+
+convert an old config to the current format (comments, key order and anchors preserved)
+
+Usage: `treeman config migrate [file...]`
+
+```
+With no file, converts every layer of the current repo that exists:
+.treeman.yaml, .treeman.local.yaml, hierarchical fragments, the global
+config, and the files they include.
+
+Default prints a unified diff per changed file and exits 0.
+--write snapshots each changed file to config history and rewrites it
+in place (temp file + rename).
+--check exits 1 when any file would change.
+```
+
+`--json`: see [treeman config migrate](cli-json.md#treeman-config-migrate).
+
+| Flag | Usage |
+|---|---|
+| `--write` | rewrite the converted files in place and record their prior content in config history |
+| `--check` | exit 1 when any file would change |
+
 ### `treeman daemon`
 
 daemon lifecycle

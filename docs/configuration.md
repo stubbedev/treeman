@@ -1,7 +1,9 @@
 # Configuration
 
 treeman reads config from two files that merge into one effective
-config, last-write-wins:
+config, last-write-wins. An older config file fails to load with a hint to
+`treeman config migrate --write`; see [Migrating config](migrating-config.md)
+for the rename table.
 
 1. `~/.config/treeman/config.yaml` — **user-global**, machine-wide defaults shared by every repo. Scaffold with `treeman init --global`.
 2. `<repo>/.treeman.yaml` — **per-repo**, committed. Plus an optional `.treeman.local.yaml` overlay (gitignored).

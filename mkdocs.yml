@@ -60,6 +60,7 @@ nav:
       - Getting started: getting-started.md
       - Concepts: concepts.md
       - Configuration: configuration.md
+      - Migrating config: migrating-config.md
       - Git workflow: git-workflow.md
       - Snapshots & frameworks: snapshots.md
       - CI without a daemon: ci.md

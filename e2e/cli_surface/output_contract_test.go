@@ -130,6 +130,7 @@ func contractCases(hookRunID int64) []contractCase {
 		{args: []string{"logs", "hooks", "--all"}},
 		{args: []string{"logs", "hooks", "--show", strconv.FormatInt(hookRunID, 10)}, verbatim: true},
 		{args: []string{"config", "validate"}},
+		{args: []string{"config", "migrate"}},
 		{args: []string{"config", "show"}},
 		{args: []string{"config", "show", "--resolved"}},
 		{args: []string{"config", "history"}},

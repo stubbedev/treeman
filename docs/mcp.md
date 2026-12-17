@@ -30,7 +30,9 @@ logs:
   (`init_repo`, `fw_detect`, `schema_install`). This is the
   biggest win — `.treeman.yaml` is the surface that decides
   whether a worktree boots, and editing it without treeman's own
-  validator is where humans burn the most time.
+  validator is where humans burn the most time. Old config keys fail
+  validation with a hint to `treeman config migrate --write`; see
+  [Migrating config](migrating-config.md).
 
 - **Diagnosis when prepare fails.** `logs_query` (event log) +
   `logs_hooks` (hook run summaries) + `hook_log_read` (full

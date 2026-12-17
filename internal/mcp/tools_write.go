@@ -45,7 +45,7 @@ import (
 func registerWriteTools(srv *mcpsdk.Server) {
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "prepare_run",
-		Description: "Run the full prepare pipeline for a worktree (ensure source DB → dump → migrate → seed → snapshot → fanout clones). BLOCKS until every engine returns; long on cold builds — pair with logs_wait to stream progress. The daemon's watcher already re-runs this on input edits; call manually only when an out-of-band schema/seed change must propagate. In a dormant worktree (never set up) it queues the full setup on the daemon instead (create hooks first, then every database) and returns setup_queued=true with no outcomes.",
+		Description: "Run the full prepare pipeline for a worktree (ensure source DB → dump → migrate → seed → snapshot → fanout clones). BLOCKS until every engine returns; long on cold builds — pair with logs_wait to stream progress. The daemon's watcher already re-runs this on input edits; call manually only when an out-of-band schema/seed change must propagate. In a dormant worktree (never set up) it queues the full setup on the daemon instead (setup steps first, then every database) and returns setup_queued=true with no outcomes.",
 		Annotations: writeAnno("Run prepare", true, true, true),
 	}, prepareTool)
 
@@ -143,7 +143,7 @@ func registerWriteTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "worktree_create",
-		Description: "Create a new git worktree under .worktrees/<branch>, left dormant (links, copies, ports and patches only; no setup hooks, no databases) until first use unless setup=true. prepare_run, db_reset or worktree_finalize in it sets a dormant worktree up; pass setup=true to dispatch the setup hooks + prepare to the daemon right away, when you will run code or tests in it. For the full guided flow (branches_list → daemon_status → create → wait) use the worktree-setup prompt. For one-off migration validation use the migration-trial prompt instead. Non-blocking — tail via logs_wait. For a throwaway checkout (review agent, git diff) pass skip_hooks=true so it costs a git add and nothing else.",
+		Description: "Create a new git worktree under .worktrees/<branch>, left dormant (files, ports and patches only; no setup steps, no databases) until first use unless setup=true. prepare_run, db_reset or worktree_finalize in it sets a dormant worktree up; pass setup=true to dispatch the setup steps + prepare to the daemon right away, when you will run code or tests in it. For the full guided flow (branches_list → daemon_status → create → wait) use the worktree-setup prompt. For one-off migration validation use the migration-trial prompt instead. Non-blocking — tail via logs_wait. For a throwaway checkout (review agent, git diff) pass skip_hooks=true so it costs a git add and nothing else.",
 		Annotations: writeAnno("Create worktree", false, false, true),
 	}, worktreeCreateTool)
 

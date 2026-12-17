@@ -344,7 +344,7 @@ func WriteGlobalYAML(force bool) (path string, created bool, body string, err er
 // RenderGlobalTemplate returns a commented `~/.config/treeman/config.yaml`
 // scaffold covering only the keys that make sense machine-wide (daemon,
 // snapshots, logs, auto_fetch, notifications). Repo-only blocks
-// (stores, patches, hooks, …) are intentionally omitted — those
+// (stores, files, setup, hooks, …) are intentionally omitted — those
 // belong in a per-repo `.treeman.yaml`. Pure function; no disk writes.
 //
 // The modeline points at the global schema file installed alongside it
@@ -354,7 +354,7 @@ func RenderGlobalTemplate() string {
 	root := mapNode()
 	root.HeadComment = "yaml-language-server: $schema=" + schema.GlobalURL +
 		"\n\ntreeman user-global config — machine-wide defaults shared by every repo.\n" +
-		"Repo-specific blocks (stores, patches, hooks, main_worktree, env_sources)\n" +
+		"Repo-specific blocks (stores, files, setup, hooks, main_worktree, env_sources)\n" +
 		"belong in each project's .treeman.yaml, not here."
 
 	// daemon: process-level settings (global-only). Plain scalars render
@@ -443,7 +443,7 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 		"root", scalar(".worktrees"),
 	))
 
-	// env_sources: read-list for the credential resolver (patches
+	// env_sources: read-list for the credential resolver (files
 	// live in the top-level `files:` block).
 	envSources := defaultEnvSourcesFor(detected, has)
 	if len(envSources) > 0 {

@@ -21,6 +21,10 @@ daemon RPC, and `--wait` streams live daemon progress and may
 start a daemon. Don't substitute daemon-backed `worktree` lifecycle
 commands in CI.
 
+A committed config must be on the current format: gate the job with
+`treeman config migrate --check`, which exits `1` when any config layer
+still has an old key. See [Migrating config](migrating-config.md).
+
 ## What the job must provide
 
 - **Engine services and credentials** for every configured database,

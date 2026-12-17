@@ -162,6 +162,10 @@ Object of any JSON value.
 
 With `--install`: [SchemaInstall](#schemainstall).
 
+### treeman config migrate
+
+[ConfigMigration](#configmigration).
+
 ### treeman daemon start
 
 [DaemonStatus](#daemonstatus).
@@ -272,6 +276,23 @@ RFC 3339 string in UTC with millisecond precision.
 | `file` | string | config file the generations belong to |
 | `scope` | string | repo or global |
 | `generations` | array of [ConfigGeneration](#configgeneration) | stored generations, newest first |
+
+### ConfigMigrateFile
+
+| Field | Type | Meaning |
+|---|---|---|
+| `file` | string | config file path |
+| `changed` | boolean | whether the file would change or did change |
+| `diff` | string | unified diff from the old to the new content; empty when unchanged |
+| `warnings` | array of string | conversion warnings to review by hand |
+
+### ConfigMigration
+
+| Field | Type | Meaning |
+|---|---|---|
+| `files` | array of [ConfigMigrateFile](#configmigratefile) | one entry per config file considered |
+| `changed` | boolean | whether any file would change or did change |
+| `written` | boolean | whether --write replaced any file |
 
 ### ConfigRestore
 

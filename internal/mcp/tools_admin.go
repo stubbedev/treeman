@@ -28,7 +28,7 @@ import (
 func registerAdminGapTools(srv *mcpsdk.Server) {
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "worktree_finalize",
-		Description: "Set a worktree up now: run its setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). Sets up a dormant worktree (one created without setup=true and not used since), and is the recovery/repeat path: use after a failed prepare, a config change, or to (re)materialize DBs without recreating the git worktree. Requires treemand running (daemon_control action=start).",
+		Description: "Set a worktree up now: run its setup steps + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). Sets up a dormant worktree (one created without setup=true and not used since), and is the recovery/repeat path: use after a failed prepare, a config change, or to (re)materialize DBs without recreating the git worktree. Requires treemand running (daemon_control action=start).",
 		Annotations: writeAnno("Finalize worktree", false, false, true),
 	}, worktreeFinalizeTool)
 

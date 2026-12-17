@@ -626,3 +626,47 @@ func TestRenderTemplateMultiEngine(t *testing.T) {
 		}
 	})
 }
+
+func TestScaffoldTemplatesUseOnlyCurrentConfigKeys(t *testing.T) {
+	oldKeys := []string{
+		"databases:", "name_template:", "key_prefix:", "branch_scoped:", "ephemeral_server:",
+		"test_clones:", "create-before-engines:", "create-after-engines:",
+		"delete-before-engines:", "delete-after-engines:", "reset-after-engines:",
+		"file-change:", "patches:", "links:", "copies:",
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "artisan"), "#!/usr/bin/env php\n")
+	writeFile(t, filepath.Join(dir, "composer.json"), "{}\n")
+	writeFile(t, filepath.Join(dir, "package.json"), "{}\n")
+	writeFile(t, filepath.Join(dir, "package-lock.json"), "{}\n")
+	body := renderDetected(dir)
+	for _, oldKey := range oldKeys {
+		if strings.Contains(body, oldKey) {
+			t.Errorf("repo scaffold still emits old key %q:\n%s", oldKey, body)
+		}
+		var cfg config.Config
+		if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
+			t.Fatalf("repo scaffold parses: %v\n%s", err, body)
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("repo scaffold validates: %v\n%s", err, body)
+		}
+	}
+	global := RenderGlobalTemplate()
+	for _, oldKey := range oldKeys {
+		if strings.Contains(global, oldKey) {
+			t.Errorf("global scaffold still mentions old key %q:\n%s", oldKey, global)
+		}
+	}
+	for _, want := range []string{"files:", "setup:", "stores, files, setup, hooks"} {
+		if want == "files:" || want == "setup:" {
+			if !strings.Contains(body, want) {
+				t.Errorf("repo scaffold missing %q:\n%s", want, body)
+			}
+			continue
+		}
+		if !strings.Contains(global, want) {
+			t.Errorf("global scaffold missing %q:\n%s", want, global)
+		}
+	}
+}

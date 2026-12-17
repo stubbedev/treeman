@@ -15,38 +15,57 @@ import (
 // `[]` stands for any sequence index. Both the loader and `treeman
 // doctor` report through this table.
 var removedKeys = map[string]string{
-	"hooks.on-create-before-engines": "replaced by setup: {<step>: ...}; run `treeman config migrate --write` to convert",
-	"hooks.create-before-engines":    "replaced by setup: {<step>: ...}; run `treeman config migrate --write` to convert",
-	"hooks.create-after-engines":     "renamed to hooks.ready; run `treeman config migrate --write` to convert",
-	"hooks.delete-before-engines":    "renamed to hooks.delete; run `treeman config migrate --write` to convert",
-	"hooks.delete-after-engines":     "renamed to hooks.deleted; run `treeman config migrate --write` to convert",
-	"hooks.reset-after-engines":      "renamed to hooks.reset; run `treeman config migrate --write` to convert",
-	"hooks.file-change":              "renamed to hooks.change; run `treeman config migrate --write` to convert",
-	"paratest":                       "renamed to stores.<id>.workers",
-	"env_scoping":                    "renamed to env_sources",
-	"migrations":                     "replaced by stores.<id>.inputs",
-	"hooks.*[].background":           "removed: hooks are always async",
-	"hooks.*[].steps":                "replaced by run: with a list of strings",
-	"hooks.*[].in_container":         "renamed to container",
-	"hooks.*[].engine":               "renamed to container_engine",
-	"databases":                      reworked("stores, a map keyed by store id"),
-	"main_worktree.databases":        reworked("stores.<id>.main"),
-	"stores.*.name_template":         reworked("stores.<id>.name"),
-	"stores.*.key_prefix":            reworked("stores.<id>.name"),
-	"stores.*.branch_scoped":         reworked("stores.<id>.per: branch"),
-	"stores.*.test_clones":           reworked("stores.<id>.workers"),
-	"stores.*.ephemeral_server":      reworked("stores.<id>.server: private"),
-	"stores.*.watch":                 "replaced by stores.<id>.inputs",
-	"stores.*.workers.clones":        "renamed to stores.<id>.workers.count",
-	"stores.*.workers.name_template": "renamed to stores.<id>.workers.name",
-	"worktrees.links":                "replaced by files: {<path>: link}; run `treeman config migrate --write` to convert",
-	"worktrees.copies":               "replaced by files: {<path>: copy}; run `treeman config migrate --write` to convert",
-	"patches":                        "replaced by files: {<path>: {copy: true, format: ..., set: ...}}; run `treeman config migrate --write` to convert",
+	"hooks.on-create-before-engines":          migrateHint("replaced by setup: {<step>: ...}"),
+	"hooks.create-before-engines":             migrateHint("replaced by setup: {<step>: ...}"),
+	"hooks.create-after-engines":              migrateHint("renamed to hooks.ready"),
+	"hooks.delete-before-engines":             migrateHint("renamed to hooks.delete"),
+	"hooks.delete-after-engines":              migrateHint("renamed to hooks.deleted"),
+	"hooks.reset-after-engines":               migrateHint("renamed to hooks.reset"),
+	"hooks.file-change":                       migrateHint("renamed to hooks.change"),
+	"paratest":                                migrateHint("renamed to stores.<id>.workers"),
+	"env_scoping":                             migrateHint("renamed to env_sources"),
+	"migrations":                              migrateHint("replaced by stores.<id>.inputs"),
+	"hooks.*[].background":                    migrateHint("removed: hooks are always async"),
+	"hooks.*[].steps":                         migrateHint("replaced by run: with a list of strings"),
+	"hooks.*[].in_container":                  migrateHint("renamed to container"),
+	"hooks.*[].engine":                        migrateHint("renamed to container_engine"),
+	"databases":                               reworked("stores, a map keyed by store id"),
+	"databases[].name_template":               reworked("stores.<id>.name"),
+	"databases[].key_prefix":                  reworked("stores.<id>.name"),
+	"databases[].branch_scoped":               reworked("stores.<id>.per: branch"),
+	"databases[].test_clones":                 reworked("stores.<id>.workers"),
+	"databases[].test_clones.clones":          reworked("stores.<id>.workers.count"),
+	"databases[].test_clones.name_template":   reworked("stores.<id>.workers.name"),
+	"databases[].ephemeral_server":            reworked("stores.<id>.server: private and stores.<id>.port"),
+	"main_worktree.databases":                 reworked("stores.<id>.main"),
+	"main_worktree.databases[].name_template": reworked("stores.<id>.main"),
+	"main_worktree.databases[].key_prefix":    reworked("stores.<id>.main"),
+	"main_worktree.databases[].test_clones":   migrateHint("dropped: the main worktree uses the store's workers"),
+	"main_worktree.databases[].fanout":        migrateHint("dropped: the main worktree uses the store's fanout"),
+	"stores.*.name_template":                  reworked("stores.<id>.name"),
+	"stores.*.key_prefix":                     reworked("stores.<id>.name"),
+	"stores.*.branch_scoped":                  reworked("stores.<id>.per: branch"),
+	"stores.*.test_clones":                    reworked("stores.<id>.workers"),
+	"stores.*.test_clones.clones":             reworked("stores.<id>.workers.count"),
+	"stores.*.test_clones.name_template":      reworked("stores.<id>.workers.name"),
+	"stores.*.ephemeral_server":               reworked("stores.<id>.server: private and stores.<id>.port"),
+	"stores.*.watch":                          migrateHint("replaced by stores.<id>.inputs"),
+	"stores.*.workers.clones":                 migrateHint("renamed to stores.<id>.workers.count"),
+	"stores.*.workers.name_template":          migrateHint("renamed to stores.<id>.workers.name"),
+	"worktrees.links":                         migrateHint("replaced by files: {<path>: link}"),
+	"worktrees.copies":                        migrateHint("replaced by files: {<path>: copy}"),
+	"patches":                                 migrateHint("replaced by files: {<path>: {copy: true, format: ..., set: ...}}"),
+}
+
+// migrateHint appends the command that converts a removed key to every
+// hint the loader reports.
+func migrateHint(hint string) string {
+	return hint + "; run `treeman config migrate --write` to convert"
 }
 
 // reworked is the hint of a key the config rework (#274) replaced.
 func reworked(replacement string) string {
-	return "replaced by " + replacement
+	return migrateHint("replaced by " + replacement)
 }
 
 // removedKeyHint returns what replaced the key at generic path p, or ""

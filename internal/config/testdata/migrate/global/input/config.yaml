@@ -1,0 +1,17 @@
+# User-global config.
+daemon:
+  log_level: debug
+  lifecycle_slots: 5
+snapshots:
+  cap_per_repo: 8
+logs:
+  keep_days: 7
+auto_fetch:
+  enabled: true
+  interval_minutes: 10
+ports:
+  web: [8000, 8099]
+worktrees:
+  root: .worktrees
+  links: [node_modules]
+  copies: [.env]

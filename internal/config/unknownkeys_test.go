@@ -227,7 +227,7 @@ func TestUnknownKeyErrorText(t *testing.T) {
 		{
 			name: "old databases list",
 			doc:  "databases:\n  - engine: mysql\n    name_template: app_{slug}\n",
-			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, setup, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, services, status, notifications`,
+			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id; run ` + "`treeman config migrate --write`" + ` to convert); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, setup, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, services, status, notifications`,
 		},
 		{
 			name: "change action keeps match",
@@ -276,8 +276,35 @@ func TestRemovedKeysGiveTheirHint(t *testing.T) {
 		"worktrees.copies":               "worktrees:\n  copies: [.env]\n",
 		"patches":                        "patches:\n  - file: .env\n    set: {DB: x}\n",
 	}
+	direct := map[string]string{
+		"databases[].name_template":               "stores.<id>.name",
+		"databases[].key_prefix":                  "stores.<id>.name",
+		"databases[].branch_scoped":               "stores.<id>.per: branch",
+		"databases[].test_clones":                 "stores.<id>.workers",
+		"databases[].test_clones.clones":          "stores.<id>.workers.count",
+		"databases[].test_clones.name_template":   "stores.<id>.workers.name",
+		"databases[].ephemeral_server":            "stores.<id>.server: private and stores.<id>.port",
+		"main_worktree.databases[].name_template": "stores.<id>.main",
+		"main_worktree.databases[].key_prefix":    "stores.<id>.main",
+		"main_worktree.databases[].test_clones":   "dropped: the main worktree uses the store's workers",
+		"main_worktree.databases[].fanout":        "dropped: the main worktree uses the store's fanout",
+		"stores.*.test_clones.clones":             "stores.<id>.workers.count",
+		"stores.*.test_clones.name_template":      "stores.<id>.workers.name",
+	}
 	for removed, hint := range removedKeys {
 		t.Run(removed, func(t *testing.T) {
+			if !strings.HasSuffix(hint, "run `treeman config migrate --write` to convert") {
+				t.Fatalf("hint %q does not end with the migrate command", hint)
+			}
+			if want, ok := direct[removed]; ok {
+				if !strings.Contains(hint, want) {
+					t.Fatalf("hint %q does not name %q", hint, want)
+				}
+				if got := removedKeyHint(removed); got != hint {
+					t.Fatalf("removedKeyHint(%q) = %q, want %q", removed, got, hint)
+				}
+				return
+			}
 			doc, ok := docs[removed]
 			if !ok {
 				t.Fatalf("no document exercises removed key %q", removed)
@@ -289,8 +316,8 @@ func TestRemovedKeysGiveTheirHint(t *testing.T) {
 			}
 		})
 	}
-	if len(docs) != len(removedKeys) {
-		t.Errorf("%d documents for %d removed keys", len(docs), len(removedKeys))
+	if len(docs)+len(direct) != len(removedKeys) {
+		t.Errorf("%d documents + %d direct keys for %d removed keys", len(docs), len(direct), len(removedKeys))
 	}
 }
 

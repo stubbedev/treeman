@@ -70,7 +70,7 @@ func TestConfigValidate(t *testing.T) {
 		writeConfig(t, repo, "databases:\n  - engine: mysql\n    name_template: app_{slug}\n")
 		e := newEnv(t)
 		res := e.run(t, repo, "config", "validate")
-		want := `.treeman.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id)`
+		want := `.treeman.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id; run ` + "`treeman config migrate --write`" + ` to convert)`
 		if res.err == nil || !strings.Contains(res.stderr, want) {
 			t.Errorf("validate should fail with %q\nstdout:\n%s\nstderr:\n%s", want, res.stdout, res.stderr)
 		}
@@ -82,7 +82,7 @@ func TestConfigValidate(t *testing.T) {
 		writeConfig(t, repo, "stores:\n  app:\n    engine: mysql\n    "+removedName+": app_{slug}\n")
 		e := newEnv(t)
 		res := e.run(t, repo, "config", "validate")
-		want := `.treeman.yaml:4: unknown key "` + removedName + `" in stores.app (replaced by stores.<id>.name)`
+		want := `.treeman.yaml:4: unknown key "` + removedName + `" in stores.app (replaced by stores.<id>.name; run ` + "`treeman config migrate --write`" + ` to convert)`
 		if res.err == nil || !strings.Contains(res.stderr, want) {
 			t.Errorf("validate should fail with %q\nstdout:\n%s\nstderr:\n%s", want, res.stdout, res.stderr)
 		}

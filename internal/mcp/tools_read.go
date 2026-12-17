@@ -46,7 +46,7 @@ func registerReadTools(srv *mcpsdk.Server) {
 func registerCoreReadTools(srv *mcpsdk.Server) {
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "doctor",
-		Description: "Run every `treeman doctor` health check — daemon, config load, unknown config keys per layer, JSON schema install, framework detection, create hooks, registry/git drift, pending teardowns, snapshot cache, engine reachability. Call this first whenever something is wrong. Returns ok|warn|fail|skip per check + a remediation hint. Pass fix=true to auto-remediate the fixable checks (daemon start, config scaffold with yes=true, schema install, registry repair, orphan template drop) and re-probe.",
+		Description: "Run every `treeman doctor` health check — daemon, config load, unknown config keys per layer, JSON schema install, framework detection, setup steps, registry/git drift, pending teardowns, snapshot cache, engine reachability. Call this first whenever something is wrong. Returns ok|warn|fail|skip per check + a remediation hint. Pass fix=true to auto-remediate the fixable checks (daemon start, config scaffold with yes=true, schema install, registry repair, orphan template drop) and re-probe.",
 		Annotations: writeAnno("Run treeman doctor", false, true, true),
 	}, doctorTool)
 
@@ -70,7 +70,7 @@ func registerCoreReadTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "config_schema",
-		Description: "Get the JSON Schema for treeman config (reflected from config.Config). scope=repo (default, .treeman.yaml keys) | global (~/.config/treeman/config.yaml keys) | full. Repo and global accept different key subsets — daemon/snapshots/logs/status/notifications are global-only; stores/patches/hooks/main_worktree/env_sources are repo-only.",
+		Description: "Get the JSON Schema for treeman config (reflected from config.Config). scope=repo (default, .treeman.yaml keys) | global (~/.config/treeman/config.yaml keys) | full. Repo and global accept different key subsets — daemon/snapshots/logs/status/notifications are global-only; stores/files/setup/hooks/main_worktree/env_sources are repo-only.",
 		Annotations: readOnlyAnno("Get config schema", false),
 	}, configSchemaTool)
 

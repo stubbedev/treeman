@@ -270,6 +270,21 @@ type ConfigRestore struct {
 	Bytes      int    `json:"bytes"      jsonschema:"size written"`
 }
 
+// ConfigMigration is the result of `config migrate`.
+type ConfigMigration struct {
+	Files   []ConfigMigrateFile `json:"files"   jsonschema:"one entry per config file considered"`
+	Changed bool                `json:"changed" jsonschema:"whether any file would change or did change"`
+	Written bool                `json:"written" jsonschema:"whether --write replaced any file"`
+}
+
+// ConfigMigrateFile is one config file considered by `config migrate`.
+type ConfigMigrateFile struct {
+	File     string   `json:"file"               jsonschema:"config file path"`
+	Changed  bool     `json:"changed"            jsonschema:"whether the file would change or did change"`
+	Diff     string   `json:"diff,omitempty"     jsonschema:"unified diff from the old to the new content; empty when unchanged"`
+	Warnings []string `json:"warnings,omitempty" jsonschema:"conversion warnings to review by hand"`
+}
+
 // SchemaInstall is the result of `config schema --install`.
 type SchemaInstall struct {
 	Schema       string  `json:"schema"        jsonschema:"path or URL of the installed schema"`

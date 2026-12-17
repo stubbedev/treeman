@@ -59,8 +59,8 @@ stores:
     server: private
     port: mysql_test
     idle: 3s
-patches:
-  - file: .env.testing
+files:
+  .env.testing:
     format: dotenv
     set:
       DB_DATABASE: "{store.mysql.name}"

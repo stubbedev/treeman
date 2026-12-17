@@ -57,6 +57,7 @@ cd "$(treeman go PROJ-123)"
 - [Getting started](https://stubbedev.github.io/treeman/getting-started/)
 - [Concepts](https://stubbedev.github.io/treeman/concepts/)
 - [Configuration](https://stubbedev.github.io/treeman/configuration/)
+- [Migrating config](https://stubbedev.github.io/treeman/migrating-config/)
 - [CI without a daemon](https://stubbedev.github.io/treeman/ci/)
 - [AI integration (MCP)](https://stubbedev.github.io/treeman/mcp/)
 - [CLI reference](https://stubbedev.github.io/treeman/cli/)

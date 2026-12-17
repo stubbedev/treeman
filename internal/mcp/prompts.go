@@ -72,7 +72,7 @@ var allPrompts = []promptSpec{
 		def: &mcpsdk.Prompt{
 			Name:        "worktree-setup",
 			Title:       "Create a worktree end-to-end",
-			Description: "Walk through picking an unoccupied branch, computing the slug, creating the worktree with setup=true (so it runs its setup hooks + prepare instead of staying dormant), waiting for finalize, and reporting the result. Use when the user says \"set me up a worktree for branch X\" but hasn't decided how to verify success.",
+			Description: "Walk through picking an unoccupied branch, computing the slug, creating the worktree with setup=true (so it runs its setup steps + prepare instead of staying dormant), waiting for finalize, and reporting the result. Use when the user says \"set me up a worktree for branch X\" but hasn't decided how to verify success.",
 			Arguments: []*mcpsdk.PromptArgument{
 				{
 					Name:        "branch",
@@ -350,7 +350,7 @@ func worktreeSetupPrompt(_ context.Context, req *mcpsdk.GetPromptRequest) (*mcps
 
 3. slug_compute (path=".worktrees/<branch>") — preview the slug so you can tell the user which database/redis prefix/index suffix the new worktree will get.
 
-4. worktree_create (branch=%q, setup=true, %s) — setup=true runs the setup hooks + prepare; without it the worktree stays dormant with no databases. Returns once queued; logs_wait until its finalize ends. May take minutes on first runs.
+4. worktree_create (branch=%q, setup=true, %s) — setup=true runs the setup steps + prepare; without it the worktree stays dormant with no databases. Returns once queued; logs_wait until its finalize ends. May take minutes on first runs.
 
 5. If worktree_create returned a non-zero exit code, IMMEDIATELY chain into the diagnose-prepare-failure prompt (pass run_id if visible in the output). Do NOT proceed to verify if create failed.
 
@@ -439,7 +439,7 @@ func editConfigPrompt(_ context.Context, req *mcpsdk.GetPromptRequest) (*mcpsdk.
 
 SCOPE RULES (which file?):
 • GLOBAL (~/.config/treeman/config.yaml, scope="global"): daemon, snapshots, logs, status, notifications — machine-wide, shared by every repo.
-• REPO (.treeman.yaml, scope="repo"): databases, patches, hooks, main_worktree, env_sources — project-specific.
+• REPO (.treeman.yaml, scope="repo"): stores, files, setup, hooks, main_worktree, env_sources — project-specific.
 • BOTH (connections, worktrees, ports, frameworks, auto_fetch): allowed in either; prefer repo unless the user wants a machine-wide default.
 A key in the wrong layer is REJECTED at write time — don't guess, use config_schema if unsure.
 

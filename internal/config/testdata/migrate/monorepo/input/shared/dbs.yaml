@@ -1,0 +1,14 @@
+# Shared store declarations.
+databases:
+  - engine: postgres
+    name_template: api_{slug}
+    migrate:
+      run: ./scripts/migrate.sh
+      env:
+        DB_DATABASE: "{db:0}"
+    inputs:
+      - glob: services/api/migrations/**/*.sql
+        label: migrations
+    test_clones:
+      clones: auto
+      name_template: "api_{slug}_test_{n}"
