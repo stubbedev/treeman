@@ -18,6 +18,10 @@ tm() {
       local main target
       main=$(treeman go main) || return $?
       target=$(treeman go .) || return $?
+      if [ "$target" = "$main" ]; then
+        printf '%s\n' "tm rm: already in the main worktree; cd to the worktree to delete first" >&2
+        return 1
+      fi
       (builtin cd -- "$main" && treeman worktree delete "$target" "$@") || return $?
       cd -- "$main" || return
       ;;

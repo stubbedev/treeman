@@ -2,9 +2,12 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,50 +56,44 @@ func TestShellInitRejectsMissingAndUnknownShell(t *testing.T) {
 }
 
 func TestShellShimsPassSyntaxChecks(t *testing.T) {
-	root := filepath.Join("..", "..", "..", "contrib")
 	checks := []struct {
-		name string
-		tool string
-		args func(path string) []string
+		tool  string
+		shell string
+		args  []string
 	}{
-		{"bash -n", "bash", func(p string) []string { return []string{"-n", p} }},
-		{"zsh -n", "zsh", func(p string) []string { return []string{"-n", p} }},
-		{"shellcheck", "shellcheck", func(p string) []string { return []string{p} }},
-		{"fish -n", "fish", func(p string) []string { return []string{"-n", p} }},
-	}
-	files := map[string]string{
-		"bash -n":    filepath.Join(root, "tm.bash"),
-		"zsh -n":     filepath.Join(root, "tm.zsh"),
-		"shellcheck": filepath.Join(root, "tm.bash"),
-		"fish -n":    filepath.Join(root, "tm.fish"),
+		{"bash", "bash", []string{"-n"}},
+		{"zsh", "zsh", []string{"-n"}},
+		{"shellcheck", "bash", nil},
+		{"fish", "fish", []string{"-n"}},
 	}
 	for _, tc := range checks {
-		t.Run(tc.name, func(t *testing.T) {
-			bin, err := exec.LookPath(tc.tool)
-			if err != nil {
-				t.Skipf("%s not available: %v", tc.tool, err)
-			}
-			if out, err := exec.Command(bin, tc.args(files[tc.name])...).CombinedOutput(); err != nil {
-				t.Fatalf("%s %s: %v\n%s", tc.tool, files[tc.name], err, out)
-			}
-		})
+		for _, name := range []shimName{DefaultShimName, "gwt"} {
+			t.Run(tc.tool+"/"+string(name), func(t *testing.T) {
+				bin, err := exec.LookPath(tc.tool)
+				if err != nil {
+					t.Skipf("%s not available: %v", tc.tool, err)
+				}
+				shim := renderedShim(t, tc.shell, name)
+				if out, err := exec.Command(bin, append(slices.Clone(tc.args), shim)...).CombinedOutput(); err != nil {
+					t.Fatalf("%s %s: %v\n%s", tc.tool, shim, err, out)
+				}
+			})
+		}
 	}
 }
 
-func TestShellShimsTmDashCdsToPrevious(t *testing.T) {
-	shimDir := t.TempDir()
-	fakeBin := filepath.Join(shimDir, "bin")
-	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(shimDir, "target")
-	previous := filepath.Join(shimDir, "previous")
-	for _, d := range []string{target, previous} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	script := `#!/bin/sh
+type shimShell struct {
+	name string
+	args []string
+}
+
+var shimShells = []shimShell{
+	{"bash", []string{"--noprofile", "--norc"}},
+	{"zsh", []string{"-f"}},
+	{"fish", []string{"--no-config"}},
+}
+
+const fakeTreemanScript = `#!/bin/sh
 printf '%s\n' "$*" >> "$TM_FAKE_LOG"
 case "$1" in
   go)
@@ -112,137 +109,224 @@ case "$1" in
     ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(fakeBin, "treeman"), []byte(script), 0o755); err != nil {
+
+type fakeWorktrees struct {
+	log      string
+	main     string
+	current  string
+	previous string
+	target   string
+}
+
+func newFakeTreeman(t *testing.T) (fakeWorktrees, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	fakeBin := filepath.Join(dir, "bin")
+	wt := fakeWorktrees{
+		log:      filepath.Join(dir, "argv.log"),
+		main:     filepath.Join(dir, "main"),
+		current:  filepath.Join(dir, "current"),
+		previous: filepath.Join(dir, "previous"),
+		target:   filepath.Join(dir, "target"),
+	}
+	for _, d := range []string{fakeBin, wt.main, wt.current, wt.previous, wt.target} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "treeman"), []byte(fakeTreemanScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	baseEnv := append(os.Environ(),
+	env := append(os.Environ(),
 		"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"TM_FAKE_LOG="+filepath.Join(shimDir, "argv.log"),
-		"TM_FAKE_TARGET="+target,
-		"TM_FAKE_PREVIOUS="+previous,
-		"TM_FAKE_MAIN="+filepath.Join(shimDir, "main"),
-		"TM_FAKE_CURRENT="+target,
+		"TM_FAKE_LOG="+wt.log,
+		"TM_FAKE_MAIN="+wt.main,
+		"TM_FAKE_CURRENT="+wt.current,
+		"TM_FAKE_PREVIOUS="+wt.previous,
+		"TM_FAKE_TARGET="+wt.target,
 	)
-	shells := []struct {
-		name string
-		args []string
-		path string
-	}{
-		{"bash", []string{"--noprofile", "--norc"}, filepath.Join("..", "..", "..", "contrib", "tm.bash")},
-		{"zsh", []string{"-f"}, filepath.Join("..", "..", "..", "contrib", "tm.zsh")},
-		{"fish", []string{"--no-config"}, filepath.Join("..", "..", "..", "contrib", "tm.fish")},
+	return wt, env
+}
+
+func contribShim(t *testing.T, shell string) string {
+	t.Helper()
+	p, err := filepath.Abs(filepath.Join("..", "..", "..", "contrib", "tm."+shell))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, sh := range shells {
+	return p
+}
+
+func renderedShim(t *testing.T, shell string, name shimName) string {
+	t.Helper()
+	shim, err := shellShim(shell, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), string(name)+"."+shell)
+	if err := os.WriteFile(p, []byte(shim), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func runShim(t *testing.T, sh shimShell, env []string, shim, start, calls string) (string, error) {
+	t.Helper()
+	bin, err := exec.LookPath(sh.name)
+	if err != nil {
+		t.Skipf("%s not available: %v", sh.name, err)
+	}
+	load := `. "$TM_SHIM"; cd "$TM_START"; `
+	if sh.name == "fish" {
+		load = "source $TM_SHIM; cd $TM_START; "
+	}
+	cmd := exec.Command(bin, append(slices.Clone(sh.args), "-c", load+calls)...)
+	cmd.Env = append(slices.Clone(env), "TM_SHIM="+shim, "TM_START="+start)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func readLog(t *testing.T, path string) string {
+	t.Helper()
+	logged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(logged)
+}
+
+func TestShellShimsTmDashCdsToPrevious(t *testing.T) {
+	for _, sh := range shimShells {
 		t.Run(sh.name, func(t *testing.T) {
-			bin, err := exec.LookPath(sh.name)
-			if err != nil {
-				t.Skipf("%s not available: %v", sh.name, err)
-			}
-			shim, err := filepath.Abs(sh.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var cmdLine string
-			if sh.name == "fish" {
-				cmdLine = "source $TM_SHIM; cd $TM_START; tm -; pwd"
-			} else {
-				cmdLine = ". \"$TM_SHIM\"; cd \"$TM_START\"; tm -; pwd"
-			}
-			cmd := exec.Command(bin, append(sh.args, "-c", cmdLine)...)
-			cmd.Env = append(append([]string{}, baseEnv...), "TM_SHIM="+shim, "TM_START="+target)
-			out, err := cmd.CombinedOutput()
+			wt, env := newFakeTreeman(t)
+			out, err := runShim(t, sh, env, contribShim(t, sh.name), wt.target, "tm -; pwd")
 			if err != nil {
 				t.Fatalf("%s shim: %v\n%s", sh.name, err, out)
 			}
-			if got := strings.TrimSpace(string(out)); got != previous {
-				t.Errorf("tm - landed in %q, want %q\n%s", got, previous, out)
+			if got := strings.TrimSpace(out); got != wt.previous {
+				t.Errorf("tm - landed in %q, want %q\n%s", got, wt.previous, out)
 			}
-			logged, err := os.ReadFile(filepath.Join(shimDir, "argv.log"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(logged), "go -") {
+			if logged := readLog(t, wt.log); !strings.Contains(logged, "go -") {
 				t.Errorf("tm - did not call `treeman go -`; log:\n%s", logged)
 			}
 		})
 	}
 }
 
-func TestShellShimsTmRmDeletesCurrentThenCdsMain(t *testing.T) {
-	shimDir := t.TempDir()
-	fakeBin := filepath.Join(shimDir, "bin")
-	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	current := filepath.Join(shimDir, "current")
-	main := filepath.Join(shimDir, "main")
-	for _, d := range []string{current, main} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	logPath := filepath.Join(shimDir, "argv.log")
-	script := `#!/bin/sh
-printf '%s\n' "$*" >> "$TM_FAKE_LOG"
-case "$1" in
-  go)
-    case "$2" in
-      main) printf '%s\n' "$TM_FAKE_MAIN" ;;
-      .) printf '%s\n' "$TM_FAKE_CURRENT" ;;
-    esac
-    ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(fakeBin, "treeman"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	baseEnv := append(os.Environ(),
-		"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"TM_FAKE_LOG="+logPath,
-		"TM_FAKE_CURRENT="+current,
-		"TM_FAKE_MAIN="+main,
-	)
-	shells := []struct {
-		name string
-		args []string
-		path string
-	}{
-		{"bash", []string{"--noprofile", "--norc"}, filepath.Join("..", "..", "..", "contrib", "tm.bash")},
-		{"zsh", []string{"-f"}, filepath.Join("..", "..", "..", "contrib", "tm.zsh")},
-		{"fish", []string{"--no-config"}, filepath.Join("..", "..", "..", "contrib", "tm.fish")},
-	}
-	for _, sh := range shells {
+func TestShellShimsPassFlagsToTreemanGo(t *testing.T) {
+	for _, sh := range shimShells {
 		t.Run(sh.name, func(t *testing.T) {
-			bin, err := exec.LookPath(sh.name)
-			if err != nil {
-				t.Skipf("%s not available: %v", sh.name, err)
-			}
-			shim, err := filepath.Abs(sh.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = os.Remove(logPath)
-			cmdLine := ". \"$TM_SHIM\"; cd \"$TM_START\"; tm rm; pwd"
-			if sh.name == "fish" {
-				cmdLine = "source $TM_SHIM; cd $TM_START; tm rm; pwd"
-			}
-			cmd := exec.Command(bin, append(sh.args, "-c", cmdLine)...)
-			cmd.Env = append(append([]string{}, baseEnv...), "TM_SHIM="+shim, "TM_START="+current)
-			out, err := cmd.CombinedOutput()
+			wt, env := newFakeTreeman(t)
+			out, err := runShim(t, sh, env, contribShim(t, sh.name), wt.current, "tm -b develop feature/x; pwd")
 			if err != nil {
 				t.Fatalf("%s shim: %v\n%s", sh.name, err, out)
 			}
-			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-			if got := lines[len(lines)-1]; got != main {
-				t.Errorf("tm rm landed in %q, want %q\n%s", got, main, out)
+			if got := strings.TrimSpace(out); got != wt.target {
+				t.Errorf("tm -b develop feature/x landed in %q, want %q\n%s", got, wt.target, out)
 			}
-			logged, err := os.ReadFile(logPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(logged), "worktree delete "+current) {
-				t.Errorf("tm rm did not delete the current worktree %s; log:\n%s", current, logged)
+			if logged := readLog(t, wt.log); !strings.Contains(logged, "go -b develop feature/x") {
+				t.Errorf("tm did not pass -b through to treeman go; log:\n%s", logged)
 			}
 		})
+	}
+}
+
+func TestShellShimsTmRmDeletesCurrentThenCdsMain(t *testing.T) {
+	for _, sh := range shimShells {
+		t.Run(sh.name, func(t *testing.T) {
+			wt, env := newFakeTreeman(t)
+			out, err := runShim(t, sh, env, contribShim(t, sh.name), wt.current, "tm rm --force; pwd")
+			if err != nil {
+				t.Fatalf("%s shim: %v\n%s", sh.name, err, out)
+			}
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			if got := lines[len(lines)-1]; got != wt.main {
+				t.Errorf("tm rm landed in %q, want %q\n%s", got, wt.main, out)
+			}
+			if logged := readLog(t, wt.log); !strings.Contains(logged, "worktree delete "+wt.current+" --force\n") {
+				t.Errorf("tm rm --force did not delete the current worktree %s with --force; log:\n%s", wt.current, logged)
+			}
+		})
+	}
+}
+
+func TestShellShimsRmRefusesInTheMainWorktree(t *testing.T) {
+	for _, sh := range shimShells {
+		t.Run(sh.name, func(t *testing.T) {
+			wt, env := newFakeTreeman(t)
+			env = append(env, "TM_FAKE_CURRENT="+wt.main)
+			out, err := runShim(t, sh, env, renderedShim(t, sh.name, "gwt"), wt.main, "gwt rm")
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+				t.Fatalf("gwt rm in the main worktree: err = %v, want exit 1\n%s", err, out)
+			}
+			if !strings.Contains(out, "gwt rm: already in the main worktree") {
+				t.Errorf("gwt rm did not say why it refused:\n%s", out)
+			}
+			if logged := readLog(t, wt.log); strings.Contains(logged, "worktree delete") {
+				t.Errorf("gwt rm deleted the main worktree; log:\n%s", logged)
+			}
+		})
+	}
+}
+
+func TestParseShimName(t *testing.T) {
+	for _, name := range []string{"tm", "gwt", "_tm", "Go2"} {
+		if got, err := parseShimName(name); err != nil || string(got) != name {
+			t.Errorf("parseShimName(%q) = %q, %v; want it accepted", name, got, err)
+		}
+	}
+	for _, name := range []string{"", "2go", "g-wt", "g wt", "a;b", "$(x)", "treeman", "cd", "builtin"} {
+		if _, err := parseShimName(name); cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
+			t.Errorf("parseShimName(%q): err = %v, want a usage error", name, err)
+		}
+	}
+}
+
+func TestShellInitNameRenamesFunctionAndCompletion(t *testing.T) {
+	registrations := map[string][]string{
+		"zsh":  {"\ngwt() {", "\n_gwt_complete() {", "compdef _gwt_complete gwt", `eval "$(treeman shell-init zsh --name gwt)"`},
+		"bash": {"\ngwt() {", "\n_gwt_complete() {", "complete -F _gwt_complete gwt", `eval "$(treeman shell-init bash --name gwt)"`},
+		"fish": {
+			"\nfunction gwt ",
+			"\nfunction __gwt_complete_worktrees",
+			`complete -c gwt -f -a "(__gwt_complete_worktrees)"`,
+			"treeman shell-init fish --name gwt | source",
+		},
+	}
+	defaultName := regexp.MustCompile(`\b` + DefaultShimName + `\b`)
+	for _, shell := range shellNames() {
+		t.Run(shell, func(t *testing.T) {
+			var out bytes.Buffer
+			cmd := ShellInitCmd()
+			cmd.Writer = &out
+			cmd.ErrWriter = &out
+			if err := cmd.Run(t.Context(), []string{"shell-init", shell, "--name", "gwt"}); err != nil {
+				t.Fatalf("shell-init %s --name gwt: %v", shell, err)
+			}
+			got := out.String()
+			for _, want := range registrations[shell] {
+				if !strings.Contains(got, want) {
+					t.Errorf("shell-init %s --name gwt lacks %q:\n%s", shell, want, got)
+				}
+			}
+			if loc := defaultName.FindStringIndex(got); loc != nil {
+				t.Errorf("shell-init %s --name gwt still names %s at byte %d:\n%s", shell, DefaultShimName, loc[0], got)
+			}
+		})
+	}
+}
+
+func TestShellInitRejectsAnUnsafeName(t *testing.T) {
+	w := &bytes.Buffer{}
+	cmd := ShellInitCmd()
+	cmd.Writer = w
+	cmd.ErrWriter = w
+	err := cmd.Run(t.Context(), []string{"shell-init", "zsh", "-n", "rm -rf"})
+	if cli_err.ExitCode(err) != cli_err.KindUsage.ExitCode() {
+		t.Errorf("err = %v (exit %d), want a usage error", err, cli_err.ExitCode(err))
+	}
+	if w.Len() != 0 {
+		t.Errorf("printed a shim for an unsafe name:\n%s", w)
 	}
 }

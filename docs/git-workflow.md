@@ -47,8 +47,17 @@ eval "$(treeman shell-init zsh)"    # or bash / fish
 tm KON-1234                         # cd to the branch's worktree (create it if needed)
 tm -                                # cd to the previously visited worktree
 tm main                             # cd to the main worktree
+tm -b develop KON-1235             # create the worktree from develop, then cd to it
 tm rm                               # delete the current worktree, then cd to main
+tm rm --force                       # the same, passing --force to treeman worktree delete
 tm ls                               # list worktrees
+```
+
+`tm rm` refuses to run in the main worktree. `--name` picks another
+function name, so one `eval` replaces a hand-written wrapper:
+
+```sh
+eval "$(treeman shell-init zsh --name gwt)"   # gwt KON-1234, gwt -, gwt main, gwt rm, gwt ls
 ```
 
 `treeman go` prints the directory to `cd` into and never checks a branch

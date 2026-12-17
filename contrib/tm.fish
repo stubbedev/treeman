@@ -21,6 +21,10 @@ function tm --description 'treeman cd shim'
       if test $status -ne 0
         return $status
       end
+      if test "$target" = "$main"
+        printf '%s\n' "tm rm: already in the main worktree; cd to the worktree to delete first" >&2
+        return 1
+      end
       begin
         cd -- "$main"
         and treeman worktree delete "$target" $argv
