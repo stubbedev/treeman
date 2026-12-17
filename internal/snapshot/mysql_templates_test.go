@@ -275,11 +275,7 @@ func TestBootSweepKeepsABuildRecordWhoseLockIsTakenAfterTheAudit(t *testing.T) {
 	ctx := context.Background()
 	st, _ := openIsolatedStore(t)
 	p := store.PendingCreate{Kind: store.PendingTemplateDatadir, Engine: "mysql", Name: "retakenfp"}
-	if _, err := st.DB.ExecContext(ctx,
-		`INSERT INTO pending_creates(kind, engine, connection, name, created_at) VALUES (?, ?, ?, ?, ?)`,
-		p.Kind, p.Engine, p.Connection, p.Name, time.Now().Add(-2*store.PendingCreateLease).UnixMilli()); err != nil {
-		t.Fatal(err)
-	}
+	writeAheadStale(t, st, p)
 	audit, err := FindTemplateDatadirOrphans(ctx, st, time.Now())
 	if err != nil || len(audit.StalePending) != 1 {
 		t.Fatalf("audit = %+v, %v; want the idle build record stale", audit, err)

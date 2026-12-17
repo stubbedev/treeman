@@ -465,7 +465,7 @@ func recoverMoves(
 }
 
 func recoverMove(ctx context.Context, st *store.Store, mover moveRecoverer, p store.PendingCreateRow, now time.Time) error {
-	release, ok, err := st.ClaimPendingCreate(p, now)
+	release, ok, err := st.ClaimPendingCreate(ctx, p, now)
 	if err != nil || !ok {
 		return err
 	}
@@ -494,31 +494,26 @@ func reapPendingDurables(
 	now time.Time,
 ) {
 	for _, p := range pending {
-		if !p.Recorded {
-			inFlight, err := st.PendingCreateInFlight(p, now)
-			if err != nil {
-				slog.Warn("reap untracked durables: probe the capture's lock", "engine", be.engine, "durable", p.Name, "err", err)
-				continue
-			}
-			if inFlight {
-				continue
-			}
-			exists, err := be.drv.Exists(ctx, p.Name)
-			if err != nil {
-				slog.Warn("reap untracked durables: probe", "engine", be.engine, "durable", p.Name, "err", err)
-				continue
-			}
-			if exists {
-				if err := dropUntrackedDurable(ctx, be, st, repoID, p.Name, "orphan_untracked"); err != nil {
-					slog.Warn("reap untracked durables: drop", "engine", be.engine, "durable", p.Name, "err", err)
-					continue
-				}
-			}
-		}
-		if err := st.ClearPendingCreate(ctx, p.PendingCreate); err != nil {
-			slog.Warn("reap untracked durables: clear the pending capture", "engine", be.engine, "durable", p.Name, "err", err)
+		if _, err := st.SettlePendingCreate(ctx, p, now, func(ctx context.Context) error {
+			return dropStrandedDurable(ctx, be, st, repoID, p)
+		}); err != nil {
+			slog.Warn("reap untracked durables: settle the pending capture", "engine", be.engine, "durable", p.Name, "err", err)
 		}
 	}
+}
+
+func dropStrandedDurable(ctx context.Context, be *branchEngine, st *store.Store, repoID int64, p store.PendingCreateRow) error {
+	if p.Recorded {
+		return nil
+	}
+	exists, err := be.drv.Exists(ctx, p.Name)
+	if err != nil {
+		return fmt.Errorf("probe the pending %s durable %s: %w", be.engine, p.Name, err)
+	}
+	if !exists {
+		return nil
+	}
+	return dropUntrackedDurable(ctx, be, st, repoID, p.Name, "orphan_untracked")
 }
 
 func dropUntrackedDurable(ctx context.Context, be *branchEngine, st *store.Store, repoID int64, durable, reason string) error {

@@ -122,18 +122,20 @@ func TestReapPendingDurablesProbesOnlyPendingNames(t *testing.T) {
 	fake.data["_tmbs_unrelated"] = map[string]string{"a": "1"}
 	ns := &probingNS{fakeNS: fake}
 	be := &branchEngine{drv: ns, engine: "mysql"}
-	pending := make([]store.PendingCreateRow, 0, 3)
-	for _, p := range []struct {
-		name     string
-		recorded bool
-	}{{"_tmbs_stranded", false}, {"_tmbs_gone", false}, {"_tmbs_recorded", true}} {
-		pc := store.PendingCreate{Kind: store.PendingDurable, Engine: engine.FamilyMySQL, Name: p.name}
-		end, err := st.BeginPendingCreate(ctx, pc)
+	recorded := map[string]bool{"_tmbs_stranded": false, "_tmbs_gone": false, "_tmbs_recorded": true}
+	for name := range recorded {
+		end, err := st.BeginPendingCreate(ctx, store.PendingCreate{Kind: store.PendingDurable, Engine: engine.FamilyMySQL, Name: name})
 		if err != nil {
 			t.Fatal(err)
 		}
 		end()
-		pending = append(pending, store.PendingCreateRow{PendingCreate: pc, Recorded: p.recorded})
+	}
+	pending, err := st.ListPendingCreates(ctx, store.PendingDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range pending {
+		pending[i].Recorded = recorded[pending[i].Name]
 	}
 	reapPendingDurables(ctx, be, st, 0, pending, time.Now().Add(store.PendingCreateLease+time.Minute))
 	if !slices.Equal(ns.drops, []string{"_tmbs_stranded"}) {
@@ -188,5 +190,96 @@ func TestReapPendingDurablesLeavesACaptureInFlight(t *testing.T) {
 	}
 	if len(left) != 2 {
 		t.Errorf("pending captures left %+v; both in-flight captures must stay pending", left)
+	}
+}
+
+func TestReapPendingDurablesLeavesACaptureThatBeginsAfterTheListing(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	const name = "_tmbs_retaken"
+	fake := newFakeNS()
+	fake.data[name] = map[string]string{"a": "1"}
+	ns := &probingNS{fakeNS: fake}
+	be := &branchEngine{drv: ns, engine: "mysql"}
+	pc := store.PendingCreate{Kind: store.PendingDurable, Engine: engine.FamilyMySQL, Name: name}
+	end, err := st.BeginPendingCreate(ctx, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end()
+	pending, err := st.ListPendingCreates(ctx, store.PendingDurable)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending captures = %+v, %v", pending, err)
+	}
+	end, err = st.BeginPendingCreate(ctx, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+
+	reapPendingDurables(ctx, be, st, 0, pending, time.Now().Add(store.PendingCreateLease+time.Minute))
+	if len(ns.drops) != 0 || ns.probes != 0 {
+		t.Errorf("dropped %v after %d probes; a capture that took its lock after the listing is still running", ns.drops, ns.probes)
+	}
+	if left, err := st.ListPendingCreates(ctx, store.PendingDurable); err != nil || len(left) != 1 {
+		t.Errorf("pending captures left %+v, %v; the running capture must stay pending", left, err)
+	}
+}
+
+type lockCheckingNS struct {
+	*probingNS
+	st      *store.Store
+	pending store.PendingCreate
+	taken   bool
+}
+
+func (n *lockCheckingNS) Exists(ctx context.Context, ns string) (bool, error) {
+	release, ok, err := n.st.TryLockPendingCreate(n.pending)
+	if err != nil {
+		return false, err
+	}
+	if ok {
+		n.taken = true
+		release()
+	}
+	return n.probingNS.Exists(ctx, ns)
+}
+
+func TestReapPendingDurablesHoldsTheCaptureLockAcrossTheDrop(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	const name = "_tmbs_stranded"
+	fake := newFakeNS()
+	fake.data[name] = map[string]string{"a": "1"}
+	pc := store.PendingCreate{Kind: store.PendingDurable, Engine: engine.FamilyMySQL, Name: name}
+	ns := &lockCheckingNS{probingNS: &probingNS{fakeNS: fake}, st: st, pending: pc}
+	be := &branchEngine{drv: ns, engine: "mysql"}
+	end, err := st.BeginPendingCreate(ctx, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end()
+	pending, err := st.ListPendingCreates(ctx, store.PendingDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reapPendingDurables(ctx, be, st, 0, pending, time.Now().Add(store.PendingCreateLease+time.Minute))
+	if ns.taken {
+		t.Error("a capture took its lock between the reaper's check and its drop")
+	}
+	if !slices.Equal(ns.drops, []string{name}) {
+		t.Errorf("dropped %v; want the stranded capture", ns.drops)
+	}
+	if left, err := st.ListPendingCreates(ctx, store.PendingDurable); err != nil || len(left) != 0 {
+		t.Errorf("pending captures left %+v, %v; want the stranded one cleared", left, err)
 	}
 }

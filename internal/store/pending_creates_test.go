@@ -142,10 +142,16 @@ func TestPendingCreateQueriesUseAnIndex(t *testing.T) {
 			t.Errorf("listing pending %s creates must probe %s:\n%s", kind, want, plan)
 		}
 	}
-	plan := explain(t, st, `DELETE FROM pending_creates WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`,
-		"template", "mysql", "", "_tm_x")
-	if strings.Contains(plan, "SCAN") {
-		t.Errorf("clearing a pending create scans:\n%s", plan)
+	key := PendingCreate{Kind: PendingTemplate, Engine: engine.FamilyMySQL, Name: "_tm_x"}.keyArgs()
+	for _, q := range []string{clearPendingSQL, pendingCreatedAtSQL} {
+		if plan := explain(t, st, q, key...); strings.Contains(plan, "SCAN") {
+			t.Errorf("a keyed pending create query scans:\n%s\n%s", q, plan)
+		}
+	}
+	plan := explain(t, st, templateClaimedSQL, append(key, "_tm_x")...)
+	if !strings.Contains(plan, "SEARCH pending_creates USING PRIMARY KEY") ||
+		!strings.Contains(plan, "SEARCH snapshots USING COVERING INDEX idx_snapshots_template_name") {
+		t.Errorf("checking whether a template is pending or recorded must use the primary key and idx_snapshots_template_name:\n%s", plan)
 	}
 	plan = explain(t, st, `SELECT durable_name FROM branch_durables WHERE engine = ?`, "mysql")
 	if !strings.Contains(plan, "idx_branch_durables_engine_name") {
@@ -307,14 +313,14 @@ func TestClaimPendingCreateSkipsYoungAndHeldCreates(t *testing.T) {
 		t.Fatalf("pending moves = %+v, %v", rows, err)
 	}
 	afterLease := time.UnixMilli(rows[0].CreatedAt).Add(PendingCreateLease + time.Minute)
-	if _, ok, err := st.ClaimPendingCreate(rows[0], time.UnixMilli(rows[0].CreatedAt)); err != nil || ok {
+	if _, ok, err := st.ClaimPendingCreate(ctx, rows[0], time.UnixMilli(rows[0].CreatedAt)); err != nil || ok {
 		t.Fatalf("claimed a create inside its lease: ok=%t err=%v", ok, err)
 	}
-	if _, ok, err := st.ClaimPendingCreate(rows[0], afterLease); err != nil || ok {
+	if _, ok, err := st.ClaimPendingCreate(ctx, rows[0], afterLease); err != nil || ok {
 		t.Fatalf("claimed a create whose lock is held: ok=%t err=%v", ok, err)
 	}
 	end()
-	release, ok, err := st.ClaimPendingCreate(rows[0], afterLease)
+	release, ok, err := st.ClaimPendingCreate(ctx, rows[0], afterLease)
 	if err != nil || !ok {
 		t.Fatalf("could not claim a free create: ok=%t err=%v", ok, err)
 	}
@@ -334,5 +340,31 @@ func TestClaimPendingCreateSkipsYoungAndHeldCreates(t *testing.T) {
 	release()
 	if err := <-waited; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClaimPendingCreateSkipsARowRewrittenOrClearedAfterItWasRead(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	p := PendingCreate{Kind: PendingDurable, Engine: engine.FamilyMySQL, Name: "_tmbs_x"}
+	if _, err := st.DB.ExecContext(ctx,
+		`INSERT INTO pending_creates(kind, engine, connection, name, created_at) VALUES (?, ?, ?, ?, ?)`,
+		append(p.keyArgs(), time.Now().Add(-2*PendingCreateLease).UnixMilli())...); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.ListPendingCreates(ctx, PendingDurable)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending durables = %+v, %v", rows, err)
+	}
+	afterLease := time.Now().Add(PendingCreateLease + time.Minute)
+	beginEnded(t, st, p)
+	if _, ok, err := st.ClaimPendingCreate(ctx, rows[0], afterLease); err != nil || ok {
+		t.Fatalf("claimed a row a later create rewrote: ok=%t err=%v", ok, err)
+	}
+	if err := st.ClearPendingCreate(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.ClaimPendingCreate(ctx, rows[0], afterLease); err != nil || ok {
+		t.Fatalf("claimed a row that is gone: ok=%t err=%v", ok, err)
 	}
 }

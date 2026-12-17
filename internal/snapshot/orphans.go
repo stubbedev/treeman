@@ -25,19 +25,39 @@ type Orphan struct {
 	Connection string
 	// Name is the orphaned template namespace: a database name for
 	// name-scoped engines, an index or key prefix for ES and Redis.
-	Name   string
-	Spares []string
+	Name    string
+	Spares  []string
+	pending *store.PendingCreateRow
 }
 
 type OrphanAudit struct {
-	Orphans  []Orphan
-	Settled  []store.PendingCreate
-	InFlight []store.PendingCreate
+	Orphans   []Orphan
+	Settled   []store.PendingCreateRow
+	InFlight  []store.PendingCreate
+	auditedAt time.Time
+}
+
+type pendingLister interface {
+	ListPendingCreates(ctx context.Context, kind store.PendingKind) ([]store.PendingCreateRow, error)
 }
 
 type pendingTemplates interface {
-	ListPendingCreates(ctx context.Context, kind store.PendingKind) ([]store.PendingCreateRow, error)
+	pendingLister
 	PendingCreateInFlight(r store.PendingCreateRow, now time.Time) (bool, error)
+}
+
+type orphanClaimer interface {
+	ClaimUnrecordedTemplate(
+		ctx context.Context,
+		fam engine.Family,
+		connection, name string,
+	) (release func(), ok bool, err error)
+	SettlePendingCreate(
+		ctx context.Context,
+		r store.PendingCreateRow,
+		now time.Time,
+		settle func(context.Context) error,
+	) (settled bool, err error)
 }
 
 func sortedConnKeys[V any](m map[connKey]V) []connKey {
@@ -51,11 +71,11 @@ func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates, n
 	if err != nil {
 		return OrphanAudit{}, err
 	}
-	var audit OrphanAudit
-	groups := map[connKey][]store.PendingCreate{}
+	audit := OrphanAudit{auditedAt: now}
+	groups := map[connKey][]store.PendingCreateRow{}
 	for _, r := range rows {
 		if r.Recorded {
-			audit.Settled = append(audit.Settled, r.PendingCreate)
+			audit.Settled = append(audit.Settled, r)
 			continue
 		}
 		if !engineconn.Configured(cfg, r.Engine, r.Connection) {
@@ -70,7 +90,7 @@ func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates, n
 			continue
 		}
 		k := connKey{r.Engine, r.Connection}
-		groups[k] = append(groups[k], r.PendingCreate)
+		groups[k] = append(groups[k], r)
 	}
 	for _, k := range sortedConnKeys(groups) {
 		conn, _, err := engineconn.Connect(ctx, cfg, k.fam, k.name)
@@ -86,7 +106,7 @@ func FindOrphans(ctx context.Context, cfg *config.Config, st pendingTemplates, n
 	return audit, nil
 }
 
-func auditPending(ctx context.Context, conn engineconn.Conn, k connKey, pending []store.PendingCreate, audit *OrphanAudit) error {
+func auditPending(ctx context.Context, conn engineconn.Conn, k connKey, pending []store.PendingCreateRow, audit *OrphanAudit) error {
 	names := make([]string, len(pending))
 	for i, p := range pending {
 		names[i] = p.Name
@@ -104,7 +124,7 @@ func auditPending(ctx context.Context, conn engineconn.Conn, k connKey, pending 
 			audit.Settled = append(audit.Settled, p)
 			continue
 		}
-		audit.Orphans = append(audit.Orphans, Orphan{Family: k.fam, Connection: k.name, Name: p.Name, Spares: spares})
+		audit.Orphans = append(audit.Orphans, Orphan{Family: k.fam, Connection: k.name, Name: p.Name, Spares: spares, pending: &p})
 	}
 	return nil
 }
@@ -233,11 +253,7 @@ func listLegacyOrphans(ctx context.Context, conn engineconn.Conn, fam engine.Fam
 	return out, nil
 }
 
-type pendingClearer interface {
-	ClearPendingCreate(ctx context.Context, p store.PendingCreate) error
-}
-
-func DropOrphans(ctx context.Context, cfg *config.Config, st pendingClearer, audit OrphanAudit) (dropped int, errs []error) {
+func DropOrphans(ctx context.Context, cfg *config.Config, st orphanClaimer, audit OrphanAudit) (dropped int, errs []error) {
 	return dropOrphans(ctx, cfg, engineconn.Connect, st, audit)
 }
 
@@ -245,7 +261,7 @@ func dropOrphans(
 	ctx context.Context,
 	cfg *config.Config,
 	connect connectFunc,
-	st pendingClearer,
+	st orphanClaimer,
 	audit OrphanAudit,
 ) (dropped int, errs []error) {
 	conns := map[connKey]engineconn.Conn{}
@@ -266,29 +282,48 @@ func dropOrphans(
 			conns[k] = c
 			conn = c
 		}
-		if err := conn.DropSnapshot(ctx, o.Name); err != nil {
-			errs = append(errs, fmt.Errorf("drop %s %s: %w", o.Family, o.Name, err))
-			continue
-		}
-		if err := dropNames(ctx, conn, o.Family, o.Spares); err != nil {
-			errs = append(errs, fmt.Errorf("drop the spares of %s %s: %w", o.Family, o.Name, err))
-			continue
-		}
-		if err := st.ClearPendingCreate(ctx, store.PendingCreate{
-			Kind: store.PendingTemplate, Engine: o.Family, Connection: o.Connection, Name: o.Name,
-		}); err != nil {
+		settled, err := dropOrphan(ctx, conn, st, audit.auditedAt, o)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		dropped++
+		if settled {
+			dropped++
+		}
 	}
-	for _, p := range audit.Settled {
-		if err := st.ClearPendingCreate(ctx, p); err != nil {
+	for _, r := range audit.Settled {
+		if _, err := st.SettlePendingCreate(ctx, r, audit.auditedAt, settleNothing); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return dropped, errs
 }
+
+func dropOrphan(ctx context.Context, conn engineconn.Conn, st orphanClaimer, auditedAt time.Time, o Orphan) (bool, error) {
+	drop := func(ctx context.Context) error {
+		if err := conn.DropSnapshot(ctx, o.Name); err != nil {
+			return fmt.Errorf("drop %s %s: %w", o.Family, o.Name, err)
+		}
+		if err := dropNames(ctx, conn, o.Family, o.Spares); err != nil {
+			return fmt.Errorf("drop the spares of %s %s: %w", o.Family, o.Name, err)
+		}
+		return nil
+	}
+	if o.pending != nil {
+		return st.SettlePendingCreate(ctx, *o.pending, auditedAt, drop)
+	}
+	release, ok, err := st.ClaimUnrecordedTemplate(ctx, o.Family, o.Connection, o.Name)
+	if err != nil || !ok {
+		return false, err
+	}
+	defer release()
+	if err := drop(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func settleNothing(context.Context) error { return nil }
 
 func SpareCounts(ctx context.Context, cfg *config.Config, templates []store.SnapshotEvictionCandidate) (map[string]int, error) {
 	return spareCounts(ctx, cfg, engineconn.Connect, templates)

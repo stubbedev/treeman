@@ -109,17 +109,17 @@ func TestAuditPendingProbesOnlyThePendingNames(t *testing.T) {
 	}
 	k := connKey{engine.FamilyMySQL, ""}
 	names := []string{live, gone, spareOnly}
-	pending := make([]store.PendingCreate, 0, len(names))
+	pending := make([]store.PendingCreateRow, 0, len(names))
 	for _, n := range names {
-		pending = append(pending, store.PendingCreate{Kind: store.PendingTemplate, Engine: k.fam, Name: n})
+		pending = append(pending, store.PendingCreateRow{Kind: store.PendingTemplate, Engine: k.fam, Name: n})
 	}
 	var audit OrphanAudit
 	if err := auditPending(context.Background(), conn, k, pending, &audit); err != nil {
 		t.Fatal(err)
 	}
 	want := []Orphan{
-		{Family: k.fam, Name: live, Spares: []string{SpareName(live, 2)}},
-		{Family: k.fam, Name: spareOnly, Spares: []string{SpareName(spareOnly, 1)}},
+		{Family: k.fam, Name: live, Spares: []string{SpareName(live, 2)}, pending: &pending[0]},
+		{Family: k.fam, Name: spareOnly, Spares: []string{SpareName(spareOnly, 1)}, pending: &pending[2]},
 	}
 	if !reflect.DeepEqual(audit.Orphans, want) {
 		t.Errorf("orphans = %+v, want %+v (an unpending namespace is never looked at)", audit.Orphans, want)
@@ -226,6 +226,93 @@ func TestFixLeavesATemplateWhoseCreateIsStillRunning(t *testing.T) {
 	if _, err := os.Stat(tpl); !os.IsNotExist(err) {
 		t.Errorf("the stranded template survived the fix: %v", err)
 	}
+}
+
+func writeAheadStale(t *testing.T, st *store.Store, p store.PendingCreate) {
+	t.Helper()
+	if _, err := st.DB.ExecContext(context.Background(),
+		`INSERT INTO pending_creates(kind, engine, connection, name, created_at) VALUES (?, ?, ?, ?, ?)`,
+		p.Kind, p.Engine, p.Connection, p.Name, time.Now().Add(-2*store.PendingCreateLease).UnixMilli()); err != nil {
+		t.Fatalf("write ahead the stale pending %s %s: %v", p.Kind, p.Name, err)
+	}
+}
+
+func TestDropLeavesATemplateWhoseCreateBeginsAfterTheAudit(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	tpl := filepath.Join(t.TempDir(), "_tm_abababababababab.db")
+	if err := os.WriteFile(tpl, []byte("stranded"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	pc := store.PendingCreate{Kind: store.PendingTemplate, Engine: engine.FamilyFile, Name: tpl}
+	writeAheadStale(t, st, pc)
+	audit, err := FindOrphans(ctx, cfg, st, time.Now())
+	if err != nil || len(audit.Orphans) != 1 {
+		t.Fatalf("audit = %+v, %v; want the stranded create orphaned", audit, err)
+	}
+	end, err := st.BeginPendingCreate(ctx, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kept := func(what string) {
+		t.Helper()
+		if dropped, errs := DropOrphans(ctx, cfg, st, audit); dropped != 0 || len(errs) > 0 {
+			t.Errorf("%s: DropOrphans = %d, %v; want nothing dropped", what, dropped, errs)
+		}
+		if _, err := os.Stat(tpl); err != nil {
+			t.Errorf("%s: the template of the create that began after the audit was dropped: %v", what, err)
+		}
+		if rows, err := st.ListPendingCreates(ctx, store.PendingTemplate); err != nil || len(rows) != 1 {
+			t.Errorf("%s: pending creates = %+v, %v; want the new create's record kept", what, rows, err)
+		}
+	}
+	kept("create holds its lock")
+	end()
+	kept("create finished after the audit")
+}
+
+func TestLegacyDropLeavesATemplateWhoseCreateStartsAfterTheAudit(t *testing.T) {
+	ctx := context.Background()
+	const tpl = "_tm_acacacacacacacac"
+	dropped := &[]string{}
+	connect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
+		return namespaceConn{mu: &sync.Mutex{}, dropped: dropped}, true, nil
+	}
+	orphans, err := listLegacyOrphans(ctx, namespaceConn{listed: []string{tpl}}, engine.FamilyMySQL, map[string]bool{})
+	if err != nil || len(orphans) != 1 {
+		t.Fatalf("legacy orphans = %+v, %v; want the unrecorded template", orphans, err)
+	}
+	audit := OrphanAudit{Orphans: orphans}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	end, err := st.BeginPendingCreate(ctx, store.PendingCreate{Kind: store.PendingTemplate, Engine: engine.FamilyMySQL, Name: tpl})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kept := func(what string) {
+		t.Helper()
+		if n, errs := dropOrphans(ctx, &config.Config{}, connect, st, audit); n != 0 || len(errs) > 0 || len(*dropped) != 0 {
+			t.Errorf("%s: dropOrphans = %d, %v, dropped %v; want the template kept", what, n, errs, *dropped)
+		}
+	}
+	kept("create holds its lock")
+	if err := st.RecordSnapshot(ctx, store.SnapshotRecord{
+		Fingerprint: "fp-legacy", Engine: "mysql", SourceDB: "app", TemplateName: tpl,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	end()
+	kept("create recorded its template")
 }
 
 func TestSparesOnANamedConnectionAreCountedAndDroppedWithTheirTemplate(t *testing.T) {

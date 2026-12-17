@@ -47,6 +47,20 @@ type execer interface {
 
 const PendingCreateLease = progress.StallTimeout
 
+const (
+	pendingKeyWhere     = ` WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`
+	pendingCreatedAtSQL = `SELECT created_at FROM pending_creates` + pendingKeyWhere
+	clearPendingSQL     = `DELETE FROM pending_creates` + pendingKeyWhere
+	pendingDetailSQL    = `SELECT detail FROM pending_creates` + pendingKeyWhere
+	setPendingDetailSQL = `UPDATE pending_creates SET detail = ?` + pendingKeyWhere
+	templateClaimedSQL  = `SELECT EXISTS(SELECT 1 FROM pending_creates` + pendingKeyWhere + `)
+		OR EXISTS(SELECT 1 FROM snapshots WHERE template_name = ?)`
+)
+
+func (p PendingCreate) keyArgs() []any {
+	return []any{p.Kind, p.Engine, p.Connection, p.Name}
+}
+
 func (s *Store) LockPendingCreate(ctx context.Context, p PendingCreate) (release func(), err error) {
 	release, err = flock.WaitRemovable(ctx, s.pendingLockPath(p))
 	if err != nil {
@@ -72,9 +86,7 @@ func (s *Store) BeginPendingCreate(ctx context.Context, p PendingCreate) (end fu
 }
 
 func setPendingDetail(ctx context.Context, ex execer, p PendingCreate, detail []byte) error {
-	res, err := ex.ExecContext(ctx,
-		`UPDATE pending_creates SET detail = ? WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`,
-		string(detail), p.Kind, p.Engine, p.Connection, p.Name)
+	res, err := ex.ExecContext(ctx, setPendingDetailSQL, append([]any{string(detail)}, p.keyArgs()...)...)
 	if err != nil {
 		return fmt.Errorf("record the detail of the pending %s %s %s: %w", p.Engine, p.Kind, p.Name, err)
 	}
@@ -90,9 +102,7 @@ func setPendingDetail(ctx context.Context, ex execer, p PendingCreate, detail []
 
 func (s *Store) PendingDetail(ctx context.Context, p PendingCreate) (detail []byte, exists bool, err error) {
 	var d sql.NullString
-	err = s.DB.QueryRowContext(ctx,
-		`SELECT detail FROM pending_creates WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`,
-		p.Kind, p.Engine, p.Connection, p.Name).Scan(&d)
+	err = s.DB.QueryRowContext(ctx, pendingDetailSQL, p.keyArgs()...).Scan(&d)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, false, nil
@@ -113,15 +123,66 @@ func (s *Store) TryLockPendingCreate(p PendingCreate) (release func(), ok bool, 
 	return release, ok, nil
 }
 
-func (s *Store) ClaimPendingCreate(r PendingCreateRow, now time.Time) (release func(), ok bool, err error) {
-	if now.Sub(time.UnixMilli(r.CreatedAt)) < PendingCreateLease {
+func (s *Store) ClaimPendingCreate(ctx context.Context, r PendingCreateRow, now time.Time) (release func(), ok bool, err error) {
+	if leaseRunning(r, now) {
 		return nil, false, nil
 	}
-	return s.TryLockPendingCreate(r.PendingCreate)
+	release, ok, err = s.TryLockPendingCreate(r.PendingCreate)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	createdAt, exists, err := s.pendingCreatedAt(ctx, r.PendingCreate)
+	if err != nil || !exists || createdAt != r.CreatedAt {
+		release()
+		return nil, false, err
+	}
+	return release, true, nil
+}
+
+func (s *Store) ClaimUnrecordedTemplate(
+	ctx context.Context,
+	fam engine.Family,
+	connection, name string,
+) (release func(), ok bool, err error) {
+	p := PendingCreate{Kind: PendingTemplate, Engine: fam, Connection: connection, Name: name}
+	release, ok, err = s.TryLockPendingCreate(p)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	var claimed bool
+	if err := s.DB.QueryRowContext(ctx, templateClaimedSQL, append(p.keyArgs(), name)...).Scan(&claimed); err != nil {
+		release()
+		return nil, false, fmt.Errorf("check whether the %s template %s is pending or recorded: %w", fam, name, err)
+	}
+	if claimed {
+		release()
+		return nil, false, nil
+	}
+	return release, true, nil
+}
+
+func (s *Store) SettlePendingCreate(
+	ctx context.Context,
+	r PendingCreateRow,
+	now time.Time,
+	settle func(context.Context) error,
+) (settled bool, err error) {
+	release, ok, err := s.ClaimPendingCreate(ctx, r, now)
+	if err != nil || !ok {
+		return false, err
+	}
+	defer release()
+	if err := settle(ctx); err != nil {
+		return false, err
+	}
+	if err := s.ClearPendingCreate(ctx, r.PendingCreate); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) PendingCreateInFlight(r PendingCreateRow, now time.Time) (bool, error) {
-	if now.Sub(time.UnixMilli(r.CreatedAt)) < PendingCreateLease {
+	if leaseRunning(r, now) {
 		return true, nil
 	}
 	held, err := flock.Held(s.pendingLockPath(r.PendingCreate))
@@ -129,6 +190,22 @@ func (s *Store) PendingCreateInFlight(r PendingCreateRow, now time.Time) (bool, 
 		return false, fmt.Errorf("probe the lock of the pending %s %s %s create: %w", r.Engine, r.Kind, r.Name, err)
 	}
 	return held, nil
+}
+
+func leaseRunning(r PendingCreateRow, now time.Time) bool {
+	return now.Sub(time.UnixMilli(r.CreatedAt)) < PendingCreateLease
+}
+
+func (s *Store) pendingCreatedAt(ctx context.Context, p PendingCreate) (createdAt int64, exists bool, err error) {
+	err = s.DB.QueryRowContext(ctx, pendingCreatedAtSQL, p.keyArgs()...).Scan(&createdAt)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, fmt.Errorf("read the pending %s %s %s create: %w", p.Engine, p.Kind, p.Name, err)
+	default:
+		return createdAt, true, nil
+	}
 }
 
 func (s *Store) RestoreStageLedger(fam engine.Family) restorestage.Ledger {
@@ -160,9 +237,7 @@ func (s *Store) ClearPendingCreate(ctx context.Context, p PendingCreate) error {
 }
 
 func clearPending(ctx context.Context, ex execer, p PendingCreate) error {
-	if _, err := ex.ExecContext(ctx,
-		`DELETE FROM pending_creates WHERE kind = ? AND engine = ? AND connection = ? AND name = ?`,
-		p.Kind, p.Engine, p.Connection, p.Name); err != nil {
+	if _, err := ex.ExecContext(ctx, clearPendingSQL, p.keyArgs()...); err != nil {
 		return fmt.Errorf("clear the pending %s %s %s create: %w", p.Engine, p.Kind, p.Name, err)
 	}
 	return nil

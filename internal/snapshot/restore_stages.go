@@ -14,8 +14,9 @@ import (
 )
 
 type pendingStages interface {
-	pendingTemplates
-	pendingClearer
+	pendingLister
+	ClaimPendingCreate(ctx context.Context, r store.PendingCreateRow, now time.Time) (release func(), ok bool, err error)
+	ClearPendingCreate(ctx context.Context, p store.PendingCreate) error
 }
 
 func ReapRestoreStages(
@@ -31,17 +32,15 @@ func ReapRestoreStages(
 	var errs []error
 	var due []store.PendingCreate
 	var stages []restorestage.Stage
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
 	for _, r := range rows {
 		if r.Engine != engine.FamilyMySQL {
 			errs = append(errs, fmt.Errorf("pending restore stage %s names engine %s; only mysql restores stage", r.Name, r.Engine))
-			continue
-		}
-		inFlight, err := st.PendingCreateInFlight(r, now)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if inFlight {
 			continue
 		}
 		stage, err := restorestage.Parse(r.Name)
@@ -49,6 +48,15 @@ func ReapRestoreStages(
 			errs = append(errs, fmt.Errorf("pending restore stage: %w", err))
 			continue
 		}
+		release, ok, err := st.ClaimPendingCreate(ctx, r, now)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		releases = append(releases, release)
 		due = append(due, r.PendingCreate)
 		stages = append(stages, stage)
 	}
@@ -85,7 +93,7 @@ func ReapRestoreStages(
 	return dropped, errors.Join(errs...)
 }
 
-func SweepLegacyRestoreStages(ctx context.Context, cfg *config.Config, st pendingTemplates, now time.Time) ([]string, error) {
+func SweepLegacyRestoreStages(ctx context.Context, cfg *config.Config, st pendingLister, now time.Time) ([]string, error) {
 	rows, err := st.ListPendingCreates(ctx, store.PendingRestoreStage)
 	if err != nil {
 		return nil, err
