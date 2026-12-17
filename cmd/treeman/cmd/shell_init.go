@@ -63,6 +63,7 @@ var shimUsage = []struct {
 	args string
 	does string
 }{
+	{"", "pick a worktree or branch to cd to (ctrl+c creates one from the query)"},
 	{"[-b <base>] <worktree|branch>", "cd to the worktree (creating it from <base> if needed)"},
 	{"-", "cd to the previously visited worktree"},
 	{"main", "cd to the main worktree"},

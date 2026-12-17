@@ -3,11 +3,6 @@
 # Install: eval "$({{.Command}})"
 
 {{.Name}}() {
-  if [ "$#" -eq 0 ]; then
-    treeman worktree list
-    return $?
-  fi
-
   case "$1" in
     ls)
       shift
@@ -39,7 +34,7 @@ _{{.Name}}_complete() {
   local cur
   cur="${COMP_WORDS[COMP_CWORD]}"
   local -a names
-  mapfile -t names < <(treeman worktree list --plain --columns slug 2>/dev/null)
+  mapfile -t names < <(treeman worktree branches --plain 2>/dev/null | cut -f1)
   COMPREPLY=()
   if ((${#names[@]} > 0)); then
     mapfile -t COMPREPLY < <(compgen -W "${names[*]}" -- "$cur")

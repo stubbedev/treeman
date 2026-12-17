@@ -2,11 +2,6 @@
 # Install: {{.Command}} | source
 
 function {{.Name}} --description 'treeman cd shim'
-  if test (count $argv) -eq 0
-    treeman worktree list
-    return $status
-  end
-
   switch "$argv[1]"
     case ls
       set -e argv[1]
@@ -44,7 +39,7 @@ function {{.Name}} --description 'treeman cd shim'
   end
 end
 
-function __{{.Name}}_complete_worktrees
-  treeman worktree list --plain --columns slug 2>/dev/null
+function __{{.Name}}_complete_targets
+  treeman worktree branches --plain 2>/dev/null | cut -f1
 end
-complete -c {{.Name}} -f -a "(__{{.Name}}_complete_worktrees)" -d "worktree"
+complete -c {{.Name}} -f -a "(__{{.Name}}_complete_targets)" -d "worktree or branch"

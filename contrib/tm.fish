@@ -2,11 +2,6 @@
 # Install: treeman shell-init fish | source
 
 function tm --description 'treeman cd shim'
-  if test (count $argv) -eq 0
-    treeman worktree list
-    return $status
-  end
-
   switch "$argv[1]"
     case ls
       set -e argv[1]
@@ -44,7 +39,7 @@ function tm --description 'treeman cd shim'
   end
 end
 
-function __tm_complete_worktrees
-  treeman worktree list --plain --columns slug 2>/dev/null
+function __tm_complete_targets
+  treeman worktree branches --plain 2>/dev/null | cut -f1
 end
-complete -c tm -f -a "(__tm_complete_worktrees)" -d "worktree"
+complete -c tm -f -a "(__tm_complete_targets)" -d "worktree or branch"

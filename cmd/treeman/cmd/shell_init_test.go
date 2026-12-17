@@ -213,6 +213,37 @@ func TestShellShimsTmDashCdsToPrevious(t *testing.T) {
 	}
 }
 
+func TestShellShimsWithoutArgumentsOpenTheGoPicker(t *testing.T) {
+	for _, sh := range shimShells {
+		t.Run(sh.name, func(t *testing.T) {
+			wt, env := newFakeTreeman(t)
+			out, err := runShim(t, sh, env, contribShim(t, sh.name), wt.current, "tm; pwd")
+			if err != nil {
+				t.Fatalf("%s shim: %v\n%s", sh.name, err, out)
+			}
+			if got := strings.TrimSpace(out); got != wt.target {
+				t.Errorf("bare tm landed in %q, want the picked %q\n%s", got, wt.target, out)
+			}
+			logged := readLog(t, wt.log)
+			if strings.TrimSpace(logged) != "go" {
+				t.Errorf("bare tm must call `treeman go` with no argument (its picker); log:\n%s", logged)
+			}
+		})
+	}
+}
+
+func TestShellShimsTmLsListsWorktrees(t *testing.T) {
+	for _, sh := range shimShells {
+		t.Run(sh.name, func(t *testing.T) {
+			wt, env := newFakeTreeman(t)
+			out, err := runShim(t, sh, env, contribShim(t, sh.name), wt.current, "tm ls")
+			if err != nil || strings.TrimSpace(out) != "listed" {
+				t.Fatalf("tm ls = %q, %v; want the worktree list", out, err)
+			}
+		})
+	}
+}
+
 func TestShellShimsPassFlagsToTreemanGo(t *testing.T) {
 	for _, sh := range shimShells {
 		t.Run(sh.name, func(t *testing.T) {
@@ -289,8 +320,8 @@ func TestShellInitNameRenamesFunctionAndCompletion(t *testing.T) {
 		"bash": {"\ngwt() {", "\n_gwt_complete() {", "complete -F _gwt_complete gwt", `eval "$(treeman shell-init bash --name gwt)"`},
 		"fish": {
 			"\nfunction gwt ",
-			"\nfunction __gwt_complete_worktrees",
-			`complete -c gwt -f -a "(__gwt_complete_worktrees)"`,
+			"\nfunction __gwt_complete_targets",
+			`complete -c gwt -f -a "(__gwt_complete_targets)"`,
 			"treeman shell-init fish --name gwt | source",
 		},
 	}

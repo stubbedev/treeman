@@ -2,11 +2,6 @@
 # Install: eval "$(treeman shell-init zsh)"
 
 tm() {
-  if (( $# == 0 )); then
-    treeman worktree list
-    return $?
-  fi
-
   case "$1" in
     ls)
       shift
@@ -36,7 +31,7 @@ tm() {
 
 _tm_complete() {
   local -a names
-  names=("${(@f)$(treeman worktree list --plain --columns slug 2>/dev/null)}")
-  _describe 'worktree' names
+  names=("${(@f)$(treeman worktree branches --plain 2>/dev/null | cut -f1)}")
+  _describe 'worktree or branch' names
 }
 compdef _tm_complete tm 2>/dev/null || true
