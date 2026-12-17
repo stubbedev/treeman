@@ -333,20 +333,18 @@ func probeS3(ctx context.Context, cfg *config.Config) engineProbeResult {
 }
 
 // s3LiteralPrefixes returns the deduplicated literal portion (text
-// before the first `{`) of every `engine: s3` entry's key_prefix.
+// before the first `{`) of every `engine: s3` store's name.
 // Used by probeS3 to scope ListBuckets so unrelated buckets in the
 // same AWS account don't leak into MCP responses.
 func s3LiteralPrefixes(cfg *config.Config) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, d := range cfg.Databases {
-		if d.Engine != "s3" || d.KeyPrefix == "" {
+	for _, id := range cfg.StoreIDs() {
+		d := cfg.Stores[id]
+		if d.Engine != "s3" {
 			continue
 		}
-		lit := d.KeyPrefix
-		if i := strings.Index(lit, "{"); i >= 0 {
-			lit = lit[:i]
-		}
+		lit, _, _ := strings.Cut(d.Name, "{")
 		if lit == "" || seen[lit] {
 			continue
 		}

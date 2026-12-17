@@ -53,21 +53,32 @@ func Reflect() *jsonschema.Schema {
 	s := r.Reflect(&config.Config{})
 	injectEngineEnum(s)
 	injectNamedConnections(s)
+	injectStoreIDs(s)
 	return s
 }
 
-// injectEngineEnum overwrites `databases[].engine`'s enum with the
+// injectStoreIDs constrains the keys of `stores:` to the id pattern
+// validation enforces.
+func injectStoreIDs(s *jsonschema.Schema) {
+	stores, ok := s.Properties.Get("stores")
+	if !ok {
+		panic("schema: the Config schema has no stores property")
+	}
+	stores.PropertyNames = &jsonschema.Schema{Type: "string", Pattern: config.StoreIDPattern.String()}
+}
+
+// injectEngineEnum overwrites `stores.<id>.engine`'s enum with the
 // live engine.Known list, so the accepted aliases in editor hinting
 // are derived from the same source of truth as validation. Runs after
 // reflection (the struct tag carries no enum any more) — the
-// DatabaseConfig definition is where Anonymous reflection parks the
+// StoreConfig definition is where Anonymous reflection parks the
 // struct; the guard set keeps a rename from silently dropping the
 // enum (the schema test pins the outcome either way).
 func injectEngineEnum(s *jsonschema.Schema) {
 	if s.Definitions == nil {
 		return
 	}
-	dbDef, ok := s.Definitions["DatabaseConfig"]
+	dbDef, ok := s.Definitions["StoreConfig"]
 	if !ok || dbDef.Properties == nil {
 		return
 	}
@@ -97,8 +108,8 @@ var connFamilyDefs = map[string]string{
 // injectNamedConnections rewrites each connections.<family> property
 // into anyOf [single block, named-blocks map] so the schema accepts
 // both YAML shapes (#44). The named form is `connections.<family>.
-// <name>: {<conn fields>}`, selected per database via
-// `databases[].connection`.
+// <name>: {<conn fields>}`, selected per store via
+// `stores.<id>.connection`.
 func injectNamedConnections(s *jsonschema.Schema) {
 	if s.Properties == nil {
 		return
@@ -137,7 +148,7 @@ func injectNamedConnections(s *jsonschema.Schema) {
 				PropertyNames: &jsonschema.Schema{
 					Not: &jsonschema.Schema{Enum: connFieldNames(s.Definitions[strings.TrimPrefix(ref, "#/$defs/")])},
 				},
-				Description: "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one.",
+				Description: "Named connection blocks — a `stores.<id>.connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one.",
 			},
 		}
 	}
@@ -200,7 +211,7 @@ func keepForScope(fieldScope string, want Scope) bool {
 // top-level keys valid for `scope`. ScopeFull is identical to Reflect.
 // Filtering happens on the reflected schema's root properties using the
 // `scope:` struct tags exposed by config.FieldScopes — so the global
-// schema drops repo-only keys (databases, patches, …) and the repo
+// schema drops repo-only keys (stores, patches, …) and the repo
 // schema drops global-only keys (daemon, snapshots, logs, …).
 func ReflectScoped(scope Scope) *jsonschema.Schema {
 	s := Reflect()

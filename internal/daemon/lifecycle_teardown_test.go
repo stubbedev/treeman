@@ -54,7 +54,7 @@ func TestTeardownOrphanDoesNotLockRepoDuringEngineDrop(t *testing.T) {
 	repoPath := t.TempDir()
 	wtPath := filepath.Join(repoPath, "gone")
 	cfg := fmt.Sprintf(
-		"connections:\n  elasticsearch:\n    url: %s\ndatabases:\n  - engine: elasticsearch\n    key_prefix: '{slug}_'\n",
+		"connections:\n  elasticsearch:\n    url: %s\nstores:\n  search:\n    engine: elasticsearch\n    name: '{slug}_'\n",
 		server.URL,
 	)
 	if err := os.WriteFile(filepath.Join(repoPath, ".treeman.yaml"), []byte(cfg), 0o600); err != nil {
@@ -123,7 +123,7 @@ func TestTeardownOrphanClearsInFlightOnEarlyReturn(t *testing.T) {
 		wantErr    bool
 	}{
 		{name: "unregistered", cfg: "{}\n"},
-		{name: "invalid-config", cfg: "databases: [", registered: true, wantErr: true},
+		{name: "invalid-config", cfg: "stores: [", registered: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newTestState(t)

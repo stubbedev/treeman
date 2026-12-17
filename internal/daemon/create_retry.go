@@ -45,30 +45,30 @@ func transientCause(err error) (store.CreateRetry, bool) {
 	if ie, ok := errors.AsType[*finalizeInterruptedError](err); ok && errors.Is(ie.cause, ErrDaemonStopping) {
 		return store.CreateRetry{Cause: store.RetryDaemonRestart}, true
 	}
-	if dbs, ok := unreachableDatabases(err); ok {
-		return store.CreateRetry{Cause: store.RetryEngineUnreachable, DBs: dbs}, true
+	if ids, ok := unreachableStores(err); ok {
+		return store.CreateRetry{Cause: store.RetryEngineUnreachable, Stores: ids}, true
 	}
 	return store.CreateRetry{}, false
 }
 
-// unreachableDatabases returns the indices of the databases a prepare
+// unreachableStores returns the ids of the stores a prepare
 // failed on when every one of them failed because its engine was down
 // or still starting (reachability.IsUnreachable: the connect refused or
 // timed out, the container stopped or not created, the handshake
 // dropped).
-func unreachableDatabases(err error) ([]int, bool) {
+func unreachableStores(err error) ([]string, bool) {
 	re, ok := errors.AsType[*prepare.RunError](err)
 	if !ok || len(re.Failed) == 0 {
 		return nil, false
 	}
-	dbs := make([]int, len(re.Failed))
+	ids := make([]string, len(re.Failed))
 	for i, f := range re.Failed {
 		if !reachability.IsUnreachable(f.Err) {
 			return nil, false
 		}
-		dbs[i] = f.Index
+		ids[i] = f.Store
 	}
-	return dbs, true
+	return ids, true
 }
 
 // createRetryFor returns the retry tag for a finalize failure of the
@@ -161,7 +161,7 @@ func launchCreateRetry(st *State, p store.PendingCreateRetry) {
 	slog.Info("re-running failed create", "wt", wt.Path, "cause", p.Retry.Cause, "attempt", attempt)
 	safeGo(lblCreateRetry, wt.Path, func() {
 		ctx := withTrigger(runid.With(st.BgCtx, runid.New()), trigger{Source: triggerCreateRetry, Attempt: attempt})
-		if p.Retry.Cause == store.RetryEngineUnreachable && !enginesAnswer(ctx, wt, p.Retry.DBs) {
+		if p.Retry.Cause == store.RetryEngineUnreachable && !enginesAnswer(ctx, wt, p.Retry.Stores) {
 			return
 		}
 		env, err := st.Store.LoadInheritedEnv(ctx, wt.ID)
@@ -179,7 +179,7 @@ func launchCreateRetry(st *State, p store.PendingCreateRetry) {
 // create failed on. Only an engine that is still unreachable holds the
 // re-run back: any other failure (the config changed, a different
 // error) lets the re-run surface it.
-func enginesAnswer(ctx context.Context, wt store.WorktreeRow, dbs []int) bool {
+func enginesAnswer(ctx context.Context, wt store.WorktreeRow, ids []string) bool {
 	cfg, err := resolve.LoadResolvedForWorktree(wt.RepoPath, wt.Path)
 	if err != nil {
 		slog.Warn("create retry: load config to probe engines; re-running", "wt", wt.Path, "err", err)
@@ -187,9 +187,9 @@ func enginesAnswer(ctx context.Context, wt store.WorktreeRow, dbs []int) bool {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, createRetryProbeTimeout)
 	defer cancel()
-	err = prepare.ProbeDatabases(probeCtx, &cfg, dbs)
+	err = prepare.ProbeStores(probeCtx, &cfg, ids)
 	if reachability.IsUnreachable(err) {
-		slog.Debug("create retry: engine still unreachable", "wt", wt.Path, "dbs", dbs, "err", err)
+		slog.Debug("create retry: engine still unreachable", "wt", wt.Path, "stores", ids, "err", err)
 		return false
 	}
 	return true

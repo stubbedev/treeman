@@ -261,7 +261,7 @@ func enrolledRepoDir(t *testing.T) string {
 	return repo
 }
 
-func TestPrepareDryRunPlanAppliesMainWorktreeOverlay(t *testing.T) {
+func TestPrepareDryRunPlanRendersMainName(t *testing.T) {
 	repo := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "t.db"))
@@ -277,11 +277,11 @@ func TestPrepareDryRunPlanAppliesMainWorktreeOverlay(t *testing.T) {
 	}
 	cfg := `main_worktree:
   enabled: true
-  databases:
-    - name_template: "kontainer_testing"
-databases:
-  - engine: mysql
-    name_template: "kontainer_testing_{slug}"
+stores:
+  mysql:
+    engine: mysql
+    name: "kontainer_testing_{slug}"
+    main: "kontainer_testing"
 `
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
@@ -300,8 +300,8 @@ databases:
 		if err != nil {
 			t.Fatalf("PrepareDryRunPlan(%s): %v", worktree, err)
 		}
-		if len(plan.Databases) != 1 || plan.Databases[0].SourceDB != "kontainer_testing" {
-			t.Fatalf("dry run of %s must render the main_worktree overlay name, got %+v", worktree, plan.Databases)
+		if len(plan.Stores) != 1 || plan.Stores[0].Store != "mysql" || plan.Stores[0].Name != "kontainer_testing" {
+			t.Fatalf("dry run of %s must render the store's main name, got %+v", worktree, plan.Stores)
 		}
 		if want := slug.ForMain(realRepo, "main").Value; plan.Slug != want {
 			t.Errorf("slug of %s = %q, want main slug %q", worktree, plan.Slug, want)

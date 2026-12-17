@@ -15,7 +15,7 @@ func OwningConnection(row store.ConnectionlessSnapshot, cfg *config.Config) (str
 		return "", fmt.Errorf("snapshot %s: unknown engine %q", row.Fingerprint, row.Engine)
 	}
 	var configured []string
-	for _, d := range cfg.Databases {
+	for _, d := range cfg.Stores {
 		if f, ok := engine.Canonical(d.Engine); ok && f == fam && !slices.Contains(configured, d.Connection) {
 			configured = append(configured, d.Connection)
 		}

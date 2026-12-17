@@ -34,8 +34,8 @@ import (
 const ephemeralSlug = "treeman_ephemeral"
 
 type ephemeralArgs struct {
-	d            config.DatabaseConfig
-	dbIdx        int
+	d            config.StoreConfig
+	storeID      string
 	tplCtx       template.Context
 	worktreePath string
 	st           *store.Store
@@ -48,7 +48,7 @@ type ephemeralArgs struct {
 	version      string
 	key          snapshot.Key
 	inputs       map[string]store.InputVector
-	catchUp      func(dbIdx int, srv store.EphemeralServer)
+	catchUp      func(storeID string, srv store.EphemeralServer)
 }
 
 func (a ephemeralArgs) event(ctx context.Context, level, kind, msg string, payload map[string]string) {
@@ -60,11 +60,11 @@ func (a ephemeralArgs) event(ctx context.Context, level, kind, msg string, paylo
 // fingerprint. handled is false when the shared server is already
 // current, so the caller's cache-hit path finishes in place.
 func serveEphemeral(ctx context.Context, a ephemeralArgs) (Outcome, bool, error) {
-	if !a.d.EphemeralServer || a.catchUp == nil {
+	if a.d.Server != config.ServerPrivate || a.catchUp == nil {
 		return Outcome{}, false, nil
 	}
 	fingerprint := a.key.Fingerprint()
-	clones, err := resolveCloneNames(a.d.TestClones, a.tplCtx, a.worktreePath)
+	clones, err := resolveCloneNames(a.d.Workers, a.sourceDB, a.tplCtx, a.worktreePath)
 	if err != nil {
 		return Outcome{}, false, err
 	}
@@ -80,7 +80,7 @@ func serveEphemeral(ctx context.Context, a ephemeralArgs) (Outcome, bool, error)
 	prior, hasPrior := served[a.sourceDB]
 	if current {
 		if hasPrior {
-			a.catchUp(a.dbIdx, prior)
+			a.catchUp(a.storeID, prior)
 		}
 		return Outcome{}, false, nil
 	}
@@ -90,7 +90,7 @@ func serveEphemeral(ctx context.Context, a ephemeralArgs) (Outcome, bool, error)
 	}
 	if hasPrior {
 		if prior.Fingerprint == fingerprint && containerRunning(ctx, spec.EngineBin, prior.Container) {
-			a.catchUp(a.dbIdx, prior)
+			a.catchUp(a.storeID, prior)
 			return ephemeralOutcome(a, clones, prior), true, nil
 		}
 		if err := retireEphemeral(ctx, a.st, prior); err != nil {
@@ -105,7 +105,7 @@ func serveEphemeral(ctx context.Context, a ephemeralArgs) (Outcome, bool, error)
 	if err != nil {
 		return Outcome{}, false, err
 	}
-	a.catchUp(a.dbIdx, srv)
+	a.catchUp(a.storeID, srv)
 	return ephemeralOutcome(a, clones, srv), true, nil
 }
 
@@ -140,11 +140,11 @@ func ephemeralContext(tplCtx template.Context) template.Context {
 
 func ephemeralNames(a ephemeralArgs) (string, []string, error) {
 	ec := ephemeralContext(a.tplCtx)
-	source, err := template.Render(a.d.NameTemplate, ec)
+	source, err := template.Render(a.d.Name, ec)
 	if err != nil {
-		return "", nil, fmt.Errorf("render name_template for the ephemeral server: %w", err)
+		return "", nil, fmt.Errorf("render stores.%s.name for the private server: %w", a.storeID, err)
 	}
-	clones, err := resolveCloneNames(a.d.TestClones, ec, a.worktreePath)
+	clones, err := resolveCloneNames(a.d.Workers, source, ec, a.worktreePath)
 	if err != nil {
 		return "", nil, err
 	}
@@ -416,7 +416,7 @@ const ephemeralGrace = 10 * time.Minute
 
 const ephemeralIdlePoll = 2 * time.Second
 
-// CatchUpEphemeral prepares databases[dbIdx] on its shared server,
+// CatchUpEphemeral prepares store storeID on its shared server,
 // then forgets srv and calls repatch so the worktree's patches point at
 // the shared server again, and finally retires srv once no client uses
 // it any more, or after ephemeralGrace.
@@ -427,17 +427,17 @@ func CatchUpEphemeral(
 	sl slug.Slug,
 	st *store.Store,
 	repoID, worktreeID int64,
-	dbIdx int,
+	storeID string,
 	srv store.EphemeralServer,
 	inheritedEnv map[string]string,
 	opts RunOptions,
 	repatch func(context.Context),
 ) error {
-	conn, err := cfg.Connections.ResolveMysql(cfg.Databases[dbIdx].Connection)
+	conn, err := cfg.Connections.ResolveMysql(cfg.Stores[storeID].Connection)
 	if err != nil || conn == nil {
-		return fmt.Errorf("resolve the mysql connection of databases[%d]: %w", dbIdx, err)
+		return fmt.Errorf("resolve the mysql connection of stores.%s: %w", storeID, err)
 	}
-	opts.FilterDBs, opts.OnlyDBIndex, opts.CatchUp = true, dbIdx, nil
+	opts.OnlyStore, opts.CatchUp = storeID, nil
 	if _, err := RunFiltered(ctx, cfg, worktreePath, sl, st, repoID, worktreeID, inheritedEnv, opts); err != nil {
 		_ = st.WriteEvent(ctx, store.LevelError, store.EvtEphemeralError,
 			fmt.Sprintf("shared server catch-up for %s failed; %s keeps serving it: %v", srv.DBKey, srv.Container, err),

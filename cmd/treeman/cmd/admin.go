@@ -458,7 +458,7 @@ func configSet() *cli.Command {
 work) and falls back to a literal string otherwise.
 
 Examples:
-  treeman config set databases[0].engine mariadb
+  treeman config set stores.app.engine mariadb
   treeman config set worktrees.links '["./.env", "./.envrc"]'
   treeman config set --global snapshots.gc_interval_minutes 30`,
 		Flags: []cli.Flag{

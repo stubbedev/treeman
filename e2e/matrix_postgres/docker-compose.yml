@@ -1,5 +1,5 @@
 # Postgres for the per-engine option matrix (compose_service,
-# test_clones:auto, password $ENV ref, pool_max). Auth required (pgpw)
+# workers: auto, password $ENV ref, pool_max). Auth required (pgpw)
 # so the password-ref test is meaningful. Distinct port.
 services:
   postgres:

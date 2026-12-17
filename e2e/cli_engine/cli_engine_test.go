@@ -112,9 +112,10 @@ func TestCLIPrepare(t *testing.T) {
     port: 13360
     user: root
     password: rootpw
-databases:
-  - engine: mysql
-    name_template: cli_prep_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: cli_prep_{slug}
     dump: seed.sql
 `)
 	commit(t, repo)
@@ -144,11 +145,12 @@ func TestCLIDbStatusAndReset(t *testing.T) {
     port: 13360
     user: root
     password: rootpw
-databases:
-  - engine: mysql
-    name_template: cli_bs_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: cli_bs_{slug}
     dump: seed.sql
-    branch_scoped: true
+    per: branch
 `)
 	commit(t, repo)
 

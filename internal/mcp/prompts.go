@@ -93,8 +93,8 @@ var allPrompts = []promptSpec{
 			Arguments: []*mcpsdk.PromptArgument{
 				{Name: "branch", Description: "branch carrying the migration to trial", Required: true},
 				{
-					Name:        "db_index",
-					Description: "index into databases[] to focus the schema diff on; omit to skip the diff step",
+					Name:        "store",
+					Description: "id of the store to focus the schema diff on; omit to skip the diff step",
 					Required:    false,
 				},
 				{Name: "repo", Description: "absolute path to the repo root; defaults to cwd's repo", Required: false},
@@ -111,7 +111,7 @@ var allPrompts = []promptSpec{
 			Arguments: []*mcpsdk.PromptArgument{
 				{
 					Name:        "setting",
-					Description: "the setting or key the user wants to change (free text, e.g. 'daemon log level', 'databases[0].engine')",
+					Description: "the setting or key the user wants to change (free text, e.g. 'daemon log level', 'stores.app.engine')",
 					Required:    false,
 				},
 				{Name: "repo", Description: "absolute path to the repo root; defaults to cwd's repo", Required: false},
@@ -314,7 +314,7 @@ Execute these tool calls in order:
 
 4. config_get (resolved=true) — show the user what treeman will actually execute against (after env-var substitution and defaults).
 
-Report: the detected framework(s), the path written, the resolved databases[] block, and one short paragraph telling the user what to verify before running 'treeman prepare'.`,
+Report: the detected framework(s), the path written, the resolved stores: block, and one short paragraph telling the user what to verify before running 'treeman prepare'.`,
 		repoArg,
 		repoArg,
 	)
@@ -367,16 +367,16 @@ Report: the slug, the absolute worktree path, total wall-clock time, and one sho
 
 func migrationTrialPrompt(_ context.Context, req *mcpsdk.GetPromptRequest) (*mcpsdk.GetPromptResult, error) {
 	branch := req.Params.Arguments["branch"]
-	dbIdx := req.Params.Arguments["db_index"]
+	storeID := req.Params.Arguments["store"]
 	repo := req.Params.Arguments["repo"]
 	repoArg := ""
 	if repo != "" {
 		repoArg = "repo=\"" + repo + "\", "
 	}
 	schemaDiffStep := ""
-	if dbIdx != "" {
+	if storeID != "" {
 		schemaDiffStep = fmt.Sprintf(`
-6. db_schema_dump (engine=<from cfg.databases[%s].engine>, db=<from worktree_show>) — capture the post-migration schema. Compare against the pre-migration schema (run the same call against an unmodified worktree's db if one exists, or against the source DB before migration ran).`, dbIdx)
+6. db_schema_dump (engine=<from cfg.stores.%s.engine>, db=<from worktree_show>) — capture the post-migration schema. Compare against the pre-migration schema (run the same call against an unmodified worktree's db if one exists, or against the source DB before migration ran).`, storeID)
 	}
 
 	text := fmt.Sprintf(

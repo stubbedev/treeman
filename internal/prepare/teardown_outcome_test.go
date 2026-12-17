@@ -38,7 +38,7 @@ func teardownOutcomeStore(t *testing.T) (*store.Store, int64, int64) {
 func TestTeardownDatabasesFailureIsRecordedForRetry(t *testing.T) {
 	ctx := context.Background()
 	st, repoID, wtID := teardownOutcomeStore(t)
-	cfg := &config.Config{Databases: []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: ""}}}
+	cfg := &config.Config{Stores: map[string]config.StoreConfig{"sqlite": {Engine: "sqlite", Name: ""}}}
 
 	err := TeardownDatabases(ctx, cfg, "x", repoID, wtID, st, nil)
 	if err == nil || !strings.Contains(err.Error(), "renders empty") {

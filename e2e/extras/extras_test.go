@@ -8,7 +8,7 @@
 //     must skip the load step without erroring.
 //   - TestDumpRequiredFailsCleanly — dump path missing + optional:false
 //     must produce a clear "dump … no such file" error.
-//   - TestFanoutCapIsHonored — explicit databases[].fanout caps
+//   - TestFanoutCapIsHonored — explicit stores.<id>.fanout caps
 //     concurrent clone restore.
 //   - TestActionContainerWrap — hooks.create-after-engines with a
 //     container: ref runs the action inside that container.
@@ -72,11 +72,11 @@ exit 0
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13416, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mysql",
-				NameTemplate: "tm_xtr_dopt_{slug}",
-				Dump:         config.DumpList{{Path: "missing-seed.sql", Optional: true}},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine: "mysql",
+				Name:   "tm_xtr_dopt_{slug}",
+				Dump:   config.DumpList{{Path: "missing-seed.sql", Optional: true}},
 				Migrate: &config.Step{
 					Run: "./migrate.sh",
 					Env: map[string]string{"DB_DATABASE": "{target_db}"},
@@ -123,11 +123,11 @@ func TestDumpRequiredFailsCleanly(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13416, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mysql",
-				NameTemplate: "tm_xtr_dreq_{slug}",
-				Dump:         config.DumpList{{Path: "missing-seed.sql"}}, // optional: false
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine: "mysql",
+				Name:   "tm_xtr_dreq_{slug}",
+				Dump:   config.DumpList{{Path: "missing-seed.sql"}}, // optional: false
 			},
 		},
 	}
@@ -153,15 +153,15 @@ func TestFanoutCapIsHonored(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13416, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mysql",
-				NameTemplate: "tm_xtr_fan_{slug}",
-				Dump:         config.DumpList{{Path: "seed.sql"}},
-				Fanout:       2, // cap at 2 concurrent clones
-				TestClones: &config.TestClonesSpec{
-					Clones:       config.ClonesSetting{Fixed: 6},
-					NameTemplate: "tm_xtr_fan_{slug}_w{n}",
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine: "mysql",
+				Name:   "tm_xtr_fan_{slug}",
+				Dump:   config.DumpList{{Path: "seed.sql"}},
+				Fanout: 2, // cap at 2 concurrent clones
+				Workers: &config.WorkersSpec{
+					Count: config.ClonesSetting{Fixed: 6},
+					Name:  "tm_xtr_fan_{slug}_w{n}",
 				},
 			},
 		},
@@ -206,9 +206,10 @@ connections:
     port: 13416
     user: root
     password: $MYSQL_PW
-databases:
-  - engine: mysql
-    name_template: tm_xtr_ctr_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_xtr_ctr_{slug}
     dump: seed.sql
 hooks:
   create-after-engines:
@@ -293,9 +294,10 @@ env_sources: [.env]
 debounce_ms: 200
 connections:
   mysql: { host: 127.0.0.1, port: 13416, user: root, password: $MYSQL_PW }
-databases:
-  - engine: mysql
-    name_template: tm_xtr_mtch_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_xtr_mtch_{slug}
     inputs:
       - { glob: "a/*", label: alpha }
       - { glob: "b/*", label: beta }

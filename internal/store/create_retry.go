@@ -17,7 +17,7 @@ const (
 	RetryEnvLoadTimeout RetryCause = "env_load_timeout"
 	// RetryEngineUnreachable: an engine was down or still starting (the
 	// connect refused or timed out, its container stopped, the handshake
-	// dropped). The re-run waits until the engines of DBs answer.
+	// dropped). The re-run waits until the engines of Stores answer.
 	RetryEngineUnreachable RetryCause = "engine_unreachable"
 	// RetryDaemonRestart: treemand restarted while the create was in
 	// flight; nothing about the worktree caused the failure.
@@ -40,9 +40,9 @@ type CreateRetry struct {
 	// Attempt counts the automatic re-runs made before this failure:
 	// 0 for a failed create, n for the n-th automatic re-run failing.
 	Attempt int `json:"attempt"`
-	// DBs lists the `databases[]` indices whose engine was unreachable;
+	// Stores lists the ids of the stores whose engine was unreachable;
 	// set for RetryEngineUnreachable only.
-	DBs []int `json:"dbs,omitempty"`
+	Stores []string `json:"stores,omitempty"`
 }
 
 const payloadRetryKey = "retry"
@@ -70,8 +70,8 @@ func CreateRetryOf(e Event) (r CreateRetry, ok bool, err error) {
 	if !p.Retry.Cause.valid() {
 		return CreateRetry{}, false, fmt.Errorf("event %d: unknown retry cause %q", e.ID, p.Retry.Cause)
 	}
-	if p.Retry.Cause == RetryEngineUnreachable && len(p.Retry.DBs) == 0 {
-		return CreateRetry{}, false, fmt.Errorf("event %d: an engine-unreachable retry names no database", e.ID)
+	if p.Retry.Cause == RetryEngineUnreachable && len(p.Retry.Stores) == 0 {
+		return CreateRetry{}, false, fmt.Errorf("event %d: an engine-unreachable retry names no store", e.ID)
 	}
 	return *p.Retry, true, nil
 }

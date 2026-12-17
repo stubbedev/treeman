@@ -310,7 +310,7 @@ func (c esConn) SizeKB(ctx context.Context, n string) (int64, error) {
 
 // s3Conn — bucket-scoped object store. The aws-sdk client holds no
 // closable handle, so Close is a no-op (like esConn). S3 carries no
-// snapshots (validate.go rejects branch_scoped/test_clones/dump), so
+// snapshots (validate.go rejects workers and dump), so
 // DropSnapshot is a no-op and SizeKB is 0 (ListBuckets exposes no cheap
 // per-bucket byte count). Exists/DropMatching/ListMatching map straight
 // onto the bucket-lifecycle driver.

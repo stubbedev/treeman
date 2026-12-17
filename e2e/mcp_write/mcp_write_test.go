@@ -90,9 +90,10 @@ connections:
     port: 13446
     user: root
     password: $MYSQL_PW
-databases:
-  - engine: mysql
-    name_template: tm_mcpw_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_mcpw_{slug}
     dump: seed.sql
 `)
 	mustGit(t, mainRepo, "add", "-A")

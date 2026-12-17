@@ -10,11 +10,11 @@ import (
 )
 
 func TestCaptureModeParsesAtTheBoundary(t *testing.T) {
-	var dbs []DatabaseConfig
+	var dbs []StoreConfig
 	body := `
-- {engine: mongodb, name_template: "a_{slug}", branch_scoped: true}
-- {engine: mongodb, name_template: "b_{slug}", branch_scoped: true, capture: always}
-- {engine: mongodb, name_template: "c_{slug}", branch_scoped: true, capture: append-only}
+- {engine: mongodb, name: "a_{slug}", per: branch}
+- {engine: mongodb, name: "b_{slug}", per: branch, capture: always}
+- {engine: mongodb, name: "c_{slug}", per: branch, capture: append-only}
 `
 	if err := yaml.Unmarshal([]byte(body), &dbs); err != nil {
 		t.Fatal(err)
@@ -22,13 +22,13 @@ func TestCaptureModeParsesAtTheBoundary(t *testing.T) {
 	want := []CaptureMode{CaptureAlways, CaptureAlways, CaptureAppendOnly}
 	for i, d := range dbs {
 		if d.Capture != want[i] {
-			t.Errorf("databases[%d].Capture = %q, want %q", i, d.Capture, want[i])
+			t.Errorf("stores[%d].Capture = %q, want %q", i, d.Capture, want[i])
 		}
 	}
 }
 
 func TestCaptureModeRejectsUnknownValue(t *testing.T) {
-	var dbs []DatabaseConfig
+	var dbs []StoreConfig
 	err := yaml.Unmarshal([]byte(`- {engine: mongodb, capture: appendonly}`), &dbs)
 	if err == nil || !strings.Contains(err.Error(), `"appendonly"`) {
 		t.Fatalf("a mistyped capture mode must fail the load naming the value, got %v", err)
@@ -38,36 +38,36 @@ func TestCaptureModeRejectsUnknownValue(t *testing.T) {
 func TestValidateCapture(t *testing.T) {
 	cases := []struct {
 		name string
-		d    DatabaseConfig
+		d    StoreConfig
 		want []string
 	}{
 		{
-			name: "append-only on a branch_scoped mongodb database",
-			d:    DatabaseConfig{Engine: "mongodb", NameTemplate: "app_{slug}", BranchScoped: true, Capture: CaptureAppendOnly},
+			name: "append-only on a per-branch mongodb store",
+			d:    StoreConfig{Engine: "mongodb", Name: "app_{slug}", Per: PerBranch, Capture: CaptureAppendOnly},
 		},
 		{
 			name: "always on any engine",
-			d:    DatabaseConfig{Engine: "mysql", NameTemplate: "app_{slug}", Capture: CaptureAlways},
+			d:    StoreConfig{Engine: "mysql", Name: "app_{slug}", Capture: CaptureAlways},
 		},
 		{
 			name: "append-only on another engine",
-			d:    DatabaseConfig{Engine: "s3", KeyPrefix: "myapp-{slug}", BranchScoped: true, Capture: CaptureAppendOnly},
-			want: []string{"databases[0]: capture: append-only is mongodb-only"},
+			d:    StoreConfig{Engine: "s3", Name: "myapp-{slug}", Per: PerBranch, Capture: CaptureAppendOnly},
+			want: []string{"stores.app: capture: append-only is mongodb-only"},
 		},
 		{
-			name: "append-only without branch_scoped",
-			d:    DatabaseConfig{Engine: "mongodb", NameTemplate: "app_{slug}", Capture: CaptureAppendOnly},
-			want: []string{"databases[0]: capture: append-only needs branch_scoped"},
+			name: "append-only without per: branch",
+			d:    StoreConfig{Engine: "mongodb", Name: "app_{slug}", Capture: CaptureAppendOnly},
+			want: []string{"stores.app: capture: append-only needs per: branch"},
 		},
 		{
 			name: "append-only on an unscoped postgres database",
-			d:    DatabaseConfig{Engine: "postgres", NameTemplate: "app_{slug}", Capture: CaptureAppendOnly},
-			want: []string{"is mongodb-only", "needs branch_scoped"},
+			d:    StoreConfig{Engine: "postgres", Name: "app_{slug}", Capture: CaptureAppendOnly},
+			want: []string{"is mongodb-only", "needs per: branch"},
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := (&Config{Databases: []DatabaseConfig{c.d}}).Validate()
+			err := (&Config{Stores: map[string]StoreConfig{"app": c.d}}).Validate()
 			if len(c.want) == 0 {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -89,13 +89,13 @@ func TestValidateCapture(t *testing.T) {
 func TestSchemaCaptureEnumMatchesParser(t *testing.T) {
 	r := &jsonschema.Reflector{Anonymous: true, ExpandedStruct: true, FieldNameTag: "yaml", CommentMap: CommentMap()}
 	defs := r.Reflect(&Config{}).Definitions
-	def, ok := defs["DatabaseConfig"]
+	def, ok := defs["StoreConfig"]
 	if !ok {
-		t.Fatal("schema has no DatabaseConfig definition")
+		t.Fatal("schema has no StoreConfig definition")
 	}
 	prop, ok := def.Properties.Get("capture")
 	if !ok {
-		t.Fatal("DatabaseConfig schema has no capture property")
+		t.Fatal("StoreConfig schema has no capture property")
 	}
 	if prop.Ref != "#/$defs/CaptureMode" {
 		t.Fatalf("capture property = %+v, want a reference to the CaptureMode definition", prop)

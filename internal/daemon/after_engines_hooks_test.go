@@ -82,7 +82,7 @@ func TestCheckoutActionsRunOnlyAfterPrepareCompletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{
-		Databases: []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "db_{slug}"}},
+		Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "db_{slug}"}},
 		Hooks: config.HooksConfig{
 			OnCreateBeforeEngines: []config.Action{{Run: []string{"touch before-ran"}}},
 			OnCreateAfterEngines:  []config.Action{{Run: []string{"touch after-ran"}}},

@@ -50,7 +50,7 @@ func TestMainPurgeDBsReportsFailingBranch(t *testing.T) {
 	run("branch", "feature")
 
 	baseDir := t.TempDir()
-	cfg := "connections:\n  sqlite:\n    base_dir: " + baseDir + "\ndatabases:\n  - engine: sqlite\n    name_template: data/{slug}.db\n"
+	cfg := "connections:\n  sqlite:\n    base_dir: " + baseDir + "\nstores:\n  app:\n    engine: sqlite\n    name: data/{slug}.db\n"
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestMainPurgeDBsReportsFailingBranch(t *testing.T) {
 	if err == nil {
 		t.Fatalf("main purge with an undeletable feature database succeeded with %s", payload)
 	}
-	for _, want := range []string{"branch feature", featureSlug, "sqlite database", "permission denied"} {
+	for _, want := range []string{"branch feature", featureSlug, "stores.app (sqlite)", "permission denied"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}

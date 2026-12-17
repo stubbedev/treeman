@@ -86,9 +86,9 @@ type recordFanoutRun struct {
 func runMySQLRecordFanout(t *testing.T, f *fakeMySQLOps) recordFanoutRun {
 	t.Helper()
 	st, repoID, wtID := openRollbackStore(t)
-	d := config.DatabaseConfig{
-		Engine:     "mysql",
-		TestClones: &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 2}, NameTemplate: "app_test_{n}"},
+	d := config.StoreConfig{
+		Engine:  "mysql",
+		Workers: &config.WorkersSpec{Count: config.ClonesSetting{Fixed: 2}, Name: "app_test_{n}"},
 	}
 	inputs := map[string]store.InputVector{"migrations/*.php": {{Path: "migrations/001.php", Hash: "h1"}}}
 	r := recordFanoutRun{st: st, wtID: wtID, ledger: store.NewAppliedLedger(inputs), key: snapshot.New("mysql", "8.0", "", "", "", "", nil)}
@@ -223,8 +223,8 @@ const ancestorMigrations = "migrations/*.php"
 // source "app".
 type mysqlBuildPath struct {
 	name  string
-	setup func(t *testing.T, st *store.Store, repoID int64) (config.DatabaseConfig, map[string]store.InputVector)
-	run   func(ctx context.Context, d config.DatabaseConfig, st *store.Store, repoID, wtID int64,
+	setup func(t *testing.T, st *store.Store, repoID int64) (config.StoreConfig, map[string]store.InputVector)
+	run   func(ctx context.Context, d config.StoreConfig, st *store.Store, repoID, wtID int64,
 		key snapshot.Key, inputs map[string]store.InputVector, f *fakeMySQLOps, worktree string) (Outcome, bool, error)
 }
 
@@ -233,7 +233,7 @@ func recordAncestor(
 	st *store.Store,
 	repoID int64,
 	fingerprint string,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	inputs map[string]store.InputVector,
 ) {
 	t.Helper()
@@ -252,20 +252,20 @@ func recordAncestor(
 	}
 }
 
-func mysqlTestClones() *config.TestClonesSpec {
-	return &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 2}, NameTemplate: "app_test_{n}"}
+func mysqlTestClones() *config.WorkersSpec {
+	return &config.WorkersSpec{Count: config.ClonesSetting{Fixed: 2}, Name: "app_test_{n}"}
 }
 
 var mysqlBuildPaths = []mysqlBuildPath{
 	{
 		name: "incremental",
-		setup: func(t *testing.T, st *store.Store, repoID int64) (config.DatabaseConfig, map[string]store.InputVector) {
+		setup: func(t *testing.T, st *store.Store, repoID int64) (config.StoreConfig, map[string]store.InputVector) {
 			t.Helper()
-			d := config.DatabaseConfig{
-				Engine:     "mysql",
-				Inputs:     []config.Input{{Glob: ancestorMigrations}},
-				Migrate:    &config.Step{Run: "true"},
-				TestClones: mysqlTestClones(),
+			d := config.StoreConfig{
+				Engine:  "mysql",
+				Inputs:  []config.Input{{Glob: ancestorMigrations}},
+				Migrate: &config.Step{Run: "true"},
+				Workers: mysqlTestClones(),
 			}
 			first := store.InputVector{{Path: "migrations/001.php", Hash: "h1"}}
 			recordAncestor(t, st, repoID, "ancestor", d, map[string]store.InputVector{ancestorMigrations: first})
@@ -274,7 +274,7 @@ var mysqlBuildPaths = []mysqlBuildPath{
 				{Path: "migrations/002.php", Hash: "h2"},
 			}}
 		},
-		run: func(ctx context.Context, d config.DatabaseConfig, st *store.Store, repoID, wtID int64,
+		run: func(ctx context.Context, d config.StoreConfig, st *store.Store, repoID, wtID int64,
 			key snapshot.Key, inputs map[string]store.InputVector, f *fakeMySQLOps, worktree string,
 		) (Outcome, bool, error) {
 			return tryIncrementalBuild(ctx, &config.Config{}, d, template.Context{}, worktree, st, repoID, wtID,
@@ -283,14 +283,14 @@ var mysqlBuildPaths = []mysqlBuildPath{
 	},
 	{
 		name: "rollback",
-		setup: func(t *testing.T, st *store.Store, repoID int64) (config.DatabaseConfig, map[string]store.InputVector) {
+		setup: func(t *testing.T, st *store.Store, repoID int64) (config.StoreConfig, map[string]store.InputVector) {
 			t.Helper()
 			const lock = "composer.lock"
-			d := config.DatabaseConfig{
-				Engine:     "mysql",
-				Inputs:     []config.Input{{Glob: ancestorMigrations}, {Glob: lock, Kind: config.InputKindLockfile}},
-				Migrate:    &config.Step{Run: "true"},
-				TestClones: mysqlTestClones(),
+			d := config.StoreConfig{
+				Engine:  "mysql",
+				Inputs:  []config.Input{{Glob: ancestorMigrations}, {Glob: lock, Kind: config.InputKindLockfile}},
+				Migrate: &config.Step{Run: "true"},
+				Workers: mysqlTestClones(),
 			}
 			migs := store.InputVector{{Path: "migrations/001.php", Hash: "h1"}}
 			recordAncestor(t, st, repoID, "ancestor", d, map[string]store.InputVector{
@@ -298,7 +298,7 @@ var mysqlBuildPaths = []mysqlBuildPath{
 			})
 			return d, map[string]store.InputVector{ancestorMigrations: migs, lock: {{Path: lock, Hash: "hNEW"}}}
 		},
-		run: func(ctx context.Context, d config.DatabaseConfig, st *store.Store, repoID, wtID int64,
+		run: func(ctx context.Context, d config.StoreConfig, st *store.Store, repoID, wtID int64,
 			key snapshot.Key, inputs map[string]store.InputVector, f *fakeMySQLOps, worktree string,
 		) (Outcome, bool, error) {
 			return tryRollbackIncrementalBuild(ctx, &config.Config{}, d, template.Context{}, worktree, st, repoID, wtID,
@@ -307,20 +307,20 @@ var mysqlBuildPaths = []mysqlBuildPath{
 	},
 	{
 		name: "dump-only",
-		setup: func(t *testing.T, st *store.Store, repoID int64) (config.DatabaseConfig, map[string]store.InputVector) {
+		setup: func(t *testing.T, st *store.Store, repoID int64) (config.StoreConfig, map[string]store.InputVector) {
 			t.Helper()
-			d := config.DatabaseConfig{
-				Engine:     "mysql",
-				Dump:       config.DumpList{{Path: "dump.sql"}},
-				Inputs:     []config.Input{{Glob: ancestorMigrations}},
-				Migrate:    &config.Step{Run: "true"},
-				TestClones: mysqlTestClones(),
+			d := config.StoreConfig{
+				Engine:  "mysql",
+				Dump:    config.DumpList{{Path: "dump.sql"}},
+				Inputs:  []config.Input{{Glob: ancestorMigrations}},
+				Migrate: &config.Step{Run: "true"},
+				Workers: mysqlTestClones(),
 			}
 			dumpKey := dumpOnlySnapshotKey("mysql", "", "8.0", "")
 			recordAncestor(t, st, repoID, dumpKey.Fingerprint(), d, nil)
 			return d, map[string]store.InputVector{ancestorMigrations: {{Path: "migrations/001.php", Hash: "h1"}}}
 		},
-		run: func(ctx context.Context, d config.DatabaseConfig, st *store.Store, repoID, wtID int64,
+		run: func(ctx context.Context, d config.StoreConfig, st *store.Store, repoID, wtID int64,
 			key snapshot.Key, inputs map[string]store.InputVector, f *fakeMySQLOps, worktree string,
 		) (Outcome, bool, error) {
 			return tryDumpOnlyBuild(ctx, &config.Config{}, d, template.Context{}, worktree, st, repoID, wtID,

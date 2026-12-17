@@ -20,8 +20,8 @@ func checkSnapshots(ctx context.Context, repoRoot string, cmds Commands) Result 
 	if err != nil {
 		return Result{Name: snapshotsCheck, Status: StatusSkip, Detail: "config not loadable: " + err.Error()}
 	}
-	if len(cfg.Databases) == 0 {
-		return Result{Name: snapshotsCheck, Status: StatusSkip, Detail: "no databases configured"}
+	if len(cfg.Stores) == 0 {
+		return Result{Name: snapshotsCheck, Status: StatusSkip, Detail: "no stores configured"}
 	}
 	st, err := openStore(ctx)
 	if err != nil {

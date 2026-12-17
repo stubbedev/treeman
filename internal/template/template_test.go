@@ -54,6 +54,30 @@ func TestNTokenRequiredWhenUsed(t *testing.T) {
 	}
 }
 
+func TestNameTokenRendersTheStoreName(t *testing.T) {
+	_, err := Render("{name}_test_{n}", ctx().WithN(1))
+	var re *RenderError
+	if !errors.As(err, &re) || re.UnknownKey != "name" {
+		t.Errorf("{name} without WithName: want an unknown-key error, got %v", err)
+	}
+	got, err := Render("{name}_test_{n}", ctx().WithName("app_testing_proj_1234").WithN(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "app_testing_proj_1234_test_2" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestValidateNameFollowsTheScope(t *testing.T) {
+	if err := Validate("{name}_test_{n}", Scope{AllowN: true}); err == nil {
+		t.Error("{name} outside AllowName: want an error")
+	}
+	if err := Validate("{name}_test_{n}", Scope{AllowN: true, AllowName: true}); err != nil {
+		t.Errorf("{name} with AllowName: %v", err)
+	}
+}
+
 func TestPortTokensRenderFromMap(t *testing.T) {
 	c := ctx().WithPorts(map[string]uint16{"octane": 8042, "webpack": 3042})
 	got, err := Render("http://app.test:{port_octane}/assets:{port_webpack}", c)

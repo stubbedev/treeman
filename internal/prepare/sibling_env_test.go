@@ -13,7 +13,7 @@ import (
 
 // TestRunStepEnvResolvesSiblingPerContext: a step that migrates a sibling
 // engine too must point that engine at the sibling's namespace in the
-// current context — the main-worktree overlay name on main, the slugged
+// current context — the store's main name on main, the slugged
 // name on a linked worktree — never the dev namespace the `.env`
 // fallback would reach (#132).
 func TestRunStepEnvResolvesSiblingPerContext(t *testing.T) {
@@ -23,7 +23,7 @@ func TestRunStepEnvResolvesSiblingPerContext(t *testing.T) {
 		want string
 	}{
 		{name: "linked worktree", want: "data/logs_testing_wtslug.db"},
-		{name: "main worktree overlay", main: true, want: "data/logs_testing.db"},
+		{name: "main worktree", main: true, want: "data/logs_testing.db"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -47,31 +47,29 @@ func TestRunStepEnvResolvesSiblingPerContext(t *testing.T) {
 			}
 			got := filepath.Join(wt, "sibling.out")
 			cfg := &config.Config{
-				Databases: []config.DatabaseConfig{
-					{
-						Engine:       "sqlite",
-						NameTemplate: "data/app_testing_{slug}.db",
+				Stores: map[string]config.StoreConfig{
+					"app": {
+						Engine: "sqlite",
+						Name:   "data/app_testing_{slug}.db",
 						Migrate: &config.Step{
 							Run: `printf %s "$LOGS_DB" > ` + got + ` && touch "$TREEMAN_TARGET_DB"`,
 							Env: map[string]string{"LOGS_DB": "{db:1}"},
 						},
 					},
-					{
-						Engine:       "sqlite",
-						NameTemplate: "data/logs_testing_{slug}.db",
-						Migrate:      &config.Step{Run: `touch "$TREEMAN_TARGET_DB"`},
+					"logs": {
+						Engine:  "sqlite",
+						Name:    "data/logs_testing_{slug}.db",
+						Main:    "data/logs_testing.db",
+						Migrate: &config.Step{Run: `touch "$TREEMAN_TARGET_DB"`},
 					},
 				},
-				MainWorktree: config.MainWorktreeConfig{
-					Enabled:   true,
-					Databases: []config.DatabaseOverlay{{}, {NameTemplate: "data/logs_testing.db"}},
-				},
+				MainWorktree: config.MainWorktreeConfig{Enabled: true},
 			}
 			if err := cfg.Validate(); err != nil {
 				t.Fatal(err)
 			}
 			if c.main {
-				config.ApplyMainWorktreeOverlay(cfg)
+				*cfg = cfg.ForMain()
 			}
 
 			if _, err := Run(ctx, cfg, wt, slug.Slug{Value: "wtslug", Source: slug.SourceTicket}, st, repoID, wtID, nil); err != nil {

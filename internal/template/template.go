@@ -1,6 +1,6 @@
 // Package template renders the `{key}` placeholders used by
-// `.treeman.yaml`'s patches `set:` map, database `name_template:`
-// / `key_prefix:` strings, and `migrate.env:` / `seed.env:` value
+// `.treeman.yaml`'s patches `set:` map, store `name:` / `main:` /
+// `workers.name:` strings, and `migrate.env:` / `seed.env:` value
 // templates.
 //
 // Known keys:
@@ -11,12 +11,15 @@
 //	                     connections.redis db_min..db_max window
 //	                     (default 6..15)
 //	{slug_redis_cache}  — same window, distinct from queue
-//	{n}                 — paratest replica index (only valid when
+//	{n}                 — test worker index (only valid when
 //	                     `.WithN()` was used on the context)
+//	{name}              — the store's rendered name, inside its
+//	                     `workers.name` (only valid when `.WithName()`
+//	                     was used on the context)
 //	{target_db}         — resolved per-run database name / key prefix
 //	                     (only valid when `.WithTargetDB()` was used —
 //	                     i.e. inside `migrate.env:` / `seed.env:` values
-//	                     after `name_template` / `key_prefix` rendered)
+//	                     after the store `name` rendered)
 //	{port_<name>}       — per-worktree port for the slot named `<name>`
 //	                     declared in the top-level `ports:` block. Only
 //	                     valid when `.WithPorts()` populated the context.
@@ -24,12 +27,12 @@
 //	{target_port}       — port of the server the step runs against
 //	                     (both only valid when `.WithTargetServer()` was
 //	                     used, i.e. inside a MySQL database's step env)
-//	{db:<index>}        — the rendered namespace of `databases[<index>]`
-//	                     in the current context (main-worktree overlay
-//	                     applied). Only valid when `.WithDBs()` populated
-//	                     the context: step env values and patches.
-//	{db_host:<index>}   — host of the server holding `databases[<index>]`
-//	{db_port:<index>}   — port of the server holding `databases[<index>]`
+//	{db:<index>}        — the rendered namespace of the <index>th store
+//	                     (stores in id order) in the current context.
+//	                     Only valid when `.WithDBs()` populated the
+//	                     context: step env values and patches.
+//	{db_host:<index>}   — host of the server holding the <index>th store
+//	{db_port:<index>}   — port of the server holding the <index>th store
 //	                     (both only for a MySQL database; an ephemeral
 //	                     server replaces the configured one while it
 //	                     serves the worktree)
@@ -56,6 +59,8 @@ type Context struct {
 	RedisDBRange slug.RedisDBRange
 	N            int // valid only when HasN is true
 	HasN         bool
+	Name         string // valid only when HasName is true
+	HasName      bool
 	TargetDB     string // valid only when HasTargetDB is true
 	HasTargetDB  bool
 	TargetServer *Server // nil outside a step that targets a network server
@@ -66,8 +71,8 @@ type Context struct {
 	// token against an empty map returns RenderError.UnknownKey.
 	Ports map[string]uint16
 	// DBs holds the rendered namespace (database name, key prefix or
-	// file path) of every `databases[]` entry in this context,
-	// index-aligned with the config. Tokens of the form `{db:<index>}`
+	// file path) of every store in this context,
+	// in StoreIDs order. Tokens of the form `{db:<index>}`
 	// resolve to DBs[index], so a step that migrates several engines at
 	// once can point each sibling connection at its own per-context
 	// namespace instead of the worktree's `.env` (#132).
@@ -80,7 +85,7 @@ type Server struct {
 	Port uint16
 }
 
-// DB is one `databases[]` entry as the context sees it: its rendered
+// DB is one store as the context sees it: its rendered
 // namespace and, for a network engine, the server that holds it.
 type DB struct {
 	Name   string
@@ -105,10 +110,18 @@ func (c Context) WithN(n int) Context {
 	return c
 }
 
+// WithName returns a copy whose `{name}` resolves to the store's
+// rendered name, for its workers' name template.
+func (c Context) WithName(name string) Context {
+	c.Name = name
+	c.HasName = true
+	return c
+}
+
 // WithTargetDB returns a copy with the resolved per-run database
 // name / key prefix set. Used by the migration runner so
 // `migrate.env:` / `seed.env:` values can reference `{target_db}`
-// after `name_template` / `key_prefix` already rendered.
+// after the store `name` already rendered.
 func (c Context) WithTargetDB(db string) Context {
 	c.TargetDB = db
 	c.HasTargetDB = true
@@ -136,7 +149,7 @@ func (c Context) WithPorts(ports map[string]uint16) Context {
 }
 
 // WithDBs returns a copy with the per-context namespaces of every
-// `databases[]` entry set, index-aligned with the config.
+// store set, in StoreIDs order.
 func (c Context) WithDBs(dbs []DB) Context {
 	c.DBs = slices.Clone(dbs)
 	return c
@@ -225,17 +238,18 @@ func renderWith(tmpl string, lookup func(key string) (string, bool)) (string, er
 	return b.String(), nil
 }
 
-// Scope enables optional keys at validation time. `name_template` /
-// `key_prefix` strings render before the per-run DB name exists, so
+// Scope enables optional keys at validation time. Store `name`
+// strings render before the per-run DB name exists, so
 // `{target_db}` is illegal there; `migrate.env:` / `seed.env:`
 // values render after, so it's legal. `{n}` is only valid in
 // templates the paratest fan-out renders per replica. AllowedPorts
 // lists the slot names that `{port_<name>}` tokens may reference;
 // nil means "no port tokens allowed in this scope". DBCount is the
-// number of `databases[]` entries `{db:<index>}` may reference; 0
+// number of stores `{db:<index>}` may reference; 0
 // means "no db tokens allowed in this scope".
 type Scope struct {
 	AllowN            bool
+	AllowName         bool
 	AllowTargetDB     bool
 	AllowTargetServer bool
 	AllowedPorts      []string
@@ -253,6 +267,9 @@ func Validate(tmpl string, sc Scope) error {
 	ctx := FromSlug(slug.Slug{Value: "x"}, slug.DefaultRedisDBRange())
 	if sc.AllowN {
 		ctx = ctx.WithN(0)
+	}
+	if sc.AllowName {
+		ctx = ctx.WithName("x")
 	}
 	if sc.AllowTargetDB {
 		ctx = ctx.WithTargetDB("x")
@@ -296,6 +313,11 @@ func lookup(key string, ctx Context) (string, bool) {
 			return "", false
 		}
 		return strconv.Itoa(ctx.N), true
+	case "name":
+		if !ctx.HasName {
+			return "", false
+		}
+		return ctx.Name, true
 	case "target_db":
 		if !ctx.HasTargetDB {
 			return "", false
@@ -350,7 +372,7 @@ func lookupServer(key string, dbs []DB) (string, bool) {
 }
 
 // lookupDB resolves the `<index>` of a `{db:<index>}` token. Only a
-// plain decimal index inside the declared databases resolves; signs,
+// plain decimal index inside the declared stores resolves; signs,
 // spaces and out-of-range indices are unknown keys.
 func lookupDB(idx string, dbs []DB) (DB, bool) {
 	if idx == "" || strings.Trim(idx, "0123456789") != "" {

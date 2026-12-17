@@ -60,10 +60,10 @@ func TestConcurrentStagedRestoresFromSeparateDrivers(t *testing.T) {
 	}
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Mysql: &conn},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "treeman_stage_{slug}",
-			Dump:         config.DumpList{{Path: "stage.sql"}},
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "treeman_stage_{slug}",
+			Dump:   config.DumpList{{Path: "stage.sql"}},
 		}},
 	}
 	env := harness.NewEnv(t, wt)

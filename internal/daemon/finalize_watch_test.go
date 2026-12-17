@@ -33,7 +33,7 @@ func newWatchWorktree(t *testing.T, migrate string) (st *State, repo, wt string)
 	t.Helper()
 	return newWatchWorktreeWithConfig(
 		t,
-		"auto_fetch:\n  enabled: false\ndatabases:\n  - engine: sqlite\n    name_template: data/{slug}.db\n    migrate:\n      run: "+migrate+"\n",
+		"auto_fetch:\n  enabled: false\nstores:\n  app:\n    engine: sqlite\n    name: data/{slug}.db\n    migrate:\n      run: "+migrate+"\n",
 	)
 }
 
@@ -91,7 +91,7 @@ func writeRepoConfig(t *testing.T, repo, cfg string) {
 
 func TestWatchRePrepareMarksWorktreePreparingThenReady(t *testing.T) {
 	st, repo, wt := newWatchWorktree(t, "'mkdir -p data && touch \"$TREEMAN_TARGET_DB\"'")
-	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, 0, nil); err != nil {
+	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, "app", nil); err != nil {
 		t.Fatal(err)
 	}
 	evs := watchLifecycleEvents(t, st, wt)
@@ -105,7 +105,7 @@ func TestWatchRePrepareMarksWorktreePreparingThenReady(t *testing.T) {
 
 func TestWatchRePrepareFailureLeavesWorktreeInError(t *testing.T) {
 	st, repo, wt := newWatchWorktree(t, "'exit 1'")
-	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, 0, nil); err == nil {
+	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, "app", nil); err == nil {
 		t.Fatal("a failed migrate must fail the watch re-prepare")
 	}
 	evs := watchLifecycleEvents(t, st, wt)
@@ -137,27 +137,27 @@ func TestWatchRunOptionsPrepareEveryEngineUnlessWorktreeIsReady(t *testing.T) {
 	}
 	prepared := func(opts prepare.RunOptions) []string {
 		var out []string
-		for i, e := range engines {
-			if opts.Includes(i) {
+		for _, e := range engines {
+			if opts.Includes(e) {
 				out = append(out, e)
 			}
 		}
 		return out
 	}
-	for matched, engine := range engines {
+	for _, engine := range engines {
 		for _, p := range notReady {
-			if got := prepared(watchRunOptions(p.ev, matched, len(engines), prepare.RunOptions{})); !slices.Equal(got, engines) {
+			if got := prepared(watchRunOptions(p.ev, engine, prepare.RunOptions{})); !slices.Equal(got, engines) {
 				t.Errorf("%s worktree, %s input changed: prepared %v, want every engine %v", p.name, engine, got, engines)
 			}
 		}
 		for _, p := range ready {
-			if got := prepared(watchRunOptions(p.ev, matched, len(engines), prepare.RunOptions{})); !slices.Equal(got, []string{engine}) {
+			if got := prepared(watchRunOptions(p.ev, engine, prepare.RunOptions{})); !slices.Equal(got, []string{engine}) {
 				t.Errorf("%s worktree, %s input changed: prepared %v, want only %s", p.name, engine, got, engine)
 			}
 		}
 	}
 	for _, p := range ready {
-		if got := prepared(watchRunOptions(p.ev, -1, len(engines), prepare.RunOptions{})); !slices.Equal(got, engines) {
+		if got := prepared(watchRunOptions(p.ev, "", prepare.RunOptions{})); !slices.Equal(got, engines) {
 			t.Errorf("top-level input changed: prepared %v, want every engine %v", got, engines)
 		}
 	}
@@ -165,9 +165,9 @@ func TestWatchRunOptionsPrepareEveryEngineUnlessWorktreeIsReady(t *testing.T) {
 
 const twoSQLiteDatabases = "auto_fetch:\n  enabled: false\n" +
 	"hooks:\n  create-before-engines:\n    - run: %s\n" +
-	"databases:\n" +
-	"  - engine: sqlite\n    name_template: data/a_{slug}.db\n    migrate:\n      run: 'mkdir -p data && touch \"$TREEMAN_TARGET_DB\" migrated_a'\n" +
-	"  - engine: sqlite\n    name_template: data/b_{slug}.db\n    migrate:\n      run: %s\n"
+	"stores:\n" +
+	"  a:\n    engine: sqlite\n    name: data/a_{slug}.db\n    migrate:\n      run: 'mkdir -p data && touch \"$TREEMAN_TARGET_DB\" migrated_a'\n" +
+	"  b:\n    engine: sqlite\n    name: data/b_{slug}.db\n    migrate:\n      run: %s\n"
 
 const migrateB = "'mkdir -p data && touch \"$TREEMAN_TARGET_DB\" migrated_b'"
 
@@ -178,7 +178,7 @@ func TestWatchRePrepareAfterEngineFailurePreparesEveryDatabase(t *testing.T) {
 	}
 	writeRepoConfig(t, repo, fmt.Sprintf(twoSQLiteDatabases, "'true'", migrateB))
 
-	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, 0, nil); err != nil {
+	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, "a", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(wt, "migrated_b")); err != nil {
@@ -199,7 +199,7 @@ func TestWatchRePrepareAfterSetupFailureKeepsWorktreeFailed(t *testing.T) {
 		t.Fatalf("a create-before-engines failure must be recorded as failing before the engines, got %+v", before[0])
 	}
 
-	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, 0, nil); err != nil {
+	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, "a", nil); err != nil {
 		t.Fatal(err)
 	}
 	if after := watchLifecycleEvents(t, st, wt); len(after) != len(before) || after[0].ID != before[0].ID {

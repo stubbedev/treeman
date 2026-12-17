@@ -38,13 +38,13 @@ moves the registration. A worktree whose registration was dropped and
 created anew can take its old slug back with
 `treeman worktree register --slug <old slug> <path>`.
 
-Config fields such as `name_template` reference the slug through
+Config fields such as a store's `name` reference the slug through
 [template tokens](configuration.md#templated-names):
 `myapp_testing_{slug}` becomes `myapp_testing_proj_123_33a85ab4`.
 
 ## Namespaces per engine
 
-Each `databases:` entry gets its own namespace per worktree. treeman
+Each store under `stores:` gets its own namespace per worktree. treeman
 talks to the engines over their wire protocols (Go `database/sql`, the
 official MongoDB, Redis and Elasticsearch SDKs); it never shells out to
 `mysql`, `psql`, `mongosh` or `redis-cli`.
@@ -61,7 +61,7 @@ official MongoDB, Redis and Elasticsearch SDKs); it never shells out to
 
 ## The prepare pipeline
 
-`prepare` brings a worktree's databases up to date. For each entry:
+`prepare` brings a worktree's stores up to date. For each store:
 
 1. **ensure**: create the namespace if it is missing.
 2. **dump**: load the configured seed dump.
@@ -110,7 +110,7 @@ Deletion mirrors it: `delete-before-engines` hooks, database drops,
 has nothing to undo, so its delete is the checkout removal alone: no
 hook, no engine connection, no lifecycle slot. `checkout` hooks
 fire on a branch switch, once the finalize it re-runs has restored the
-new branch's branch_scoped data; `reset-after-engines` hooks fire after
+new branch's per-branch data; `reset-after-engines` hooks fire after
 `treeman db reset` has re-seeded; `file-change` hooks fire when a
 watched input changes. Actions in one hook list run in parallel.
 
@@ -164,5 +164,5 @@ See [configuration](configuration.md).
 By default the repository's own checkout is not managed. With
 `main_worktree.enabled: true` (or `treeman main enable`), it joins the
 same lifecycle: each branch checked out at the repo root gets its own
-databases under a `main_<branch>_<tag>` slug, and the hooks fire there
-too. See [main worktree](configuration.md#main-worktree).
+databases under a `main_<branch>_<tag>` slug, or under the store's
+`main` name, and the hooks fire there too. See [main worktree](configuration.md#main-worktree).

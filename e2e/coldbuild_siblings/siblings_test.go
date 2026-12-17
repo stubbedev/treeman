@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package coldbuild_siblings_e2e proves that running prepare in the
-// main worktree (with a main_worktree overlay that rebinds source
+// main worktree (with stores whose `main` rebinds source
 // names to bare values) does NOT wipe a sibling linked worktree's
 // `<source>_<slug>` databases / per-test clones. This is the
 // production incident regression test: pre-fix, the cold-build
@@ -179,7 +179,7 @@ func TestSiblingWorktreeDBsSurviveMainWtColdBuild(t *testing.T) {
 	}
 
 	// Now run prepare for the MAIN worktree with the main_worktree
-	// overlay applied. Overlay rebinds the source name to a bare
+	// `main` applied. `main` rebinds the source name to a bare
 	// `sibling_e2e` / `sibling_mongo` — under the pre-fix code this
 	// is the call that wiped every sibling DB sharing the prefix.
 	mainCfg := mainConfig()
@@ -229,7 +229,7 @@ func TestSiblingWorktreeDBsSurviveMainWtColdBuild(t *testing.T) {
 // path, which TestSiblingWorktreeDBsSurviveMainWtColdBuild deliberately
 // skips by clearing snapshot rows. The main worktree shares the sibling's
 // content-only fingerprint, so its prepare CACHE HITS the sibling's
-// template and restores it into the bare overlay prefix `chk_`. That
+// template and restores it into the bare `main` prefix `chk_`. That
 // restore drops `chk_*` first — a prefix of the sibling's `chk_<slug>_*`
 // indices — so without the sibling filter it wipes the sibling's live
 // data. A populating seed is required so the cached template is non-empty
@@ -296,15 +296,15 @@ func TestSiblingESIndicesSurviveMainWtCacheHit(t *testing.T) {
 		t.Fatalf("sibling es indices didn't materialise (want seeded+canary): %v", sibBefore)
 	}
 
-	// Main prepare with the bare overlay prefix. Do NOT clear snapshots → it
+	// Main prepare with the bare `main` prefix. Do NOT clear snapshots → it
 	// cache-hits the sibling template and restores into bare `chk_`.
-	mainCfg := cacheHitESConfig()
-	mainCfg.MainWorktree = config.MainWorktreeConfig{
-		Enabled:   true,
-		Databases: []config.DatabaseOverlay{{KeyPrefix: "chk_"}},
-	}
-	config.ApplyMainWorktreeOverlay(mainCfg)
-	mainOuts, err := prepare.Run(ctx, mainCfg, mainPath, mainSlug, st, repoID, mainWtID, nil)
+	base := cacheHitESConfig()
+	base.MainWorktree = config.MainWorktreeConfig{Enabled: true}
+	es := base.Stores["elasticsearch"]
+	es.Main = "chk_"
+	base.Stores["elasticsearch"] = es
+	mainCfg := base.ForMain()
+	mainOuts, err := prepare.Run(ctx, &mainCfg, mainPath, mainSlug, st, repoID, mainWtID, nil)
 	if err != nil {
 		t.Fatalf("main prepare: %v", err)
 	}
@@ -330,9 +330,9 @@ func cacheHitESConfig() *config.Config {
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: esURL},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:    "elasticsearch",
-			KeyPrefix: "chk_{slug}_",
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch",
+			Name:   "chk_{slug}_",
 			Seed: &config.Step{
 				Run: `curl -sf -X PUT "` + esURL + `/${ESP}seeded/_doc/1?refresh=true" -H 'Content-Type: application/json' -d '{"v":"x"}'`,
 				Env: map[string]string{"ESP": "{target_db}"},
@@ -361,69 +361,66 @@ func siblingConfig() *config.Config {
 			Redis:         &config.RedisConn{URL: redisURL},
 			Elasticsearch: &config.EsConn{URL: esURL},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mysql",
-				NameTemplate: "sibling_e2e_{slug}",
-				TestClones: &config.TestClonesSpec{
-					Clones:       clones,
-					NameTemplate: "sibling_e2e_{slug}_test_{n}",
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine: "mysql",
+				Name:   "sibling_e2e_{slug}",
+				Workers: &config.WorkersSpec{
+					Count: clones,
+					Name:  config.DefaultWorkersName,
 				},
 			},
-			{
+			"mongodb": {
 				// No Seed: mongo cold-build is still exercised
 				// (DropDatabase + snapshot), but no per-prepare data
 				// write. The sibling mongo DB is materialised
 				// directly by the test via mustInsertMongoMarker.
-				Engine:       "mongodb",
-				NameTemplate: "sibling_mongo_{slug}",
+				Engine: "mongodb",
+				Name:   "sibling_mongo_{slug}",
 			},
-			{
+			"redis": {
 				// Redis is prefix-scoped: cold-build's pre-drop
 				// previously used the bare DropPrefix which would
 				// reap every sibling worktree's `<prefix>_<slug>_*`
-				// keys under main-wt overlay. Now uses
+				// keys under a bare `main` name. Now uses
 				// DropPrefixFiltered with the slug-anchored keep
 				// predicate.
-				Engine:    "redis",
-				KeyPrefix: "sibling_redis_{slug}_",
+				Engine: "redis",
+				Name:   "sibling_redis_{slug}_",
 			},
-			{
+			"elasticsearch": {
 				// Elasticsearch indices: cold-build previously used
 				// DropMatching on the bare prefix, nuking every
 				// sibling's `<prefix>_<slug>_*` indices. Now uses
 				// DropMatchingFiltered with the same slug-anchored
 				// predicate.
-				Engine:    "elasticsearch",
-				KeyPrefix: "sibling_kho_{slug}_",
+				Engine: "elasticsearch",
+				Name:   "sibling_kho_{slug}_",
 			},
 		},
 	}
 }
 
 func mainConfig() *config.Config {
-	// Same base; overlay rebinds all four to bare names (no {slug}).
+	// Same base; `main` rebinds all four to bare names (no {slug}), and
+	// the mysql workers follow it as sibling_e2e_test_<n>.
 	cfg := siblingConfig()
-	cfg.MainWorktree = config.MainWorktreeConfig{
-		Enabled: true,
-		Databases: []config.DatabaseOverlay{
-			{
-				NameTemplate: "sibling_e2e",
-				TestClones: &config.TestClonesSpec{
-					Clones:       config.ClonesSetting{Fixed: 2},
-					NameTemplate: "sibling_e2e_test_{n}",
-				},
-			},
-			{NameTemplate: "sibling_mongo"},
-			{KeyPrefix: "sibling_redis_"},
-			{KeyPrefix: "sibling_kho_"},
-		},
+	cfg.MainWorktree = config.MainWorktreeConfig{Enabled: true}
+	for id, main := range map[string]string{
+		"mysql":         "sibling_e2e",
+		"mongodb":       "sibling_mongo",
+		"redis":         "sibling_redis_",
+		"elasticsearch": "sibling_kho_",
+	} {
+		s := cfg.Stores[id]
+		s.Main = main
+		cfg.Stores[id] = s
 	}
-	// prepare.Run respects the overlay only when the caller has
-	// applied it; finalize.go does this for main-wt finalizes. We
+	// prepare.Run sees the main worktree's names only through
+	// Config.ForMain; finalize.go applies it for main-wt finalizes. We
 	// invoke prepare.Run directly so apply explicitly.
-	config.ApplyMainWorktreeOverlay(cfg)
-	return cfg
+	main := cfg.ForMain()
+	return &main
 }
 
 func outcomeFor(t *testing.T, outs []prepare.Outcome, engine string) prepare.Outcome {

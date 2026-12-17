@@ -74,8 +74,8 @@ func TestDropOwnedDropsTheRecordedClonesByExactName(t *testing.T) {
 		"app_kon_1", "app_kon_1_test_1", "app_kon_1_test_2", "app_kon_1_test_9",
 		"app_kon_1_test_x", "app_kon_12", "app_kon_12_test_1",
 	)
-	d := config.DatabaseConfig{Engine: "mysql", TestClones: &config.TestClonesSpec{
-		NameTemplate: "app_{slug}_test_{n}", Clones: config.ClonesSetting{Fixed: 2},
+	d := config.StoreConfig{Engine: "mysql", Workers: &config.WorkersSpec{
+		Name: "app_{slug}_test_{n}", Count: config.ClonesSetting{Fixed: 2},
 	}}
 	tplCtx := template.FromSlug(slug.Slug{Value: "kon_1"}, slug.DefaultRedisDBRange())
 	if _, err := ownCloneNames(ctx, st, d, "app_kon_1", tplCtx, t.TempDir()); err != nil {
@@ -186,7 +186,7 @@ func TestLegacyCloneNamesMatchOnlyTheClonePattern(t *testing.T) {
 	)
 	tplCtx := template.FromSlug(slug.ForMain("/repo", "main"), slug.DefaultRedisDBRange())
 	got, err := legacyCloneNames(context.Background(), srv, "app_testing",
-		&config.TestClonesSpec{NameTemplate: "app_testing_test_{n}"}, tplCtx)
+		&config.WorkersSpec{Name: "app_testing_test_{n}"}, tplCtx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,22 +215,19 @@ func TestAdoptLegacyTestClonesRecordsTheMainWorktreesPerBranchClones(t *testing.
 	}
 	other := slug.ForMain(repo, "feature/x").Value
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "app_{slug}",
-			TestClones:   &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 2}, NameTemplate: "app_{slug}_test_{n}"},
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine:  "mysql",
+			Name:    "app_{slug}",
+			Main:    "m_{slug}",
+			Workers: &config.WorkersSpec{Count: config.ClonesSetting{Fixed: 2}, Name: config.DefaultWorkersName},
 		}},
-		MainWorktree: config.MainWorktreeConfig{Databases: []config.DatabaseOverlay{{
-			NameTemplate: "m_{slug}",
-			TestClones:   &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 2}, NameTemplate: "m_{slug}_t{n}"},
-		}}},
 	}
 	cfg.Connections.Mysql = &config.MysqlConn{Host: "127.0.0.1", Port: 3306}
 	srv := newServer(
 		"app_kon_1", "app_kon_1_test_1",
-		"m_"+current.Value, "m_"+current.Value+"_t1", "m_"+current.Value+"_t2",
-		"m_"+other, "m_"+other+"_t1",
-		"m_gone_t1",
+		"m_"+current.Value, "m_"+current.Value+"_test_1", "m_"+current.Value+"_test_2",
+		"m_"+other, "m_"+other+"_test_1",
+		"m_gone_test_1",
 	)
 	connect := func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error) {
 		return srv, true, nil
@@ -245,8 +242,8 @@ func TestAdoptLegacyTestClonesRecordsTheMainWorktreesPerBranchClones(t *testing.
 	}
 	for source, want := range map[string][]string{
 		"app_kon_1":          {"app_kon_1_test_1"},
-		"m_" + current.Value: {"m_" + current.Value + "_t1", "m_" + current.Value + "_t2"},
-		"m_" + other:         {"m_" + other + "_t1"},
+		"m_" + current.Value: {"m_" + current.Value + "_test_1", "m_" + current.Value + "_test_2"},
+		"m_" + other:         {"m_" + other + "_test_1"},
 	} {
 		owner := store.CloneOwner{Engine: engine.FamilyMySQL, Source: source}
 		if got, err := st.ListTestClones(ctx, owner, "", clonePageSize); err != nil || !slices.Equal(got, want) {
@@ -256,11 +253,11 @@ func TestAdoptLegacyTestClonesRecordsTheMainWorktreesPerBranchClones(t *testing.
 }
 
 func TestTeardownTargetRefusesEmptyName(t *testing.T) {
-	d := config.DatabaseConfig{Engine: "elasticsearch", NameTemplate: "unused_{slug}"}
+	d := config.StoreConfig{Engine: "elasticsearch", Name: ""}
 	_, err := teardownTarget(&config.Config{}, "", d, engine.FamilyES,
 		template.FromSlug(slug.Slug{Value: "s_00000000"}, slug.DefaultRedisDBRange()))
 	if err == nil || !strings.Contains(err.Error(), "renders empty") {
-		t.Fatalf("empty key_prefix must be refused, got %v", err)
+		t.Fatalf("an empty name must be refused, got %v", err)
 	}
 }
 
@@ -292,7 +289,7 @@ type endpointConn struct {
 func (endpointConn) Endpoint() (string, uint16) { return "localhost", 3306 }
 
 func TestTeardownDropsShareTheServersCloneSlots(t *testing.T) {
-	d := config.DatabaseConfig{Engine: "mysql"}
+	d := config.StoreConfig{Engine: "mysql"}
 	slots := NewCloneSlots()
 	server := slots.server(newServerKey(engine.FamilyMySQL, "127.0.0.1", 3306))
 	limit := fanoutBudget{}.serverLimit(d.Fanout, d.Engine)
@@ -317,7 +314,7 @@ func TestTeardownDropsShareTheServersCloneSlots(t *testing.T) {
 
 func TestTeardownDropsWithoutAnEndpointAreAdmittedAtOnce(t *testing.T) {
 	slots := NewCloneSlots()
-	admit := teardownAdmission(slots, newServer(), engine.FamilyMongo, config.DatabaseConfig{Engine: "mongodb"})
+	admit := teardownAdmission(slots, newServer(), engine.FamilyMongo, config.StoreConfig{Engine: "mongodb"})
 	release, err := admit(t.Context())
 	if err != nil {
 		t.Fatal(err)

@@ -73,10 +73,10 @@ INSERT INTO widgets (name) VALUES ('alpha'), ('beta'), ('gamma');`), 0o644); err
 				User: "postgres", Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "postgres",
-				NameTemplate: "tm_gm_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres",
+				Name:   "tm_gm_{slug}",
 				Migrate: &config.Step{
 					Run: migratePath + ` -path db/migrations -database "postgres://postgres:pgpw@127.0.0.1:15442/${DB_NAME}?sslmode=disable" up`,
 					Env: map[string]string{

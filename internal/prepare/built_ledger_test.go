@@ -43,7 +43,7 @@ func TestBuiltLedgerReadsDumpBatches(t *testing.T) {
 	a := "database/migrations/2024_01_01_a.php"
 	b := "database/migrations/2024_02_01_b.php"
 	inputs := map[string]store.InputVector{"database/migrations/*.php": {{Path: a}, {Path: b}}}
-	withDump := config.DatabaseConfig{Engine: "mysql", Dump: config.DumpList{{Path: "dump.sql"}}}
+	withDump := config.StoreConfig{Engine: "mysql", Dump: config.DumpList{{Path: "dump.sql"}}}
 	laravelTable := func(ctx context.Context, db string, tb framework.BatchTable) (map[string]int, bool, error) {
 		if db != "src" {
 			t.Errorf("read batches of %q, want the source database", db)
@@ -59,11 +59,11 @@ func TestBuiltLedgerReadsDumpBatches(t *testing.T) {
 
 	cases := []struct {
 		name string
-		d    config.DatabaseConfig
+		d    config.StoreConfig
 		read batchReader
 		want map[string]int
 	}{
-		{name: "no dump", d: config.DatabaseConfig{Engine: "mysql"}, read: laravelTable, want: map[string]int{a: 0, b: 0}},
+		{name: "no dump", d: config.StoreConfig{Engine: "mysql"}, read: laravelTable, want: map[string]int{a: 0, b: 0}},
 		{name: "engine without batch tables", d: withDump, read: nil, want: map[string]int{a: 0, b: 0}},
 		{name: "dump without a batch table", d: withDump, read: noTable, want: map[string]int{a: 0, b: 0}},
 		{name: "dump with a batch table", d: withDump, read: laravelTable, want: map[string]int{a: 3, b: 1}},

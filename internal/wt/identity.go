@@ -86,7 +86,7 @@ func PlanIdentity(
 		}
 	}
 	if isMain {
-		config.ApplyMainWorktreeOverlay(cfg)
+		*cfg = cfg.ForMain()
 		return Identity{Slug: slug.ForMain(wtPath, branch), Branch: branch, IsMain: true}, nil
 	}
 	sl, err := RegisteredSlug(ctx, st, wtPath)

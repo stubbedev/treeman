@@ -520,7 +520,7 @@ func teardownSetUpOrphan(ctx context.Context, st *State, o orphanTeardown) error
 		return err
 	}
 
-	if len(cfg.Databases) > 0 {
+	if len(cfg.Stores) > 0 {
 		// Inline drop so delete-after-engines actions observe a
 		// fully-dropped state. The lifecycle goroutine already runs
 		// detached from the originating fsnotify event, so the cost

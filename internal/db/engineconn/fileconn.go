@@ -24,7 +24,7 @@ import (
 
 // errRelativeName is returned for any non-absolute database path.
 var errRelativeName = errors.New(
-	"file engine: database path must be absolute (prepare/teardown resolve rendered name_templates onto the family base)")
+	"file engine: database path must be absolute (prepare/teardown resolve rendered store names onto the family base)")
 
 func absName(name string) (string, error) {
 	if !filepath.IsAbs(name) {

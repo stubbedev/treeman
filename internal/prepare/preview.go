@@ -2,23 +2,26 @@ package prepare
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/stubbedev/treeman/internal/config"
+	"github.com/stubbedev/treeman/internal/engine"
 	"github.com/stubbedev/treeman/internal/gitenv"
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/template"
 )
 
-// PlanEntry is one databases[] entry's teardown/reset preview: the
+// PlanEntry is one store's teardown/reset preview: the
 // namespaces that would be removed, rendered WITHOUT touching any
 // engine (#60). Drives `wt delete --dry-run` and `db reset --dry-run`.
 type PlanEntry struct {
+	Store  string   `json:"store"`
 	Engine string   `json:"engine"`
 	Kind   string   `json:"kind"` // template | branch_scoped | prefix
 	Names  []string `json:"names"`
 }
 
-// PreviewTeardown renders every cfg.Databases entry's drop targets for
+// PreviewTeardown renders every store's drop targets for
 // `worktreePath` the way TeardownDatabases / ResetBranchScoped would
 // compute them — pure name math, no engine connections. `slugValue` is
 // the worktree's registered slug ({slug} in templates); pass "" to
@@ -30,14 +33,15 @@ func PreviewTeardown(cfg *config.Config, repoRoot, worktreePath, slugValue, curr
 		slugValue = slug.For(worktreePath, "").Value
 	}
 	tplCtx := template.FromSlug(slug.Slug{Value: slugValue, Source: slug.SourceTicket}, cfg.RedisDBRange())
-	out := make([]PlanEntry, 0, len(cfg.Databases))
-	for _, d := range cfg.Databases {
-		if d.BranchScoped {
+	out := make([]PlanEntry, 0, len(cfg.Stores))
+	for _, id := range cfg.StoreIDs() {
+		d := cfg.Stores[id]
+		if d.Per == config.PerBranch {
 			scope, eng, ok := branchScopeFor(d.Engine)
 			if !ok {
 				continue
 			}
-			active, err := activeNamespace(d, scope, slugValue, cfg.RedisDBRange())
+			active, err := activeNamespace(d, slugValue, cfg.RedisDBRange())
 			if err != nil {
 				return nil, err
 			}
@@ -48,37 +52,31 @@ func PreviewTeardown(cfg *config.Config, repoRoot, worktreePath, slugValue, curr
 				be := &branchEngine{scope: scope, engine: eng}
 				names = append(names, be.durable(active, currentBranch))
 			}
-			out = append(out, PlanEntry{Engine: d.Engine, Kind: "branch_scoped", Names: names})
+			out = append(out, PlanEntry{Store: id, Engine: d.Engine, Kind: "branch_scoped", Names: names})
 			continue
 		}
-		if d.NameTemplate != "" {
-			source, err := template.Render(d.NameTemplate, tplCtx)
-			if err != nil {
-				return nil, err
-			}
-			clones, err := resolveCloneNames(d.TestClones, tplCtx, repoRoot)
-			if err != nil {
-				return nil, err
-			}
-			names := make([]string, 0, 1+len(clones))
-			names = append(names, source)
-			names = append(names, clones...)
-			out = append(out, PlanEntry{Engine: d.Engine, Kind: "template", Names: names})
+		name, err := template.Render(d.Name, tplCtx)
+		if err != nil {
+			return nil, fmt.Errorf("render stores.%s.name: %w", id, err)
+		}
+		if fam, _ := engine.Canonical(d.Engine); fam.Scope() == engine.ScopePrefix {
+			out = append(out, PlanEntry{Store: id, Engine: d.Engine, Kind: "prefix", Names: []string{name}})
 			continue
 		}
-		if d.KeyPrefix != "" {
-			prefix, err := template.Render(d.KeyPrefix, tplCtx)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, PlanEntry{Engine: d.Engine, Kind: "prefix", Names: []string{prefix}})
+		clones, err := resolveCloneNames(d.Workers, name, tplCtx, repoRoot)
+		if err != nil {
+			return nil, err
 		}
+		names := make([]string, 0, 1+len(clones))
+		names = append(names, name)
+		names = append(names, clones...)
+		out = append(out, PlanEntry{Store: id, Engine: d.Engine, Kind: "template", Names: names})
 	}
 	return out, nil
 }
 
-// PreviewBranchReset is PreviewTeardown filtered to the branch_scoped
-// databases `db reset` would drop and re-seed.
+// PreviewBranchReset is PreviewTeardown filtered to the per-branch
+// stores `db reset` would drop and re-seed.
 func PreviewBranchReset(cfg *config.Config, repoRoot, worktreePath, slugValue, currentBranch string) ([]PlanEntry, error) {
 	all, err := PreviewTeardown(cfg, repoRoot, worktreePath, slugValue, currentBranch)
 	if err != nil {

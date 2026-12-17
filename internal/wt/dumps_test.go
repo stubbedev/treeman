@@ -41,10 +41,10 @@ func newIgnoredDumpRepo(t *testing.T, withMainDump bool) (repo, wtPath string) {
 }
 
 func ignoredDumpConfig(optional bool) *config.Config {
-	return &config.Config{Databases: []config.DatabaseConfig{{
-		Engine:       "sqlite",
-		NameTemplate: "data/app_{slug}.db",
-		Dump:         config.DumpList{{Path: ignoredDumpRel, Optional: optional}},
+	return &config.Config{Stores: map[string]config.StoreConfig{"sqlite": {
+		Engine: "sqlite",
+		Name:   "data/app_{slug}.db",
+		Dump:   config.DumpList{{Path: ignoredDumpRel, Optional: optional}},
 	}}}
 }
 
@@ -84,7 +84,7 @@ func TestRunLocalFinalizeNamesGitignoredDumpMissingFromMainCheckout(t *testing.T
 	if err == nil {
 		t.Fatal("want an error for a required gitignored dump absent everywhere")
 	}
-	if !strings.Contains(err.Error(), "databases[0].dump[0] "+ignoredDumpRel+" is gitignored") {
+	if !strings.Contains(err.Error(), "stores.sqlite.dump[0] "+ignoredDumpRel+" is gitignored") {
 		t.Errorf("err = %v, want it to name the gitignored dump", err)
 	}
 }
@@ -95,7 +95,9 @@ func TestLinkPathsSkipsMissingOptionalAndTrackedDumps(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := ignoredDumpConfig(true)
-	cfg.Databases[0].Dump = append(cfg.Databases[0].Dump, config.DumpSpec{Path: "tracked.sql"})
+	app := cfg.Stores["sqlite"]
+	app.Dump = append(app.Dump, config.DumpSpec{Path: "tracked.sql"})
+	cfg.Stores["sqlite"] = app
 	cfg.Worktrees.Links = []string{"vendor"}
 	got, err := LinkPaths(context.Background(), cfg, repo, wtPath)
 	if err != nil {
@@ -109,7 +111,7 @@ func TestLinkPathsSkipsMissingOptionalAndTrackedDumps(t *testing.T) {
 func TestLinkPathsAddsNoDumpLinksForTheMainCheckout(t *testing.T) {
 	notARepo := t.TempDir()
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{{Engine: "mysql", Dump: config.DumpList{{Path: ignoredDumpRel}}}},
+		Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Dump: config.DumpList{{Path: ignoredDumpRel}}}},
 	}
 	cfg.Worktrees.Links = []string{"vendor"}
 	got, err := LinkPaths(context.Background(), cfg, notARepo, notARepo+"/")

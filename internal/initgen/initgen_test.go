@@ -83,7 +83,7 @@ func TestRenderGlobalTemplateScopeAndParse(t *testing.T) {
 		}
 	}
 	// Omits repo-only blocks.
-	for _, k := range []string{"databases:", "patches:", "hooks:", "main_worktree:", "env_sources:"} {
+	for _, k := range []string{"stores:", "patches:", "hooks:", "main_worktree:", "env_sources:"} {
 		if strings.Contains(body, k) {
 			t.Errorf("global template should not contain repo-only %q:\n%s", k, body)
 		}
@@ -196,16 +196,25 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 		t.Fatalf("rendered template is not valid YAML: %v\n%s", err, body)
 	}
 
-	dbs, ok := doc["databases"].([]any)
-	if !ok || len(dbs) == 0 {
-		t.Fatalf("databases: missing or wrong type\n%s", body)
+	stores, ok := doc["stores"].(map[string]any)
+	if !ok || len(stores) != 1 {
+		t.Fatalf("stores: missing, wrong type or not exactly one store\n%s", body)
 	}
-	db, _ := dbs[0].(map[string]any)
+	db, ok := stores["mysql"].(map[string]any)
+	if !ok {
+		t.Fatalf("stores.mysql: missing or wrong type\n%s", body)
+	}
+	if got := db["name"]; got != filepath.Base(dir)+"_testing_{slug}" {
+		t.Errorf("name = %v, want <repo>_testing_{slug}", got)
+	}
+	if got := db["workers"]; got != "auto" {
+		t.Errorf("workers = %v, want auto", got)
+	}
 	if got := db["engine"]; got != "mysql" {
 		t.Errorf("engine = %v, want mysql", got)
 	}
 	if _, has := db["migrations"]; has {
-		t.Errorf("databases[0].migrations should not exist after collapse refactor; got %v", db["migrations"])
+		t.Errorf("stores.mysql.migrations should not exist after collapse refactor; got %v", db["migrations"])
 	}
 	if _, has := doc["watcher"]; has {
 		t.Errorf("top-level watcher: block should not exist after collapse refactor; got %v", doc["watcher"])
@@ -213,7 +222,7 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 
 	migrate, ok := db["migrate"].(map[string]any)
 	if !ok {
-		t.Fatalf("databases[0].migrate: missing or wrong type\n%s", body)
+		t.Fatalf("stores.mysql.migrate: missing or wrong type\n%s", body)
 	}
 	if got := migrate["run"]; got != "php artisan migrate --force" {
 		t.Errorf("migrate.run = %v, want laravel default", got)
@@ -233,7 +242,7 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 	// scaffolded referencing the injected step-count env var.
 	rollback, ok := db["rollback"].(map[string]any)
 	if !ok {
-		t.Fatalf("databases[0].rollback: missing or wrong type\n%s", body)
+		t.Fatalf("stores.mysql.rollback: missing or wrong type\n%s", body)
 	}
 	if got := rollback["run"]; got != "php artisan migrate:rollback --force --step=$TREEMAN_ROLLBACK_STEPS" {
 		t.Errorf("rollback.run = %v, want laravel rollback default", got)
@@ -247,18 +256,22 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 	}
 
 	// Round-trip through the real config loader: the scaffolded rollback
-	// block must bind to DatabaseConfig.Rollback, not just be loose YAML.
+	// block must bind to StoreConfig.Rollback, not just be loose YAML.
 	var cfg config.Config
 	if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
 		t.Fatalf("scaffolded yaml fails to load as config: %v\n%s", err, body)
 	}
-	if len(cfg.Databases) == 0 || cfg.Databases[0].Rollback == nil {
-		t.Fatalf("DatabaseConfig.Rollback not populated from scaffold\n%s", body)
+	bound, ok := cfg.Stores["mysql"]
+	if !ok || bound.Rollback == nil {
+		t.Fatalf("StoreConfig.Rollback not populated from scaffold\n%s", body)
 	}
-	if cfg.Databases[0].Rollback.Run != "php artisan migrate:rollback --force --step=$TREEMAN_ROLLBACK_STEPS" {
-		t.Errorf("bound Rollback.Run = %q", cfg.Databases[0].Rollback.Run)
+	if bound.Rollback.Run != "php artisan migrate:rollback --force --step=$TREEMAN_ROLLBACK_STEPS" {
+		t.Errorf("bound Rollback.Run = %q", bound.Rollback.Run)
 	}
-	if got := config.LockfileGlobs(cfg.Databases[0].Inputs); len(got) != 1 {
+	if bound.Workers == nil || !bound.Workers.Count.Auto || bound.Workers.Name != config.DefaultWorkersName {
+		t.Errorf("bound Workers = %+v, want auto with the default name", bound.Workers)
+	}
+	if got := config.LockfileGlobs(bound.Inputs); len(got) != 1 {
 		t.Errorf("lockfile globs bound from scaffold = %v, want only composer.lock", got)
 	} else if _, ok := got["composer.lock"]; !ok {
 		t.Errorf("lockfile globs bound from scaffold = %v, want composer.lock", got)
@@ -266,7 +279,7 @@ func TestRenderTemplateLaravelEndToEnd(t *testing.T) {
 
 	inputs, ok := db["inputs"].([]any)
 	if !ok || len(inputs) == 0 {
-		t.Fatalf("databases[0].inputs: missing or empty\n%s", body)
+		t.Fatalf("stores.mysql.inputs: missing or empty\n%s", body)
 	}
 	type entry struct{ label string }
 	wantInputs := map[string]entry{
@@ -327,13 +340,19 @@ func TestRenderTemplateNoRollbackForFrameworkWithoutStepDown(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
 		t.Fatalf("rendered template is not valid YAML: %v\n%s", err, body)
 	}
-	dbs, ok := doc["databases"].([]any)
-	if !ok || len(dbs) == 0 {
-		t.Fatalf("databases: missing\n%s", body)
+	stores, ok := doc["stores"].(map[string]any)
+	if !ok || len(stores) == 0 {
+		t.Fatalf("stores: missing\n%s", body)
 	}
-	db, _ := dbs[0].(map[string]any)
+	db, ok := stores["mysql"].(map[string]any)
+	if !ok {
+		t.Fatalf("stores.mysql: missing\n%s", body)
+	}
 	if _, has := db["rollback"]; has {
 		t.Errorf("prisma must NOT scaffold a rollback block; got %v", db["rollback"])
+	}
+	if db["engine"] != "mysql" {
+		t.Errorf("the guessed store must say engine: mysql, got %v", db["engine"])
 	}
 }
 
@@ -362,7 +381,7 @@ func TestAppendEngines(t *testing.T) {
 	}
 	body, _ := os.ReadFile(path)
 	text := string(body)
-	for _, want := range []string{"engine: postgres", "engine: redis", "name_template", "key_prefix", "prewarm"} {
+	for _, want := range []string{"postgres:\n", "engine: postgres", "redis:\n", "engine: redis", "name: ", "workers: auto", "prewarm"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("scaffold missing %q:\n%s", want, text)
 		}
@@ -391,7 +410,7 @@ func TestAppendEngines(t *testing.T) {
 // TestRenderTemplateMultiEngine pins the #70 acceptance criteria: a
 // repo whose DATABASE_URL is postgres scaffolds engine: postgres (not
 // a mysql guess), and a repo with two hint-bearing frameworks yields
-// two databases entries.
+// two stores.
 func TestRenderTemplateMultiEngine(t *testing.T) {
 	t.Run("DATABASE_URL drives the hintless fallback", func(t *testing.T) {
 		dir := t.TempDir()
@@ -430,8 +449,12 @@ func TestRenderTemplateMultiEngine(t *testing.T) {
 			{Name: "alembic", EngineHint: "postgres", MigrateRun: "alembic upgrade head"},
 		}
 		body := RenderTemplate(dir, two)
-		if !strings.Contains(body, "engine: mysql") || !strings.Contains(body, "engine: postgres") {
-			t.Errorf("two hint-bearing frameworks should yield two entries:\n%s", body)
+		cfg, err := config.Parse([]byte(body), "scaffold")
+		if err != nil {
+			t.Fatalf("scaffold does not load: %v\n%s", err, body)
+		}
+		if got := cfg.StoreIDs(); !slices.Equal(got, []string{"mysql", "postgres"}) {
+			t.Errorf("two hint-bearing frameworks should yield stores mysql and postgres, got %v:\n%s", got, body)
 		}
 	})
 

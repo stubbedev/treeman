@@ -48,9 +48,10 @@ func TestConnectionScalarForms(t *testing.T) {
 	t.Run("mysql DSN string", func(t *testing.T) {
 		wt := setupRepo(t, `connections:
   mysql: "mysql://root:rootpw@127.0.0.1:13344/"
-databases:
-  - engine: mysql
-    name_template: tmcf_my_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tmcf_my_{slug}
     dump: seed.sql
 `)
 		write(t, wt, "seed.sql", "CREATE TABLE t (id INT); INSERT INTO t VALUES (1);")
@@ -63,9 +64,10 @@ databases:
 	t.Run("postgres DSN string", func(t *testing.T) {
 		wt := setupRepo(t, `connections:
   postgres: "postgres://postgres:pgpw@127.0.0.1:15434/postgres?sslmode=disable"
-databases:
-  - engine: postgres
-    name_template: tmcf_pg_{slug}
+stores:
+  postgres:
+    engine: postgres
+    name: tmcf_pg_{slug}
     dump: seed.sql
 `)
 		write(t, wt, "seed.sql", "CREATE TABLE t (id INT); INSERT INTO t VALUES (1);")
@@ -78,9 +80,10 @@ databases:
 	t.Run("redis URL string", func(t *testing.T) {
 		wt := setupRepo(t, `connections:
   redis: "redis://127.0.0.1:16380"
-databases:
-  - engine: redis
-    key_prefix: "tmcf_rd_{slug}:"
+stores:
+  redis:
+    engine: redis
+    name: "tmcf_rd_{slug}:"
 `)
 		// A successful prepare proves the scalar URL parsed + connected:
 		// prepareRedis dials redis (PrefixExists) before any cold build,
@@ -94,9 +97,10 @@ databases:
 	t.Run("mongo URI string", func(t *testing.T) {
 		wt := setupRepo(t, `connections:
   mongodb: "mongodb://127.0.0.1:27027"
-databases:
-  - engine: mongodb
-    name_template: tmcf_mo_{slug}
+stores:
+  mongodb:
+    engine: mongodb
+    name: tmcf_mo_{slug}
 `)
 		// A successful prepare proves the scalar URI parsed + dialed:
 		// prepareMongo connects (ListMatching) before snapshot, so a bad
@@ -110,9 +114,10 @@ databases:
 	t.Run("elasticsearch URL string", func(t *testing.T) {
 		wt := setupRepo(t, `connections:
   elasticsearch: "http://127.0.0.1:9244"
-databases:
-  - engine: elasticsearch
-    key_prefix: "tmcf_es_{slug}_"
+stores:
+  elasticsearch:
+    engine: elasticsearch
+    name: "tmcf_es_{slug}_"
 `)
 		// A successful prepare proves the scalar URL parsed + reached the
 		// cluster: prepare probes ES (ListMatching) before any build.

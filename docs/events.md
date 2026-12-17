@@ -40,7 +40,7 @@ that emits it.
 | `hooks:start` | `store.EvtHooksStart` |
 | `hooks:end` | `store.EvtHooksEnd` |
 
-## databases — prepare pipeline
+## stores — prepare pipeline
 
 | Event | Constant |
 |-------|----------|
@@ -59,7 +59,7 @@ that emits it.
 | `prepare:unsupported` | `store.EvtPrepareUnsupported` |
 | `prepare:wait` | `store.EvtPrepareWait` |
 
-## databases — db operations
+## stores — db operations
 
 | Event | Constant |
 |-------|----------|
@@ -71,13 +71,13 @@ that emits it.
 | `db:teardown:progress` | `store.EvtDBTeardownProgress` |
 | `db:teardown:retry` | `store.EvtDBTeardownRetry` |
 
-## databases[].migrate
+## stores.<id>.migrate
 
 | Event | Constant |
 |-------|----------|
 | `migrate:skip` | `store.EvtMigrateSkip` |
 
-## databases[].test_clones — fanout + per-clone restore
+## stores.<id>.workers — fanout + per-clone restore
 
 | Event | Constant |
 |-------|----------|
@@ -86,7 +86,7 @@ that emits it.
 | `clones:restore:end` | `store.EvtClonesRestoreEnd` |
 | `clones:restore:error` | `store.EvtClonesRestoreError` |
 
-## databases[].ephemeral_server — private mysqld lifecycle
+## stores.<id>.server: private — private mysqld lifecycle
 
 | Event | Constant |
 |-------|----------|
@@ -134,7 +134,7 @@ that emits it.
 |-------|----------|
 | `branch:verify:warn` | `store.EvtBranchVerifyWarn` |
 
-## databases[].inputs + HEAD — watcher
+## stores.<id>.inputs + HEAD — watcher
 
 | Event | Constant |
 |-------|----------|

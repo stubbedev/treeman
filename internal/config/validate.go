@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -49,59 +50,26 @@ func (c *Config) Validate() error {
 	}
 
 	dbServers := c.DBServers()
-	for i := range c.Databases {
-		errs = appendIfErr(errs, c.Databases[i].validate(fmt.Sprintf("databases[%d]", i), dbServers))
-	}
-	for i := range c.Databases {
-		errs = appendIfErr(errs, c.validateConnectionSelector(fmt.Sprintf("databases[%d]", i), &c.Databases[i]))
-	}
-	errs = append(errs, c.validateEphemeralConnections()...)
-
-	if n := len(c.MainWorktree.Databases); n > len(c.Databases) {
-		errs = appendIfErr(errs, fmt.Errorf(
-			"main_worktree.databases: overlay has %d entries but only %d top-level databases declared",
-			n, len(c.Databases)))
-	}
-	for i := range c.MainWorktree.Databases {
-		errs = appendIfErr(errs, c.MainWorktree.Databases[i].validate(
-			fmt.Sprintf("main_worktree.databases[%d]", i)))
-	}
-
-	// branch_scoped on the main worktree only works when its active
-	// namespace is slug-free. The main checkout's `.env` is NOT patched
-	// (patches are skipped for the main worktree), so the app keeps
-	// connecting to the bare name the repo-root `.env` already targets —
-	// treeman must swap that exact name. A slug-bearing main template (or
-	// no main overlay at all) renders a per-slug name the app never
-	// connects to, so the swap lifecycle runs against a database nothing
-	// uses and branch_scoped silently does nothing on the main worktree.
-	// Catch the misconfiguration at load instead of failing silently.
-	if c.MainWorktree.Enabled {
-		for i := range c.Databases {
-			if !c.Databases[i].BranchScoped {
-				continue
-			}
-			tmpl, field := mainActiveTemplate(c, i)
-			if strings.Contains(tmpl, "{slug") {
-				errs = appendIfErr(errs, fmt.Errorf(
-					"databases[%d]: branch_scoped + main_worktree.enabled requires a slug-free main_worktree.databases[%d].%s (got %q) — the main worktree's .env is not patched, so treeman must swap the bare name the app already connects to",
-					i,
-					i,
-					field,
-					tmpl,
-				))
-			}
+	ports := c.PortSlotNames()
+	for _, id := range c.StoreIDs() {
+		d := c.Stores[id]
+		path := "stores." + id
+		if !StoreIDPattern.MatchString(id) {
+			errs = append(errs, fmt.Errorf("%s: store id %q must match %s", path, id, StoreIDPattern))
 		}
+		errs = appendIfErr(errs, d.validate(path, dbServers))
+		errs = appendIfErr(errs, c.validateConnectionSelector(path, &d))
+		errs = append(errs, c.validatePrivateServer(path, d, ports)...)
+		errs = appendIfErr(errs, c.validateMain(path, d))
 	}
 
-	allowedPorts := c.PortSlotNames()
 	for name, spec := range c.Ports {
 		errs = appendIfErr(errs, validatePortSlot(name, spec))
 	}
 
 	for i := range c.Patches {
 		errs = appendIfErr(errs, validatePatch(c.Patches[i], fmt.Sprintf("patches[%d]", i), template.Scope{
-			AllowedPorts: allowedPorts, DBCount: len(dbServers), DBServers: dbServers,
+			AllowedPorts: ports, DBCount: len(dbServers), DBServers: dbServers,
 		}))
 	}
 
@@ -148,29 +116,73 @@ func (c *Config) PortSlotNames() []string {
 	return names
 }
 
-func (c *Config) validateEphemeralConnections() []error {
+var StoreIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// validatePrivateServer checks what `server: private` needs beyond the
+// store itself: a container-backed MySQL connection and a declared
+// port slot. A port slot without a private server is rejected.
+func (c *Config) validatePrivateServer(path string, d StoreConfig, ports []string) []error {
+	if d.Server != ServerPrivate {
+		if d.Port != "" {
+			return []error{fmt.Errorf("%s: port %q needs server: %s", path, d.Port, ServerPrivate)}
+		}
+		return nil
+	}
 	var errs []error
-	for i, d := range c.Databases {
-		if !d.EphemeralServer {
-			continue
-		}
-		conn, err := c.Connections.ResolveMysql(d.Connection)
-		if err == nil && conn != nil && conn.Container == "" && conn.ComposeService == "" {
-			errs = append(errs, fmt.Errorf(
-				"databases[%d]: ephemeral_server runs the shared server's image, so its mysql connection needs container or compose_service",
-				i,
-			))
-		}
+	switch {
+	case d.Port == "":
+		errs = append(errs, fmt.Errorf("%s: server: %s needs port: <slot> naming the private server's ports: slot", path, ServerPrivate))
+	case !slices.Contains(ports, d.Port):
+		errs = append(errs, fmt.Errorf("%s: port %q is not a declared ports: slot (declared: %s)", path, d.Port, strings.Join(ports, ", ")))
+	}
+	conn, err := c.Connections.ResolveMysql(d.Connection)
+	if err == nil && conn != nil && conn.Container == "" && conn.ComposeService == "" {
+		errs = append(errs, fmt.Errorf(
+			"%s: server: %s runs the shared server's image, so its mysql connection needs container or compose_service",
+			path, ServerPrivate))
 	}
 	return errs
 }
 
-// DBServers reports, index-aligned with Databases, which entries live
-// on a network server that `{db_host:<i>}` / `{db_port:<i>}` resolve.
+// validateMain checks the store's main-worktree name. A per-branch
+// store in an enabled main worktree needs a slug-free one: the main
+// checkout's `.env` is not patched, so treeman must swap the bare name
+// the app already connects to.
+func (c *Config) validateMain(path string, d StoreConfig) error {
+	if d.Main != "" {
+		if err := validateTemplate(path+".main", d.Main, template.Scope{}); err != nil {
+			return err
+		}
+		if err := d.validateNameForFamily(path+".main", d.Main); err != nil {
+			return err
+		}
+	}
+	if !c.MainWorktree.Enabled || d.Per != PerBranch {
+		return nil
+	}
+	if d.Main == "" {
+		return fmt.Errorf(
+			"%s: per: branch with main_worktree.enabled needs main: the main worktree's .env is not patched, so treeman must swap the bare name the app already connects to",
+			path,
+		)
+	}
+	if strings.Contains(d.Main, "{slug") {
+		return fmt.Errorf(
+			"%s: per: branch with main_worktree.enabled needs a slug-free main (got %q): the main worktree's .env is not patched, so treeman must swap the bare name the app already connects to",
+			path,
+			d.Main,
+		)
+	}
+	return nil
+}
+
+// DBServers reports, in StoreIDs order, which stores live on a network
+// server that `{db_host:<i>}` / `{db_port:<i>}` resolve.
 func (c *Config) DBServers() []bool {
-	out := make([]bool, len(c.Databases))
-	for i, d := range c.Databases {
-		fam, _ := engine.Canonical(d.Engine)
+	ids := c.StoreIDs()
+	out := make([]bool, len(ids))
+	for i, id := range ids {
+		fam, _ := engine.Canonical(c.Stores[id].Engine)
 		out[i] = fam == engine.FamilyMySQL
 	}
 	return out
@@ -187,31 +199,6 @@ func (c *MysqlConn) Server() template.Server {
 		srv.Port = 3306
 	}
 	return srv
-}
-
-// mainActiveTemplate returns the effective main-worktree active-namespace
-// template for databases[i] — the overlay value when set, else the base
-// — plus the field name it came from (`name_template` for name-scoped
-// engines, `key_prefix` for prefix-scoped). Used to check the main
-// worktree's branch_scoped active namespace is slug-free.
-func mainActiveTemplate(c *Config, i int) (tmpl, field string) {
-	d := c.Databases[i]
-	fam, _ := engine.Canonical(d.Engine)
-	prefixScoped := fam.Scope() == engine.ScopePrefix
-	var ov DatabaseOverlay
-	if i < len(c.MainWorktree.Databases) {
-		ov = c.MainWorktree.Databases[i]
-	}
-	if prefixScoped {
-		if ov.KeyPrefix != "" {
-			return ov.KeyPrefix, "key_prefix"
-		}
-		return d.KeyPrefix, "key_prefix"
-	}
-	if ov.NameTemplate != "" {
-		return ov.NameTemplate, "name_template"
-	}
-	return d.NameTemplate, "name_template"
 }
 
 func validatePortSlot(name string, spec PortSpec) error {
@@ -288,41 +275,22 @@ func safeMySQLIdent(s string) bool {
 	return s != ""
 }
 
-// validate enforces that any templates carried in the overlay parse
-// the same way as their base-config counterparts. Empty templates are
-// fine — they simply inherit.
-func (o DatabaseOverlay) validate(path string) error {
+func (w *WorkersSpec) validate(path string) []error {
 	var errs []error
-	if o.NameTemplate != "" {
-		errs = appendIfErr(errs, validateTemplate(path+".name_template", o.NameTemplate, template.Scope{}))
-	}
-	if o.KeyPrefix != "" {
-		errs = appendIfErr(errs, validateTemplate(path+".key_prefix", o.KeyPrefix, template.Scope{}))
-	}
-	if o.TestClones != nil {
-		errs = append(errs, o.TestClones.validate(path+".test_clones")...)
-	}
-	return errors.Join(errs...)
-}
-
-func (s *TestClonesSpec) validate(path string) []error {
-	var errs []error
-	if s.NameTemplate != "" {
-		errs = appendIfErr(errs, validateCloneTemplate(path+".name_template", s.NameTemplate))
-	}
-	if s.Clones.Fixed > MaxTestClones {
+	errs = appendIfErr(errs, validateWorkersName(path+".name", w.Name))
+	if w.Count.Fixed > MaxTestClones {
 		errs = append(errs, fmt.Errorf(
-			"%s.clones: %d exceeds the maximum of %d clones", path, s.Clones.Fixed, MaxTestClones))
+			"%s.count: %d exceeds the maximum of %d workers", path, w.Count.Fixed, MaxTestClones))
 	}
 	return errs
 }
 
-// validateCloneTemplate checks a test_clones.name_template: known keys
-// only, and exactly one {n}. Without {n} every clone renders the same
-// name; teardown matches clones as <before {n}><digits><after {n}>, so
-// a second {n} would make its names unmatchable.
-func validateCloneTemplate(path, tmpl string) error {
-	if err := validateTemplate(path, tmpl, template.Scope{AllowN: true}); err != nil {
+// validateWorkersName checks a workers.name: known keys only, and
+// exactly one {n}. Without {n} every worker renders the same name;
+// teardown matches workers as <before {n}><digits><after {n}>, so a
+// second {n} would make its names unmatchable.
+func validateWorkersName(path, tmpl string) error {
+	if err := validateTemplate(path, tmpl, template.Scope{AllowN: true, AllowName: true}); err != nil {
 		return err
 	}
 	keys, err := template.Keys(tmpl)
@@ -330,16 +298,16 @@ func validateCloneTemplate(path, tmpl string) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	if n := countKey(keys, "n"); n != 1 {
-		return fmt.Errorf("%s: %q must contain {n} exactly once (found %d) so each clone gets its own name", path, tmpl, n)
+		return fmt.Errorf("%s: %q must contain {n} exactly once (found %d) so each worker gets its own name", path, tmpl, n)
 	}
 	return nil
 }
 
-// validateWorktreeScoped checks that a top-level name_template /
-// key_prefix renders a different namespace per worktree. Without a
-// slug key every worktree shares one database, and tearing one down
-// drops it for all. The main_worktree overlay is exempt: the main
-// worktree is a single checkout and may bind a bare name.
+// validateWorktreeScoped checks that a store's name renders a
+// different namespace per worktree. Without a slug key every worktree
+// shares one namespace, and tearing one down drops it for all. `main`
+// is exempt: the main worktree is a single checkout and may bind a
+// bare name.
 func validateWorktreeScoped(path, tmpl string) error {
 	keys, err := template.Keys(tmpl)
 	if err != nil {
@@ -371,54 +339,24 @@ func (r ContainerRef) validate(path string) error {
 	return nil
 }
 
-// validate enforces that Engine is present and recognized, that
-// NameTemplate is set for engines that scope by database name, and
-// that every template string only references placeholders the
-// rendering stage actually populates. The template checks catch
-// typos (`{target-db}`, `{slag}`, `{n}` outside test_clones) at
-// load time instead of at the first prepare run.
 // validateS3 enforces the object-store constraints for an `engine: s3`
-// database. key_prefix renders the per-worktree bucket name. The object
+// store, whose name renders the per-worktree bucket name. The object
 // store has no schema, so dump/migrate/seed are rejected (populate the
-// bucket from a `hooks.create-after-engines` action). branch_scoped IS supported — each branch
-// keeps its own durable bucket copied server-side — but test_clones
-// (fingerprint-cached snapshot fan-out) is not.
+// bucket from a `hooks.create-after-engines` action). `per: branch` IS
+// supported — each branch keeps its own durable bucket copied
+// server-side — but workers (fingerprint-cached snapshot fan-out) are
+// not.
 const s3PopulateHint = "populate the bucket from a `hooks.create-after-engines` action"
 
-func (d DatabaseConfig) validateS3(path string) error {
-	if d.KeyPrefix == "" {
-		return fmt.Errorf(
-			"%s: key_prefix is required for engine \"s3\" (renders the per-worktree bucket name; AWS bucket-naming rules apply)",
-			path,
-		)
-	}
-	// Enforce a non-trivial literal prefix (everything before the first
-	// `{` template token). Teardown matches buckets by literal prefix
-	// across the whole AWS account, so a generic "dev" / "test" would
-	// reap unrelated buckets. Mirrors the runtime guard in
-	// s3.Driver.DropMatching.
-	literal := d.KeyPrefix
-	if i := strings.Index(literal, "{"); i >= 0 {
-		literal = literal[:i]
-	}
-	const minLiteral = 6
-	if len(literal) < minLiteral {
-		return fmt.Errorf(
-			"%s: key_prefix literal portion %q is too short (%d < %d) — S3 buckets share an account-wide namespace; use a project-specific literal like \"myapp-{slug}\" so teardown can't reap unrelated buckets",
-			path,
-			literal,
-			len(literal),
-			minLiteral,
-		)
-	}
+func (d StoreConfig) validateS3(path string) error {
 	if d.Dump != nil {
 		return fmt.Errorf(
 			"%s: engine \"s3\" does not support `dump:` (object store has no dump format; %s)",
 			path, s3PopulateHint,
 		)
 	}
-	if d.TestClones != nil {
-		return fmt.Errorf("%s: engine \"s3\" does not support `test_clones:` (no snapshot fan-out)", path)
+	if d.Workers != nil {
+		return fmt.Errorf("%s: engine \"s3\" does not support `workers:` (no snapshot fan-out)", path)
 	}
 	if d.Migrate != nil {
 		return fmt.Errorf(
@@ -432,37 +370,53 @@ func (d DatabaseConfig) validateS3(path string) error {
 	return nil
 }
 
-// validateFile enforces the file-backed family's constraints (sqlite
-// / duckdb). The rendered name_template IS the database file path, so
-// it must stay relative and inside the worktree (or under
-// connections.sqlite.base_dir). There is no server-side namespace, so
-// key_prefix and branch_scoped don't apply; dump / migrate / seed /
-// test_clones all work, with one caveat: duckdb files can't execute
-// .sql dumps from Go, so a duckdb entry seeds by copying a base file.
-func (d DatabaseConfig) validateFile(path string) error {
-	if strings.HasPrefix(d.NameTemplate, "/") || strings.HasPrefix(d.NameTemplate, "\\") {
+// validateS3Name enforces a non-trivial literal prefix (everything
+// before the first `{` template token) on a bucket name template.
+// Teardown matches buckets by literal prefix across the whole AWS
+// account, so a generic "dev" / "test" would reap unrelated buckets.
+// Mirrors the runtime guard in s3.Driver.DropMatching.
+func validateS3Name(path, tmpl string) error {
+	literal, _, _ := strings.Cut(tmpl, "{")
+	const minLiteral = 6
+	if len(literal) < minLiteral {
 		return fmt.Errorf(
-			"%s: name_template %q must be a relative path (the file is placed inside the worktree, or under connections.sqlite.base_dir)",
-			path, d.NameTemplate,
+			"%s: literal portion %q is too short (%d < %d) — S3 buckets share an account-wide namespace; use a project-specific literal like \"myapp-{slug}\" so teardown can't reap unrelated buckets",
+			path,
+			literal,
+			len(literal),
+			minLiteral,
 		)
 	}
-	for seg := range strings.SplitSeq(d.NameTemplate, "/") {
+	return nil
+}
+
+// validateFilePath enforces that a file-backed store's name template,
+// which renders the database file path, stays relative and inside the
+// worktree (or under connections.sqlite.base_dir).
+func validateFilePath(path, tmpl string) error {
+	if strings.HasPrefix(tmpl, "/") || strings.HasPrefix(tmpl, "\\") {
+		return fmt.Errorf(
+			"%s: %q must be a relative path (the file is placed inside the worktree, or under connections.sqlite.base_dir)",
+			path, tmpl,
+		)
+	}
+	for seg := range strings.SplitSeq(tmpl, "/") {
 		if seg == ".." {
-			return fmt.Errorf(
-				"%s: name_template %q must not escape the worktree (no %q segments)",
-				path, d.NameTemplate, "..",
-			)
+			return fmt.Errorf("%s: %q must not escape the worktree (no %q segments)", path, tmpl, "..")
 		}
 	}
-	if d.KeyPrefix != "" {
+	return nil
+}
+
+// validateFile enforces the file-backed family's constraints (sqlite
+// / duckdb). There is no server-side namespace, so `per: branch`
+// doesn't apply; dump / migrate / seed / workers all work, with one
+// caveat: duckdb files can't execute .sql dumps from Go, so a duckdb
+// store seeds by copying a base file.
+func (d StoreConfig) validateFile(path string) error {
+	if d.Per == PerBranch {
 		return fmt.Errorf(
-			"%s: engine %q does not support `key_prefix:` (file-backed engines scope by file path, not key prefix)",
-			path, d.Engine,
-		)
-	}
-	if d.BranchScoped {
-		return fmt.Errorf(
-			"%s: engine %q does not support `branch_scoped:` (no server to hold a per-branch durable namespace; the default per-worktree model is the isolation)",
+			"%s: engine %q does not support `per: branch` (no server to hold a per-branch durable namespace; the default per-worktree model is the isolation)",
 			path,
 			d.Engine,
 		)
@@ -484,7 +438,7 @@ func (d DatabaseConfig) validateFile(path string) error {
 // validateFamily dispatches the families with constraint rules beyond
 // the shared engine checks. Families without extra rules fall through
 // with no error.
-func (d DatabaseConfig) validateFamily(fam engine.Family, path string) error {
+func (d StoreConfig) validateFamily(fam engine.Family, path string) error {
 	switch fam {
 	case engine.FamilyS3:
 		return d.validateS3(path)
@@ -495,28 +449,51 @@ func (d DatabaseConfig) validateFamily(fam engine.Family, path string) error {
 	}
 }
 
-// validateNamespace checks the field that names the per-worktree
-// namespace: name_template for name-scoped engines, key_prefix for
-// prefix-scoped ones. It must be set, and (outside the file family,
-// whose default base is the worktree itself) reference a slug key.
-func (d DatabaseConfig) validateNamespace(fam engine.Family, path string) error {
-	if fam.Scope() == engine.ScopePrefix {
-		if d.KeyPrefix == "" {
-			return fmt.Errorf("%s: key_prefix is required for engine %q (used to compute the per-worktree namespace)", path, d.Engine)
-		}
-		return validateWorktreeScoped(path+".key_prefix", d.KeyPrefix)
+// validateNameForFamily applies the family's rules on what a store
+// name may render: a bucket with a project-specific literal prefix
+// for S3, a path inside the worktree for the file engines. Both
+// `name` and `main` are held to them.
+func (d StoreConfig) validateNameForFamily(path, tmpl string) error {
+	fam, ok := engine.Canonical(d.Engine)
+	if !ok {
+		return nil
 	}
-	if d.NameTemplate == "" {
-		return fmt.Errorf("%s: name_template is required for engine %q (used to compute the per-worktree database name)", path, d.Engine)
+	switch fam {
+	case engine.FamilyS3:
+		return validateS3Name(path, tmpl)
+	case engine.FamilyFile:
+		return validateFilePath(path, tmpl)
+	default:
+		return nil
+	}
+}
+
+// validateName checks the store's per-worktree name: set, rendering
+// only known keys, held to the family's rules and (outside the file
+// family, whose default base is the worktree itself) referencing a
+// slug key.
+func (d StoreConfig) validateName(fam engine.Family, path string) error {
+	if d.Name == "" {
+		return fmt.Errorf("%s: name is required for engine %q (used to compute the per-worktree namespace)", path, d.Engine)
+	}
+	if err := validateTemplate(path+".name", d.Name, template.Scope{}); err != nil {
+		return err
+	}
+	if err := d.validateNameForFamily(path+".name", d.Name); err != nil {
+		return err
 	}
 	if fam == engine.FamilyFile {
 		return nil
 	}
-	return validateWorktreeScoped(path+".name_template", d.NameTemplate)
+	return validateWorktreeScoped(path+".name", d.Name)
 }
 
-func (d DatabaseConfig) validate(path string, dbServers []bool) error {
-	var errs []error
+// validate enforces that Engine is present and recognized, that the
+// name is usable for the engine, and that every template string only
+// references placeholders the rendering stage actually populates. The
+// template checks catch typos (`{target-db}`, `{slag}`, `{n}` outside
+// workers.name) at load time instead of at the first prepare run.
+func (d StoreConfig) validate(path string, dbServers []bool) error {
 	if d.Engine == "" {
 		return fmt.Errorf("%s: engine is required (one of: %s)", path, engine.KnownList())
 	}
@@ -524,79 +501,84 @@ func (d DatabaseConfig) validate(path string, dbServers []bool) error {
 	if !ok {
 		return fmt.Errorf("%s: unknown engine %q (allowed: %s)", path, d.Engine, engine.KnownList())
 	}
-	if err := d.validateNamespace(fam, path); err != nil {
+	if err := d.validateName(fam, path); err != nil {
 		return err
 	}
-	// Per-family constraint checks (S3, file-backed).
 	if err := d.validateFamily(fam, path); err != nil {
 		return err
 	}
 
-	if d.NameTemplate != "" {
-		errs = appendIfErr(errs, validateTemplate(path+".name_template", d.NameTemplate, template.Scope{}))
-	}
-	if d.KeyPrefix != "" {
-		errs = appendIfErr(errs, validateTemplate(path+".key_prefix", d.KeyPrefix, template.Scope{}))
-	}
+	var errs []error
 	stepEnv := template.Scope{
 		AllowTargetDB:     true,
 		AllowTargetServer: fam == engine.FamilyMySQL,
 		DBCount:           len(dbServers),
 		DBServers:         dbServers,
 	}
-	if d.Migrate != nil {
-		for k, v := range d.Migrate.Env {
-			errs = appendIfErr(errs, validateTemplate(
-				fmt.Sprintf("%s.migrate.env[%s]", path, k), v,
-				stepEnv))
+	for _, step := range d.steps() {
+		for k, v := range step.Env {
+			errs = appendIfErr(errs, validateTemplate(fmt.Sprintf("%s.%s.env[%s]", path, step.name, k), v, stepEnv))
 		}
 	}
-	if d.Seed != nil {
-		for k, v := range d.Seed.Env {
-			errs = appendIfErr(errs, validateTemplate(
-				fmt.Sprintf("%s.seed.env[%s]", path, k), v,
-				stepEnv))
-		}
+	if d.Workers != nil {
+		errs = append(errs, d.Workers.validate(path+".workers")...)
 	}
-	if d.Rollback != nil {
-		for k, v := range d.Rollback.Env {
-			errs = appendIfErr(errs, validateTemplate(
-				fmt.Sprintf("%s.rollback.env[%s]", path, k), v,
-				stepEnv))
-		}
-	}
-	if d.TestClones != nil {
-		errs = append(errs, d.TestClones.validate(path+".test_clones")...)
-	}
-
-	// branch_scoped and the test-clone fanout are mutually exclusive. A
-	// branch_scoped database is a stateful per-branch snapshot the app
-	// mutates in place; test clones are throwaway, reproducible copies
-	// pre-warmed for parallel test workers. The two models contradict
-	// each other (one swaps live data per branch, the other fans a
-	// migrations-only template into N disposable replicas), so reject
-	// the combination at config-load instead of silently ignoring one.
-	if d.BranchScoped {
-		if d.TestClones != nil {
-			errs = appendIfErr(errs, fmt.Errorf(
-				"%s: branch_scoped and test_clones are mutually exclusive — a branch_scoped database is a stateful per-branch snapshot, not a reproducible test-clone source",
-				path,
-			))
-		}
-		if d.Fanout > 0 {
-			errs = appendIfErr(errs, fmt.Errorf(
-				"%s: branch_scoped databases do not fan out — remove `fanout` (it only applies to the test-clone path)", path))
-		}
-	}
-
+	errs = append(errs, d.validatePerBranch(path)...)
 	errs = append(errs, d.validatePrewarm(path)...)
 	errs = append(errs, d.validatePhysicalCloneMinBytes(path)...)
-	errs = append(errs, d.validateEphemeralServer(path)...)
+	errs = append(errs, d.validateServer(path)...)
 	errs = append(errs, d.validateCapture(path)...)
 	return errors.Join(errs...)
 }
 
-func (d DatabaseConfig) validateCapture(path string) []error {
+type namedStep struct {
+	name string
+	*Step
+}
+
+// steps lists the store's declared steps by their key.
+func (d StoreConfig) steps() []namedStep {
+	var out []namedStep
+	for _, s := range []namedStep{{"migrate", d.Migrate}, {"rollback", d.Rollback}, {"seed", d.Seed}} {
+		if s.Step != nil {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// validatePerBranch rejects what contradicts `per: branch`. A
+// per-branch store is a stateful snapshot the app mutates in place;
+// workers, spares and the private server are throwaway, reproducible
+// copies of a migrations-only template. The two models contradict
+// each other, so the combination fails at config-load instead of
+// silently ignoring one.
+func (d StoreConfig) validatePerBranch(path string) []error {
+	if d.Per != PerBranch {
+		return nil
+	}
+	var errs []error
+	for _, conflict := range []struct {
+		set  bool
+		name string
+	}{
+		{d.Workers != nil, "workers"},
+		{d.Fanout > 0, "fanout"},
+		{d.Prewarm > 0, "prewarm"},
+		{d.Server == ServerPrivate, "server: " + string(ServerPrivate)},
+	} {
+		if conflict.set {
+			errs = append(errs, fmt.Errorf(
+				"%s: per: branch and %s are mutually exclusive — a per-branch store is a stateful snapshot, not a reproducible source for throwaway copies",
+				path,
+				conflict.name,
+			))
+		}
+	}
+	return errs
+}
+
+func (d StoreConfig) validateCapture(path string) []error {
 	if d.Capture == CaptureAlways {
 		return nil
 	}
@@ -606,44 +588,33 @@ func (d DatabaseConfig) validateCapture(path string) []error {
 			"%s: capture: %s is mongodb-only — engine %q either proves a capture redundant without it or cannot at all",
 			path, d.Capture, d.Engine))
 	}
-	if !d.BranchScoped {
+	if d.Per != PerBranch {
 		errs = append(errs, fmt.Errorf(
-			"%s: capture: %s needs branch_scoped — only a branch_scoped database captures its data", path, d.Capture))
+			"%s: capture: %s needs per: branch — only a per-branch store captures its data", path, d.Capture))
 	}
 	return errs
 }
 
-func (d DatabaseConfig) validateEphemeralServer(path string) []error {
-	if !d.EphemeralServer {
+func (d StoreConfig) validateServer(path string) []error {
+	if d.Server != ServerPrivate {
 		return nil
 	}
 	var errs []error
 	if d.Engine != "mysql" {
-		errs = append(errs, fmt.Errorf("%s: ephemeral_server is mysql-only, not %q", path, d.Engine))
+		errs = append(errs, fmt.Errorf("%s: server: %s is mysql-only, not %q", path, ServerPrivate, d.Engine))
 	}
-	if d.TestClones == nil {
-		errs = append(errs, fmt.Errorf("%s: ephemeral_server needs test_clones", path))
+	if d.Workers == nil {
+		errs = append(errs, fmt.Errorf("%s: server: %s needs workers", path, ServerPrivate))
 	}
-	if d.BranchScoped {
-		errs = append(errs, fmt.Errorf("%s: ephemeral_server and branch_scoped are mutually exclusive", path))
-	}
-	type stepEnv struct {
-		name string
-		env  map[string]string
-	}
-	var steps []stepEnv
-	if d.Migrate != nil {
-		steps = append(steps, stepEnv{"migrate", d.Migrate.Env})
-	}
-	if d.Seed != nil {
-		steps = append(steps, stepEnv{"seed", d.Seed.Env})
-	}
-	for _, step := range steps {
+	for _, step := range d.steps() {
+		if step.name == "rollback" {
+			continue
+		}
 		for _, token := range []string{"{target_host}", "{target_port}"} {
-			if !envReferences(step.env, token) {
+			if !envReferences(step.Env, token) {
 				errs = append(errs, fmt.Errorf(
-					"%s.%s.env: ephemeral_server builds the template on a private server, so a value must use %s",
-					path, step.name, token))
+					"%s.%s.env: server: %s builds the template on a private server, so a value must use %s",
+					path, step.name, ServerPrivate, token))
 			}
 		}
 	}
@@ -671,11 +642,11 @@ var PrewarmCapableEngines = map[string]bool{
 	"postgres": true,
 }
 
-// validatePrewarm guards `databases[].prewarm`. Accepts any family
+// validatePrewarm guards `stores.<id>.prewarm`. Accepts any family
 // whose driver implements the spare capabilities (#53) and rejects
 // the rest rather than silently ignoring, so the knob never reads as
 // dead config.
-func (d DatabaseConfig) validatePrewarm(path string) []error {
+func (d StoreConfig) validatePrewarm(path string) []error {
 	if d.Prewarm == 0 {
 		return nil
 	}
@@ -690,20 +661,14 @@ func (d DatabaseConfig) validatePrewarm(path string) []error {
 		errs = append(errs, fmt.Errorf(
 			"%s: prewarm %d exceeds the maximum of %d spares", path, d.Prewarm, MaxPrewarm))
 	}
-	if d.BranchScoped {
-		errs = append(errs, fmt.Errorf(
-			"%s: branch_scoped and prewarm are mutually exclusive — branch_scoped databases bypass the template cache that spares are cloned from",
-			path,
-		))
-	}
 	return errs
 }
 
-// validatePhysicalCloneMinBytes guards `databases[].physical_clone_min_bytes`.
+// validatePhysicalCloneMinBytes guards `stores.<id>.physical_clone_min_bytes`.
 // The threshold only feeds MySQL's physical-vs-logical strategy probe;
 // reject rather than silently ignore on other engines so the knob
 // never reads as dead config.
-func (d DatabaseConfig) validatePhysicalCloneMinBytes(path string) []error {
+func (d StoreConfig) validatePhysicalCloneMinBytes(path string) []error {
 	if d.PhysicalCloneMinBytes == nil {
 		return nil
 	}

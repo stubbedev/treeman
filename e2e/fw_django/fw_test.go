@@ -60,10 +60,10 @@ func TestDjangoEndToEnd(t *testing.T) {
 				User: "postgres", Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "postgres",
-				NameTemplate: "tm_dj_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres",
+				Name:   "tm_dj_{slug}",
 				Migrate: &config.Step{
 					Run: fmt.Sprintf(
 						`docker exec -w %s `+

@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package matrixredis_e2e fills the redis cells of the option×engine
-// matrix: compose_service resolution, test_clones:auto detection, and
+// matrix: compose_service resolution, workers: auto detection, and
 // password $ENV-ref resolution (bare URL scalar form). Auth-enabled via
 // requirepass so the password-ref test is meaningful — redis errors on
 // AUTH when no password is set, so a successful prepare proves the
@@ -53,7 +53,7 @@ func TestRedisComposeService(t *testing.T) {
 				ContainerRef: config.ContainerRef{ComposeService: "redis", ComposeProject: project},
 			},
 		},
-		Databases: []config.DatabaseConfig{{Engine: "redis", KeyPrefix: "mxr_svc_{slug}:"}},
+		Stores: map[string]config.StoreConfig{"redis": {Engine: "redis", Name: "mxr_svc_{slug}:"}},
 	}
 	harness.AssertOutcome(t, harness.NewEnv(t, t.TempDir()).RunPrepare(t, cfg), "redis", false)
 }
@@ -66,9 +66,9 @@ func TestRedisClonesAuto(t *testing.T) {
 	write(t, wt, "package.json", `{"devDependencies":{"jest":"^29"}}`)
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Redis: &config.RedisConn{URL: authURL}},
-		Databases: []config.DatabaseConfig{{
-			Engine: "redis", KeyPrefix: "mxr_ca_{slug}:",
-			TestClones: &config.TestClonesSpec{Clones: config.ClonesSetting{Auto: true}, NameTemplate: "mxr_ca_{slug}:w{n}:"},
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis", Name: "mxr_ca_{slug}:",
+			Workers: &config.WorkersSpec{Count: config.ClonesSetting{Auto: true}, Name: "mxr_ca_{slug}:w{n}:"},
 		}},
 	}
 	o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "redis", false)
@@ -92,9 +92,10 @@ func TestRedisConnFromEnvFile(t *testing.T) {
 	wt := t.TempDir()
 	write(t, wt, ".env", "REDIS_URL=redis://:redispw@127.0.0.1:16385\n")
 	write(t, wt, ".treeman.yaml", `env_sources: [.env]
-databases:
-  - engine: redis
-    key_prefix: "mxr_env_{slug}:"
+stores:
+  redis:
+    engine: redis
+    name: "mxr_env_{slug}:"
 `)
 	cfg, err := resolve.LoadResolved(wt)
 	if err != nil {
@@ -117,8 +118,8 @@ func TestRedisMigrateAndSeedRun(t *testing.T) {
 	swit := filepath.Join(wt, "seed.out")
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Redis: &config.RedisConn{URL: authURL}},
-		Databases: []config.DatabaseConfig{{
-			Engine: "redis", KeyPrefix: "mxr_ms_{slug}:",
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis", Name: "mxr_ms_{slug}:",
 			Migrate: &config.Step{Run: `echo "$TREEMAN_TARGET_DB" > ` + mwit},
 			Seed:    &config.Step{Run: `echo "$TREEMAN_TARGET_DB" > ` + swit},
 		}},

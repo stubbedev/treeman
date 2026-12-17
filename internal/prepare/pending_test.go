@@ -33,7 +33,7 @@ func pendingOf(t *testing.T, st *store.Store, kind store.PendingKind) []store.Pe
 func TestATemplateIsWrittenAheadAndRecordedOnItsConnection(t *testing.T) {
 	ctx := context.Background()
 	st := openPendingStore(t)
-	d := config.DatabaseConfig{Engine: "mariadb", Connection: "replica"}
+	d := config.StoreConfig{Engine: "mariadb", Connection: "replica"}
 	key := snapshot.New("mysql", "8", "replica", "", "", "", nil)
 	end, err := writeAheadTemplate(ctx, st, d, key.TemplateName())
 	if err != nil {

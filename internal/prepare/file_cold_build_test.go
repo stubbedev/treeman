@@ -53,12 +53,12 @@ func newSQLiteWorktree(t *testing.T) sqliteWorktree {
 	}
 }
 
-func (w sqliteWorktree) prepare(ctx context.Context, t *testing.T, d config.DatabaseConfig, opts RunOptions) Outcome {
+func (w sqliteWorktree) prepare(ctx context.Context, t *testing.T, d config.StoreConfig, opts RunOptions) Outcome {
 	t.Helper()
-	d.Engine, d.NameTemplate = "sqlite", "data/app_{slug}.db"
+	d.Engine, d.Name = "sqlite", "data/app_{slug}.db"
 	outs, err := RunFiltered(
 		ctx,
-		&config.Config{Databases: []config.DatabaseConfig{d}},
+		&config.Config{Stores: map[string]config.StoreConfig{"app": d}},
 		w.path,
 		w.wtSlug,
 		w.st,
@@ -94,10 +94,10 @@ func TestFileColdBuildRecordsLedgerAndFansOutThroughBudget(t *testing.T) {
 
 	var mu sync.Mutex
 	reported := map[CloneProgress]int{}
-	out := w.prepare(ctx, t, config.DatabaseConfig{
-		Inputs:     []config.Input{{Glob: "migrations/*.sql"}},
-		Migrate:    &config.Step{Run: "touch " + w.source},
-		TestClones: &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 2}, NameTemplate: "data/app_{slug}_test_{n}.db"},
+	out := w.prepare(ctx, t, config.StoreConfig{
+		Inputs:  []config.Input{{Glob: "migrations/*.sql"}},
+		Migrate: &config.Step{Run: "touch " + w.source},
+		Workers: &config.WorkersSpec{Count: config.ClonesSetting{Fixed: 2}, Name: "data/app_{slug}_test_{n}.db"},
 	}, RunOptions{Progress: func(p CloneProgress) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -150,7 +150,7 @@ func TestColdBuildReportsPhaseProgress(t *testing.T) {
 	w := newSQLiteWorktree(t)
 	var reports atomic.Int32
 	ctx := progress.With(context.Background(), func() { reports.Add(1) })
-	w.prepare(ctx, t, config.DatabaseConfig{
+	w.prepare(ctx, t, config.StoreConfig{
 		Migrate: &config.Step{Run: "touch " + w.source},
 		Seed:    &config.Step{Run: "true"},
 	}, RunOptions{})
@@ -176,10 +176,10 @@ func TestFileColdBuildForgetsBuiltAtRecordBeforeWriting(t *testing.T) {
 	}
 	_, err := RunFiltered(
 		ctx,
-		&config.Config{Databases: []config.DatabaseConfig{{
-			Engine:       "sqlite",
-			NameTemplate: "data/app_{slug}.db",
-			Migrate:      &config.Step{Run: "touch " + w.source + " && false"},
+		&config.Config{Stores: map[string]config.StoreConfig{"sqlite": {
+			Engine:  "sqlite",
+			Name:    "data/app_{slug}.db",
+			Migrate: &config.Step{Run: "touch " + w.source + " && false"},
 		}}},
 		w.path,
 		w.wtSlug,

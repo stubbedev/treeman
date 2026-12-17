@@ -35,8 +35,8 @@ func TestTeardownDatabasesEmitsEventForUnknownEngine(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "postgress", NameTemplate: "app_{slug}"}, // typo: extra `s`
+		Stores: map[string]config.StoreConfig{
+			"postgress": {Engine: "postgress", Name: "app_{slug}"}, // typo: extra `s`
 		},
 	}
 	if err := TeardownDatabases(ctx, cfg, "x", repoID, wtID, st, nil); err != nil {

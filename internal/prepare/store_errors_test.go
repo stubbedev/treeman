@@ -108,8 +108,12 @@ func TestRunFailsWhenTheBuiltAtFingerprintCannotBeRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	failWrites(t, st, "no_built", "BEFORE INSERT ON template_db_built")
-	cfg := &config.Config{Databases: []config.DatabaseConfig{
-		{Engine: "sqlite", NameTemplate: "data/app_{slug}.db", Migrate: &config.Step{Run: "mkdir -p data && touch \"$TREEMAN_TARGET_DB\""}},
+	cfg := &config.Config{Stores: map[string]config.StoreConfig{
+		"sqlite": {
+			Engine:  "sqlite",
+			Name:    "data/app_{slug}.db",
+			Migrate: &config.Step{Run: "mkdir -p data && touch \"$TREEMAN_TARGET_DB\""},
+		},
 	}}
 	_, err = Run(ctx, cfg, wt, slug.Slug{Value: "wtslug", Source: slug.SourceTicket}, st, repoID, wtID, nil)
 	if err == nil || !strings.Contains(err.Error(), "was built at") {
@@ -124,7 +128,7 @@ func TestSnapshotKeyFailsOnAnInputGlobItCannotExpand(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	d := config.DatabaseConfig{Engine: "postgres", Inputs: []config.Input{{Glob: "migrations/[unclosed"}}}
+	d := config.StoreConfig{Engine: "postgres", Inputs: []config.Input{{Glob: "migrations/[unclosed"}}}
 	if k, err := computeSnapshotKey(ctx, st, d, t.TempDir(), "16"); err == nil {
 		t.Fatalf("computeSnapshotKey = %s, nil; an unexpandable input glob must not drop out of the fingerprint", k.Fingerprint())
 	}

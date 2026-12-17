@@ -94,10 +94,10 @@ func TestWorktreeSwapPostgres(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 15490, User: "postgres", Password: "pgpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "postgres",
-			NameTemplate: "tm_bspg_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres",
+			Name:   "tm_bspg_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -134,10 +134,10 @@ func TestWorktreeSwapMongo(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mongodb: &config.MongoConn{URI: mongoURI},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mongodb",
-			NameTemplate: "tm_bsmongo_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine: "mongodb",
+			Name:   "tm_bsmongo_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -173,10 +173,10 @@ func TestWorktreeSwapElasticsearch(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: esURL},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "elasticsearch",
-			KeyPrefix:    "bses_{slug}_",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch",
+			Name:   "bses_{slug}_",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -203,7 +203,7 @@ func TestWorktreeSwapElasticsearch(t *testing.T) {
 //
 // Prefix-engine analogue of TestDbResetDropsActiveExactNotPrefixMySQL.
 // On the main worktree the branch_scoped active prefix is bare
-// (overlay-resolved, slug-free), so it is a prefix of every linked
+// (`main`-resolved, slug-free), so it is a prefix of every linked
 // worktree's `<prefix>_<slug>_*` indices. `db reset` must drop only what
 // THIS worktree owns and spare the sibling's. Name-scoped engines solve
 // this with an EXACT drop; ES has no exact drop, so the swap layer
@@ -231,12 +231,12 @@ func TestDbResetSparesSiblingPrefixElasticsearch(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: esURL},
 		},
-		// Bare key_prefix (no {slug}) models the main worktree's
-		// overlay-resolved active prefix.
-		Databases: []config.DatabaseConfig{{
-			Engine:       "elasticsearch",
-			KeyPrefix:    activePrefix,
-			BranchScoped: true,
+		// Bare name (no {slug}) models the main worktree's
+		// `main`-resolved active prefix.
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch",
+			Name:   activePrefix,
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -305,12 +305,12 @@ func TestDbResetSparesSiblingPrefixRedis(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://" + redisAddr},
 		},
-		// Bare key_prefix (no {slug}) models the main worktree's
-		// overlay-resolved active prefix.
-		Databases: []config.DatabaseConfig{{
-			Engine:       "redis",
-			KeyPrefix:    activePrefix,
-			BranchScoped: true,
+		// Bare name (no {slug}) models the main worktree's
+		// `main`-resolved active prefix.
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis",
+			Name:   activePrefix,
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -369,20 +369,18 @@ func TestParentSeedExcludesSiblingDataElasticsearch(t *testing.T) {
 	mustGit(t, repoRoot, "worktree", "add", "-q", "-b", "feature/x", wtPath, "origin/develop")
 	mustGit(t, wtPath, "branch", "--set-upstream-to=origin/develop", "feature/x")
 
-	// main_worktree overlay makes the base (develop @ repo root) namespace a
+	// The store's `main` makes the base (develop @ repo root) namespace a
 	// bare, slug-free prefix `pp_`. Linked worktrees use `pp_{slug}_`.
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: esURL},
 		},
-		MainWorktree: config.MainWorktreeConfig{
-			Enabled:   true,
-			Databases: []config.DatabaseOverlay{{KeyPrefix: "pp_"}},
-		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "elasticsearch",
-			KeyPrefix:    "pp_{slug}_",
-			BranchScoped: true,
+		MainWorktree: config.MainWorktreeConfig{Enabled: true},
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch",
+			Name:   "pp_{slug}_",
+			Main:   "pp_",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -466,10 +464,10 @@ func TestDbResetReseedsFromParentMySQL(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bsreset_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bsreset_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -520,7 +518,7 @@ func TestDbResetReseedsFromParentMySQL(t *testing.T) {
 //
 // The data-loss regression: `db reset` must drop the EXACT active
 // database, never a `LIKE 'name%'` prefix family. On the main worktree
-// the branch_scoped active DB is the bare, overlay-resolved app name
+// the branch_scoped active DB is the bare app name from the store's `main`
 // (e.g. `tm_bsexact`), which is a prefix of every linked worktree's
 // `tm_bsexact_<slug>`. The pre-fix code routed the active drop through
 // DropMatching (prefix), so a reset at the repo root wiped every sibling
@@ -531,7 +529,7 @@ func TestDbResetDropsActiveExactNotPrefixMySQL(t *testing.T) {
 	waitMySQL(t)
 	ctx := context.Background()
 
-	const mainDB = "tm_bsexact"            // bare active (main worktree, overlay-resolved)
+	const mainDB = "tm_bsexact"            // bare active (main worktree, `main`-resolved)
 	const siblingDB = "tm_bsexact_feature" // a linked worktree's active — shares the prefix
 	for _, db := range []string{mainDB, siblingDB} {
 		db := db
@@ -545,11 +543,11 @@ func TestDbResetDropsActiveExactNotPrefixMySQL(t *testing.T) {
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
 		// No `{slug}` in the template → renders to the bare constant name,
-		// modelling the main worktree's overlay-resolved active DB.
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: mainDB,
-			BranchScoped: true,
+		// modelling the main worktree's `main`-resolved active DB.
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   mainDB,
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -596,10 +594,10 @@ func TestWorktreeDeleteKeepsDurableMySQL(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bsdel_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bsdel_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -645,10 +643,10 @@ func TestReapBranchDurablesMySQL(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bsreap_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bsreap_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -710,10 +708,10 @@ func TestReapExpiredDurablesMySQL(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bsexp_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bsexp_{slug}",
+			Per:    config.PerBranch,
 		}},
 		Durables: config.DurablesConfig{MaxAgeDays: 30},
 	}
@@ -786,10 +784,10 @@ func TestWorktreeDeleteKeepsDurablePostgres(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 15490, User: "postgres", Password: "pgpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "postgres",
-			NameTemplate: "tm_bsdelpg_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres",
+			Name:   "tm_bsdelpg_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -830,10 +828,10 @@ func TestWorktreeDeleteKeepsDurableMongo(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mongodb: &config.MongoConn{URI: mongoURI},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mongodb",
-			NameTemplate: "tm_bsdelmongo_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine: "mongodb",
+			Name:   "tm_bsdelmongo_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -872,10 +870,10 @@ func TestWorktreeDeleteKeepsDurableRedis(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://" + redisAddr},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "redis",
-			KeyPrefix:    "bsdel:{slug}:",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis",
+			Name:   "bsdel:{slug}:",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -912,10 +910,10 @@ func TestWorktreeDeleteKeepsDurableElasticsearch(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: esURL},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "elasticsearch",
-			KeyPrefix:    "bsdeles_{slug}_",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch",
+			Name:   "bsdeles_{slug}_",
+			Per:    config.PerBranch,
 		}},
 	}
 

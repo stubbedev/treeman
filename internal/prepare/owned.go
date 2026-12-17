@@ -19,30 +19,25 @@ import (
 	"github.com/stubbedev/treeman/internal/template"
 )
 
-// teardownTarget renders the namespace a worktree owns for d: the
-// database name (name_template) for name-scoped engines, the key /
-// index / bucket prefix (key_prefix) for prefix-scoped ones, and the
-// absolute file path for the file family, resolved against
+// teardownTarget renders the namespace a worktree owns for d from its
+// name: the database name for name-scoped engines, the key / index /
+// bucket prefix for prefix-scoped ones, and the absolute file path for
+// the file family, resolved against
 // worktreePath like prepare resolves it. An empty result is an error:
 // dropping "" would reach every namespace on the server.
 func teardownTarget(
 	cfg *config.Config,
 	worktreePath string,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	fam engine.Family,
 	tplCtx template.Context,
 ) (string, error) {
-	tmpl := d.NameTemplate
-	field := "name_template"
-	if fam.Scope() == engine.ScopePrefix {
-		tmpl, field = d.KeyPrefix, "key_prefix"
-	}
-	target, err := template.Render(tmpl, tplCtx)
+	target, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return "", fmt.Errorf("%s: render %s %q: %w", fam, field, tmpl, err)
+		return "", fmt.Errorf("%s: render name %q: %w", fam, d.Name, err)
 	}
 	if target == "" {
-		return "", fmt.Errorf("%s: %s %q renders empty; refusing to drop every namespace", fam, field, tmpl)
+		return "", fmt.Errorf("%s: name %q renders empty; refusing to drop every namespace", fam, d.Name)
 	}
 	if fam == engine.FamilyFile {
 		return dbfile.SourcePathFor(cfg, d.Connection, worktreePath, target)
@@ -58,8 +53,8 @@ func teardownTarget(
 // when it was created, a page at a time, each drop admitted by admit
 // and each clone forgotten once its drop succeeds. A prefix drop there
 // would also take any sibling database whose name merely starts with
-// the source, which is every linked worktree when the main-worktree
-// overlay binds a bare name.
+// the source, which is every linked worktree when a store's `main`
+// binds a bare name.
 func dropOwned(
 	ctx context.Context,
 	conn engineconn.Conn,
@@ -99,7 +94,7 @@ func dropOwned(
 	}
 }
 
-func teardownAdmission(slots *CloneSlots, conn engineconn.Conn, fam engine.Family, d config.DatabaseConfig) adapter.Gate {
+func teardownAdmission(slots *CloneSlots, conn engineconn.Conn, fam engine.Family, d config.StoreConfig) adapter.Gate {
 	ep, ok := conn.(engineconn.Endpointer)
 	if !ok {
 		return adapter.Ungated
@@ -117,12 +112,12 @@ func ownsClonesByName(fam engine.Family) bool {
 func ownCloneNames(
 	ctx context.Context,
 	st *store.Store,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	source string,
 	tplCtx template.Context,
 	worktreePath string,
 ) ([]string, error) {
-	clones, err := resolveCloneNames(d.TestClones, tplCtx, worktreePath)
+	clones, err := resolveCloneNames(d.Workers, source, tplCtx, worktreePath)
 	if err != nil || len(clones) == 0 {
 		return clones, err
 	}
@@ -143,10 +138,10 @@ func legacyCloneNames(
 	ctx context.Context,
 	conn engineconn.Conn,
 	target string,
-	clones *config.TestClonesSpec,
+	workers *config.WorkersSpec,
 	tplCtx template.Context,
 ) ([]string, error) {
-	prefix, suffix, ok, err := clonePattern(clones, tplCtx)
+	prefix, suffix, ok, err := clonePattern(workers, target, tplCtx)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -163,22 +158,23 @@ func legacyCloneNames(
 	return names, nil
 }
 
-// clonePattern renders the parts of the test-clone name_template
-// around its single `{n}`. ok is false when the database has no test
-// clones.
-func clonePattern(spec *config.TestClonesSpec, tplCtx template.Context) (prefix, suffix string, ok bool, err error) {
-	if spec == nil || spec.NameTemplate == "" {
+// clonePattern renders the parts of workers.name around its single
+// `{n}`, with `{name}` the store's rendered name source. ok is false
+// when the store has no workers.
+func clonePattern(workers *config.WorkersSpec, source string, tplCtx template.Context) (prefix, suffix string, ok bool, err error) {
+	if workers == nil {
 		return "", "", false, nil
 	}
-	before, after, found := strings.Cut(spec.NameTemplate, "{n}")
+	before, after, found := strings.Cut(workers.Name, "{n}")
 	if !found {
-		return "", "", false, fmt.Errorf("test_clones.name_template %q has no {n}", spec.NameTemplate)
+		return "", "", false, fmt.Errorf("workers.name %q has no {n}", workers.Name)
 	}
-	if prefix, err = template.Render(before, tplCtx); err != nil {
-		return "", "", false, fmt.Errorf("render test_clones.name_template %q: %w", spec.NameTemplate, err)
+	named := tplCtx.WithName(source)
+	if prefix, err = template.Render(before, named); err != nil {
+		return "", "", false, fmt.Errorf("render workers.name %q: %w", workers.Name, err)
 	}
-	if suffix, err = template.Render(after, tplCtx); err != nil {
-		return "", "", false, fmt.Errorf("render test_clones.name_template %q: %w", spec.NameTemplate, err)
+	if suffix, err = template.Render(after, named); err != nil {
+		return "", "", false, fmt.Errorf("render workers.name %q: %w", workers.Name, err)
 	}
 	return prefix, suffix, true, nil
 }
@@ -231,16 +227,15 @@ func adoptLegacyTestClones(
 			main = append(main, template.FromSlug(sl, window))
 		}
 	}
-	mainCfg := *cfg
-	config.ApplyMainWorktreeOverlay(&mainCfg)
+	mainCfg := cfg.ForMain()
 	pool := connPool{}
 	defer pool.closeAll()
 	adopted := 0
-	for i, d := range cfg.Databases {
+	for _, id := range cfg.StoreIDs() {
 		for _, set := range []struct {
-			d        config.DatabaseConfig
+			d        config.StoreConfig
 			contexts []template.Context
-		}{{d, linked}, {mainCfg.Databases[i], main}} {
+		}{{cfg.Stores[id], linked}, {mainCfg.Stores[id], main}} {
 			n, err := adoptDatabaseClones(ctx, cfg, st, pool, connect, set.d, set.contexts)
 			adopted += n
 			errs = append(errs, err)
@@ -270,11 +265,11 @@ func adoptDatabaseClones(
 	st *store.Store,
 	pool connPool,
 	connect func(context.Context, *config.Config, engine.Family, string) (engineconn.Conn, bool, error),
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	contexts []template.Context,
 ) (int, error) {
 	fam, ok := engine.Canonical(d.Engine)
-	if len(contexts) == 0 || d.BranchScoped || d.TestClones == nil || !ok || !ownsClonesByName(fam) ||
+	if len(contexts) == 0 || d.Per == config.PerBranch || d.Workers == nil || !ok || !ownsClonesByName(fam) ||
 		!engineconn.Configured(cfg, fam, d.Connection) {
 		return 0, nil
 	}
@@ -295,7 +290,7 @@ func adoptDatabaseClones(
 			continue
 		}
 		seen[target] = true
-		names, err := legacyCloneNames(ctx, conn, target, d.TestClones, tplCtx)
+		names, err := legacyCloneNames(ctx, conn, target, d.Workers, tplCtx)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target, err))
 			continue

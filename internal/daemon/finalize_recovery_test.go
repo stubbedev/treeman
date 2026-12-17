@@ -33,7 +33,7 @@ func TestPipelineEnginesTouchedGate(t *testing.T) {
 	// A declared database means prepare would run — the flag must still
 	// stay false because the before-engines hook aborts first.
 	cfg := config.Config{
-		Databases: []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "db_{slug}"}},
+		Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "db_{slug}"}},
 		Hooks: config.HooksConfig{
 			OnCreateBeforeEngines: []config.Action{{Run: []string{"exit 1"}}},
 		},
@@ -89,7 +89,7 @@ func TestPipelineSkipPrepareGate(t *testing.T) {
 	// Hooks present, so the finalize tail runs regardless; the declared
 	// database is what skip_prepare has to suppress.
 	cfg := config.Config{
-		Databases: []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "db_{slug}"}},
+		Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "db_{slug}"}},
 		Hooks: config.HooksConfig{
 			OnCreateBeforeEngines: []config.Action{{Run: []string{"true"}}},
 		},

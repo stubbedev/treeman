@@ -1,4 +1,4 @@
-# MySQL fixture for the test_clones `clones: auto` e2e. Port 13340 is
+# MySQL fixture for the `workers: auto` e2e. Port 13340 is
 # distinct from the other suites so they can run concurrently.
 services:
   mysql:

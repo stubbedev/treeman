@@ -32,7 +32,7 @@ type Config struct {
 	// Other config files to merge BEFORE this file's own keys
 	// (depth-first, cycle-checked). Paths are relative to the
 	// including file. Lets a fleet of repos share one
-	// `databases:`/`connections:` fragment (#78).
+	// `stores:`/`connections:` fragment (#78).
 	Include []string `yaml:"include,omitempty" scope:"both"`
 
 	// Daemon process settings: stderr log level and lifecycle slots. Typically lives in
@@ -49,7 +49,7 @@ type Config struct {
 	// max total size, GC cadence.
 	Snapshots SnapshotsConfig `yaml:"snapshots,omitempty" scope:"global"`
 
-	// Retention for branch_scoped durable copies: how long a branch's
+	// Retention for `per: branch` durable copies: how long a branch's
 	// preserved databases survive unused while the branch still exists.
 	Durables DurablesConfig `yaml:"durables,omitempty" scope:"both"`
 
@@ -80,10 +80,12 @@ type Config struct {
 	// the new HEAD's slug.
 	Patches []Patch `yaml:"patches,omitempty" scope:"repo"`
 
-	// One entry per database the project owns. Each entry pairs an
-	// engine with a dump path, migration source, test-clone fanout,
-	// and optional namespace template.
-	Databases []DatabaseConfig `yaml:"databases,omitempty" scope:"repo"`
+	// Stores the project owns, keyed by id. An id matches
+	// `^[a-z][a-z0-9_]*$` and names the store in events, CLI filters
+	// and logs. Each store pairs an engine with its per-worktree name,
+	// dump, migration source and test workers. Code that walks the
+	// stores does so in StoreIDs order.
+	Stores map[string]StoreConfig `yaml:"stores,omitempty" scope:"repo"`
 
 	// Lifecycle hooks fired around worktree create/delete/checkout,
 	// after `treeman db reset`, and on watched-file changes. A flat
@@ -339,47 +341,9 @@ type MainWorktreeConfig struct {
 	// watchers against the repo root, and re-runs prepare on every
 	// branch switch.
 	Enabled bool `yaml:"enabled,omitempty"`
-
-	// Databases is a sparse, index-aligned overlay over `databases:`.
-	// Each entry's set fields replace the same field on the main-
-	// indexed database when finalize runs against the main worktree;
-	// unset fields inherit the top-level value. Linked worktrees are
-	// untouched.
-	//
-	// Common uses: a different `name_template` so the main wt's app
-	// DB lives at `app_dev_{slug}` while linked wts use `app_{slug}`;
-	// disabling test-clone fanout in main (`test_clones.clones: 0`)
-	// because the main checkout doesn't run parallel test workers.
-	//
-	// Overlay length must be <= len(databases). Entries beyond the
-	// declared count are a config error caught at load time.
-	Databases []DatabaseOverlay `yaml:"databases,omitempty"`
 }
 
-// DatabaseOverlay holds the subset of `DatabaseConfig` fields that
-// can be tweaked per-context (main wt vs linked wt). Engine + Dump
-// are intentionally absent — changing engines per-context produces
-// schema chaos, and main / linked worktrees should always share the
-// same seed dump for snapshot-cache coherence.
-//
-// Field semantics:
-//
-//   - Strings: empty value means "inherit". Setting to a non-empty
-//     value replaces the base template.
-//   - TestClones: nil pointer means "inherit". A non-nil value
-//     replaces the entire spec (Clones + NameTemplate).
-//   - Fanout: nil pointer means "inherit". A non-nil value (including
-//     0) replaces the base — necessary because uint32(0) is a valid
-//     "use per-engine default" sentinel that's distinct from "no
-//     override".
-type DatabaseOverlay struct {
-	NameTemplate string          `yaml:"name_template,omitempty"`
-	KeyPrefix    string          `yaml:"key_prefix,omitempty"`
-	TestClones   *TestClonesSpec `yaml:"test_clones,omitempty"`
-	Fanout       *uint32         `yaml:"fanout,omitempty"`
-}
-
-// DurablesConfig — `durables:` block. A branch_scoped durable is
+// DurablesConfig — `durables:` block. A `per: branch` durable is
 // dropped as soon as its local branch is gone; this bounds the ones
 // whose branch lingers. Dropping one discards the branch's saved
 // database state: checking the branch out again re-seeds it from the
@@ -436,12 +400,12 @@ const DefaultLifecycleSlots = 3
 
 // ConnectionsConfig — `connections:` block.
 type ConnectionsConfig struct {
-	// MySQL / MariaDB / TiDB connection. Set when any `databases:`
+	// MySQL / MariaDB / TiDB connection. Set when any `stores:`
 	// entry uses one of those engines. Treeman dials this server to
 	// create clones, dump templates.
 	Mysql *MysqlConn `yaml:"mysql,omitempty"`
 
-	// PostgreSQL connection. Required when any `databases:` entry
+	// PostgreSQL connection. Required when any `stores:` entry
 	// uses `engine: postgres` (or the `postgresql` alias).
 	Postgres *PostgresConn `yaml:"postgres,omitempty"`
 
@@ -458,21 +422,21 @@ type ConnectionsConfig struct {
 
 	// S3-compatible object storage connection (AWS S3, MinIO, RustFS,
 	// Garage, Ceph RGW, Backblaze B2, Cloudflare R2, ...). Required when any
-	// `databases:` entry uses `engine: s3`. One connection serves many
-	// per-worktree buckets named via the entry's `key_prefix`.
+	// `stores:` entry uses `engine: s3`. One connection serves many
+	// per-worktree buckets named via the entry's `name`.
 	S3 *S3Conn `yaml:"s3,omitempty"`
 
 	// File-backed engines (sqlite / duckdb). Entirely optional — files
 	// need no server, so the family works with no connections block at
 	// all. `base_dir` relocates the per-worktree database files (and
 	// their cached templates) outside the worktree; by default each
-	// file lives at its rendered `name_template` path inside the
+	// file lives at its rendered `name` path inside the
 	// worktree.
 	Sqlite *SqliteConn `yaml:"sqlite,omitempty"`
 
 	// Named connection blocks, `connections.<family>.<name>: {...}`.
 	// Filled by UnmarshalYAML when a family key holds a mapping of
-	// mappings instead of a single connection block; a database entry
+	// mappings instead of a single connection block; a store
 	// selects one with `connection: <name>`. The singular fields above
 	// remain the implicit default (selector omitted, one block per
 	// family). Not schema-tagged: the generated schema describes both
@@ -484,9 +448,9 @@ type ConnectionsConfig struct {
 	//	      host: db-main
 	//	    analytics:
 	//	      host: db-reporting
-	//	databases:
-	//	  - { engine: postgres, name_template: "app_{slug}", connection: app }
-	//	  - { engine: postgres, name_template: "bi_{slug}", connection: analytics }
+	//	stores:
+	//	  app: { engine: postgres, name: "app_{slug}", connection: app }
+	//	  bi: { engine: postgres, name: "bi_{slug}", connection: analytics }
 	MysqlNamed         map[string]*MysqlConn    `yaml:"-"`
 	PostgresNamed      map[string]*PostgresConn `yaml:"-"`
 	MongodbNamed       map[string]*MongoConn    `yaml:"-"`
@@ -501,7 +465,7 @@ type ConnectionsConfig struct {
 // per-worktree database files live.
 type SqliteConn struct {
 	// BaseDir is the directory per-worktree database files are placed
-	// in (the rendered `name_template` file name is joined onto it).
+	// in (the rendered `name` file name is joined onto it).
 	// Empty means "inside the worktree", the default. Templates are
 	// cached as siblings of the rendered files, so keep the directory
 	// on the same filesystem as the worktrees to get reflink
@@ -1384,7 +1348,7 @@ type Patch struct {
 //   - checkout — fires when the HEAD watcher sees a branch
 //     switch inside an existing worktree, as the last step of the
 //     finalize that switch re-runs: after engine prepare has
-//     finished the branch_scoped capture/restore and after
+//     finished the per-branch capture/restore and after
 //     create-after-engines, so its actions see the new branch's
 //     restored data. A switch made while a finalize runs fires it
 //     once the queued re-run completes; a re-run that fails or is
@@ -1392,11 +1356,11 @@ type Patch struct {
 //     failing checkout action is recorded but does not fail the
 //     finalize.
 //   - reset-after-engines — during `treeman db reset` (CLI and the
-//     MCP db_reset tool), after every reset branch_scoped namespace
+//     MCP db_reset tool), after every reset per-branch namespace
 //     has been re-seeded and after create-after-engines. The
 //     active namespace keeps its name across a reset, so this is
 //     where caches keyed on the database name are flushed.
-//   - file-change — fires when any `databases[].inputs[]` glob
+//   - file-change — fires when any `stores.<id>.inputs[]` glob
 //     matches a filesystem event. Each action can optionally
 //     `match: <label>` to filter by the input entry's label.
 //
@@ -1422,16 +1386,16 @@ type HooksConfig struct {
 
 	// OnCheckout — actions fire when the HEAD watcher detects a
 	// branch switch inside an existing worktree, once the finalize
-	// that switch re-runs has completed: the branch_scoped
+	// that switch re-runs has completed: the per-branch
 	// capture/restore is finished and create-after-engines has run.
 	OnCheckout []Action `yaml:"checkout,omitempty"`
 
 	// OnResetAfterEngines — actions fire after `treeman db reset`
-	// has re-seeded every reset branch_scoped namespace and
+	// has re-seeded every reset per-branch namespace and
 	// create-after-engines has run.
 	OnResetAfterEngines []Action `yaml:"reset-after-engines,omitempty"`
 
-	// OnFileChange — actions fire when any `databases[].inputs[]`
+	// OnFileChange — actions fire when any `stores.<id>.inputs[]`
 	// glob matches a filesystem event. Each action can optionally
 	// `match: <label>` to fire only when the matched input entry
 	// carries that label; actions without `match:` fire for every
@@ -1440,8 +1404,8 @@ type HooksConfig struct {
 	// The subprocess receives extra env vars naming the trigger:
 	//   TREEMAN_WATCH_PATH   — absolute path that fired
 	//   TREEMAN_WATCH_LABEL  — the label on the matched watch entry (or "")
-	//   TREEMAN_WATCH_ENGINE — engine of the owning database (mysql, postgres, …)
-	//   TREEMAN_WATCH_DB_NAME — rendered name_template of the owning database
+	//   TREEMAN_WATCH_ENGINE — engine of the owning store (mysql, postgres, …)
+	//   TREEMAN_WATCH_DB_NAME — rendered name of the owning store
 	OnFileChange []FilteredAction `yaml:"file-change,omitempty"`
 }
 
@@ -1601,15 +1565,15 @@ func runSchema(description string) *jsonschema.Schema {
 
 const MaxPrewarm uint32 = 16
 
-func (DatabaseConfig) JSONSchemaExtend(s *jsonschema.Schema) {
+func (StoreConfig) JSONSchemaExtend(s *jsonschema.Schema) {
 	prewarm, ok := s.Properties.Get("prewarm")
 	if !ok {
-		panic("config: the DatabaseConfig schema has no prewarm property to bound")
+		panic("config: the StoreConfig schema has no prewarm property to bound")
 	}
 	prewarm.Maximum = json.Number(strconv.FormatUint(uint64(MaxPrewarm), 10))
 }
 
-// DatabaseConfig — one `databases:` entry. The `engine` discriminator
+// StoreConfig — one `stores:` entry. The `engine` discriminator
 // gates which sub-fields are valid.
 //
 // `Fanout` is the optional override for the outer concurrency cap
@@ -1620,7 +1584,7 @@ func (DatabaseConfig) JSONSchemaExtend(s *jsonschema.Schema) {
 // Postgres the daemon also holds the restores of every worktree on one
 // server to that cap together, so concurrent creates queue instead of
 // multiplying it.
-type DatabaseConfig struct {
+type StoreConfig struct {
 	// Engine discriminator. Gates which connection block is dialed
 	// and which sub-fields (dump, migrations, namespaces) are valid.
 	// `postgresql` is an alias for `postgres`; `opensearch` is an
@@ -1639,13 +1603,74 @@ type DatabaseConfig struct {
 	// servers (monorepo services, app+reporting splits).
 	Connection string `yaml:"connection,omitempty"`
 
-	// Template for the per-worktree database/index name. Supports
-	// `{slug}`, `{slug_dash}`, `{slug_redis_queue}`, `{slug_redis_cache}`
-	// (see the `template` package for definitions). Example:
-	// `app_{slug}` → `app_feature-x`. Required for engines that
-	// scope by database name (MySQL, Postgres, Mongo). Validated at
-	// config-load time — typos fail loud.
-	NameTemplate string `yaml:"name_template,omitempty"`
+	// Name is the template of the store's per-worktree namespace. The
+	// engine decides what it names: a database (MySQL, Postgres,
+	// MongoDB), a key prefix (Redis), an index prefix (Elasticsearch /
+	// OpenSearch), a bucket (S3) or a file path relative to the
+	// worktree (SQLite / DuckDB). Supports `{slug}`, `{slug_dash}`,
+	// `{slug_redis_queue}` and `{slug_redis_cache}` (see the `template`
+	// package). Example: `app_{slug}` → `app_feature-x`. Required, and
+	// outside the file engines it must contain `{slug}` or
+	// `{slug_dash}` so each worktree gets its own namespace. A
+	// prefix-scoped engine's app must honour the prefix — Laravel's
+	// `CACHE_PREFIX`, Rails `Rails.cache.options[:namespace]`, ioredis
+	// `keyPrefix`, etc.
+	Name string `yaml:"name"`
+
+	// Main is the store's name in the main worktree (the repo root),
+	// when `main_worktree.enabled` is set. Unset means the main
+	// worktree renders Name against its own slug. Required, and
+	// slug-free, for a `per: branch` store when the main worktree is
+	// enabled: the main checkout's `.env` is not patched, so treeman
+	// must swap the bare name the app already connects to.
+	Main string `yaml:"main,omitempty"`
+
+	// Per selects what one copy of the store belongs to. `worktree`
+	// (default) gives every worktree its own namespace, rebuilt from
+	// the cached template. `branch` turns the store into a
+	// git-for-databases working copy: the app always talks to one
+	// stable namespace per checkout, while treeman keeps a durable
+	// per-branch copy of its contents and swaps them in and out as the
+	// branch changes.
+	//
+	// With `per: branch` the active namespace is fixed per checkout,
+	// so the app's connection string is patched once and never
+	// churns: the main worktree uses `main`; a linked worktree renders
+	// `name` against its branch-independent slug, so switching
+	// branches inside the worktree doesn't rename its namespace.
+	//
+	// Lifecycle, driven by HEAD changes + create/delete:
+	//   - create / first switch onto a branch → seed the active
+	//     namespace from the branch's own durable copy (resume) or,
+	//     failing that, from its parent branch's data (tracked
+	//     upstream, via the main worktree or a sibling worktree), or
+	//     `dump`, or empty.
+	//   - switch off a branch → capture the active namespace into that
+	//     branch's durable copy first (manual data changes live on).
+	//   - switch back → restore that durable copy. `treeman db reset`
+	//     drops the durable copy + re-seeds from the live parent.
+	//
+	// Every engine except the file engines participates: name-scoped
+	// engines swap whole databases; prefix-scoped engines swap the
+	// key/index namespace under the rendered name; S3 copies buckets.
+	//
+	// Mutually exclusive with `workers`, `fanout`, `prewarm` and
+	// `server: private`: a per-branch store is a stateful snapshot the
+	// app mutates in place, not a reproducible source for throwaway
+	// parallel-test copies.
+	//
+	// Postgres caveats (both stem from `CREATE DATABASE … TEMPLATE`,
+	// which needs exclusive access to its source):
+	//   - Capturing a branch on a switch briefly force-disconnects every
+	//     session on the active database (the swap fences it and
+	//     terminates backends), so the app momentarily loses its DB
+	//     connections and must reconnect. Expected; not data loss.
+	//   - Seeding a branch from its parent branch's LIVE database fails
+	//     while other sessions are connected to the parent (treeman does
+	//     NOT force-terminate another worktree's connections). Close
+	//     those connections, or set `dump` to seed from the dump.
+	// MySQL/MongoDB copy logically and have neither constraint.
+	Per StoreScope `yaml:"per,omitempty"`
 
 	// Source dump(s) used to seed the source DB before migrate/seed
 	// run. Each path is relative to the repo root. Treeman hashes
@@ -1736,22 +1761,10 @@ type DatabaseConfig struct {
 	// to force a rebuild, change an input.
 	Inputs []Input `yaml:"inputs,omitempty"`
 
-	// Test-clone fanout: how many parallel database clones to
-	// pre-warm for paratest/pytest-xdist/Jest workers/etc.
-	TestClones *TestClonesSpec `yaml:"test_clones,omitempty"`
-
-	// KeyPrefix scopes every key/index a worktree creates under a
-	// per-worktree prefix. Used by engines that don't scope by
-	// database name — Redis (key prefix in DB 0) and Elasticsearch
-	// / OpenSearch (index-name prefix). Example: `{slug}:` →
-	// `feature-x:`. The app must honour the prefix — Laravel's
-	// `CACHE_PREFIX`, Rails `Rails.cache.options[:namespace]`,
-	// ioredis `keyPrefix`, etc.
-	//
-	// Supports the same placeholders as `name_template`: `{slug}`,
-	// `{slug_dash}`, `{slug_redis_queue}`, `{slug_redis_cache}`.
-	// Validated at config-load time.
-	KeyPrefix string `yaml:"key_prefix,omitempty"`
+	// Workers pre-warms one copy of the store per parallel test
+	// worker (paratest, pytest-xdist, Jest workers, …). Either a count
+	// (`auto` or an integer) or `{count, name}`; see WorkersSpec.
+	Workers *WorkersSpec `yaml:"workers,omitempty"`
 
 	// Outer concurrency cap for clone restore + DropMatching.
 	// Defaults to the per-engine safe value from internal/prepare.
@@ -1771,7 +1784,7 @@ type DatabaseConfig struct {
 	// named `<template>_spare<n>`, survive worktree teardown (they
 	// belong to the template cache, not a worktree), and are dropped
 	// with their template on snapshot eviction. Range 0–16; default
-	// 0 (off). Mutually exclusive with `branch_scoped`.
+	// 0 (off). Mutually exclusive with `per: branch`.
 	Prewarm uint32 `yaml:"prewarm,omitempty" jsonschema:"minimum=0"`
 
 	// PhysicalCloneMinBytes is the MySQL-only source-size floor (in
@@ -1791,78 +1804,32 @@ type DatabaseConfig struct {
 	// dead config.
 	PhysicalCloneMinBytes *int64 `yaml:"physical_clone_min_bytes,omitempty" jsonschema:"minimum=0"`
 
-	// EphemeralServer serves this database's source and test clones
-	// from a private mysqld while the shared server is still building
-	// them, so a new worktree or a migration change is usable in
-	// seconds. The private server boots on a reflink copy of a template
-	// datadir built once per migration fingerprint; the daemon builds
-	// the shared copies in the background, points the patches back at
-	// the shared server and stops the private one once no client uses
-	// it. Patches reach the database through `{db:<i>}`,
+	// Server selects where the store's source and workers are served.
+	// `shared` (default) uses the configured connection. `private`
+	// serves them from a private mysqld while the shared server is
+	// still building them, so a new worktree or a migration change is
+	// usable in seconds. The private server boots on a reflink copy of
+	// a template datadir built once per migration fingerprint; the
+	// daemon builds the shared copies in the background, points the
+	// patches back at the shared server and stops the private one once
+	// no client uses it. Patches reach the store through `{db:<i>}`,
 	// `{db_host:<i>}` and `{db_port:<i>}`; `migrate.env` / `seed.env`
 	// must point at `{target_host}` / `{target_port}`. MySQL with
-	// `test_clones` and a container connection only.
-	EphemeralServer bool `yaml:"ephemeral_server,omitempty"`
+	// `workers`, `port` and a container connection only.
+	Server ServerMode `yaml:"server,omitempty"`
 
-	// BranchScoped turns this database into a git-for-databases
-	// working copy: the app always talks to one stable ACTIVE
-	// namespace, while treeman keeps a DURABLE per-branch copy of its
-	// contents and swaps them in/out as the branch changes. One flag,
-	// the whole lifecycle — no per-feature sub-fields, no
-	// user-configured durable names (treeman derives them internally).
-	//
-	// The active namespace is fixed per checkout, so the app's
-	// connection string (`.env`) is patched once and never churns:
-	//   - main worktree → the `main_worktree.databases[].name_template`
-	//     overlay (typically a bare, unprefixed name the repo-root app
-	//     already points at, e.g. `kontainer`).
-	//   - linked worktree → `name_template` (or `key_prefix` for
-	//     prefix-scoped engines) rendered against the worktree's
-	//     branch-independent slug, so switching branches inside the
-	//     worktree doesn't rename its DB.
-	//
-	// Lifecycle, driven by HEAD changes + create/delete:
-	//   - create / first switch onto a branch → seed the active
-	//     namespace from the branch's own durable copy (resume) or,
-	//     failing that, from its parent branch's data (tracked
-	//     upstream, via the main overlay or a sibling worktree), or
-	//     `dump.path`, or empty.
-	//   - switch off a branch → capture the active namespace into that
-	//     branch's durable copy first (manual data changes live on).
-	//   - switch back → restore that durable copy. `treeman db reset`
-	//     drops the durable copy + re-seeds from the live parent.
-	//
-	// Engine-agnostic: name-scoped engines (MySQL, Postgres, MongoDB)
-	// swap whole databases; prefix-scoped engines (Redis,
-	// Elasticsearch/OpenSearch) swap the key/index namespace under the
-	// rendered `key_prefix`. All five participate.
-	//
-	// Mutually exclusive with `test_clones` / `fanout`: a branch_scoped
-	// database is a stateful per-branch snapshot the app mutates in
-	// place, not a reproducible source for throwaway parallel-test
-	// clones. Config-load rejects the combination.
-	//
-	// Postgres caveats (both stem from `CREATE DATABASE … TEMPLATE`,
-	// which needs exclusive access to its source):
-	//   - Capturing a branch on a switch briefly force-disconnects every
-	//     session on the active database (the swap fences it and
-	//     terminates backends), so the app momentarily loses its DB
-	//     connections and must reconnect. Expected; not data loss.
-	//   - Seeding a branch from its parent branch's LIVE database fails
-	//     while other sessions are connected to the parent (treeman does
-	//     NOT force-terminate another worktree's connections). Close
-	//     those connections, or set `dump.path` to seed from the dump.
-	// MySQL/MongoDB copy logically and have neither constraint.
-	BranchScoped bool `yaml:"branch_scoped,omitempty"`
+	// Port names the `ports:` slot of the private server. Required
+	// with `server: private`, rejected otherwise.
+	Port string `yaml:"port,omitempty"`
 
-	// Capture decides when a branch_scoped database's switch or teardown
+	// Capture decides when a `per: branch` store's switch or teardown
 	// may skip copying the active namespace into the branch's durable
 	// copy. `always` (default) copies unless the engine proves nothing
 	// was written. `append-only` declares that the app only inserts and
 	// deletes documents and never updates one in place, which lets
 	// MongoDB prove "nothing written" from each collection's document
-	// count and newest `_id`. Only valid on a branch_scoped MongoDB
-	// database: the other engines either expose a sound write signal
+	// count and newest `_id`. Only valid on a `per: branch` MongoDB
+	// store: the other engines either expose a sound write signal
 	// without it or have none it could enable.
 	Capture CaptureMode `yaml:"capture,omitempty"`
 }
@@ -1877,20 +1844,36 @@ const (
 const captureAlwaysName = "always"
 
 func (m *CaptureMode) UnmarshalYAML(node *yaml.Node) error {
-	value, err := scalarValue("capture", node)
+	return decodePairEnum("capture", node, captureAlwaysName, CaptureAppendOnly, m)
+}
+
+// decodePairEnum decodes a two-valued string enum whose zero value is
+// spelt defaultName in YAML, rejecting any other value and any
+// non-scalar node.
+func decodePairEnum[T ~string](owner string, node *yaml.Node, defaultName string, other T, out *T) error {
+	value, err := scalarValue(owner, node)
 	if err != nil {
 		return err
 	}
 	switch value {
-	case "", captureAlwaysName:
-		*m = CaptureAlways
-	case string(CaptureAppendOnly):
-		*m = CaptureAppendOnly
+	case "", defaultName:
+		*out = ""
+	case string(other):
+		*out = other
 	default:
-		return fmt.Errorf("capture (line %d): want %q or %q, got %q",
-			node.Line, captureAlwaysName, CaptureAppendOnly, value)
+		return fmt.Errorf("%s (line %d): want %q or %q, got %q", owner, node.Line, defaultName, other, value)
 	}
 	return nil
+}
+
+// pairEnumSchema is the schema of a decodePairEnum value.
+func pairEnumSchema[T ~string](defaultName string, other T, description string) *jsonschema.Schema {
+	return &jsonschema.Schema{
+		Type:        "string",
+		Enum:        []any{defaultName, string(other)},
+		Default:     defaultName,
+		Description: description,
+	}
 }
 
 // scalarValue is the value of a node that must be a scalar.
@@ -1902,20 +1885,58 @@ func scalarValue(owner string, node *yaml.Node) (string, error) {
 }
 
 func (CaptureMode) JSONSchema() *jsonschema.Schema {
-	return &jsonschema.Schema{
-		Type:    "string",
-		Enum:    []any{captureAlwaysName, string(CaptureAppendOnly)},
-		Default: captureAlwaysName,
-		Description: "`always` (default): copy the active namespace on every branch switch and teardown unless the engine proves it unwritten. " +
-			"`append-only`: the app never updates a document in place, so MongoDB may skip the copy when no collection's document count or newest `_id` moved. branch_scoped MongoDB only.",
-	}
+	return pairEnumSchema(captureAlwaysName, CaptureAppendOnly,
+		"`always` (default): copy the active namespace on every branch switch and teardown unless the engine proves it unwritten. "+
+			"`append-only`: the app never updates a document in place, so MongoDB may skip the copy when no collection's document count or newest `_id` moved. `per: branch` MongoDB only.")
+}
+
+// StoreScope is what one copy of a store belongs to. The zero value
+// is PerWorktree.
+type StoreScope string
+
+const (
+	PerWorktree StoreScope = ""
+	PerBranch   StoreScope = "branch"
+)
+
+const perWorktreeName = "worktree"
+
+func (p *StoreScope) UnmarshalYAML(node *yaml.Node) error {
+	return decodePairEnum("per", node, perWorktreeName, PerBranch, p)
+}
+
+func (StoreScope) JSONSchema() *jsonschema.Schema {
+	return pairEnumSchema(perWorktreeName, PerBranch,
+		"`worktree` (default): every worktree gets its own namespace, restored from the cached template. "+
+			"`branch`: one stable namespace per checkout whose contents are captured and swapped per branch.")
+}
+
+// ServerMode is where a store's source and workers are served. The
+// zero value is ServerShared.
+type ServerMode string
+
+const (
+	ServerShared  ServerMode = ""
+	ServerPrivate ServerMode = "private"
+)
+
+const serverSharedName = "shared"
+
+func (m *ServerMode) UnmarshalYAML(node *yaml.Node) error {
+	return decodePairEnum("server", node, serverSharedName, ServerPrivate, m)
+}
+
+func (ServerMode) JSONSchema() *jsonschema.Schema {
+	return pairEnumSchema(serverSharedName, ServerPrivate,
+		"`shared` (default): the configured connection's server. "+
+			"`private`: a private mysqld serves the store until the shared server has built it. MySQL with `workers`, `port` and a container connection only.")
 }
 
 // Input declares one source of file state that contributes to the
 // template fingerprint AND triggers a re-prep when it changes.
 // Replaces the older split between `migrations.migration_dirs`,
 // `migrations.file_globs`, `migrations.lockfiles`, and
-// `databases[].watch[]`. Unifying makes the cache-key derivation
+// the old per-database `watch[]`. Unifying makes the cache-key derivation
 // transparent: every input is hashed; nothing else is. Watches
 // always trigger best-effort re-prep — there's no separate
 // `on: rebuild` override.
@@ -1952,20 +1973,7 @@ const inputKindMigrationsName = "migrations"
 // else, so a typo fails the config load instead of silently counting a
 // lockfile as a migration.
 func (k *InputKind) UnmarshalYAML(node *yaml.Node) error {
-	value, err := scalarValue("input kind", node)
-	if err != nil {
-		return err
-	}
-	switch value {
-	case "", inputKindMigrationsName:
-		*k = InputKindMigrations
-	case string(InputKindLockfile):
-		*k = InputKindLockfile
-	default:
-		return fmt.Errorf("input kind (line %d): want %q or %q, got %q",
-			node.Line, inputKindMigrationsName, InputKindLockfile, value)
-	}
-	return nil
+	return decodePairEnum("input kind", node, inputKindMigrationsName, InputKindLockfile, k)
 }
 
 // LockfileGlobs returns the globs of every input declared
@@ -2123,8 +2131,8 @@ func (f FilteredAction) Matches(label string) bool {
 }
 
 // Step is one user-declared shell command executed against a target
-// database. Used by both `databases[].migrate:` and
-// `databases[].seed:` — the same shape, different lifecycle slots.
+// database. Used by both `stores.<id>.migrate:` and
+// `stores.<id>.seed:` — the same shape, different lifecycle slots.
 //
 // The framework's CLI reads its target DB from its own config — for
 // most stacks that's a connection string the user already keeps in
@@ -2145,8 +2153,8 @@ func (f FilteredAction) Matches(label string) bool {
 //	{slug_dash}         — slug with underscores → hyphens
 //	{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)
 //	{slug_redis_cache}  — slug-derived Redis cache DB index (same window)
-//	{db:<index>}        — rendered name of `databases[<index>]` in the
-//	                      current context (main-worktree overlay applied),
+//	{db:<index>}        — rendered name of the <index>th store (in
+//	                      StoreIDs order) in the current context,
 //	                      for a step that also migrates a sibling engine
 //
 // Unknown keys fail loud at config-load time. Treeman also exports
@@ -2211,7 +2219,7 @@ func ChainCommands(cmds []string) string {
 // DumpList is the resolved value of the `dump:` config key. It accepts
 // three input shapes — a bare path string, a single mapping, or a
 // SEQUENCE of either — and yields an ordered list of DumpSpec entries.
-// See the field comment on DatabaseConfig.Dump for the YAML forms.
+// See the field comment on StoreConfig.Dump for the YAML forms.
 type DumpList []DumpSpec
 
 // UnmarshalYAML accepts string, mapping, or sequence(of string|mapping).
@@ -2267,7 +2275,7 @@ func (DumpList) JSONSchema() *jsonschema.Schema {
 	}
 }
 
-// DumpSpec — one entry of a DatabaseConfig.Dump list. Accepts either
+// DumpSpec — one entry of a StoreConfig.Dump list. Accepts either
 // a bare string (`dump: storage/dumps/seed.sql.gz`) or a full
 // mapping (`dump: { path: ..., optional: true }`).
 //
@@ -2354,34 +2362,103 @@ func (*DumpSpec) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
 	walkMapping[plainDumpSpec](w, node, at)
 }
 
-// TestClonesSpec — `test_clones:` sub-block. Used by every parallel
-// test runner (paratest, pest, pytest-xdist, Jest workers, Go
-// `-parallel`, cargo nextest, …). `clones` is either `auto` (treeman
-// detects the test framework and uses the CPU count for per-worker
-// runners) or an explicit integer.
-type TestClonesSpec struct {
-	// Number of test-clone databases to pre-warm. `auto` detects the
-	// project's test framework and pre-warms one clone per CPU
-	// (`runtime.NumCPU`) when that framework clones per-worker,
-	// otherwise 1 (falling back to the CPU count when no framework is
-	// detected), capped at the maximum. Explicit integer overrides; 0
-	// disables pre-warming entirely. Range 0–128.
-	Clones ClonesSetting `yaml:"clones,omitempty"`
+// WorkersSpec — `workers:`. One copy of the store per parallel test
+// worker (paratest, pest, pytest-xdist, Jest workers, Go `-parallel`,
+// cargo nextest, …), restored from the store's cached template. The
+// scalar form is the count alone and names the copies
+// DefaultWorkersName.
+type WorkersSpec struct {
+	// Count of worker copies to pre-warm. `auto` detects the project's
+	// test framework and pre-warms one copy per CPU (`runtime.NumCPU`)
+	// when that framework clones per-worker, otherwise 1 (falling back
+	// to the CPU count when no framework is detected), capped at the
+	// maximum. An integer overrides; 0 disables pre-warming. Range
+	// 0–128.
+	Count ClonesSetting `yaml:"count"`
 
-	// Template for clone database names. Supports the same
-	// placeholders as `databases[].name_template` plus `{n}` —
-	// the 1-based clone index (only valid here). Required.
-	// Example: `app_{slug}_test_{n}`.
-	NameTemplate string `yaml:"name_template"`
+	// Name is the template of a worker copy's name: the store's own
+	// placeholders, `{name}` (the store's rendered name in this
+	// worktree) and `{n}` (the 1-based worker number), which must
+	// appear exactly once. Default `{name}_test_{n}`, the name
+	// Laravel's parallel testing derives.
+	Name string `yaml:"name,omitempty"`
 }
 
-// clonesAuto is the sentinel `clones:` value selecting CPU-based
+// DefaultWorkersName is the worker name template a `workers:` without
+// `name` uses.
+const DefaultWorkersName = "{name}_test_{n}"
+
+type plainWorkersSpec WorkersSpec
+
+// UnmarshalYAML accepts a count (`auto` or an integer) or a
+// `{count, name}` mapping, and fills in DefaultWorkersName.
+func (w *WorkersSpec) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		if err := node.Decode(&w.Count); err != nil {
+			return fmt.Errorf("workers (line %d): %w", node.Line, err)
+		}
+	case yaml.MappingNode:
+		if !hasKey(node, "count") {
+			return fmt.Errorf("workers (line %d): the mapping form needs count", node.Line)
+		}
+		if err := node.Decode((*plainWorkersSpec)(w)); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("workers (line %d): want a count or a {count, name} mapping", node.Line)
+	}
+	if w.Name == "" {
+		w.Name = DefaultWorkersName
+	}
+	return nil
+}
+
+func hasKey(node *yaml.Node, key string) bool {
+	for k := range mappingPairs(node) {
+		if k.Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (*WorkersSpec) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainWorkersSpec](w, node, at)
+}
+
+// JSONSchema documents the count-or-mapping shape.
+func (WorkersSpec) JSONSchema() *jsonschema.Schema {
+	count := ClonesSetting{}.JSONSchema()
+	props := orderedmap.New[string, *jsonschema.Schema]()
+	props.Set("count", count)
+	props.Set("name", &jsonschema.Schema{
+		Type:        "string",
+		Default:     DefaultWorkersName,
+		Description: "Template of a worker copy's name: the slug placeholders, `{name}` (the store's rendered name) and `{n}` (the worker number) exactly once.",
+	})
+	opts := append([]*jsonschema.Schema{}, count.OneOf...)
+	opts = append(opts, &jsonschema.Schema{
+		Type:                 "object",
+		Properties:           props,
+		Required:             []string{"count"},
+		AdditionalProperties: jsonschema.FalseSchema,
+		Description:          "Count plus a worker name template.",
+	})
+	return &jsonschema.Schema{
+		OneOf: opts,
+		Description: "Worker copies pre-warmed for parallel test runners: `auto`, a count, or `{count, name}`. " +
+			"Copies are named `" + DefaultWorkersName + "` unless `name` says otherwise.",
+	}
+}
+
+// clonesAuto is the sentinel worker count selecting CPU-based
 // auto-sizing (vs an explicit integer).
 const clonesAuto = "auto"
 
 const MaxTestClones uint32 = 128
 
-// ClonesSetting — `clones: auto | <integer>`.
+// ClonesSetting — the worker count: `auto | <integer>`.
 type ClonesSetting struct {
 	Auto  bool
 	Fixed uint32
@@ -2392,7 +2469,7 @@ type ClonesSetting struct {
 // reflected `{Auto, Fixed}` struct shape is an internal detail.
 func (ClonesSetting) JSONSchema() *jsonschema.Schema {
 	return &jsonschema.Schema{
-		Description: "Number of test-clone databases to pre-warm. " +
+		Description: "Number of worker copies to pre-warm. " +
 			"Either the literal string `auto` (treeman detects the test " +
 			"framework and uses the CPU count for per-worker runners) or a " +
 			"non-negative integer (0 disables pre-warming).",
@@ -2421,17 +2498,17 @@ func (c *ClonesSetting) UnmarshalYAML(node *yaml.Node) error {
 		}
 		var n uint32
 		if err := node.Decode(&n); err != nil {
-			return fmt.Errorf("clones: want 'auto' or non-negative integer, got %q", node.Value)
+			return fmt.Errorf("count: want 'auto' or non-negative integer, got %q", node.Value)
 		}
 		c.Fixed = n
 		return nil
 	}
-	return errors.New("clones: want scalar")
+	return errors.New("count: want scalar")
 }
 
 // WatcherPath is the internal projection of an Input that the
 // fsnotify driver subscribes to. Users never write this type
-// directly — they declare `databases[].inputs[]` and treeman
+// directly — they declare `stores.<id>.inputs[]` and treeman
 // aggregates them into WatcherPaths at watcher-start time.
 type WatcherPath struct {
 	// Filesystem glob (relative to repo root). Supports `**` recursion.
@@ -2439,8 +2516,8 @@ type WatcherPath struct {
 	// Label passes through from the originating Input so hook
 	// matchers can filter on it.
 	Label string `yaml:"-" json:"-"`
-	// DBIndex is the index of the originating database in cfg.Databases.
-	DBIndex int `yaml:"-" json:"-"`
+	// Store is the id of the originating store.
+	Store string `yaml:"-" json:"-"`
 }
 
 // CustomFramework — `frameworks:` entry, lets users declare
@@ -2449,7 +2526,7 @@ type WatcherPath struct {
 // frameworks detect`, `treeman doctor`, the MCP `fw_detect` tool and
 // the `treeman init` scaffold; init reads the entries from the global
 // config, since the repo config does not exist yet when it scaffolds.
-// At runtime treeman watches `databases[].inputs[]` directly.
+// At runtime treeman watches `stores.<id>.inputs[]` directly.
 type CustomFramework struct {
 	// Files (relative to repo root) whose presence indicates this
 	// framework is in use. All markers must be present for `treeman
@@ -2460,7 +2537,7 @@ type CustomFramework struct {
 	// Glob patterns for the directories holding migration files.
 	// Carried on the detection Spec reported by `treeman frameworks
 	// detect` / `treeman doctor`; `treeman init` combines each with
-	// `file_pattern` into a scaffolded `databases[].inputs[]` entry.
+	// `file_pattern` into a scaffolded `stores.<id>.inputs[]` entry.
 	MigrationDirs []string `yaml:"migration_dirs"`
 
 	// Glob pattern for individual migration files within
@@ -2471,27 +2548,27 @@ type CustomFramework struct {
 	// Lockfiles (e.g. `requirements.txt`, `pyproject.toml`,
 	// `composer.lock`) carried on the detection Spec. `treeman init`
 	// scaffolds each as a `kind: lockfile` entry under
-	// `databases[].inputs[]`, which folds it into the snapshot hash.
+	// `stores.<id>.inputs[]`, which folds it into the snapshot hash.
 	Lockfiles []string `yaml:"lockfiles,omitempty"`
 
 	// Optional hint about the database engine this framework
 	// targets — `mysql`, `postgres`, etc. `treeman init` scaffolds a
-	// `databases[]` entry for this engine.
+	// `stores:` entry for this engine.
 	EngineHint string `yaml:"engine_hint,omitempty"`
 
 	// MigrateRun is the shell command `treeman init` writes into the
-	// scaffolded `databases[].migrate.run` field (e.g. `php artisan
+	// scaffolded `stores.<id>.migrate.run` field (e.g. `php artisan
 	// migrate --force`). Declaring it lets an unlisted framework get a
 	// runnable migrate block instead of a hand-written one (#74).
 	MigrateRun string `yaml:"migrate_run,omitempty"`
 
 	// MigrateEnv is the env-var override map `treeman init` writes into
-	// `databases[].migrate.env`. Each value may use the `{target_db}`
+	// `stores.<id>.migrate.env`. Each value may use the `{target_db}`
 	// placeholder so the runtime substitutes the per-run template DB.
 	MigrateEnv map[string]string `yaml:"migrate_env,omitempty"`
 
 	// RollbackRun is the shell command `treeman init` writes into the
-	// optional `databases[].rollback.run` field. Treeman injects the
+	// optional `stores.<id>.rollback.run` field. Treeman injects the
 	// step count via the TREEMAN_ROLLBACK_STEPS env var, so the command
 	// references it directly.
 	RollbackRun string `yaml:"rollback_run,omitempty"`
@@ -2506,7 +2583,7 @@ type CustomFramework struct {
 //
 // An explicit config (`--config` / TREEMAN_CONFIG) is exempt from the
 // global-layer scope check: it is chosen per invocation, so it may also
-// carry repo-scoped keys (databases, patches, hooks, …) for a checkout
+// carry repo-scoped keys (stores, patches, hooks, …) for a checkout
 // that has no `.treeman.yaml` of its own, e.g. a CI build. The repo's
 // `.treeman.yaml` and `.treeman.local.yaml` still load on top of it.
 func LoadGlobal() (Config, error) {
@@ -2532,7 +2609,7 @@ func LoadGlobal() (Config, error) {
 // checkLayerScope hard-rejects top-level keys that don't belong in the
 // given layer: a `scope:"global"` key (daemon, snapshots, logs, status,
 // notifications) in a repo `.treeman.yaml`, or a `scope:"repo"` key
-// (databases, patches, hooks, main_worktree, env_sources) in the
+// (stores, patches, hooks, main_worktree, env_sources) in the
 // user-global config. `scope:"both"` keys are allowed in either. `layer`
 // is "global" or "repo". Missing/empty files pass. Unknown keys are left
 // to the decoder, which rejects them — this only polices placement of

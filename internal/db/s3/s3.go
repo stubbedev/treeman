@@ -8,7 +8,7 @@
 // server-side copy into/from a sibling durable bucket (see
 // prepare.s3NS). No object-level snapshot/restore, no dump/load. The
 // "namespace" for a treeman s3 entry is a SINGLE BUCKET NAME RENDERED
-// FROM `key_prefix` (no set fan-out); this driver's prefix operations
+// FROM the store `name` (no set fan-out); this driver's prefix operations
 // match buckets whose names begin with that string.
 package s3
 
@@ -804,7 +804,7 @@ func eqStrPtr(a, b *string) bool {
 // S3 buckets share an account-wide namespace, so a generic prefix
 // like "dev" or "test" would reap unrelated buckets. Callers should
 // also enforce this at config-load time on the literal portion of
-// `key_prefix` (everything before the first template token).
+// the store `name` (everything before the first template token).
 const MinDropPrefixLen = 6
 
 // listConcurrency is the number of prefix-shard workers walkShards runs
@@ -857,7 +857,7 @@ var (
 // ValidateBucketName checks a rendered bucket name against the
 // conservative subset of S3 naming rules: 3-63 chars, lowercase
 // alphanumeric + hyphen, starts and ends alphanumeric. Called from
-// prepareS3 after `key_prefix` template render so a slug-derived
+// prepareS3 after the store `name` template render so a slug-derived
 // uppercase / overlong / dotted bucket name fails with a clear
 // treeman error instead of a downstream `InvalidBucketName` from
 // CreateBucket.

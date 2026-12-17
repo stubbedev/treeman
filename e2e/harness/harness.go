@@ -162,6 +162,18 @@ func (e *Env) RunPrepare(t *testing.T, cfg *config.Config) []prepare.Outcome {
 	return outs
 }
 
+// EditStore applies edit to the store with id in cfg, failing the test
+// when cfg declares no such store.
+func EditStore(t *testing.T, cfg *config.Config, id string, edit func(*config.StoreConfig)) {
+	t.Helper()
+	s, ok := cfg.Stores[id]
+	if !ok {
+		t.Fatalf("EditStore: the config declares no store %q", id)
+	}
+	edit(&s)
+	cfg.Stores[id] = s
+}
+
 // AssertOutcome looks up the per-engine Outcome and reports a clear
 // failure when an engine the test expected isn't present.
 func AssertOutcome(t *testing.T, outs []prepare.Outcome, engine string, wantCacheHit bool) prepare.Outcome {

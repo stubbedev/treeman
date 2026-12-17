@@ -71,8 +71,8 @@ type nsDriver interface {
 type bsScope int
 
 const (
-	scopeName   bsScope = iota // active namespace = rendered name_template (DB name)
-	scopePrefix                // active namespace = rendered key_prefix (key/index prefix)
+	scopeName   bsScope = iota // active namespace = rendered name (DB name)
+	scopePrefix                // active namespace = rendered name (key/index prefix)
 )
 
 // branchEngine bundles a connected adapter with its scope so the
@@ -572,7 +572,7 @@ func connectBranchEngine(
 	eng string,
 	connection string,
 ) (*branchEngine, func(), error) {
-	return connectDatabaseEngine(ctx, cfg, st, config.DatabaseConfig{Engine: eng, Connection: connection}, nil)
+	return connectDatabaseEngine(ctx, cfg, st, config.StoreConfig{Engine: eng, Connection: connection}, nil)
 }
 
 // connectDatabaseEngine dials a configured database's engine and wraps
@@ -586,7 +586,7 @@ func connectDatabaseEngine(
 	ctx context.Context,
 	cfg *config.Config,
 	st *store.Store,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	siblings []string,
 ) (*branchEngine, func(), error) {
 	be, closeEng, err := dialBranchEngine(ctx, cfg, st, d, siblings)
@@ -601,7 +601,7 @@ func dialBranchEngine(
 	ctx context.Context,
 	cfg *config.Config,
 	st *store.Store,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	siblings []string,
 ) (*branchEngine, func(), error) {
 	scope, label, ok := branchScopeFor(d.Engine)
@@ -696,15 +696,11 @@ func connectS3Branch(ctx context.Context, cfg *config.Config, scope bsScope, lab
 // in-worktree `git checkout` doesn't rename the database, and a moved
 // worktree keeps it (#238).
 //
-// For the main worktree the caller passes a `cfg`/`d` that already has
-// the main_worktree overlay applied (a bare, slug-free template), so
-// the rendered name is constant regardless of the slug.
-func activeNamespace(d config.DatabaseConfig, scope bsScope, worktreeSlug string, redisDBRange slug.RedisDBRange) (string, error) {
-	tmpl := d.NameTemplate
-	if scope == scopePrefix {
-		tmpl = d.KeyPrefix
-	}
-	return template.Render(tmpl, template.FromSlug(slug.Slug{Value: worktreeSlug}, redisDBRange))
+// For the main worktree the caller passes a `d` from Config.ForMain
+// (its bare, slug-free `main` name), so the rendered name is constant
+// regardless of the slug.
+func activeNamespace(d config.StoreConfig, worktreeSlug string, redisDBRange slug.RedisDBRange) (string, error) {
+	return template.Render(d.Name, template.FromSlug(slug.Slug{Value: worktreeSlug}, redisDBRange))
 }
 
 // branchScopedArgs bundles the inputs to runBranchScoped. The adapter
@@ -713,8 +709,8 @@ func activeNamespace(d config.DatabaseConfig, scope bsScope, worktreeSlug string
 // without a static-dump path (e.g. redis) pass nil.
 type branchScopedArgs struct {
 	cfg          *config.Config
-	d            config.DatabaseConfig
-	dbIdx        int
+	d            config.StoreConfig
+	storeID      string
 	tplCtx       template.Context
 	worktreePath string
 	st           *store.Store
@@ -1026,7 +1022,7 @@ type worktreeEngine struct {
 }
 
 func (a branchScopedArgs) settledActive(ctx context.Context) (active, branch string, err error) {
-	active, err = activeNamespace(a.d, a.eng.scope, a.tplCtx.Slug, a.tplCtx.RedisDBRange)
+	active, err = activeNamespace(a.d, a.tplCtx.Slug, a.tplCtx.RedisDBRange)
 	if err != nil {
 		return "", "", fmt.Errorf("render active namespace: %w", err)
 	}
@@ -1364,9 +1360,9 @@ func (a branchScopedArgs) baseBranchName(ctx context.Context, branch string) (st
 }
 
 // baseBranchDurable finds the freshest existing durable snapshot of the base
-// branch for THIS logical database (databases[dbIdx]), to seed a branch
+// branch for THIS logical database (store storeID), to seed a branch
 // forked off it when the base branch's LIVE database isn't available to
-// copy. It scopes candidates to dbIdx by forward-computing, for every
+// copy. It scopes candidates to storeID by forward-computing, for every
 // worktree (and the main overlay), the durable name that branch would carry
 // — `durable(active, base)` — so durables of sibling databases that merely
 // share a name prefix (e.g. the test DB) are never matched. Among existing
@@ -1384,8 +1380,7 @@ func (a branchScopedArgs) baseBranchDurable(ctx context.Context, branch string) 
 	if err != nil {
 		return store.BranchDurableRow{}, false, fmt.Errorf("list the worktrees of repo %d: %w", a.repoID, err)
 	}
-	mainCfg := *a.cfg
-	config.ApplyMainWorktreeOverlay(&mainCfg)
+	mainCfg := a.cfg.ForMain()
 	candidates := map[string]struct{}{}
 	for _, wt := range rows {
 		// Deleted worktrees stay in the scan: teardown keeps branch
@@ -1393,10 +1388,10 @@ func (a branchScopedArgs) baseBranchDurable(ctx context.Context, branch string) 
 		// them, and their stored path still renders the active name the
 		// durable was hashed under.
 		dbForWt := a.d
-		if wt.IsMain && a.dbIdx < len(mainCfg.Databases) {
-			dbForWt = mainCfg.Databases[a.dbIdx]
+		if wt.IsMain {
+			dbForWt = mainCfg.Stores[a.storeID]
 		}
-		act, aerr := activeNamespace(dbForWt, a.eng.scope, wt.Slug, a.cfg.RedisDBRange())
+		act, aerr := activeNamespace(dbForWt, wt.Slug, a.cfg.RedisDBRange())
 		if aerr != nil {
 			continue
 		}
@@ -1444,18 +1439,17 @@ func (a branchScopedArgs) parentSourceKeep(ctx context.Context, parent string) (
 	if err != nil {
 		return nil, fmt.Errorf("list the worktrees of repo %d to scope the parent seed from %q: %w", a.repoID, parent, err)
 	}
-	mainCfg := *a.cfg
-	config.ApplyMainWorktreeOverlay(&mainCfg)
+	mainCfg := a.cfg.ForMain()
 	var deeper []string
 	for _, wt := range wts {
 		if wt.Deleted {
 			continue
 		}
 		dbForWt := a.d
-		if wt.IsMain && a.dbIdx < len(mainCfg.Databases) {
-			dbForWt = mainCfg.Databases[a.dbIdx]
+		if wt.IsMain {
+			dbForWt = mainCfg.Stores[a.storeID]
 		}
-		p, perr := activeNamespace(dbForWt, a.eng.scope, wt.Slug, a.cfg.RedisDBRange())
+		p, perr := activeNamespace(dbForWt, wt.Slug, a.cfg.RedisDBRange())
 		if perr != nil || p == parent || !strings.HasPrefix(p, parent) {
 			continue
 		}
@@ -1503,7 +1497,7 @@ func (a branchScopedArgs) parentDB(ctx context.Context, branch string) (string, 
 	if err != nil {
 		return "", false, err
 	}
-	return resolveBaseSourceDB(ctx, a.st, a.cfg, repoRoot, a.repoID, a.dbIdx, a.eng.scope, branch)
+	return resolveBaseSourceDB(ctx, a.st, a.cfg, repoRoot, a.repoID, a.storeID, branch)
 }
 
 // mainFallbackDB resolves the main worktree's live database as fill's
@@ -1521,7 +1515,7 @@ func (a branchScopedArgs) mainFallbackDB(ctx context.Context, branch string) (st
 	if err != nil {
 		return "", false, err
 	}
-	return mainWorktreeBaseDB(ctx, a.st, a.cfg, repoRoot, a.repoID, a.dbIdx, a.eng.scope, branch)
+	return mainWorktreeBaseDB(ctx, a.st, a.cfg, repoRoot, a.repoID, a.storeID, branch)
 }
 
 // migrateStep runs the branch_scoped migrate when migrateNeeded says so
@@ -1784,16 +1778,16 @@ func (w worktreeEngine) preserveOnTeardown(ctx context.Context, active string) (
 func teardownBranchScoped(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	sl slug.Slug,
 	repoID, worktreeID int64,
 	st *store.Store,
 ) error {
-	scope, _, ok := branchScopeFor(d.Engine)
+	_, _, ok := branchScopeFor(d.Engine)
 	if !ok {
 		return nil
 	}
-	active, err := activeNamespace(d, scope, sl.Value, cfg.RedisDBRange())
+	active, err := activeNamespace(d, sl.Value, cfg.RedisDBRange())
 	if err != nil {
 		return err
 	}
@@ -1842,7 +1836,7 @@ func teardownActive(ctx context.Context, w worktreeEngine, active string) error 
 }
 
 // ResetBranchScoped drops the current branch's durable copy AND clears
-// the active-branch marker for every branch_scoped database, so the
+// the active-branch marker for every per-branch store, so the
 // next prepare re-seeds the active namespace from the live parent
 // branch. It holds the worktree's prepare lock so no prepare captures
 // or restores those databases while they are dropped. `engineFilter`
@@ -1875,18 +1869,15 @@ func engineFilterLabel(engineFilter string) string {
 	return engineFilter
 }
 
-// branchScopedTarget reports whether d is a branch_scoped database of a
+// branchScopedTarget reports whether d is a per-branch store of a
 // known engine that filterLabel (canonical, empty for all) selects, and
 // its scope.
-func branchScopedTarget(d config.DatabaseConfig, filterLabel string) (bsScope, bool) {
-	if !d.BranchScoped {
-		return scopeName, false
+func branchScopedTarget(d config.StoreConfig, filterLabel string) bool {
+	if d.Per != config.PerBranch {
+		return false
 	}
-	scope, label, ok := branchScopeFor(d.Engine)
-	if !ok || (filterLabel != "" && label != filterLabel) {
-		return scopeName, false
-	}
-	return scope, true
+	_, label, ok := branchScopeFor(d.Engine)
+	return ok && (filterLabel == "" || label == filterLabel)
 }
 
 // resetBranchScoped is ResetBranchScoped's body; the caller holds the
@@ -1902,12 +1893,12 @@ func resetBranchScoped(
 	if err := requireSetup(ctx, st, worktreeID); err != nil {
 		return err
 	}
-	for _, d := range cfg.Databases {
-		scope, ok := branchScopedTarget(d, filterLabel)
-		if !ok {
+	for _, id := range cfg.StoreIDs() {
+		d := cfg.Stores[id]
+		if !branchScopedTarget(d, filterLabel) {
 			continue
 		}
-		active, err := activeNamespace(d, scope, sl.Value, cfg.RedisDBRange())
+		active, err := activeNamespace(d, sl.Value, cfg.RedisDBRange())
 		if err != nil {
 			return fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}
@@ -1980,6 +1971,7 @@ func clearActiveMarkers(ctx context.Context, st *store.Store, worktreeID int64, 
 
 // BranchScopedSave reports one database handled by SaveBranchScoped.
 type BranchScopedSave struct {
+	Store  string `json:"store"`
 	Engine string `json:"engine"`
 	Active string `json:"active"`
 	// Branch is the branch whose durable copy was refreshed (the marker
@@ -2014,12 +2006,12 @@ func SaveBranchScoped(
 	defer unlock()
 	filterLabel := engineFilterLabel(engineFilter)
 	var saves []BranchScopedSave
-	for _, d := range cfg.Databases {
-		scope, ok := branchScopedTarget(d, filterLabel)
-		if !ok {
+	for _, id := range cfg.StoreIDs() {
+		d := cfg.Stores[id]
+		if !branchScopedTarget(d, filterLabel) {
 			continue
 		}
-		active, err := activeNamespace(d, scope, sl.Value, cfg.RedisDBRange())
+		active, err := activeNamespace(d, sl.Value, cfg.RedisDBRange())
 		if err != nil {
 			return saves, fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}
@@ -2039,6 +2031,7 @@ func SaveBranchScoped(
 		if serr != nil {
 			return saves, serr
 		}
+		s.Store = id
 		saves = append(saves, s)
 		if s.Skipped == "" {
 			_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtDBSave,
@@ -2106,8 +2099,9 @@ func saveActiveNamespace(ctx context.Context, w worktreeEngine, active string) (
 	return out, nil
 }
 
-// BranchScopedDB reports the swap state of one branch_scoped database.
+// BranchScopedDB reports the swap state of one per-branch store.
 type BranchScopedDB struct {
+	Store  string `json:"store"`
 	Engine string `json:"engine"`
 	// Active is the rendered active namespace (DB name / key prefix) the
 	// app connects to — stable across branch switches.
@@ -2121,7 +2115,7 @@ type BranchScopedDB struct {
 	ResumableBranches []string `json:"resumable_branches"`
 }
 
-// BranchScopedStatus inspects every branch_scoped database for a worktree
+// BranchScopedStatus inspects every per-branch store for a worktree
 // and reports, per DB: the active namespace, which branch currently
 // occupies it (the marker), and which local git branches have a durable
 // copy a swap could resume from. Durable copies aren't tracked in SQLite
@@ -2138,7 +2132,7 @@ func BranchScopedStatus(
 	st *store.Store,
 ) ([]BranchScopedDB, error) {
 	out := []BranchScopedDB{}
-	if !slices.ContainsFunc(cfg.Databases, func(d config.DatabaseConfig) bool { return d.BranchScoped }) {
+	if !cfg.HasPerBranchStore() {
 		return out, nil
 	}
 	heads, err := gitcmd.LocalBranches(ctx, repoRoot)
@@ -2146,15 +2140,16 @@ func BranchScopedStatus(
 		return nil, fmt.Errorf("inspect the branch-scoped databases of %s: %w", repoRoot, err)
 	}
 	branches := slices.Sorted(maps.Keys(heads))
-	for _, d := range cfg.Databases {
-		if !d.BranchScoped {
+	for _, id := range cfg.StoreIDs() {
+		d := cfg.Stores[id]
+		if d.Per != config.PerBranch {
 			continue
 		}
-		scope, _, ok := branchScopeFor(d.Engine)
+		_, _, ok := branchScopeFor(d.Engine)
 		if !ok {
 			continue
 		}
-		active, err := activeNamespace(d, scope, sl.Value, cfg.RedisDBRange())
+		active, err := activeNamespace(d, sl.Value, cfg.RedisDBRange())
 		if err != nil {
 			return nil, fmt.Errorf("render active namespace for %s: %w", d.Engine, err)
 		}
@@ -2185,6 +2180,7 @@ func BranchScopedStatus(
 		}
 		closeEng()
 		out = append(out, BranchScopedDB{
+			Store:             id,
 			Engine:            eng.engine,
 			Active:            active,
 			ActiveBranch:      activeBranch,

@@ -135,7 +135,7 @@ type bsFixture struct {
 	fake         *fakeNS
 	eng          *branchEngine
 	cfg          *config.Config
-	d            config.DatabaseConfig
+	d            config.StoreConfig
 	worktreePath string
 	repoID       int64
 	worktreeID   int64
@@ -171,12 +171,12 @@ func newBSFixture(t *testing.T) *bsFixture {
 		t.Fatal(err)
 	}
 
-	d := config.DatabaseConfig{Engine: "mysql", NameTemplate: "app_{slug}", BranchScoped: true}
-	cfg := &config.Config{Databases: []config.DatabaseConfig{d}}
+	d := config.StoreConfig{Engine: "mysql", Name: "app_{slug}", Per: config.PerBranch}
+	cfg := &config.Config{Stores: map[string]config.StoreConfig{"app": d}}
 	fake := newFakeNS()
 	eng := &branchEngine{drv: fake, scope: scopeName, engine: "mysql"}
 
-	active, err := activeNamespace(d, scopeName, "wtslug", slug.DefaultRedisDBRange())
+	active, err := activeNamespace(d, "wtslug", slug.DefaultRedisDBRange())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func (f *bsFixture) args(
 	rdb func(ctx context.Context) string,
 ) branchScopedArgs {
 	return branchScopedArgs{
-		cfg: f.cfg, d: f.d, dbIdx: 0, worktreePath: f.worktreePath,
+		cfg: f.cfg, d: f.d, storeID: "app", worktreePath: f.worktreePath,
 		tplCtx: template.FromSlug(slug.Slug{Value: "wtslug"}, slug.DefaultRedisDBRange()),
 		st:     f.st, repoID: f.repoID, worktreeID: f.worktreeID,
 		eng: f.eng, resolveParent: rp, resolveMainFn: rm, resolveBaseBranchFn: rbb,
@@ -406,7 +406,7 @@ func TestBranchScopedSeedsFromDeletedWorktreeDurable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sibActive, err := activeNamespace(f.d, scopeName, "sibslug", slug.DefaultRedisDBRange())
+	sibActive, err := activeNamespace(f.d, "sibslug", slug.DefaultRedisDBRange())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -882,7 +882,7 @@ func TestBranchScopedSwapAdvancesMarkerBeforeFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := runBranchScoped(ctx, branchScopedArgs{
-		cfg: f.cfg, d: f.d, dbIdx: 0, worktreePath: f.worktreePath,
+		cfg: f.cfg, d: f.d, storeID: "app", worktreePath: f.worktreePath,
 		tplCtx: template.FromSlug(slug.Slug{Value: "wtslug"}, slug.DefaultRedisDBRange()),
 		st:     f.st, repoID: f.repoID, worktreeID: f.worktreeID, eng: f.eng,
 		resolveParent: func(_ context.Context, b string) (string, bool, error) { return f.parent(b) },
@@ -1051,7 +1051,7 @@ func TestCaptureSkipSurvivesNoopPrepare(t *testing.T) {
 
 func TestBranchScopedStatusReportsBranchListingFailure(t *testing.T) {
 	notARepo := t.TempDir()
-	cfg := &config.Config{Databases: []config.DatabaseConfig{{Engine: "postgres", BranchScoped: true}}}
+	cfg := &config.Config{Stores: map[string]config.StoreConfig{"postgres": {Engine: "postgres", Per: config.PerBranch}}}
 
 	got, err := BranchScopedStatus(t.Context(), cfg, notARepo, slug.Slug{}, 0, nil)
 	if err == nil {

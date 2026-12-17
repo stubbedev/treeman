@@ -333,7 +333,7 @@ func printTaskEvent(ev rpc.EventEnvelope) {
 }
 
 // previewPrepare implements `prepare --dry-run` (#60): the MCP
-// prepare_dry_run core in-process — per-database source dbs, dumps,
+// prepare_dry_run core in-process — per-store names, dumps,
 // migrate/seed commands and fanout, nothing executed.
 func previewPrepare(_ context.Context, c *cli.Command, wtPath, repoRoot string) error {
 	plan, err := mcpsrv.PrepareDryRunPlan(context.Background(), wtPath, repoRoot)
@@ -344,18 +344,15 @@ func previewPrepare(_ context.Context, c *cli.Command, wtPath, repoRoot string) 
 		return json.NewEncoder(ui.Out).Encode(plan)
 	}
 	PrintInfo("prepare plan for %s (repo %s, slug %s) — nothing was executed:", plan.WorktreePath, plan.Repo, plan.Slug)
-	for _, db := range plan.Databases {
-		detail := db.SourceDB
-		if db.KeyPrefix != "" {
-			detail = db.KeyPrefix
-		}
-		if db.BranchScoped {
-			detail += " (branch_scoped)"
+	for _, db := range plan.Stores {
+		detail := db.Name
+		if db.PerBranch {
+			detail += " (per: branch)"
 		}
 		if db.FanoutTarget > 0 {
 			detail = fmt.Sprintf("%s + %d clone(s)", detail, db.FanoutTarget)
 		}
-		PrintInfo("  %s → %s", ui.Bold(db.Engine), detail)
+		PrintInfo("  %s (%s) → %s", ui.Bold(db.Store), db.Engine, detail)
 		if db.Migrate != nil {
 			ui.Hint("migrate: %s", db.Migrate.Run)
 		}
@@ -656,12 +653,12 @@ func ConfigCmd() *cli.Command {
 					}
 					if c.Bool("json") {
 						return jsonStream(map[string]any{
-							"ok":        true,
-							"repo":      repoRoot,
-							"databases": len(cfg.Databases),
+							"ok":     true,
+							"repo":   repoRoot,
+							"stores": len(cfg.Stores),
 						})
 					}
-					PrintOK("config loaded (%d databases configured)", len(cfg.Databases))
+					PrintOK("config loaded (%d stores configured)", len(cfg.Stores))
 					return nil
 				},
 			},
@@ -1527,7 +1524,7 @@ func InitCmd() *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:  initEngineFlag,
-				Usage: "comma-separated engines to activate in databases: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework",
+				Usage: "comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework",
 			},
 			&cli.BoolFlag{
 				Name:  "interactive",
@@ -1592,7 +1589,7 @@ func initRepoAction(c *cli.Command) error {
 	}
 	printInitSummary(detected, engines)
 	PrintOK("wrote %s", target)
-	PrintHint("review the generated databases:/hooks: blocks before first create")
+	PrintHint("review the generated stores:/hooks: blocks before first create")
 	// First-run guard (#71): the scaffold must load. A failure
 	// here is a template regression — surface it now instead of
 	// at the user's first `worktree create`. A subdir fragment loads
@@ -1621,9 +1618,9 @@ func printInitSummary(detected []framework.Spec, engines []string) {
 	case len(detected) > 0:
 		PrintInfo("detected: %s", strings.Join(framework.Names(detected), ", "))
 	case len(engines) > 0:
-		PrintInfo("activated databases: for %s (--engine)", strings.Join(engines, ", "))
+		PrintInfo("activated stores: for %s (--engine)", strings.Join(engines, ", "))
 	default:
-		PrintWarn("no migration framework detected — the databases: block was left commented out")
+		PrintWarn("no migration framework detected — no stores: block was written")
 		PrintHint("activate one non-interactively:  treeman init --force --engine mysql,postgres")
 		PrintHint("or pick from a picker:            treeman init --force --interactive")
 	}
@@ -1690,7 +1687,7 @@ func pickEngines() ([]string, error) {
 	values := []string{"mysql", "postgres", "mongodb", "redis", "elasticsearch"}
 	res, err := tui.MultiSelect(items, tui.Options{
 		Argument: "--" + initEngineFlag,
-		Prompt:   "engines to activate in databases: (tab marks, enter confirms, esc = none)",
+		Prompt:   "engines to activate in stores: (tab marks, enter confirms, esc = none)",
 		Values:   values,
 	})
 	switch {

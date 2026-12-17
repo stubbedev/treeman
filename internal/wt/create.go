@@ -327,7 +327,7 @@ func createNeedsWork(cfg *config.Config, req CreateRequest) bool {
 		len(cfg.Worktrees.Links) > 0 ||
 		len(cfg.Worktrees.Copies) > 0 ||
 		len(cfg.Patches) > 0 ||
-		(!req.SkipPrepare && len(cfg.Databases) > 0)
+		(!req.SkipPrepare && len(cfg.Stores) > 0)
 }
 
 // bringInAndPatch materializes the per-worktree files `wt create` used to

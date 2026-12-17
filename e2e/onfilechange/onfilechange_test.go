@@ -68,9 +68,10 @@ connections:
     port: 13336
     user: root
     password: $MYSQL_PW
-databases:
-  - engine: mysql
-    name_template: tm_ofc_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_ofc_{slug}
     inputs:
       - { glob: "db/migrations/*.sql", label: migrations }
 hooks:

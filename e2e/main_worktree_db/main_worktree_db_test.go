@@ -1,19 +1,17 @@
 //go:build e2e
 
-// Package mainworktreedb_e2e proves the main_worktree.databases overlay
-// reaches the REAL database, not just the hook env (which the no-docker
+// Package mainworktreedb_e2e proves a store's `main` name reaches the
+// REAL database, not just the hook env (which the no-docker
 // e2e/main_worktree suite already covers). Against a real MySQL it
 // asserts that, for the same repo:
 //
-//   - the MAIN worktree's source DB uses the overlay's name_template AND
-//     the overlay's `test_clones: {clones: 0}` — so it pre-warms ZERO
-//     clones (fanout disabled in main), and
-//   - a LINKED worktree (base config, no overlay) uses the base
-//     name_template AND base `test_clones: {clones: 2}` — so it DOES
-//     pre-warm 2 clones.
+//   - the MAIN worktree's source DB is named from `main`, and its
+//     workers (`{name}_w{n}`) derive from that name, so its 2 workers
+//     live under the main name, and
+//   - a LINKED worktree is named from `name` and pre-warms its 2
+//     workers under that name.
 //
-// This is the overlay's headline use case: the repo-root checkout runs a
-// single app DB while linked worktrees fan out paratest clones.
+// Neither worktree's databases share a prefix with the other's.
 package mainworktreedb_e2e
 
 import (
@@ -22,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,31 +56,28 @@ func TestMainWorktreeOverlayHitsRealDB(t *testing.T) {
 	mustGit(t, repoRoot, "config", "user.name", "t")
 	writeFile(t, repoRoot, "README", "hi")
 	writeFile(t, repoRoot, "seed.sql", "CREATE TABLE t (id INT); INSERT INTO t VALUES (1),(2);")
-	// Base: 2 paratest clones. Overlay (main only): a different
-	// name_template and fanout disabled (clones: 0).
+	// 2 workers named after the store's name, which `main` replaces in
+	// the main worktree.
 	writeFile(t, repoRoot, ".treeman.yaml", `
 worktrees:
   setup: on-create
 main_worktree:
   enabled: true
-  databases:
-    - name_template: "tmmwmain_{slug}"
-      test_clones:
-        clones: 0
-        name_template: ""
 connections:
   mysql:
     host: 127.0.0.1
     port: 13342
     user: root
     password: rootpw
-databases:
-  - engine: mysql
-    name_template: "tmmwbase_{slug}"
+stores:
+  mysql:
+    engine: mysql
+    name: "tmmwbase_{slug}"
     dump: seed.sql
-    test_clones:
-      clones: 2
-      name_template: "tmmwbase_{slug}_w{n}"
+    workers:
+      count: 2
+      name: "{name}_w{n}"
+    main: "tmmwmain_{slug}"
 `)
 	mustGit(t, repoRoot, "add", "-A")
 	mustGit(t, repoRoot, "commit", "-q", "-m", "init")
@@ -95,7 +91,7 @@ databases:
 	state := daemon.NewState(ctx, st, config.DefaultLifecycleSlots)
 	env := map[string]string{"PATH": os.Getenv("PATH")}
 
-	// ── Main worktree: overlay applies (name + clones:0) ──
+	// ── Main worktree: named from `main`, workers follow it ──
 	if _, err := daemon.EnrollMainWorktree(ctx, state, repoRoot); err != nil {
 		t.Fatalf("enroll main: %v", err)
 	}
@@ -105,28 +101,32 @@ databases:
 
 	mainDB := "tmmwmain_" + slug.ForMain(repoRoot, "develop").Value
 	if !dbExists(t, mainDB) {
-		t.Errorf("main source DB %s missing — overlay name_template did not reach the real DB (have: %v)",
+		t.Errorf("main source DB %s missing — main did not reach the real DB (have: %v)",
 			mainDB, listLike(t, "tmmwmain_%"))
 	}
-	if _, mainClones := partition(listLike(t, "tmmwmain_%")); len(mainClones) != 0 {
-		t.Errorf("overlay test_clones:0 should disable fanout for main, but found clones: %v", mainClones)
+	_, mainClones := partition(listLike(t, "tmmwmain_%"))
+	if want := []string{mainDB + "_w1", mainDB + "_w2"}; !slices.Equal(mainClones, want) {
+		t.Errorf("main workers = %v, want %v (named from main)", mainClones, want)
+	}
+	if leaked := listLike(t, "tmmwbase_main%"); len(leaked) != 0 {
+		t.Errorf("main worktree rendered the linked name: %v", leaked)
 	}
 
-	// ── Linked worktree: base config applies (base name + 2 clones) ──
+	// ── Linked worktree: named from `name` with 2 workers ──
 	wtPath := filepath.Join(repoRoot, ".worktrees", "feature-x")
 	mustGit(t, repoRoot, "worktree", "add", "-q", "-b", "feature/x", wtPath)
 	if err := daemon.FinalizeWorktree(ctx, state, repoRoot, wtPath, env, false); err != nil {
 		t.Fatalf("finalize linked: %v", err)
 	}
 
-	// Linked uses the base name_template (tmmwbase_<pathslug>) — distinct
-	// from the overlay prefix — and pre-warms exactly 2 clones.
+	// Linked uses `name` (tmmwbase_<pathslug>) — distinct from the main
+	// name — and pre-warms exactly 2 workers.
 	baseSources, baseClones := partition(listLike(t, "tmmwbase_%"))
 	if len(baseSources) == 0 {
-		t.Errorf("linked source DB (base name_template) missing (have: %v)", listLike(t, "tmmwbase_%"))
+		t.Errorf("linked source DB (name) missing (have: %v)", listLike(t, "tmmwbase_%"))
 	}
 	if len(baseClones) != 2 {
-		t.Errorf("base test_clones:2 should pre-warm 2 clones for the linked worktree, got %d: %v",
+		t.Errorf("workers.count: 2 should pre-warm 2 workers for the linked worktree, got %d: %v",
 			len(baseClones), baseClones)
 	}
 }
@@ -152,7 +152,7 @@ func listLike(t *testing.T, pattern string) []string {
 	db := openMySQL(t)
 	defer db.Close()
 	rows, err := db.QueryContext(context.Background(),
-		`SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE ? ESCAPE '\\'`, pattern)
+		`SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE ? ESCAPE '\\' ORDER BY SCHEMA_NAME`, pattern)
 	if err != nil {
 		t.Fatalf("list like %q: %v", pattern, err)
 	}

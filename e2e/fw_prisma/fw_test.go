@@ -67,10 +67,10 @@ func TestPrismaEndToEnd(t *testing.T) {
 				User: "postgres", Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "postgres",
-				NameTemplate: "tm_pr_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres",
+				Name:   "tm_pr_{slug}",
 				Migrate: &config.Step{
 					// node container is on the same compose network
 					// as postgres → reachable as `postgres:5432`

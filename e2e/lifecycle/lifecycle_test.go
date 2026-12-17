@@ -74,9 +74,10 @@ connections:
     user: root
     password: $MYSQL_E2E_PW
 
-databases:
-  - engine: mysql
-    name_template: tm_lc_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_lc_{slug}
 
 hooks:
   create-before-engines:
@@ -207,9 +208,10 @@ connections:
     port: 13316
     user: root
     password: $MYSQL_E2E_PW
-databases:
-  - engine: mysql
-    name_template: tm_dormant_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_dormant_{slug}
 ` + extraYAML
 	if err := os.WriteFile(filepath.Join(repoRoot, ".treeman.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)

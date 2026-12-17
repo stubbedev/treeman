@@ -26,12 +26,14 @@ connections:
     replica:
       host: db-replica
       user: app
-databases:
-  - engine: mysql
-    name_template: "app_{slug}"
+stores:
+  mysql:
+    engine: mysql
+    name: "app_{slug}"
     connection: primary
-  - engine: mysql
-    name_template: "reports_{slug}"
+  mysql_2:
+    engine: mysql
+    name: "reports_{slug}"
     connection: replica
 `
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(doc), 0o600); err != nil {

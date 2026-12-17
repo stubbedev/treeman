@@ -1,6 +1,6 @@
 // Named connection blocks: `connections.<family>` accepts either the
 // single connection mapping (the historical shape, the implicit
-// default) or a mapping of named blocks a `databases[].connection`
+// default) or a mapping of named blocks a `stores.<id>.connection`
 // selector picks from. This file holds the union decode, the
 // per-family Resolve accessors, and the shape test that keeps the two
 // YAML forms distinguishable.
@@ -226,11 +226,11 @@ func (c *ConnectionsConfig) hasNamedBlock(fam engine.Family, name string) bool {
 	}
 }
 
-// validateConnectionSelector checks one database entry's
+// validateConnectionSelector checks one store's
 // `connection:` selector against the family's declared blocks. Runs
 // after the per-entry engine validation, so an unknown engine is
 // already reported and skipped here.
-func (c *Config) validateConnectionSelector(path string, d *DatabaseConfig) error {
+func (c *Config) validateConnectionSelector(path string, d *StoreConfig) error {
 	fam, ok := engine.Canonical(d.Engine)
 	if !ok {
 		return nil
@@ -293,7 +293,8 @@ func addNames[T any](m map[string]*T, out map[string]struct{}) {
 func (c *Config) MysqlConnections() ([]MysqlConn, error) {
 	var out []MysqlConn
 	var errs []error
-	for _, d := range c.Databases {
+	for _, id := range c.StoreIDs() {
+		d := c.Stores[id]
 		if fam, _ := engine.Canonical(d.Engine); fam != engine.FamilyMySQL {
 			continue
 		}

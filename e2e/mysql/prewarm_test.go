@@ -21,7 +21,7 @@ import (
 )
 
 // TestMySQLPrewarmClaimsSparesOnACacheHit exercises
-// `databases[].prewarm` on MySQL (#53): the replenisher builds
+// `stores.<id>.prewarm` on MySQL (#53): the replenisher builds
 // `<template>_spareN`, and the next prepare's cache hit CLAIMS a spare
 // by moving its tables into the target instead of copying the
 // template, observable as snapshots:prewarm:claim events.
@@ -41,14 +41,18 @@ func TestMySQLPrewarmClaimsSparesOnACacheHit(t *testing.T) {
 	wt := t.TempDir()
 	copyTree(t, "fixtures", filepath.Join(wt, "fixtures"))
 	cfg := buildConfig()
-	cfg.Databases[0].Prewarm = 2
+	harness.EditStore(t, cfg, "mysql", func(s *config.StoreConfig) {
+		s.Prewarm = 2
+	})
 	// Two paratest clones → three restores per cache hit (source + 2
 	// clones) against a pool of 2: both spares are claimed and the third
 	// restore falls back to a copy of the template.
-	cfg.Databases[0].TestClones = &config.TestClonesSpec{
-		Clones:       config.ClonesSetting{Fixed: 2},
-		NameTemplate: "treeman_e2e_{slug}_w{n}",
-	}
+	harness.EditStore(t, cfg, "mysql", func(s *config.StoreConfig) {
+		s.Workers = &config.WorkersSpec{
+			Count: config.ClonesSetting{Fixed: 2},
+			Name:  "treeman_e2e_{slug}_w{n}",
+		}
+	})
 	env := harness.NewEnv(t, wt)
 
 	// ── pass 1: cold build; the detached replenisher fills the pool ──

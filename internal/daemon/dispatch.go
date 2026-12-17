@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -883,23 +882,23 @@ func patchedIndexHook(wtPath, repoPath string, cfg *config.Config) func(context.
 	}
 }
 
-// aggregateWatches walks every `databases[i].inputs[]` block and
-// returns the flat list of paths the fsnotify driver subscribes
-// to. Each entry is tagged with its DBIndex so the dispatcher can
-// route the event back to its owning database. The optional
+// aggregateWatches walks every `stores.<id>.inputs[]` block, in
+// StoreIDs order, and returns the flat list of paths the fsnotify
+// driver subscribes to. Each entry is tagged with its store id so the
+// dispatcher can route the event back to its owning store. The optional
 // `label:` on each input passes through for filtered hook dispatch.
 func aggregateWatches(cfg *config.Config) []config.WatcherPath {
 	total := 0
-	for _, db := range cfg.Databases {
-		total += len(db.Inputs)
+	for _, s := range cfg.Stores {
+		total += len(s.Inputs)
 	}
 	out := make([]config.WatcherPath, 0, total)
-	for i, db := range cfg.Databases {
-		for _, in := range db.Inputs {
+	for _, id := range cfg.StoreIDs() {
+		for _, in := range cfg.Stores[id].Inputs {
 			out = append(out, config.WatcherPath{
-				Glob:    in.Glob,
-				Label:   in.Label,
-				DBIndex: i,
+				Glob:  in.Glob,
+				Label: in.Label,
+				Store: id,
 			})
 		}
 	}
@@ -907,9 +906,9 @@ func aggregateWatches(cfg *config.Config) []config.WatcherPath {
 }
 
 // makeWtFSDispatcher builds a watcher.Dispatcher bound to a single
-// worktree. Each event re-runs finalize once per database whose inputs
-// matched, scoped to that database. File-change actions fire once per
-// path, with the first matching database's context. The cache-hit /
+// worktree. Each event re-runs finalize once per store whose inputs
+// matched, scoped to that store. File-change actions fire once per
+// path, with the first matching store's context. The cache-hit /
 // cold-build decision is derived purely from the input fingerprint —
 // no force-rebuild override.
 func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string) watcher.Dispatcher {
@@ -927,18 +926,18 @@ func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string)
 		// re-attach the id there too.
 		rid := runid.New()
 		evCtx := runid.With(ctx, rid)
-		idxs := make([]string, len(ev.Matches))
+		ids := make([]string, len(ev.Matches))
 		for i, m := range ev.Matches {
-			idxs[i] = strconv.Itoa(m.DBIndex)
+			ids[i] = m.Store
 		}
 		first := ev.Matches[0]
 		_ = st.Store.WriteEvent(evCtx, store.LevelInfo, store.EvtWatchInput,
-			fmt.Sprintf("%s (db_idx=%s label=%s)", ev.Path, strings.Join(idxs, ","), first.Label),
+			fmt.Sprintf("%s (store=%s label=%s)", ev.Path, strings.Join(ids, ","), first.Label),
 			repoID, 0, "", 0, map[string]string{
-				"path":   ev.Path,
-				"db_idx": strings.Join(idxs, ","),
-				"label":  first.Label,
-				"wt":     wtPath,
+				"path":  ev.Path,
+				"store": strings.Join(ids, ","),
+				"label": first.Label,
+				"wt":    wtPath,
 			})
 		env, ok := inheritedEnvOrSkip(evCtx, st, repoID, wtPath, "watch re-prepare")
 		if !ok {
@@ -947,12 +946,12 @@ func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string)
 		// Fire the file-change actions in parallel with the
 		// re-prep — both react to the same event independently.
 		safeGo(lblWatchActions, wtPath, func() {
-			fireOnFileChange(runid.With(st.BgCtx, rid), st, repoPath, wtPath, first.DBIndex, ev.Path, first.Label, env)
+			fireOnFileChange(runid.With(st.BgCtx, rid), st, repoPath, wtPath, first.Store, ev.Path, first.Label, env)
 		})
 		safeGo(lblWatchFinalize, wtPath, func() {
 			for _, m := range ev.Matches {
-				if err := FinalizeWorktreeForWatch(runid.With(st.BgCtx, rid), st, repoPath, wtPath, m.DBIndex, env); err != nil {
-					slog.Warn("watcher-triggered finalize", "wt", wtPath, "db_idx", m.DBIndex, "err", err)
+				if err := FinalizeWorktreeForWatch(runid.With(st.BgCtx, rid), st, repoPath, wtPath, m.Store, env); err != nil {
+					slog.Warn("watcher-triggered finalize", "wt", wtPath, "store", m.Store, "err", err)
 				}
 			}
 		})
@@ -971,17 +970,16 @@ func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string)
 // TREEMAN_WATCH_LABEL, TREEMAN_WATCH_ENGINE, TREEMAN_WATCH_DB_NAME.
 //
 // Main-wt aware: wt.ResolveIdentity must run BEFORE we read the
-// owning database's NameTemplate, otherwise the overlay's
-// main-wt-specific template wouldn't be in cfg.Databases yet and
-// TREEMAN_WATCH_DB_NAME would resolve to the linked-wt template's
-// rendering. Same call also forces slug.ForMain + EnsureMainWorktree
+// owning store's name, otherwise the store's `main` name wouldn't be
+// in cfg yet and TREEMAN_WATCH_DB_NAME would resolve to the linked-wt
+// name's rendering. Same call also forces slug.ForMain + EnsureMainWorktree
 // for the repo-root path so $TREEMAN_SLUG matches the finalize path
 // and the main row's slug column isn't overwritten with a path hash.
 func fireOnFileChange(
 	ctx context.Context,
 	st *State,
 	repoPath, wtPath string,
-	dbIdx int,
+	storeID string,
 	eventPath, label string,
 	inheritedEnv map[string]string,
 ) {
@@ -1010,31 +1008,21 @@ func fireOnFileChange(
 		return
 	}
 	sl, wtID, isMain := id.Slug, id.WtID, id.IsMain
-	// Resolve the owning database's engine + rendered name so the
-	// hook can branch on engine without re-parsing config. cfg has
-	// already been overlay-merged by wt.ResolveIdentity, so
-	// d.NameTemplate is the main-wt-specific template when relevant.
-	var engine, dbName string
-	if dbIdx >= 0 && dbIdx < len(cfg.Databases) {
-		d := cfg.Databases[dbIdx]
-		engine = d.Engine
-		// Prefix-scoped engines (redis/elasticsearch) have no
-		// name_template — their per-worktree namespace is the
-		// key_prefix. Fall back to it so TREEMAN_WATCH_DB_NAME isn't
-		// empty for those engines (and so a main_worktree key_prefix
-		// overlay, already merged into cfg, reaches the hook).
-		tmpl := d.NameTemplate
-		if tmpl == "" {
-			tmpl = d.KeyPrefix
-		}
-		rendered, err := template.Render(tmpl, template.FromSlug(sl, cfg.RedisDBRange()))
-		if err != nil {
-			slog.Warn("file-change: render the database name for TREEMAN_WATCH_DB_NAME",
-				"wt", wtPath, "db_idx", dbIdx, "template", tmpl, "err", err)
-			return
-		}
-		dbName = rendered
+	// Resolve the owning store's engine + rendered name so the hook
+	// can branch on engine without re-parsing config. wt.ResolveIdentity
+	// already applied Config.ForMain for the main worktree.
+	d, ok := cfg.Stores[storeID]
+	if !ok {
+		slog.Warn("file-change: the reloaded config no longer declares the store", "wt", wtPath, "store", storeID)
+		return
 	}
+	dbName, err := template.Render(d.Name, template.FromSlug(sl, cfg.RedisDBRange()))
+	if err != nil {
+		slog.Warn("file-change: render the store name for TREEMAN_WATCH_DB_NAME",
+			"wt", wtPath, "store", storeID, "template", d.Name, "err", err)
+		return
+	}
+	engine := d.Engine
 	// Layer the watch-context env on top of the user's cached env.
 	env := make(map[string]string, len(inheritedEnv)+4)
 	maps.Copy(env, inheritedEnv)

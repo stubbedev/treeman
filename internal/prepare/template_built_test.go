@@ -73,7 +73,7 @@ func TestCacheHitGenericAlwaysReturnsCallableFinish(t *testing.T) {
 
 	exists := func(context.Context, string) (bool, error) { return true, nil }
 	restore := func(context.Context, string, string) error { return nil }
-	d := config.DatabaseConfig{Engine: "mysql"}
+	d := config.StoreConfig{Engine: "mysql"}
 	tplCtx := template.Context{}
 	key := snapshot.New("mysql", "8", "", "", "", "", nil)
 
@@ -87,7 +87,7 @@ func TestCacheHitGenericAlwaysReturnsCallableFinish(t *testing.T) {
 					ctx,
 					st,
 					key,
-					config.DatabaseConfig{Engine: "mysql"},
+					config.StoreConfig{Engine: "mysql"},
 					"8",
 					"db_a",
 					key.TemplateName(),

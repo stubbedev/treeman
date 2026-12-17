@@ -27,7 +27,7 @@ import (
 // prepareLinked runs prepare.RunFiltered for a worktree under its
 // engine-prepare lock, so it never collides with another prepare of the
 // same source databases (issue #28). On a linked
-// worktree a database with `ephemeral_server` may be served by a
+// worktree a store with `server: private` may be served by a
 // private mysqld instead of waiting for the shared server: the patches
 // are then re-rendered to point at it, and its catch-up starts in the
 // background. The main worktree's files are never patched, so it always
@@ -44,13 +44,13 @@ func (st *State) prepareLinked(
 ) ([]prepare.Outcome, error) {
 	var (
 		mu     sync.Mutex
-		served = map[int]store.EphemeralServer{}
+		served = map[string]store.EphemeralServer{}
 	)
 	if !isMain {
-		opts.CatchUp = func(dbIdx int, srv store.EphemeralServer) {
+		opts.CatchUp = func(storeID string, srv store.EphemeralServer) {
 			mu.Lock()
 			defer mu.Unlock()
-			served[dbIdx] = srv
+			served[storeID] = srv
 		}
 	}
 	var (
@@ -64,8 +64,8 @@ func (st *State) prepareLinked(
 		return outs, err
 	}
 	applyFinalizePatches(ctx, st, cfg, wtRoot, sl, repoID, wtID)
-	for _, dbIdx := range slices.Sorted(maps.Keys(served)) {
-		st.startCatchUp(cfg, wtRoot, sl, repoID, wtID, dbIdx, served[dbIdx], inheritedEnv)
+	for _, storeID := range slices.Sorted(maps.Keys(served)) {
+		st.startCatchUp(cfg, wtRoot, sl, repoID, wtID, storeID, served[storeID], inheritedEnv)
 	}
 	return outs, err
 }
@@ -77,7 +77,7 @@ func (st *State) startCatchUp(
 	wtRoot string,
 	sl slug.Slug,
 	repoID, wtID int64,
-	dbIdx int,
+	storeID string,
 	srv store.EphemeralServer,
 	inheritedEnv map[string]string,
 ) {
@@ -90,7 +90,7 @@ func (st *State) startCatchUp(
 		defer st.untrackCatchUp(wtRoot, srv.Container)
 		defer cancel()
 		repatch := func(ctx context.Context) { applyFinalizePatches(ctx, st, cfg, wtRoot, sl, repoID, wtID) }
-		if err := prepare.CatchUpEphemeral(ctx, cfg, wtRoot, sl, st.Store, repoID, wtID, dbIdx, srv, inheritedEnv,
+		if err := prepare.CatchUpEphemeral(ctx, cfg, wtRoot, sl, st.Store, repoID, wtID, storeID, srv, inheritedEnv,
 			prepare.RunOptions{CloneSlots: st.cloneSlots}, repatch); err != nil {
 			slog.Warn("ephemeral server catch-up failed", "wt", wtRoot, "container", srv.Container, "err", err)
 		}

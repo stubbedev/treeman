@@ -78,9 +78,10 @@ connections:
     port: 13327
     user: root
     password: $MYSQL_PW
-databases:
-  - engine: mysql
-    name_template: tm_dw_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_dw_{slug}
     inputs:
       - { glob: "db/migrations/*.sql", label: migrations }
 ` + extraYAML
@@ -144,7 +145,7 @@ func TestDeltaWatcherRePrepsAfterInputEdit(t *testing.T) {
 
 	// Simulate the watcher dispatch (daemon's real path is the same
 	// FinalizeWorktreeForWatch call from makeWtFSDispatcher).
-	if err := daemon.FinalizeWorktreeForWatch(ctx, f.state, f.repoRoot, f.repoRoot, 0, f.env); err != nil {
+	if err := daemon.FinalizeWorktreeForWatch(ctx, f.state, f.repoRoot, f.repoRoot, "mysql", f.env); err != nil {
 		t.Fatalf("watch-triggered finalize: %v", err)
 	}
 	fp2 := mostRecentFingerprint(t, f.rawDB)
@@ -186,7 +187,7 @@ func TestDeltaWatcherReplaysEditDuringInFlightFinalize(t *testing.T) {
 		[]byte("ALTER TABLE x ADD COLUMN n INT;"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := daemon.FinalizeWorktreeForWatch(ctx, f.state, f.repoRoot, f.repoRoot, 0, f.env); err != nil {
+	if err := daemon.FinalizeWorktreeForWatch(ctx, f.state, f.repoRoot, f.repoRoot, "mysql", f.env); err != nil {
 		t.Fatalf("watch-triggered finalize during in-flight finalize: %v", err)
 	}
 	if err := os.WriteFile(gate, nil, 0o644); err != nil {

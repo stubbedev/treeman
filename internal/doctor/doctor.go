@@ -282,7 +282,7 @@ func checkConfig(repoRoot string, cmds Commands) Result {
 	if err != nil {
 		return Result{Name: configCheck, Status: StatusFail, Detail: err.Error()}
 	}
-	return Result{Name: configCheck, Status: StatusOK, Detail: fmt.Sprintf("loaded %s (%d databases)", p, len(cfg.Databases))}
+	return Result{Name: configCheck, Status: StatusOK, Detail: fmt.Sprintf("loaded %s (%d stores)", p, len(cfg.Stores))}
 }
 
 // checkConfigKeys loads every config layer on its own, so the unknown

@@ -72,7 +72,7 @@ func TestSweepStalePreparingRecordsTheInterruptedPhase(t *testing.T) {
 			// A config that fails to load turns the engine recovery into an
 			// observable worktree:recover:error.
 			repo := t.TempDir()
-			if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte("databases: ["), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte("stores: ["), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			repoID, _ := st.Store.EnsureRepo(ctx, repo, "repo")

@@ -55,8 +55,8 @@ func RecoverStaleWorktree(
 	RecoverDatabases(ctx, cfg, sl, worktreePath, repoID, worktreeID, st, nil)
 }
 
-// RecoverDatabases is RecoverStaleWorktree restricted to the
-// cfg.Databases indices in `only` (nil = every database). A finalize
+// RecoverDatabases is RecoverStaleWorktree restricted to the stores
+// whose ids are in `only` (nil = every store). A finalize
 // whose prepare failed on some databases recovers just those: the
 // others completed, and dropping them would leave e.g. a healthy
 // testing DB missing until the next successful finalize (#119).
@@ -67,17 +67,18 @@ func RecoverDatabases(
 	worktreePath string,
 	repoID, worktreeID int64,
 	st *store.Store,
-	only []int,
+	only []string,
 ) {
 	if st == nil || cfg == nil {
 		return
 	}
 	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket}, cfg.RedisDBRange())
-	for i, d := range cfg.Databases {
-		if only != nil && !slices.Contains(only, i) {
+	for _, id := range cfg.StoreIDs() {
+		if only != nil && !slices.Contains(only, id) {
 			continue
 		}
-		if d.BranchScoped {
+		d := cfg.Stores[id]
+		if d.Per == config.PerBranch {
 			if err := recoverBranchScoped(ctx, cfg, d, sl, repoID, worktreeID, st); err != nil {
 				_ = st.WriteEvent(ctx, store.LevelWarn, store.EvtWorktreeRecoverError,
 					fmt.Sprintf("engine=%s branch_scoped: %v", d.Engine, err),
@@ -128,7 +129,7 @@ func RecoverDatabases(
 func recoverTestClone(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	repoID, worktreeID int64,
 	st *store.Store,
@@ -167,18 +168,18 @@ func recoverTestClone(
 func recoverBranchScoped(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	sl string,
 	repoID, worktreeID int64,
 	st *store.Store,
 ) error {
-	scope, _, ok := branchScopeFor(d.Engine)
+	_, _, ok := branchScopeFor(d.Engine)
 	if !ok {
 		return nil
 	}
 	// S3 is exempt, same as the test-clone arm above. Recovery exists to
 	// clear half-applied migrations — and validate.go rejects `dump:`,
-	// `migrate:`, `seed:` and `test_clones:` for object stores, so an s3
+	// `migrate:`, `seed:` and `workers:` for object stores, so an s3
 	// bucket has no half-applied state to clear. What it does have is
 	// objects treeman cannot rebuild (they arrive via hooks or the user),
 	// and for the main worktree the active bucket IS the developer's live
@@ -191,7 +192,7 @@ func recoverBranchScoped(
 	if fam, _ := engine.Canonical(d.Engine); fam == engine.FamilyS3 {
 		return nil
 	}
-	active, err := activeNamespace(d, scope, sl, cfg.RedisDBRange())
+	active, err := activeNamespace(d, sl, cfg.RedisDBRange())
 	if err != nil {
 		return err
 	}

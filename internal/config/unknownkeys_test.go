@@ -28,6 +28,7 @@ var handDecodedKeys = map[reflect.Type]reflect.Type{
 	reflect.TypeFor[Input]():             reflect.TypeFor[plainInput](),
 	reflect.TypeFor[DumpSpec]():          reflect.TypeFor[plainDumpSpec](),
 	reflect.TypeFor[DumpList]():          reflect.TypeFor[plainDumpSpec](),
+	reflect.TypeFor[WorkersSpec]():       reflect.TypeFor[plainWorkersSpec](),
 	reflect.TypeFor[Step]():              reflect.TypeFor[plainStep](),
 	reflect.TypeFor[Action]():            reflect.TypeFor[plainAction](),
 	reflect.TypeFor[FilteredAction]():    reflect.TypeFor[filteredActionKeys](),
@@ -198,8 +199,8 @@ func TestUnknownKeyErrorText(t *testing.T) {
 	for _, tc := range []struct{ name, doc, want string }{
 		{
 			name: "misspelt top-level key",
-			doc:  "databses:\n  - engine: mysql\n",
-			want: `c.yaml:1: unknown key "databses" at top level; valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, patches, databases, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
+			doc:  "storse:\n  app:\n    engine: mysql\n",
+			want: `c.yaml:1: unknown key "storse" at top level; valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, patches, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
 		},
 		{
 			name: "stale hook trigger",
@@ -213,8 +214,18 @@ func TestUnknownKeyErrorText(t *testing.T) {
 		},
 		{
 			name: "dump list entry",
-			doc:  "databases:\n  - engine: mysql\n    dump:\n      - a.sql\n      - path: b.sql\n        optionl: true\n",
-			want: `c.yaml:6: unknown key "optionl" in databases[0].dump[1]; valid keys: path, optional, source_db`,
+			doc:  "stores:\n  app:\n    engine: mysql\n    dump:\n      - a.sql\n      - path: b.sql\n        optionl: true\n",
+			want: `c.yaml:7: unknown key "optionl" in stores.app.dump[1]; valid keys: path, optional, source_db`,
+		},
+		{
+			name: "workers mapping",
+			doc:  "stores:\n  app:\n    engine: mysql\n    workers: {count: 2, nmea: \"x_{n}\"}\n",
+			want: `c.yaml:4: unknown key "nmea" in stores.app.workers; valid keys: count, name`,
+		},
+		{
+			name: "old databases list",
+			doc:  "databases:\n  - engine: mysql\n    name_template: app_{slug}\n",
+			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, patches, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, status, notifications`,
 		},
 		{
 			name: "file-change action keeps match",
@@ -239,7 +250,16 @@ func TestRemovedKeysGiveTheirHint(t *testing.T) {
 		"paratest":                       "paratest: {}\n",
 		"env_scoping":                    "env_scoping: {}\n",
 		"migrations":                     "migrations: {}\n",
-		"databases[].watch":              "databases:\n  - engine: mysql\n    watch: [db/*.sql]\n",
+		"databases":                      "databases:\n  - engine: mysql\n",
+		"main_worktree.databases":        "main_worktree:\n  databases:\n    - name_template: app\n",
+		"stores.*.name_template":         "stores:\n  app:\n    engine: mysql\n    name_template: app_{slug}\n",
+		"stores.*.key_prefix":            "stores:\n  cache:\n    engine: redis\n    key_prefix: c_{slug}\n",
+		"stores.*.branch_scoped":         "stores:\n  app:\n    branch_scoped: true\n",
+		"stores.*.test_clones":           "stores:\n  app:\n    test_clones: {clones: auto}\n",
+		"stores.*.ephemeral_server":      "stores:\n  app:\n    ephemeral_server: true\n",
+		"stores.*.watch":                 "stores:\n  app:\n    watch: [db/*.sql]\n",
+		"stores.*.workers.clones":        "stores:\n  app:\n    workers: {count: 2, clones: 2}\n",
+		"stores.*.workers.name_template": "stores:\n  app:\n    workers: {count: 2, name_template: \"x_{n}\"}\n",
 		"hooks.*[].background":           "hooks:\n  checkout:\n    - run: x\n      background: true\n",
 		"hooks.*[].steps":                "hooks:\n  file-change:\n    - steps: [x]\n",
 		"hooks.*[].in_container":         "hooks:\n  delete-after-engines:\n    - run: x\n      in_container: app\n",
@@ -333,11 +353,11 @@ func TestIncludedFragmentRejectsUnknownKeys(t *testing.T) {
 	isolateGlobal(t)
 	repo := writeTmp(t, "include: [shared.yaml]\n")
 	frag := filepath.Join(repo, "shared.yaml")
-	if err := os.WriteFile(frag, []byte("\ndatabases:\n  - engine: mysql\n    name_templat: x\n"), 0o644); err != nil {
+	if err := os.WriteFile(frag, []byte("\nstores:\n  app:\n    engine: mysql\n    nmea: x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err := LoadLayered(repo)
-	want := frag + `:4: unknown key "name_templat" in databases[0]`
+	want := frag + `:5: unknown key "nmea" in stores.app`
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("got %v, want prefix %s", err, want)
 	}

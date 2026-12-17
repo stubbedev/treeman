@@ -51,8 +51,8 @@ func TestRecoverStaleWorktreeSkipsS3(t *testing.T) {
 			SecretKey:    "secret",
 			UsePathStyle: true,
 		}},
-		Databases: []config.DatabaseConfig{
-			{Engine: "s3", KeyPrefix: "dev-media", BranchScoped: true},
+		Stores: map[string]config.StoreConfig{
+			"s3": {Engine: "s3", Name: "dev-media", Per: config.PerBranch},
 		},
 	}
 	RecoverStaleWorktree(ctx, cfg, "main_master", "/tmp/repo", repoID, wtID, st)

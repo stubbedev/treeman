@@ -162,7 +162,7 @@ func lookupMainBranch(ctx context.Context, st *store.Store, repoRoot string, rep
 }
 
 // resolveBaseSourceDB returns the live database name to dump-stream
-// from when seeding `databases[dbIdx]` for a new worktree on
+// from when seeding store storeID for a new worktree on
 // `newBranch`. Reports (name, true, nil) when the base branch is
 // checked out somewhere treeman can find — a tracked worktree or the
 // repo-root checkout — and ("", false, nil) when it isn't. It never
@@ -172,21 +172,19 @@ func lookupMainBranch(ctx context.Context, st *store.Store, repoRoot string, rep
 //
 // Name rendering follows where the base lives:
 //   - tracked main worktree (is_main row) OR the repo-root checkout
-//     currently on the base branch → the
-//     `main_worktree.databases[dbIdx].name_template` overlay,
+//     currently on the base branch → the store's `main` name,
 //     rendered against the main slug. This is how a feature branch
 //     forked off `develop` (which lives at the repo root) seeds from
 //     the unprefixed `kontainer` DB.
-//   - any other tracked worktree → the worktree-tier
-//     `name_template`, rendered against that worktree's stored slug.
+//   - any other tracked worktree → the store's `name`, rendered
+//     against that worktree's stored slug.
 func resolveBaseSourceDB(
 	ctx context.Context,
 	st *store.Store,
 	cfg *config.Config,
 	repoRoot string,
 	repoID int64,
-	dbIdx int,
-	scope bsScope,
+	storeID string,
 	newBranch string,
 ) (string, bool, error) {
 	baseBranch, err := resolveBaseBranch(ctx, st, repoRoot, repoID, newBranch)
@@ -205,28 +203,28 @@ func resolveBaseSourceDB(
 			continue
 		}
 		if w.IsMain {
-			return renderMainBaseDB(cfg, dbIdx, scope, w.Path, baseBranch)
+			return renderMainBaseDB(cfg, storeID, w.Path, baseBranch)
 		}
-		return renderWorktreeBaseDB(cfg, dbIdx, scope, slug.Slug{Value: w.Slug})
+		return renderWorktreeBaseDB(cfg, storeID, slug.Slug{Value: w.Slug})
 	}
 
 	// Base branch not in any tracked worktree row — is the repo root
 	// itself on it? (The common case: develop sits at the repo root,
 	// not enrolled as a treeman main worktree.)
 	if cur, _ := gitcmd.String(ctx, repoRoot, "rev-parse", "--abbrev-ref", "HEAD"); cur == baseBranch {
-		return renderMainBaseDB(cfg, dbIdx, scope, repoRoot, baseBranch)
+		return renderMainBaseDB(cfg, storeID, repoRoot, baseBranch)
 	}
 	return "", false, nil
 }
 
 // mainWorktreeBaseDB resolves the main worktree's active database for
-// databases[dbIdx] as a last-resort seed source for newBranch, gated on
+// store storeID as a last-resort seed source for newBranch, gated on
 // shared git history. The common case is a dev box whose repo root is
 // parked on some other branch while the real base (e.g. `develop`)
 // exists only as a ref and has no durable snapshot either. The main
 // worktree's branch-scoped name is bare (no `{slug}`), so its live DB is
 // branch-agnostic and beats cold-seeding an empty schema (the
-// branch_scoped app DB has no `dump.path`). It must rank BELOW the base
+// per-branch app DB has no `dump`). It must rank BELOW the base
 // branch's durable snapshot: the main DB holds whatever branch the repo
 // root is on, not the base's data (#120). Returns ("", false, nil) when
 // there is no usable main worktree or the branches are unrelated, leaving the caller to fall through to
@@ -237,8 +235,7 @@ func mainWorktreeBaseDB(
 	cfg *config.Config,
 	repoRoot string,
 	repoID int64,
-	dbIdx int,
-	scope bsScope,
+	storeID string,
 	newBranch string,
 ) (string, bool, error) {
 	mainBranch, err := lookupMainBranch(ctx, st, repoRoot, repoID)
@@ -266,45 +263,28 @@ func mainWorktreeBaseDB(
 	if !row.Deleted && row.Path != "" {
 		path = row.Path
 	}
-	return renderMainBaseDB(cfg, dbIdx, scope, path, mainBranch)
+	return renderMainBaseDB(cfg, storeID, path, mainBranch)
 }
 
-// baseTemplate returns the active-namespace template for `d` under
-// `scope`: name_template for name-scoped engines, key_prefix for
-// prefix-scoped engines.
-func baseTemplate(d config.DatabaseConfig, scope bsScope) string {
-	if scope == scopePrefix {
-		return d.KeyPrefix
-	}
-	return d.NameTemplate
+// renderMainBaseDB renders the active namespace of store storeID as
+// the main worktree names it, for the main slug of (path, branch).
+// Its `main` name is typically bare (no `{slug}`), so the rendered name
+// is the unprefixed app DB the repo root points at.
+func renderMainBaseDB(cfg *config.Config, storeID, path, branch string) (string, bool, error) {
+	main := cfg.ForMain()
+	return renderWorktreeBaseDB(&main, storeID, slug.ForMain(path, branch))
 }
 
-// renderMainBaseDB renders the active namespace for databases[dbIdx]
-// with the main_worktree overlay applied and the main slug for
-// (path, branch). The overlaid template is typically bare (no `{slug}`),
-// so the rendered name is the unprefixed app DB the repo root points at.
-func renderMainBaseDB(cfg *config.Config, dbIdx int, scope bsScope, path, branch string) (string, bool, error) {
-	cc := *cfg
-	config.ApplyMainWorktreeOverlay(&cc)
-	if dbIdx < 0 || dbIdx >= len(cc.Databases) {
-		return "", false, nil
-	}
-	name, err := template.Render(baseTemplate(cc.Databases[dbIdx], scope), template.FromSlug(slug.ForMain(path, branch), cc.RedisDBRange()))
-	if err != nil {
-		return "", false, err
-	}
-	return name, name != "", nil
-}
-
-// renderWorktreeBaseDB renders the active namespace for databases[dbIdx]
+// renderWorktreeBaseDB renders the active namespace of store storeID
 // against a tracked worktree's branch-independent slug.
-func renderWorktreeBaseDB(cfg *config.Config, dbIdx int, scope bsScope, sl slug.Slug) (string, bool, error) {
-	if dbIdx < 0 || dbIdx >= len(cfg.Databases) {
-		return "", false, nil
+func renderWorktreeBaseDB(cfg *config.Config, storeID string, sl slug.Slug) (string, bool, error) {
+	d, ok := cfg.Stores[storeID]
+	if !ok {
+		return "", false, fmt.Errorf("render the base namespace: no store %q", storeID)
 	}
-	name, err := template.Render(baseTemplate(cfg.Databases[dbIdx], scope), template.FromSlug(sl, cfg.RedisDBRange()))
+	name, err := template.Render(d.Name, template.FromSlug(sl, cfg.RedisDBRange()))
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("render stores.%s.name: %w", storeID, err)
 	}
 	return name, name != "", nil
 }

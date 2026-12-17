@@ -64,19 +64,16 @@ func ReapBranchDurablesMany(ctx context.Context, cfg *config.Config, st *store.S
 		return
 	}
 
-	// The main worktree renders its active namespace from the main_worktree
-	// overlay (bare, slug-free names); linked worktrees use the base
-	// templates. Build the overlaid view once on a shallow copy so the
-	// caller's cfg.Databases is left untouched (the overlay reslices into a
-	// fresh backing array).
-	mainCfg := *cfg
-	config.ApplyMainWorktreeOverlay(&mainCfg)
+	// The main worktree renders its active namespace from each store's
+	// `main` name (bare, slug-free); linked worktrees use `name`.
+	mainCfg := cfg.ForMain()
 
-	for i, d := range cfg.Databases {
-		if !d.BranchScoped {
+	for _, id := range cfg.StoreIDs() {
+		d := cfg.Stores[id]
+		if d.Per != config.PerBranch {
 			continue
 		}
-		scope, _, ok := branchScopeFor(d.Engine)
+		_, _, ok := branchScopeFor(d.Engine)
 		if !ok {
 			continue
 		}
@@ -95,10 +92,10 @@ func ReapBranchDurablesMany(ctx context.Context, cfg *config.Config, st *store.S
 		targets := make([]reapTarget, 0, len(worktrees))
 		for _, wt := range worktrees {
 			dbForWt := d
-			if wt.IsMain && i < len(mainCfg.Databases) {
-				dbForWt = mainCfg.Databases[i]
+			if wt.IsMain {
+				dbForWt = mainCfg.Stores[id]
 			}
-			active, err := activeNamespace(dbForWt, scope, wt.Slug, cfg.RedisDBRange())
+			active, err := activeNamespace(dbForWt, wt.Slug, cfg.RedisDBRange())
 			if err != nil {
 				continue
 			}
@@ -110,7 +107,7 @@ func ReapBranchDurablesMany(ctx context.Context, cfg *config.Config, st *store.S
 }
 
 // reapTarget pairs a worktree row id with the active namespace name
-// rendered for it under one branch_scoped database.
+// rendered for it under one per-branch store.
 type reapTarget struct {
 	wtID   int64
 	active string
@@ -379,8 +376,8 @@ type durableTarget struct{ engine, connection string }
 
 func branchScopedTargets(cfg *config.Config) map[durableTarget]bool {
 	targets := map[durableTarget]bool{}
-	for _, d := range cfg.Databases {
-		if !d.BranchScoped {
+	for _, d := range cfg.Stores {
+		if d.Per != config.PerBranch {
 			continue
 		}
 		if _, eng, ok := branchScopeFor(d.Engine); ok {

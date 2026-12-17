@@ -51,10 +51,10 @@ func TestSequelizeEndToEnd(t *testing.T) {
 				User: "postgres", Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "postgres",
-				NameTemplate: "tm_sq_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres",
+				Name:   "tm_sq_{slug}",
 				Migrate: &config.Step{
 					Run: fmt.Sprintf(
 						`docker exec -w %s -e DATABASE_URL=postgres://postgres:pgpw@postgres:5432/${DB_NAME} %s npx --no-install sequelize-cli db:migrate`,

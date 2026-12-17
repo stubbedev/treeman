@@ -36,7 +36,7 @@ func TestRollbackFallbackReportsTheFailingStepsOutput(t *testing.T) {
 	ctx := context.Background()
 	st, repoID, wtID := openRollbackStore(t)
 
-	d := config.DatabaseConfig{
+	d := config.StoreConfig{
 		Engine:   "mysql",
 		Migrate:  &config.Step{Run: "echo 'Column not found: dead_column' >&2; exit 1"},
 		Rollback: &config.Step{Run: "true"},
@@ -106,7 +106,7 @@ func TestLockfileOnlyChangeMigratesForwardWithoutRollback(t *testing.T) {
 			st, repoID, wtID := openRollbackStore(t)
 
 			const migs, lock = "migrations/*.php", "composer.lock"
-			d := config.DatabaseConfig{
+			d := config.StoreConfig{
 				Engine:   "mysql",
 				Inputs:   []config.Input{{Glob: migs}, {Glob: lock, Kind: config.InputKindLockfile}},
 				Migrate:  &config.Step{Run: "echo MIGRATE_RAN >&2; exit 1"},
@@ -173,7 +173,7 @@ func TestInsertedEarlierMigrationsMigrateForwardWithoutRollback(t *testing.T) {
 	st, repoID, wtID := openRollbackStore(t)
 
 	const migs = "migrations/*.php"
-	d := config.DatabaseConfig{
+	d := config.StoreConfig{
 		Engine:   "mysql",
 		Inputs:   []config.Input{{Glob: migs}},
 		Migrate:  &config.Step{Run: "echo MIGRATE_RAN >&2; exit 1"},

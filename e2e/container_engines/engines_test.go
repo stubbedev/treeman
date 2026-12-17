@@ -139,10 +139,10 @@ func runFastPathDumpLoad(t *testing.T, engine, container string, hostPort uint16
 				},
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "postgres",
-			NameTemplate: "tm_" + engine + "_{slug}",
-			Dump:         config.DumpList{{Path: "seed.sql"}},
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres",
+			Name:   "tm_" + engine + "_{slug}",
+			Dump:   config.DumpList{{Path: "seed.sql"}},
 		}},
 	}
 	env := harness.NewEnv(t, wt)
@@ -189,10 +189,10 @@ func runInspectResolvesPublishedPort(t *testing.T, engine, container string, hos
 				},
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "postgres",
-			NameTemplate: "tm_" + engine + "_inspect_{slug}",
-			Dump:         config.DumpList{{Path: "seed.sql"}},
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres",
+			Name:   "tm_" + engine + "_inspect_{slug}",
+			Dump:   config.DumpList{{Path: "seed.sql"}},
 		}},
 	}
 	env := harness.NewEnv(t, wt)

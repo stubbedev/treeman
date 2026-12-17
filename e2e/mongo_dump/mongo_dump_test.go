@@ -87,10 +87,10 @@ func TestMongoArchiveRestore(t *testing.T) {
 				Connections: config.ConnectionsConfig{
 					Mongodb: &config.MongoConn{URI: mongoURI},
 				},
-				Databases: []config.DatabaseConfig{
-					{
-						Engine:       "mongodb",
-						NameTemplate: fmt.Sprintf("tm_mgd_%s_{slug}", c.name),
+				Stores: map[string]config.StoreConfig{
+					"mongodb": {
+						Engine: "mongodb",
+						Name:   fmt.Sprintf("tm_mgd_%s_{slug}", c.name),
 						Dump: config.DumpList{{
 							Path:     "dump.archive",
 							SourceDB: seedDB,
@@ -163,10 +163,10 @@ func TestMongoArchiveDockerExec(t *testing.T) {
 				},
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mongodb",
-			NameTemplate: "tm_mgdx_{slug}",
-			Dump:         config.DumpList{{Path: "dump.archive", SourceDB: seedDB}},
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine: "mongodb",
+			Name:   "tm_mgdx_{slug}",
+			Dump:   config.DumpList{{Path: "dump.archive", SourceDB: seedDB}},
 		}},
 	}
 	env := harness.NewEnv(t, wt)
@@ -256,10 +256,10 @@ func TestMongoArchiveWireFallback(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mongodb: &config.MongoConn{URI: mongoURI},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mongodb",
-			NameTemplate: "tm_mgw_{slug}",
-			Dump:         config.DumpList{{Path: "dump.archive", SourceDB: seedDB}},
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine: "mongodb",
+			Name:   "tm_mgw_{slug}",
+			Dump:   config.DumpList{{Path: "dump.archive", SourceDB: seedDB}},
 		}},
 	}
 	env := harness.NewEnv(t, wt)

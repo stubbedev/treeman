@@ -46,7 +46,7 @@ func TestCheckHooksBootScriptGuard(t *testing.T) {
 // A repo with no create-before-engines hooks has nothing to check.
 func TestCheckHooksNoBeforeEnginesSkips(t *testing.T) {
 	repo := t.TempDir()
-	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte("databases: []\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte("stores: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := checkHooks(repo); got.Status != "skip" {

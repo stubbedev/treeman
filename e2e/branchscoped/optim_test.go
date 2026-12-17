@@ -88,12 +88,12 @@ func TestMigrateGateMySQL(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bsmg_{slug}",
-			BranchScoped: true,
-			Inputs:       []config.Input{{Glob: "migrations/*.sql", Label: "migrations"}},
-			Migrate:      &config.Step{Run: "echo x >> " + counter},
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine:  "mysql",
+			Name:    "tm_bsmg_{slug}",
+			Per:     config.PerBranch,
+			Inputs:  []config.Input{{Glob: "migrations/*.sql", Label: "migrations"}},
+			Migrate: &config.Step{Run: "echo x >> " + counter},
 		}},
 	}
 
@@ -147,10 +147,10 @@ func TestCaptureGateMySQL(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bscap_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bscap_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -210,10 +210,10 @@ func TestCaptureGatePostgres(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 15490, User: "postgres", Password: "pgpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "postgres",
-			NameTemplate: "tm_bscappg_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres",
+			Name:   "tm_bscappg_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -264,10 +264,10 @@ func TestCaptureGateElasticsearch(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: esURL},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "elasticsearch",
-			KeyPrefix:    "bscapes_{slug}_",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch",
+			Name:   "bscapes_{slug}_",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -325,10 +325,10 @@ func TestCaptureNeverSkippedMongo(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mongodb: &config.MongoConn{URI: mongoURI},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mongodb",
-			NameTemplate: "tm_bscapmongo_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine: "mongodb",
+			Name:   "tm_bscapmongo_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -358,11 +358,11 @@ func TestCaptureGateMongoAppendOnly(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mongodb: &config.MongoConn{URI: mongoURI},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mongodb",
-			NameTemplate: "tm_bscapmongoao_{slug}",
-			BranchScoped: true,
-			Capture:      config.CaptureAppendOnly,
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine:  "mongodb",
+			Name:    "tm_bscapmongoao_{slug}",
+			Per:     config.PerBranch,
+			Capture: config.CaptureAppendOnly,
 		}},
 	}
 
@@ -430,10 +430,10 @@ func TestMultiWorktreeCaptureGatePostgres(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 15490, User: "postgres", Password: "pgpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "postgres",
-			NameTemplate: "tm_bsmw_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres",
+			Name:   "tm_bsmw_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -511,10 +511,10 @@ func TestMultiWorktreeCaptureGateMySQL(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bsmwmy_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bsmwmy_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -625,10 +625,10 @@ func TestCaptureNeverSkippedRedis(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://" + redisAddr},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "redis",
-			KeyPrefix:    "bscapr:{slug}:",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis",
+			Name:   "bscapr:{slug}:",
+			Per:    config.PerBranch,
 		}},
 	}
 

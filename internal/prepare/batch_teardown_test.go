@@ -62,9 +62,9 @@ func runBatchTeardown(
 // and drops every slug's namespaces, and counts successful slugs.
 func TestBatchTeardownReusesConnections(t *testing.T) {
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "app_{slug}"},
-			{Engine: "postgres", NameTemplate: "app_{slug}"},
+		Stores: map[string]config.StoreConfig{
+			"mysql":    {Engine: "mysql", Name: "app_{slug}"},
+			"postgres": {Engine: "postgres", Name: "app_{slug}"},
 		},
 	}
 	// Both engines count as configured: engineconn.Configured is
@@ -125,9 +125,9 @@ func TestBatchTeardownFailureIsolation(t *testing.T) {
 	// not failed: redis has no connection here, so only the mysql drop
 	// should happen per slug.
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "app_{slug}"},
-			{Engine: "redis"},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {Engine: "mysql", Name: "app_{slug}"},
+			"redis": {Engine: "redis"},
 		},
 		Connections: config.ConnectionsConfig{Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 3306}},
 	}
@@ -156,7 +156,7 @@ func TestBatchTeardownFailureIsolation(t *testing.T) {
 
 func TestBatchTeardownReportsFailingSlugAndEngine(t *testing.T) {
 	cfg := &config.Config{
-		Databases:   []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "app_{slug}"}},
+		Stores:      map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "app_{slug}"}},
 		Connections: config.ConnectionsConfig{Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 3306}},
 	}
 	server := newServer("app_a", "app_b", "app_c")
@@ -171,7 +171,7 @@ func TestBatchTeardownReportsFailingSlugAndEngine(t *testing.T) {
 	if err == nil {
 		t.Fatal("batch teardown with a failing drop on slug b returned no error")
 	}
-	for _, want := range []string{"teardown slug b", "mysql database", "lock wait timeout"} {
+	for _, want := range []string{"teardown slug b", "stores.mysql (mysql)", "lock wait timeout"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}
@@ -185,9 +185,9 @@ func TestBatchTeardownReportsFailingSlugAndEngine(t *testing.T) {
 
 func TestBatchTeardownDialsADownEngineOnce(t *testing.T) {
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "app_{slug}"},
-			{Engine: "postgres", NameTemplate: "app_{slug}"},
+		Stores: map[string]config.StoreConfig{
+			"mysql":    {Engine: "mysql", Name: "app_{slug}"},
+			"postgres": {Engine: "postgres", Name: "app_{slug}"},
 		},
 		Connections: config.ConnectionsConfig{
 			Mysql:    &config.MysqlConn{Host: "127.0.0.1", Port: 3306},
@@ -217,7 +217,7 @@ func TestBatchTeardownDialsADownEngineOnce(t *testing.T) {
 		t.Fatalf("error %v does not wrap the failed connect", err)
 	}
 	for _, sl := range slugs {
-		if want := "teardown slug " + sl + ": mysql database: connect: connection refused"; !strings.Contains(err.Error(), want) {
+		if want := "teardown slug " + sl + ": stores.mysql (mysql): connect: connection refused"; !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not report %q", err, want)
 		}
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 // TestValidateBucketName locks the conservative bucket-name subset
-// treeman enforces on every rendered `key_prefix`. The render step
+// treeman enforces on every rendered store `name`. The render step
 // is the last line of defense before CreateBucket — a slug-derived
 // uppercase / overlong / dotted name must surface a treeman error,
 // not a downstream `InvalidBucketName` from AWS.

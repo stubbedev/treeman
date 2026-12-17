@@ -15,7 +15,7 @@ import (
 // user adds the block (every prior template would carry a different
 // commands hash).
 func TestCommandsHashIgnoresRollback(t *testing.T) {
-	base := config.DatabaseConfig{
+	base := config.StoreConfig{
 		Engine:  "mysql",
 		Migrate: &config.Step{Run: "php artisan migrate --force"},
 		Seed:    &config.Step{Run: "php artisan db:seed"},

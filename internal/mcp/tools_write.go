@@ -50,13 +50,13 @@ func registerWriteTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "db_reset",
-		Description: "Reset a worktree's branch_scoped DBs to the base branch's data — drops the active namespace + current branch's durable copy, then re-seeds from the parent. DESTRUCTIVE for the current branch's working data (other branches' durable copies kept). Pass dry_run=true to preview which namespaces would be dropped. No-op when no DBs are branch_scoped. In a dormant worktree (never set up) it queues the full setup on the daemon instead and returns setup_queued=true.",
+		Description: "Reset a worktree's `per: branch` stores to the base branch's data — drops the active namespace + current branch's durable copy, then re-seeds from the parent. DESTRUCTIVE for the current branch's working data (other branches' durable copies kept). Pass dry_run=true to preview which namespaces would be dropped. No-op when no DBs are branch_scoped. In a dormant worktree (never set up) it queues the full setup on the daemon instead and returns setup_queued=true.",
 		Annotations: writeAnno("Reset branch_scoped DBs", true, true, true),
 	}, dbResetTool)
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "db_save",
-		Description: "Capture a worktree's branch_scoped active namespaces into the CURRENT branch's durable copies without switching branches — a manual checkpoint of the swap lifecycle's capture half. Only this branch's own durable copies are overwritten; other branches' copies untouched. Engines whose active provably mirrors the durable (unchanged watermark) are skipped. No-op when no DBs are branch_scoped.",
+		Description: "Capture a worktree's `per: branch` active namespaces into the CURRENT branch's durable copies without switching branches — a manual checkpoint of the swap lifecycle's capture half. Only this branch's own durable copies are overwritten; other branches' copies untouched. Engines whose active provably mirrors the durable (unchanged watermark) are skipped. No-op when no DBs are branch_scoped.",
 		Annotations: writeAnno("Save branch_scoped durable copies", false, true, true),
 	}, dbSaveTool)
 
@@ -74,13 +74,13 @@ func registerWriteTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "config_set",
-		Description: "Patch one config field by dotted path (e.g. 'daemon.gc_interval', 'databases[0].engine'). scope=repo (default — .treeman.yaml) | global (~/.config/treeman/config.yaml). Preserves comments + key order. Refuses to extend sequences. Scope-checks the top-level key + validates before the write. Creates the file if missing. Prefer over config_write for any single-field change.",
+		Description: "Patch one config field by dotted path (e.g. 'daemon.gc_interval', 'stores.app.engine'). scope=repo (default — .treeman.yaml) | global (~/.config/treeman/config.yaml). Preserves comments + key order. Refuses to extend sequences. Scope-checks the top-level key + validates before the write. Creates the file if missing. Prefer over config_write for any single-field change.",
 		Annotations: writeAnno("Patch config field", false, true, false),
 	}, configSetTool)
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "config_unset",
-		Description: "Delete one key (or sequence element) from a config by dotted path (e.g. 'daemon.gc_interval', 'databases[0]'). scope=repo (default) | global. Drops the key entirely — config_set with null only nulls it. Preserves comments + order, snapshots prior content to SQLite (recoverable via config_restore), validates before the write.",
+		Description: "Delete one key (or sequence element) from a config by dotted path (e.g. 'daemon.gc_interval', 'stores.app'). scope=repo (default) | global. Drops the key entirely — config_set with null only nulls it. Preserves comments + order, snapshots prior content to SQLite (recoverable via config_restore), validates before the write.",
 		Annotations: writeAnno("Remove config field", true, true, false),
 	}, configUnsetTool)
 
@@ -130,7 +130,7 @@ func registerWriteTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "init_repo",
-		Description: "Scaffold a fresh .treeman.yaml — auto-detects migration framework + JS package manager and emits matching databases/hooks. Pass global=true to instead scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults: daemon/snapshots/logs/auto_fetch/notifications) and install its scoped schema. For the full guided flow use the scaffold-from-framework prompt. Pass force=true to overwrite.",
+		Description: "Scaffold a fresh .treeman.yaml — auto-detects migration framework + JS package manager and emits matching stores/hooks. Pass global=true to instead scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults: daemon/snapshots/logs/auto_fetch/notifications) and install its scoped schema. For the full guided flow use the scaffold-from-framework prompt. Pass force=true to overwrite.",
 		Annotations: writeAnno("Scaffold config", false, false, false),
 	}, initRepoTool)
 
@@ -1020,9 +1020,10 @@ type worktreeDeleteResult struct {
 }
 
 type worktreeDropEntry struct {
-	Engine       string `json:"engine"`
-	Name         string `json:"name"                    jsonschema:"rendered per-worktree database / prefix / index name"`
-	BranchScoped bool   `json:"branch_scoped,omitempty"`
+	Store     string `json:"store"`
+	Engine    string `json:"engine"`
+	Name      string `json:"name"                 jsonschema:"rendered per-worktree database / prefix / index name"`
+	PerBranch bool   `json:"per_branch,omitempty"`
 }
 
 func worktreeDeleteTool(
@@ -1131,7 +1132,7 @@ func daemonControlTool(
 
 type configSetIn struct {
 	Repo  string `json:"repo,omitempty"`
-	Path  string `json:"path"            jsonschema:"dotted path like 'daemon.gc_interval' or 'databases[0].engine'"`
+	Path  string `json:"path"            jsonschema:"dotted path like 'daemon.gc_interval' or 'stores.app.engine'"`
 	Value any    `json:"value"           jsonschema:"the value to set (scalar, array, or object). Pass null to clear."`
 	Scope string `json:"scope,omitempty" jsonschema:"repo (default — .treeman.yaml) | global (~/.config/treeman/config.yaml). The top-level key is scope-checked against the target layer."`
 }
@@ -1522,18 +1523,15 @@ func planWorktreeDelete(ctx context.Context, st *store.Store, target wt.Checkout
 		return out, fmt.Errorf("resolve identity: %w", err)
 	}
 	tplCtx := template.FromSlug(id.Slug, cfg.RedisDBRange())
-	for _, d := range cfg.Databases {
-		entry := worktreeDropEntry{Engine: d.Engine, BranchScoped: d.BranchScoped}
-		tmpl := d.NameTemplate
-		if tmpl == "" {
-			tmpl = d.KeyPrefix
-		}
-		rendered, err := template.Render(tmpl, tplCtx)
+	for _, storeID := range cfg.StoreIDs() {
+		d := cfg.Stores[storeID]
+		rendered, err := template.Render(d.Name, tplCtx)
 		if err != nil {
-			return out, fmt.Errorf("render the %s database name %q: %w", d.Engine, tmpl, err)
+			return out, fmt.Errorf("render stores.%s.name %q: %w", storeID, d.Name, err)
 		}
-		entry.Name = rendered
-		out.WouldDropDBs = append(out.WouldDropDBs, entry)
+		out.WouldDropDBs = append(out.WouldDropDBs, worktreeDropEntry{
+			Store: storeID, Engine: d.Engine, Name: rendered, PerBranch: d.Per == config.PerBranch,
+		})
 	}
 	return out, nil
 }

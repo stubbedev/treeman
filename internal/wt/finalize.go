@@ -125,7 +125,7 @@ func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (setupFinis
 	if err := r.runTrigger(ctx, hooks.CreateBeforeEngines); err != nil {
 		return false, err
 	}
-	if skipPrepare || len(r.cfg.Databases) == 0 {
+	if skipPrepare || len(r.cfg.Stores) == 0 {
 		return true, r.runTrigger(ctx, hooks.CreateAfterEngines)
 	}
 	outs, err := prepare.Run(ctx, r.cfg, r.wtPath, r.sl, r.st, r.repoID, r.wtID, r.env)

@@ -279,7 +279,7 @@ func TestSpawnPrewarmBuildsSparesOnTheStoresNamedConnection(t *testing.T) {
 	primary := newPoolConn(template)
 	var dials dialLog
 	connect := dials.connectTo(map[string]*poolConn{"": primary, "secondary": secondary})
-	d := config.DatabaseConfig{Engine: "postgres", Connection: "secondary", Prewarm: 2}
+	d := config.StoreConfig{Engine: "postgres", Connection: "secondary", Prewarm: 2}
 	job := prewarmJob{
 		engine:      d.Engine,
 		connection:  d.Connection,

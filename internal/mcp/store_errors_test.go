@@ -64,7 +64,7 @@ func TestConfigDeleteKeepsTheFileWhenTheSnapshotFails(t *testing.T) {
 	dbFile := storeWithRepo(t, repo)
 	dropTables(t, dbFile, "config_generations")
 	cfg := filepath.Join(repo, ".treeman.yaml")
-	if err := os.WriteFile(cfg, []byte("databases: []\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte("stores: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, out, err := configDeleteTool(context.Background(), nil, configDeleteIn{Repo: repo, Ack: true})

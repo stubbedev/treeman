@@ -9,7 +9,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `branch_scoped_status` |  | Inspect every branch_scoped DB — active namespace, occupying branch, resumable durable copies. |
+| `branch_scoped_status` |  | Inspect every `per: branch` store — active namespace, occupying branch, resumable durable copies. |
 
 ## branches
 
@@ -28,8 +28,8 @@ through the `tools` gateway (`action=list` / `action=enable`).
 | `config_locate` |  | List where every config treeman reads lives — the user-global config (~/.config/treeman/config.yaml), the repo .treeman.yaml, and the repo-local .treeman.local.yaml — with exists + bytes per file. |
 | `config_restore` |  | Restore a stored generation of a config (see config_history) back onto disk. |
 | `config_schema` |  | Get the JSON Schema for treeman config (reflected from config.Config). |
-| `config_set` |  | Patch one config field by dotted path (e.g. 'daemon.gc_interval', 'databases[0].engine'). |
-| `config_unset` |  | Delete one key (or sequence element) from a config by dotted path (e.g. 'daemon.gc_interval', 'databases[0]'). |
+| `config_set` |  | Patch one config field by dotted path (e.g. 'daemon.gc_interval', 'stores.app.engine'). |
+| `config_unset` |  | Delete one key (or sequence element) from a config by dotted path (e.g. 'daemon.gc_interval', 'stores.app'). |
 | `config_validate` |  | Confirm a config still parses + validates. |
 | `config_write` |  | Overwrite a config with a full body. |
 
@@ -53,8 +53,8 @@ through the `tools` gateway (`action=list` / `action=enable`).
 |------|------|---------|
 | `db_dump` |  | Refresh the seed dump used for cold builds — runs mysqldump / pg_dump / mongodump / ES scroll-bulk. |
 | `db_query` |  | Read OR write a configured engine directly — no shelling out to mysql/psql/mongosh/redis-cli. |
-| `db_reset` |  | Reset a worktree's branch_scoped DBs to the base branch's data — drops the active namespace + current branch's durable copy, then re-seeds from the parent. |
-| `db_save` |  | Capture a worktree's branch_scoped active namespaces into the CURRENT branch's durable copies without switching branches — a manual checkpoint of the swap lifecycle's capture half. |
+| `db_reset` |  | Reset a worktree's `per: branch` stores to the base branch's data — drops the active namespace + current branch's durable copy, then re-seeds from the parent. |
+| `db_save` |  | Capture a worktree's `per: branch` active namespaces into the CURRENT branch's durable copies without switching branches — a manual checkpoint of the swap lifecycle's capture half. |
 | `db_schema_dump` |  | Dump the live schema for ONE database — mysql/postgres: CREATE TABLEs, mongo: collection list + samples, ES: index mapping, redis: SCAN-driven key summary. |
 
 ## doctor
@@ -93,7 +93,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 
 | Tool | Core | Summary |
 |------|------|---------|
-| `init_repo` |  | Scaffold a fresh .treeman.yaml — auto-detects migration framework + JS package manager and emits matching databases/hooks. |
+| `init_repo` |  | Scaffold a fresh .treeman.yaml — auto-detects migration framework + JS package manager and emits matching stores/hooks. |
 
 ## inputs
 
@@ -194,7 +194,7 @@ through the `tools` gateway (`action=list` / `action=enable`).
 | `worktree_finalize` |  | Set a worktree up now: run its setup hooks + prepare via the daemon (async — returns once queued, follow with logs_subscribe/logs_wait). |
 | `worktree_list` | ✓ | List active worktrees (slug, branch, path) from the registry. |
 | `worktree_repair` |  | Recover one stuck/broken worktree end-to-end: ensure registry row, ensure ports allocated, dispatch finalize via the daemon (or run prepare inline when the daemon is unreachable), and check each snapshot for orphan templates. |
-| `worktree_show` |  | Show the full dossier for one worktree: slug, branch, path, ports, branch_scoped active-namespace, recent events. |
+| `worktree_show` |  | Show the full dossier for one worktree: slug, branch, path, ports, per-branch store active namespaces, recent events. |
 
 ## prompts
 

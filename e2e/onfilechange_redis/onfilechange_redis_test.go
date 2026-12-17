@@ -3,10 +3,9 @@
 // Package onfilechange_redis_e2e is the prefix-engine twin of the
 // (relational) onfilechange suite: it proves the daemon-managed
 // `inputs` watcher fires for a NON-SQL engine too, and — critically —
-// that file-change hooks for a key_prefix engine receive a
-// populated TREEMAN_WATCH_DB_NAME. Prefix engines have no
-// name_template, so dispatch falls back to the rendered key_prefix;
-// this test is the regression guard for that fallback.
+// that file-change hooks for a prefix-scoped store receive a
+// populated TREEMAN_WATCH_DB_NAME rendered from the store's name; this
+// test is the regression guard for prefix engines reporting it empty.
 package onfilechange_redis_e2e
 
 import (
@@ -56,9 +55,10 @@ debounce_ms: 200
 connections:
   redis:
     url: redis://127.0.0.1:16395
-databases:
-  - engine: redis
-    key_prefix: "tm_ofcr_{slug}:"
+stores:
+  redis:
+    engine: redis
+    name: "tm_ofcr_{slug}:"
     inputs:
       - { glob: "seeds/*.txt", label: seeds }
 hooks:
@@ -117,8 +117,8 @@ hooks:
 	}
 	t.Logf("event body: %s", strings.TrimSpace(body))
 	// engine=redis proves the watcher fired for a prefix engine;
-	// tm_ofcr_ proves TREEMAN_WATCH_DB_NAME fell back to the rendered
-	// key_prefix (prefix engines have no name_template).
+	// tm_ofcr_ proves TREEMAN_WATCH_DB_NAME is the rendered store name
+	// for a prefix engine too.
 	for _, want := range []string{"seeds/001_new.txt", "seeds", "redis", "tm_ofcr_"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("event body missing %q: %s", want, body)

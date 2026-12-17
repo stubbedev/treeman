@@ -56,15 +56,16 @@ func WriteYAML(cwd string, force bool, detected []framework.Spec) (path string, 
 	return target, !exists, body, nil
 }
 
-// AppendEngines activates a databases: block in an existing scaffold
-// for each requested engine (`treeman init --engine`, #71): the
+// AppendEngines activates a stores: block in an existing scaffold for
+// each requested engine (`treeman init --engine`, #71): the
 // no-framework template leaves the block as a comment, which left
-// users at a dead end. Each engine gets a minimal entry — name
-// template + test clones for name-scoped engines, key prefix for
-// prefix-scoped ones — mirroring what the framework-driven template
-// path emits. Engines whose FAMILY is already present are skipped
-// (idempotent), aliases canonicalise to one family, unknown names are
-// rejected with the known list.
+// users at a dead end. Each engine gets a minimal store keyed by its
+// family — a name plus workers for name-scoped engines, a name alone
+// for prefix-scoped ones — mirroring what the framework-driven
+// template path emits. Engines whose FAMILY is already present are
+// skipped (idempotent), aliases canonicalise to one family, unknown
+// names are rejected with the known list, and a family whose id is
+// already taken by another engine's store is an error.
 func AppendEngines(path string, engines []string) error {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -80,40 +81,40 @@ func AppendEngines(path string, engines []string) error {
 	root := doc.Content[0]
 
 	name := filepath.Base(mustAbs(filepath.Dir(path)))
+	stores := mappingValue(root, "stores")
+	if stores == nil || stores.Kind != yaml.MappingNode {
+		stores = mapNode()
+		mapSet(root, "stores", stores)
+	}
 	existing := map[enginepkg.Family]bool{}
-	if seq := mappingValue(root, "databases"); seq != nil && seq.Kind == yaml.SequenceNode {
-		for _, entry := range seq.Content {
-			if v := mappingValue(entry, "engine"); v != nil {
-				if fam, ok := enginepkg.Canonical(v.Value); ok {
-					existing[fam] = true
-				}
+	for i := 1; i < len(stores.Content); i += 2 {
+		if v := mappingValue(stores.Content[i], "engine"); v != nil {
+			if fam, ok := enginepkg.Canonical(v.Value); ok {
+				existing[fam] = true
 			}
 		}
 	}
 
-	var entries []*yaml.Node
-	seen := map[enginepkg.Family]bool{}
+	added := false
 	for _, eng := range engines {
 		fam, ok := enginepkg.Canonical(eng)
 		if !ok {
 			return fmt.Errorf("unknown engine %q (known: %s)", eng, enginepkg.KnownList())
 		}
-		if existing[fam] || seen[fam] {
+		if existing[fam] {
 			continue
 		}
-		seen[fam] = true
-		entries = append(entries, engineEntry(name, eng, fam))
+		id := storeID(fam)
+		if mappingValue(stores, id) != nil {
+			return fmt.Errorf("%s: stores.%s already exists with another engine; add the %s store by hand", path, id, eng)
+		}
+		existing[fam] = true
+		mapSet(stores, id, engineEntry(name, eng, fam))
+		added = true
 	}
-	if len(entries) == 0 {
+	if !added {
 		return nil
 	}
-
-	var merged []*yaml.Node
-	if seq := mappingValue(root, "databases"); seq != nil && seq.Kind == yaml.SequenceNode {
-		merged = append(merged, seq.Content...)
-	}
-	merged = append(merged, entries...)
-	mapSet(root, "databases", seqNode(merged...))
 
 	out, err := yamlpatch.Marshal(&doc)
 	if err != nil {
@@ -122,25 +123,32 @@ func AppendEngines(path string, engines []string) error {
 	return os.WriteFile(path, out, 0o644)
 }
 
-// engineEntry builds one databases: entry for `engine`. The shape
+// storeID is the id a scaffolded store of family fam gets. Families
+// are deduplicated, so the ids are unique.
+func storeID(fam enginepkg.Family) string {
+	return string(fam)
+}
+
+// engineEntry builds one stores: entry for `engine`. The shape
 // follows the template path in RenderTemplate: name-scoped engines
-// (mysql/postgres/mongo) get a name_template + test_clones;
-// prefix-scoped engines (redis/es/s3) get a key_prefix. The spare-
-// capable families also scaffold prewarm, where the knob is valid.
+// (mysql/postgres/mongo) get a name + workers; prefix-scoped engines
+// (redis/es/s3) get a name alone. The spare-capable families also
+// scaffold prewarm, where the knob is valid.
 func engineEntry(name, engine string, fam enginepkg.Family) *yaml.Node {
 	db := mapNode("engine", scalar(engine))
-	switch fam {
-	case enginepkg.FamilyRedis, enginepkg.FamilyES, enginepkg.FamilyS3:
-		mapSet(db, "key_prefix", scalar(name+"_{slug}:"))
-	default:
-		mapSet(db, "name_template", scalar(name+"_testing_{slug}"))
-		mapSet(db, "test_clones", mapNode(
-			"clones", scalar("auto"),
-			"name_template", scalar(name+"_testing_{slug}_test_{n}"),
-		))
-		scaffoldPrewarm(db, fam)
+	if fam.Scope() == enginepkg.ScopePrefix {
+		mapSet(db, "name", scalar(name+"_{slug}:"))
+		return db
 	}
+	mapSet(db, "name", scalar(testingName(name)))
+	mapSet(db, "workers", scalar("auto"))
+	scaffoldPrewarm(db, fam)
 	return db
+}
+
+// testingName is the name template of the scaffolded test store.
+func testingName(name string) string {
+	return name + "_testing_{slug}"
 }
 
 func scaffoldPrewarm(db *yaml.Node, fam enginepkg.Family) {
@@ -151,11 +159,11 @@ func scaffoldPrewarm(db *yaml.Node, fam enginepkg.Family) {
 	mapKeyNode(db, "prewarm").LineComment = "spare clones pre-restored from the template; cache-hit creates claim one by renaming it into place"
 }
 
-// databaseEntries assembles the databases: block's entries: one per
-// hinted framework (family-deduped), then DATABASE_URL inference for
+// storesNode assembles the stores: block: one store per hinted
+// framework (family-deduped), then DATABASE_URL inference for
 // hint-only detections, then the loud last-resort mysql guess.
-func databaseEntries(cwd, name string, detected []framework.Spec) []*yaml.Node {
-	var entries []*yaml.Node
+func storesNode(cwd, name string, detected []framework.Spec) *yaml.Node {
+	stores := mapNode()
 	seen := map[enginepkg.Family]bool{}
 	for _, spec := range detected {
 		if spec.EngineHint == "" {
@@ -166,46 +174,46 @@ func databaseEntries(cwd, name string, detected []framework.Spec) []*yaml.Node {
 			continue
 		}
 		seen[fam] = true
-		entries = append(entries, frameworkDbEntry(name, spec))
+		mapSet(stores, storeID(fam), frameworkDbEntry(name, spec))
 	}
-	if len(entries) == 0 {
-		if eng := inferEngineFromEnv(cwd); eng != "" {
-			fam, _ := enginepkg.Canonical(eng)
-			entry := engineEntry(name, eng, fam)
-			mapKeyNode(entry, "engine").HeadComment = "engine inferred from DATABASE_URL — add a migrate.run block when the framework's CLI is known"
-			entries = append(entries, entry)
-		}
+	if len(stores.Content) > 0 {
+		return stores
 	}
-	if len(entries) == 0 {
-		// Last-resort fallback: no hint, no env evidence. Keep the
-		// historical mysql default but say so loudly.
-		entries = append(entries, frameworkDbEntry(name, detected[0]))
-		mapKeyNode(entries[0], "engine").HeadComment = "guessed engine: mysql — no framework hint or DATABASE_URL evidence; change this if your primary DB differs"
+	if eng := inferEngineFromEnv(cwd); eng != "" {
+		fam, _ := enginepkg.Canonical(eng)
+		entry := engineEntry(name, eng, fam)
+		mapKeyNode(entry, "engine").HeadComment = "engine inferred from DATABASE_URL — add a migrate.run block when the framework's CLI is known"
+		mapSet(stores, storeID(fam), entry)
+		return stores
 	}
-	return entries
+	// Last-resort fallback: no hint, no env evidence. Keep the
+	// historical mysql default but say so loudly.
+	guess := detected[0]
+	guess.EngineHint = string(enginepkg.FamilyMySQL)
+	entry := frameworkDbEntry(name, guess)
+	mapKeyNode(entry, "engine").HeadComment = "guessed engine: mysql — no framework hint or DATABASE_URL evidence; change this if your primary DB differs"
+	mapSet(stores, storeID(enginepkg.FamilyMySQL), entry)
+	return stores
 }
 
-// frameworkDbEntry builds the full framework-driven databases entry:
+// frameworkDbEntry builds the full framework-driven store:
 // the engine entry plus the framework's migrate command (and rollback
 // / inputs when the preset ships them).
 func frameworkDbEntry(name string, spec framework.Spec) *yaml.Node {
 	db := mapNode(
 		"engine", scalar(spec.EngineHint),
-		"name_template", scalar(name+"_testing_{slug}"),
+		"name", scalar(testingName(name)),
 		"migrate", migrateBlock(spec),
 	)
 	// Optional rollback block: only for frameworks with a clean
 	// step-based "undo last N migrations" CLI. Lets treeman re-apply
 	// an edited already-applied migration via rollback + re-migrate
-	// instead of a full cold rebuild. See DatabaseConfig.Rollback.
+	// instead of a full cold rebuild. See StoreConfig.Rollback.
 	if spec.RollbackRun != "" {
 		mapSet(db, "rollback", rollbackBlock(spec))
 	}
 	mapSet(db, "inputs", inputNodes(spec))
-	mapSet(db, "test_clones", mapNode(
-		"clones", scalar("auto"),
-		"name_template", scalar(name+"_testing_{slug}_test_{n}"),
-	))
+	mapSet(db, "workers", scalar("auto"))
 	if fam, ok := enginepkg.Canonical(spec.EngineHint); ok {
 		scaffoldPrewarm(db, fam)
 	}
@@ -294,7 +302,7 @@ func WriteGlobalYAML(force bool) (path string, created bool, body string, err er
 // RenderGlobalTemplate returns a commented `~/.config/treeman/config.yaml`
 // scaffold covering only the keys that make sense machine-wide (daemon,
 // snapshots, logs, auto_fetch, notifications). Repo-only blocks
-// (databases, patches, hooks, …) are intentionally omitted — those
+// (stores, patches, hooks, …) are intentionally omitted — those
 // belong in a per-repo `.treeman.yaml`. Pure function; no disk writes.
 //
 // The modeline points at the global schema file installed alongside it
@@ -304,7 +312,7 @@ func RenderGlobalTemplate() string {
 	root := mapNode()
 	root.HeadComment = "yaml-language-server: $schema=" + schema.GlobalURL +
 		"\n\ntreeman user-global config — machine-wide defaults shared by every repo.\n" +
-		"Repo-specific blocks (databases, patches, hooks, main_worktree, env_sources)\n" +
+		"Repo-specific blocks (stores, patches, hooks, main_worktree, env_sources)\n" +
 		"belong in each project's .treeman.yaml, not here."
 
 	// daemon: process-level settings (global-only). Plain scalars render
@@ -414,7 +422,7 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 	// extension.
 	if hasFrameworkNamed(detected, "laravel") {
 		setMap := mapNode(
-			"DB_TEST_DATABASE", scalar(name+"_testing_{slug}"),
+			"DB_TEST_DATABASE", scalar(testingName(name)),
 		)
 		patch := mapNode(
 			"file", scalar(".env.testing"),
@@ -423,14 +431,14 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 		mapSet(root, "patches", seqNode(patch))
 	}
 
-	// databases: — one entry per detected framework with a non-empty
+	// stores: — one store per detected framework with a non-empty
 	// EngineHint, deduped by engine family (#70: the old code took
 	// detected[0] and guessed mysql, so a Rails+Postgres repo got a
 	// mysql block). With no hinted framework, the engine is inferred
 	// from DATABASE_URL in the process env or a repo-root .env before
 	// falling back to mysql with a loud comment.
 	if len(detected) > 0 {
-		mapSet(root, "databases", seqNode(databaseEntries(cwd, name, detected)...))
+		mapSet(root, "stores", storesNode(cwd, name, detected))
 	}
 
 	// hooks: create-before-engines:
@@ -453,10 +461,10 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 	}
 	mapSet(root, "hooks", mapNode(hooks.CreateBeforeEngines.String(), actions))
 	if len(detected) == 0 {
-		// Attach the "no databases yet" hint as a HeadComment on the
+		// Attach the "no stores yet" hint as a HeadComment on the
 		// hooks key so it lands above the hooks: section, taking the
-		// slot the missing databases: block would have occupied.
-		mapKeyNode(root, "hooks").HeadComment = "databases: [] — add an engine block above when DB scaffolding is needed."
+		// slot the missing stores: block would have occupied.
+		mapKeyNode(root, "hooks").HeadComment = "stores: {} — add a store above when DB scaffolding is needed."
 	}
 
 	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}
@@ -470,7 +478,7 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 	return string(body)
 }
 
-// migrateBlock renders the `databases[].migrate:` mapping for a
+// migrateBlock renders the `stores.<id>.migrate:` mapping for a
 // scaffolded framework — the shell command and the env-var overrides
 // that point the framework's migrate CLI at the per-run template DB.
 // Env keys are sorted so the emitted YAML is deterministic.
@@ -478,7 +486,7 @@ func migrateBlock(spec framework.Spec) *yaml.Node {
 	return stepBlock(spec.MigrateRun, spec.MigrateEnv)
 }
 
-// rollbackBlock renders the optional `databases[].rollback:` mapping —
+// rollbackBlock renders the optional `stores.<id>.rollback:` mapping —
 // the framework's step-based rollback CLI plus the same DB-targeting
 // env as migrate. Only emitted for frameworks that declare RollbackRun.
 func rollbackBlock(spec framework.Spec) *yaml.Node {
@@ -504,7 +512,7 @@ func stepBlock(run string, envMap map[string]string) *yaml.Node {
 	return out
 }
 
-// inputNodes builds the `databases[].inputs:` sequence from a
+// inputNodes builds the `stores.<id>.inputs:` sequence from a
 // detected framework. Each (migration_dir, file_glob) pair becomes
 // one entry; each lockfile becomes another, marked `kind: lockfile` so
 // a lockfile change never counts as a rollback step. All entries are

@@ -21,20 +21,20 @@ func gitRun(t *testing.T, dir string, args ...string) {
 
 func TestRenderWorktreeBaseDB(t *testing.T) {
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "kontainer_{slug}"},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {Engine: "mysql", Name: "kontainer_{slug}"},
 		},
 	}
-	name, ok, err := renderWorktreeBaseDB(cfg, 0, scopeName, slug.Slug{Value: "kon_1234"})
+	name, ok, err := renderWorktreeBaseDB(cfg, "mysql", slug.Slug{Value: "kon_1234"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !ok || name != "kontainer_kon_1234" {
 		t.Errorf("got (%q, %v)", name, ok)
 	}
-	// Out-of-range index reports not-found rather than panicking.
-	if _, ok, _ := renderWorktreeBaseDB(cfg, 5, scopeName, slug.Slug{Value: "x"}); ok {
-		t.Errorf("expected ok=false for out-of-range dbIdx")
+	// An undeclared store id is an error rather than a panic or a guess.
+	if _, ok, err := renderWorktreeBaseDB(cfg, "nope", slug.Slug{Value: "x"}); ok || err == nil {
+		t.Errorf("expected an error for an undeclared store, got ok=%v err=%v", ok, err)
 	}
 }
 
@@ -236,13 +236,8 @@ func TestMainWorktreeBaseDB_FallbackWhenBaseNotCheckedOut(t *testing.T) {
 	gitRun(t, repo, "config", "branch.feature/KON-1.merge", "refs/heads/develop")
 
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "kontainer_{slug}", BranchScoped: true},
-		},
-		MainWorktree: config.MainWorktreeConfig{
-			Databases: []config.DatabaseOverlay{
-				{NameTemplate: "kontainer"},
-			},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {Engine: "mysql", Name: "kontainer_{slug}", Main: "kontainer", Per: config.PerBranch},
 		},
 	}
 
@@ -257,7 +252,7 @@ func TestMainWorktreeBaseDB_FallbackWhenBaseNotCheckedOut(t *testing.T) {
 		t.Fatalf("EnsureRepo: %v", err)
 	}
 
-	name, ok, err := mainWorktreeBaseDB(ctx, st, cfg, repo, repoID, 0, scopeName, "feature/KON-1")
+	name, ok, err := mainWorktreeBaseDB(ctx, st, cfg, repo, repoID, "mysql", "feature/KON-1")
 	if err != nil {
 		t.Fatalf("mainWorktreeBaseDB: %v", err)
 	}
@@ -286,11 +281,8 @@ func TestMainWorktreeBaseDB_EmptyForOrphan(t *testing.T) {
 	gitRun(t, repo, "checkout", "-q", "develop")
 
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "kontainer_{slug}", BranchScoped: true},
-		},
-		MainWorktree: config.MainWorktreeConfig{
-			Databases: []config.DatabaseOverlay{{NameTemplate: "kontainer"}},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {Engine: "mysql", Name: "kontainer_{slug}", Main: "kontainer", Per: config.PerBranch},
 		},
 	}
 
@@ -305,7 +297,7 @@ func TestMainWorktreeBaseDB_EmptyForOrphan(t *testing.T) {
 		t.Fatalf("EnsureRepo: %v", err)
 	}
 
-	_, ok, err := mainWorktreeBaseDB(ctx, st, cfg, repo, repoID, 0, scopeName, "orphan")
+	_, ok, err := mainWorktreeBaseDB(ctx, st, cfg, repo, repoID, "mysql", "orphan")
 	if err != nil {
 		t.Fatalf("mainWorktreeBaseDB: %v", err)
 	}
@@ -314,27 +306,21 @@ func TestMainWorktreeBaseDB_EmptyForOrphan(t *testing.T) {
 	}
 }
 
-func TestRenderMainBaseDBUsesOverlay(t *testing.T) {
+func TestRenderMainBaseDBUsesMain(t *testing.T) {
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "kontainer_{slug}"},
-		},
-		MainWorktree: config.MainWorktreeConfig{
-			Databases: []config.DatabaseOverlay{
-				{NameTemplate: "kontainer"}, // main checkout uses the unprefixed DB
-			},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {Engine: "mysql", Name: "kontainer_{slug}", Main: "kontainer"},
 		},
 	}
-	name, ok, err := renderMainBaseDB(cfg, 0, scopeName, filepath.Join(t.TempDir(), "repo"), "develop")
+	name, ok, err := renderMainBaseDB(cfg, "mysql", filepath.Join(t.TempDir(), "repo"), "develop")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !ok || name != "kontainer" {
-		t.Errorf("expected overlay to resolve to unprefixed 'kontainer', got (%q, %v)", name, ok)
+		t.Errorf("expected main to resolve to unprefixed 'kontainer', got (%q, %v)", name, ok)
 	}
-	// The base config must remain untouched by the overlay merge.
-	if cfg.Databases[0].NameTemplate != "kontainer_{slug}" {
-		t.Errorf("overlay merge mutated base config: %q", cfg.Databases[0].NameTemplate)
+	if got := cfg.Stores["mysql"].Name; got != "kontainer_{slug}" {
+		t.Errorf("rendering the main name mutated the config: %q", got)
 	}
 }
 

@@ -45,10 +45,10 @@ func TestFlywayEndToEnd(t *testing.T) {
 				User: "postgres", Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "postgres",
-				NameTemplate: "tm_fw_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres",
+				Name:   "tm_fw_{slug}",
 				Migrate: &config.Step{
 					Run: fmt.Sprintf(
 						`docker exec -w %s %s flyway -url=jdbc:postgresql://postgres:5432/${DB_NAME} -user=postgres -password=pgpw -locations=filesystem:%s/sql migrate`,

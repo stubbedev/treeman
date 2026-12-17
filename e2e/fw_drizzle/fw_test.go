@@ -51,10 +51,10 @@ func TestDrizzleEndToEnd(t *testing.T) {
 				User: "postgres", Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "postgres",
-				NameTemplate: "tm_drz_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres",
+				Name:   "tm_drz_{slug}",
 				Migrate: &config.Step{
 					// drizzle-kit push:pg writes schema directly without
 					// generating migration files first — the canonical

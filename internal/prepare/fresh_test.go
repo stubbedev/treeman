@@ -37,11 +37,11 @@ func TestRunFreshRestoresClonesAtCurrentFingerprint(t *testing.T) {
 	}
 	source := filepath.Join(wt, "data", "app_wtslug.db")
 	clone := filepath.Join(wt, "data", "app_wtslug_test_1.db")
-	cfg := &config.Config{Databases: []config.DatabaseConfig{{
-		Engine:       "sqlite",
-		NameTemplate: "data/app_{slug}.db",
-		Migrate:      &config.Step{Run: "touch " + source},
-		TestClones:   &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 1}, NameTemplate: "data/app_{slug}_test_{n}.db"},
+	cfg := &config.Config{Stores: map[string]config.StoreConfig{"sqlite": {
+		Engine:  "sqlite",
+		Name:    "data/app_{slug}.db",
+		Migrate: &config.Step{Run: "touch " + source},
+		Workers: &config.WorkersSpec{Count: config.ClonesSetting{Fixed: 1}, Name: "data/app_{slug}_test_{n}.db"},
 	}}}
 	sl := slug.Slug{Value: "wtslug", Source: slug.SourceTicket}
 	prepareWith := func(opts RunOptions) {

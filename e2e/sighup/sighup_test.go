@@ -95,9 +95,10 @@ func TestSIGHUPReloadsConfig(t *testing.T) {
 	yamlInitial := `
 worktrees: { root: .worktrees }
 debounce_ms: 100
-databases:
-  - engine: mysql
-    name_template: irrelevant_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: irrelevant_{slug}
     inputs:
       - { glob: "globA/*", label: a }
 hooks:
@@ -145,9 +146,10 @@ hooks:
 	yamlUpdated := `
 worktrees: { root: .worktrees }
 debounce_ms: 100
-databases:
-  - engine: mysql
-    name_template: irrelevant_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: irrelevant_{slug}
     inputs:
       - { glob: "globB/*", label: b }
 hooks:

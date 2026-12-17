@@ -135,9 +135,10 @@ func TestZeroRetentionKeepsItsDocumentedMeaning(t *testing.T) {
 
 func TestStepListRun(t *testing.T) {
 	d := writeTmp(t, `
-databases:
-  - engine: sqlite
-    name_template: "data/app_{slug}.db"
+stores:
+  sqlite:
+    engine: sqlite
+    name: "data/app_{slug}.db"
     migrate:
       run:
         - "npm ci"
@@ -150,7 +151,7 @@ databases:
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := cfg.Databases[0]
+	db := cfg.Stores["sqlite"]
 	if want := "( npm ci ) && ( npx prisma migrate deploy )"; db.Migrate.Run != want {
 		t.Errorf("migrate.run = %q, want %q", db.Migrate.Run, want)
 	}
@@ -233,14 +234,16 @@ hooks:
 // shapes: omitted (wildcard), single string, and list.
 func TestOnFileChangeGlobalWithLabels(t *testing.T) {
 	d := writeTmp(t, `
-databases:
-  - engine: mysql
-    name_template: "app_{slug}"
+stores:
+  mysql:
+    engine: mysql
+    name: "app_{slug}"
     inputs:
       - { glob: "db/migrations/**/*.sql", label: migrations }
       - { glob: "db/seeders/**/*.sql",    label: seeders }
-  - engine: elasticsearch
-    key_prefix: "app_{slug}_"
+  elasticsearch:
+    engine: elasticsearch
+    name: "app_{slug}_"
     inputs:
       - { glob: "es/mappings/**/*.json", label: es-mappings }
 hooks:
@@ -395,12 +398,13 @@ patches:
   - file: .env.testing
     set:
       DB_TEST_DATABASE: "myapp_testing_{slug}"
-databases:
-  - engine: mysql
-    name_template: "myapp_testing_{slug}"
-    test_clones:
-      clones: auto
-      name_template: "myapp_testing_{slug}_test_{n}"
+stores:
+  mysql:
+    engine: mysql
+    name: "myapp_testing_{slug}"
+    workers:
+      count: auto
+      name: "myapp_testing_{slug}_test_{n}"
 hooks:
   create-before-engines:
     - run: "composer install --no-interaction"
@@ -427,11 +431,11 @@ hooks:
 	if len(cfg.Hooks.OnDeleteBeforeEngines) != 1 {
 		t.Errorf("want 1 delete-before-engines action, got %d", len(cfg.Hooks.OnDeleteBeforeEngines))
 	}
-	if len(cfg.Databases) != 1 || cfg.Databases[0].Engine != "mysql" {
-		t.Errorf("databases: %#v", cfg.Databases)
+	if len(cfg.Stores) != 1 || cfg.Stores["mysql"].Engine != "mysql" {
+		t.Errorf("stores: %#v", cfg.Stores)
 	}
-	if cfg.Databases[0].TestClones == nil || !cfg.Databases[0].TestClones.Clones.Auto {
-		t.Error("test_clones.clones should be auto")
+	if w := cfg.Stores["mysql"].Workers; w == nil || !w.Count.Auto {
+		t.Error("workers.count should be auto")
 	}
 	if len(cfg.Patches) != 1 || cfg.Patches[0].File != ".env.testing" {
 		t.Errorf("patches: %#v", cfg.Patches)

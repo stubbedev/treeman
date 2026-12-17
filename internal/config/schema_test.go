@@ -29,7 +29,7 @@ func TestSchemaCoversKnownYAMLKeys(t *testing.T) {
 	}
 	body := string(b)
 	for _, key := range []string{
-		`"worktrees"`, `"connections"`, `"databases"`,
+		`"worktrees"`, `"connections"`, `"stores"`,
 		`"hooks"`, `"snapshots"`, `"debounce_ms"`, `"env_sources"`,
 	} {
 		if !strings.Contains(body, key) {
@@ -53,7 +53,7 @@ func TestFieldScopesCoversEveryTopLevelKey(t *testing.T) {
 		"notifications": "global",
 		"env_sources":   "repo",
 		"patches":       "repo",
-		"databases":     "repo",
+		"stores":        "repo",
 		"hooks":         "repo",
 		"main_worktree": "repo",
 		"connections":   "both",
@@ -104,15 +104,15 @@ func TestCheckLayerScopeRejectsMisplacedKeys(t *testing.T) {
 	}
 
 	// repo-only key in the global file → error.
-	globalBad := write("global_bad.yaml", "databases:\n  - engine: mysql\n")
+	globalBad := write("global_bad.yaml", "stores:\n  app:\n    engine: mysql\n")
 	if err := checkLayerScope(globalBad, "global"); err == nil {
-		t.Errorf("global file with databases: should be rejected")
-	} else if !strings.Contains(err.Error(), "databases") {
+		t.Errorf("global file with stores: should be rejected")
+	} else if !strings.Contains(err.Error(), "stores") {
 		t.Errorf("error should name the offending key: %v", err)
 	}
 
 	// Correctly-placed + "both" keys pass in both layers.
-	repoOK := write("repo_ok.yaml", "databases:\n  - engine: mysql\nconnections: {}\nworktrees:\n  root: .worktrees\n")
+	repoOK := write("repo_ok.yaml", "stores:\n  app:\n    engine: mysql\nconnections: {}\nworktrees:\n  root: .worktrees\n")
 	if err := checkLayerScope(repoOK, "repo"); err != nil {
 		t.Errorf("valid repo file rejected: %v", err)
 	}
@@ -146,13 +146,13 @@ func TestLoadLayeredRejectsGlobalKeyInRepoFile(t *testing.T) {
 
 func TestSchemaPrewarmBoundIsMaxPrewarm(t *testing.T) {
 	r := &jsonschema.Reflector{Anonymous: true, ExpandedStruct: true, FieldNameTag: "yaml", CommentMap: CommentMap()}
-	def, ok := r.Reflect(&Config{}).Definitions["DatabaseConfig"]
+	def, ok := r.Reflect(&Config{}).Definitions["StoreConfig"]
 	if !ok {
-		t.Fatal("schema has no DatabaseConfig definition")
+		t.Fatal("schema has no StoreConfig definition")
 	}
 	prewarm, ok := def.Properties.Get("prewarm")
 	if !ok {
-		t.Fatal("DatabaseConfig schema has no prewarm property")
+		t.Fatal("StoreConfig schema has no prewarm property")
 	}
 	if want := json.Number(strconv.FormatUint(uint64(MaxPrewarm), 10)); prewarm.Maximum != want {
 		t.Errorf("schema prewarm maximum = %q, want MaxPrewarm %q", prewarm.Maximum, want)
@@ -162,32 +162,32 @@ func TestSchemaPrewarmBoundIsMaxPrewarm(t *testing.T) {
 	}
 }
 
-func TestSchemaTestClonesBoundIsMaxTestClones(t *testing.T) {
+func TestSchemaWorkersBoundIsMaxTestClones(t *testing.T) {
 	r := &jsonschema.Reflector{Anonymous: true, ExpandedStruct: true, FieldNameTag: "yaml", CommentMap: CommentMap()}
 	defs := r.Reflect(&Config{}).Definitions
-	setting, ok := defs["ClonesSetting"]
-	if !ok {
-		t.Fatal("schema has no ClonesSetting definition")
-	}
 	want := json.Number(strconv.FormatUint(uint64(MaxTestClones), 10))
-	bounded := false
-	for _, alt := range setting.OneOf {
-		if alt.Type == "integer" {
-			bounded = alt.Maximum == want
+	workers, ok := defs["WorkersSpec"]
+	if !ok {
+		t.Fatal("schema has no WorkersSpec definition")
+	}
+	var scalarCount, mappingCount bool
+	for _, alt := range workers.OneOf {
+		switch alt.Type {
+		case "integer":
+			scalarCount = alt.Maximum == want
+		case "object":
+			count, ok := alt.Properties.Get("count")
+			if !ok {
+				t.Fatal("the workers mapping form has no count property")
+			}
+			for _, c := range count.OneOf {
+				if c.Type == "integer" {
+					mappingCount = c.Maximum == want
+				}
+			}
 		}
 	}
-	if !bounded {
-		t.Errorf("schema clones integer maximum is not MaxTestClones %q: %+v", want, setting.OneOf)
-	}
-	spec, ok := defs["TestClonesSpec"]
-	if !ok {
-		t.Fatal("schema has no TestClonesSpec definition")
-	}
-	clones, ok := spec.Properties.Get("clones")
-	if !ok {
-		t.Fatal("TestClonesSpec schema has no clones property")
-	}
-	if want := fmt.Sprintf("Range 0–%d.", MaxTestClones); !strings.Contains(clones.Description, want) {
-		t.Errorf("clones doc must state %q, the bound validation enforces; got %q", want, clones.Description)
+	if !scalarCount || !mappingCount {
+		t.Errorf("workers count maximum is not MaxTestClones %q in both forms: %+v", want, workers.OneOf)
 	}
 }

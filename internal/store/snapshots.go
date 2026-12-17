@@ -36,7 +36,7 @@ type SnapshotRecord struct {
 	MigrationsHash string
 	DumpHash       string
 	LockfileHashes map[string]string
-	// Connection is the `databases[].connection` selector the template
+	// Connection is the `stores.<id>.connection` selector the template
 	// was built through (empty = the singular connections.<family>
 	// block). GC routes the engine-side drop at that server (#44).
 	Connection string
@@ -164,7 +164,7 @@ func (s *Store) LookupAndTouchSnapshot(ctx context.Context, fingerprint string) 
 //
 // Engine is canonicalised on write so downstream switches (gc.go,
 // branchstate.go, MCP tools) read the canonical Family label
-// regardless of which alias the user wrote in `databases[].engine`.
+// regardless of which alias the user wrote in `stores.<id>.engine`.
 // Pre-canonical rows still work because every reader runs
 // engine.Canonical, but new writes converge on one form.
 func (s *Store) RecordSnapshot(ctx context.Context, r SnapshotRecord) error {

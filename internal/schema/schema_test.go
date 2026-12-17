@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/engine"
 )
 
@@ -25,7 +26,7 @@ func TestRenderProducesObjectSchema(t *testing.T) {
 	}
 }
 
-// renderedEngineEnum digs `properties.databases → $defs.DatabaseConfig
+// renderedEngineEnum digs `properties.stores → $defs.StoreConfig
 // → properties.engine → enum` out of the rendered schema.
 func renderedEngineEnum(t *testing.T) []string {
 	t.Helper()
@@ -35,19 +36,19 @@ func renderedEngineEnum(t *testing.T) []string {
 	}
 	var s struct {
 		Defs struct {
-			DatabaseConfig struct {
+			StoreConfig struct {
 				Properties struct {
 					Engine struct {
 						Enum []string `json:"enum"`
 					} `json:"engine"`
 				} `json:"properties"`
-			} `json:"DatabaseConfig"`
+			} `json:"StoreConfig"`
 		} `json:"$defs"`
 	}
 	if err := json.Unmarshal(b, &s); err != nil {
 		t.Fatalf("rendered schema is not valid JSON: %v", err)
 	}
-	return s.Defs.DatabaseConfig.Properties.Engine.Enum
+	return s.Defs.StoreConfig.Properties.Engine.Enum
 }
 
 // TestEngineEnumTracksEngineKnown pins the schema's engine enum to
@@ -66,13 +67,13 @@ func TestEngineEnumTracksEngineKnown(t *testing.T) {
 // from ends up exactly engine.Known.
 func TestEngineEnumOverwritesReflectedValue(t *testing.T) {
 	s := Reflect()
-	dbDef, ok := s.Definitions["DatabaseConfig"]
+	dbDef, ok := s.Definitions["StoreConfig"]
 	if !ok {
-		t.Fatal("no DatabaseConfig definition in reflected schema")
+		t.Fatal("no StoreConfig definition in reflected schema")
 	}
 	engineProp, ok := dbDef.Properties.Get("engine")
 	if !ok {
-		t.Fatal("no engine property on DatabaseConfig")
+		t.Fatal("no engine property on StoreConfig")
 	}
 	engineProp.Enum = []any{"stale-alias", engine.Known[0]}
 	injectEngineEnum(s)
@@ -86,6 +87,59 @@ func TestEngineEnumOverwritesReflectedValue(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, engine.Known) {
 		t.Errorf("injected enum diverges from engine.Known: %v", got)
+	}
+}
+
+// TestStoresSchemaShape pins the `stores:` map: its keys follow the id
+// pattern validation enforces, its values are StoreConfig, and the
+// StoreConfig definition carries the new keys and none of the removed
+// ones.
+func TestStoresSchemaShape(t *testing.T) {
+	b, err := Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Properties struct {
+			Stores struct {
+				Type          string `json:"type"`
+				PropertyNames struct {
+					Pattern string `json:"pattern"`
+				} `json:"propertyNames"`
+				AdditionalProperties struct {
+					Ref string `json:"$ref"`
+				} `json:"additionalProperties"`
+			} `json:"stores"`
+		} `json:"properties"`
+		Defs struct {
+			StoreConfig struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"StoreConfig"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatalf("rendered schema is not valid JSON: %v", err)
+	}
+	stores := s.Properties.Stores
+	if stores.Type != "object" {
+		t.Errorf("stores type = %q, want object", stores.Type)
+	}
+	if stores.PropertyNames.Pattern != config.StoreIDPattern.String() {
+		t.Errorf("stores propertyNames pattern = %q, want %q", stores.PropertyNames.Pattern, config.StoreIDPattern)
+	}
+	if stores.AdditionalProperties.Ref != "#/$defs/StoreConfig" {
+		t.Errorf("stores values = %q, want #/$defs/StoreConfig", stores.AdditionalProperties.Ref)
+	}
+	props := s.Defs.StoreConfig.Properties
+	for _, k := range []string{"engine", "name", "main", "per", "workers", "server", "port", "capture"} {
+		if _, ok := props[k]; !ok {
+			t.Errorf("StoreConfig schema missing %q", k)
+		}
+	}
+	for _, k := range []string{"name_template", "key_prefix", "branch_scoped", "test_clones", "ephemeral_server"} {
+		if _, ok := props[k]; ok {
+			t.Errorf("StoreConfig schema still carries removed %q", k)
+		}
 	}
 }
 
@@ -119,7 +173,7 @@ func TestReflectScopedGlobalDropsRepoOnlyKeys(t *testing.T) {
 		}
 	}
 	// Repo-only keys dropped.
-	for _, k := range []string{"databases", "patches", "hooks", "main_worktree", "env_sources"} {
+	for _, k := range []string{"stores", "patches", "hooks", "main_worktree", "env_sources"} {
 		if g[k] {
 			t.Errorf("global schema should not contain repo-only key %q", k)
 		}
@@ -129,7 +183,7 @@ func TestReflectScopedGlobalDropsRepoOnlyKeys(t *testing.T) {
 func TestReflectScopedRepoDropsGlobalOnlyKeys(t *testing.T) {
 	r := scopedKeys(t, ScopeRepo)
 	// Repo-only + both keys present.
-	for _, k := range []string{"databases", "patches", "hooks", "main_worktree", "env_sources", "connections", "worktrees"} {
+	for _, k := range []string{"stores", "patches", "hooks", "main_worktree", "env_sources", "connections", "worktrees"} {
 		if !r[k] {
 			t.Errorf("repo schema missing expected key %q", k)
 		}
@@ -178,8 +232,8 @@ func TestInstallGlobalWritesScopedSchemaAndModeline(t *testing.T) {
 	if err := json.Unmarshal(b, &s); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.Properties["databases"]; ok {
-		t.Errorf("global-installed schema must not contain repo-only 'databases'")
+	if _, ok := s.Properties["stores"]; ok {
+		t.Errorf("global-installed schema must not contain repo-only 'stores'")
 	}
 	if _, ok := s.Properties["daemon"]; !ok {
 		t.Errorf("global-installed schema missing 'daemon'")

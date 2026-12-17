@@ -17,9 +17,10 @@ func TestLoadResolvedFillsCredsFromEnvWithoutYaml(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(`
 env_sources:
   - .env.testing
-databases:
-  - engine: mysql
-    name_template: "app_testing_{slug}"
+stores:
+  mysql:
+    engine: mysql
+    name: "app_testing_{slug}"
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}

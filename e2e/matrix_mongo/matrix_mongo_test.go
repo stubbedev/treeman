@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package matrixmongo_e2e fills the mongodb cells of the option×engine
-// matrix: compose_service resolution, test_clones:auto detection, and
+// matrix: compose_service resolution, workers: auto detection, and
 // password $ENV-ref resolution (which, being the bare URI scalar form,
 // also exercises the URI-scalar connection form). Auth-enabled server so
 // the password-ref test is meaningful. A successful RunPrepare proves
@@ -56,7 +56,7 @@ func TestMongoComposeService(t *testing.T) {
 				ContainerRef: config.ContainerRef{ComposeService: "mongodb", ComposeProject: project},
 			},
 		},
-		Databases: []config.DatabaseConfig{{Engine: "mongodb", NameTemplate: "mxmongo_svc_{slug}"}},
+		Stores: map[string]config.StoreConfig{"mongodb": {Engine: "mongodb", Name: "mxmongo_svc_{slug}"}},
 	}
 	// A clean RunPrepare proves compose_service resolved the container +
 	// the driver connected (with auth) — a bad resolve would error.
@@ -71,9 +71,9 @@ func TestMongoClonesAuto(t *testing.T) {
 	write(t, wt, "package.json", `{"devDependencies":{"jest":"^29"}}`)
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Mongodb: &config.MongoConn{URI: authURI}},
-		Databases: []config.DatabaseConfig{{
-			Engine: "mongodb", NameTemplate: "mxmongo_ca_{slug}",
-			TestClones: &config.TestClonesSpec{Clones: config.ClonesSetting{Auto: true}, NameTemplate: "mxmongo_ca_{slug}_w{n}"},
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine: "mongodb", Name: "mxmongo_ca_{slug}",
+			Workers: &config.WorkersSpec{Count: config.ClonesSetting{Auto: true}, Name: "mxmongo_ca_{slug}_w{n}"},
 		}},
 	}
 	o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "mongodb", false)
@@ -98,9 +98,10 @@ func TestMongoConnFromEnvFile(t *testing.T) {
 	wt := t.TempDir()
 	write(t, wt, ".env", "MONGODB_URI=mongodb://root:mongopw@127.0.0.1:27130/?authSource=admin\n")
 	write(t, wt, ".treeman.yaml", `env_sources: [.env]
-databases:
-  - engine: mongodb
-    name_template: mxmongo_env_{slug}
+stores:
+  mongodb:
+    engine: mongodb
+    name: mxmongo_env_{slug}
 `)
 	cfg, err := resolve.LoadResolved(wt)
 	if err != nil {
@@ -123,9 +124,10 @@ func TestMongoURIScalar(t *testing.T) {
 	wt := t.TempDir()
 	write(t, wt, ".treeman.yaml", `connections:
   mongodb: "mongodb://root:mongopw@127.0.0.1:27130/?authSource=admin"
-databases:
-  - engine: mongodb
-    name_template: mxmongo_uri_{slug}
+stores:
+  mongodb:
+    engine: mongodb
+    name: mxmongo_uri_{slug}
 `)
 	cfg, err := config.LoadLayered(wt)
 	if err != nil {
@@ -148,8 +150,8 @@ func TestMongoMigrateAndSeedRun(t *testing.T) {
 	swit := filepath.Join(wt, "seed.out")
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Mongodb: &config.MongoConn{URI: authURI}},
-		Databases: []config.DatabaseConfig{{
-			Engine: "mongodb", NameTemplate: "mxmongo_ms_{slug}",
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine: "mongodb", Name: "mxmongo_ms_{slug}",
 			Migrate: &config.Step{Run: `echo "$TREEMAN_TARGET_DB" > ` + mwit},
 			Seed:    &config.Step{Run: `echo "$TREEMAN_TARGET_DB" > ` + swit},
 		}},

@@ -680,7 +680,7 @@ func configDiffTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in configDif
 // that differs. Slices are compared by serialised value (no per-index
 // recursion) so a reordering shows as a single change at the slice's
 // path, not 100 add/remove pairs. Good enough for "did this YAML edit
-// touch databases[0].migrate.env?"-style questions.
+// touch stores.app.migrate.env?"-style questions.
 func diffMaps(prefix string, a, b map[string]any) []configDiffChange {
 	var out []configDiffChange
 	seen := map[string]struct{}{}
@@ -749,14 +749,14 @@ func summarizeChanges(c []configDiffChange) string {
 type inputsFingerprintIn struct {
 	Repo         string `json:"repo,omitempty"`
 	WorktreePath string `json:"worktree_path,omitempty" jsonschema:"absolute worktree path; defaults to the cwd-discovered repo root"`
-	DBIndex      *int   `json:"db_index,omitempty"      jsonschema:"index into databases[]; omit to return one report per configured database"`
+	Store        string `json:"store,omitempty"         jsonschema:"store id; omit to return one report per configured store"`
 	ProbeEngine  bool   `json:"probe_engine,omitempty"  jsonschema:"connect to the engine to fetch the real engine_version (slower but produces a fingerprint that can match the cached one); default false"`
 }
 
 type inputsFingerprintEntry struct {
-	DBIndex int                       `json:"db_index"`
-	Report  prepare.FingerprintReport `json:"report"`
-	Note    string                    `json:"note,omitempty" jsonschema:"e.g. \"engine_version skipped — pass probe_engine=true to match the cached fingerprint\""`
+	Store  string                    `json:"store"`
+	Report prepare.FingerprintReport `json:"report"`
+	Note   string                    `json:"note,omitempty" jsonschema:"e.g. \"engine_version skipped — pass probe_engine=true to match the cached fingerprint\""`
 }
 
 type inputsFingerprintOut struct {
@@ -795,38 +795,34 @@ func inputsFingerprintTool(
 	tplCtx := template.FromSlug(id.Slug, cfg.RedisDBRange())
 
 	out := inputsFingerprintOut{Repo: repoRoot, WorktreePath: wt}
-	indices := []int{}
-	if in.DBIndex != nil {
-		if *in.DBIndex < 0 || *in.DBIndex >= len(cfg.Databases) {
-			return nil, out, fmt.Errorf("db_index %d out of range (0..%d)", *in.DBIndex, len(cfg.Databases)-1)
+	ids := cfg.StoreIDs()
+	if in.Store != "" {
+		if _, ok := cfg.Stores[in.Store]; !ok {
+			return nil, out, fmt.Errorf("store %q is not declared (declared: %s)", in.Store, strings.Join(ids, ", "))
 		}
-		indices = []int{*in.DBIndex}
-	} else {
-		for i := range cfg.Databases {
-			indices = append(indices, i)
-		}
+		ids = []string{in.Store}
 	}
 
-	for _, i := range indices {
-		d := cfg.Databases[i]
-		sourceDB, err := template.Render(d.NameTemplate, tplCtx)
+	for _, id := range ids {
+		d := cfg.Stores[id]
+		sourceDB, err := template.Render(d.Name, tplCtx)
 		if err != nil {
-			return nil, out, fmt.Errorf("render databases[%d].name_template %q: %w", i, d.NameTemplate, err)
+			return nil, out, fmt.Errorf("render stores.%s.name %q: %w", id, d.Name, err)
 		}
 		engineVersion := ""
 		note := "engine_version skipped — pass probe_engine=true for a cache-comparable fingerprint"
 		if in.ProbeEngine {
 			engineVersion, err = probeEngineVersion(ctx, &cfg, d.Engine)
 			if err != nil {
-				return nil, out, fmt.Errorf("databases[%d]: %w", i, err)
+				return nil, out, fmt.Errorf("stores.%s: %w", id, err)
 			}
 			note = ""
 		}
 		rep := prepare.InspectFingerprint(ctx, st, d, wt, sourceDB, engineVersion)
 		out.Entries = append(out.Entries, inputsFingerprintEntry{
-			DBIndex: i,
-			Report:  rep,
-			Note:    note,
+			Store:  id,
+			Report: rep,
+			Note:   note,
 		})
 	}
 	return nil, out, nil
@@ -860,11 +856,10 @@ type prepareDryRunIn struct {
 }
 
 type prepareDryRunDB struct {
-	DBIndex      int                       `json:"db_index"`
+	Store        string                    `json:"store"`
 	Engine       string                    `json:"engine"`
-	SourceDB     string                    `json:"source_db,omitempty"`
-	KeyPrefix    string                    `json:"key_prefix,omitempty"`
-	BranchScoped bool                      `json:"branch_scoped,omitempty"`
+	Name         string                    `json:"name,omitempty"`
+	PerBranch    bool                      `json:"per_branch,omitempty"`
 	Dumps        []prepareDryRunDump       `json:"dumps,omitempty"`
 	Migrate      *prepareDryRunStep        `json:"migrate,omitempty"`
 	Seed         *prepareDryRunStep        `json:"seed,omitempty"`
@@ -888,10 +883,10 @@ type prepareDryRunOut struct {
 	WorktreePath string            `json:"worktree_path"`
 	Repo         string            `json:"repo"`
 	Slug         string            `json:"slug"`
-	Databases    []prepareDryRunDB `json:"databases"`
+	Stores       []prepareDryRunDB `json:"stores"`
 }
 
-// prepareDryRunTool walks cfg.Databases and produces a per-DB plan
+// prepareDryRunTool walks cfg.Stores and produces a per-store plan
 // describing exactly what prepare_run would do without executing
 // anything. Useful as a sanity check before a destructive cold build
 // and as a debugging surface for "what command did treeman actually
@@ -939,8 +934,8 @@ func PrepareDryRunPlan(ctx context.Context, worktree, repoOverride string) (Prep
 	}
 	tplCtx := template.FromSlug(id.Slug, cfg.RedisDBRange())
 	out := prepareDryRunOut{WorktreePath: wt, Repo: repoRoot, Slug: id.Slug.Value}
-	for i, d := range cfg.Databases {
-		out.Databases = append(out.Databases, planOneDatabase(ctx, st, d, i, wt, tplCtx))
+	for _, id := range cfg.StoreIDs() {
+		out.Stores = append(out.Stores, planOneStore(ctx, st, cfg.Stores[id], id, wt, tplCtx))
 	}
 	return out, nil
 }
@@ -958,29 +953,24 @@ func planWorktreeIdentity(
 	return wtpkg.PlanIdentity(ctx, st, cfg, repoRoot, wt, detectBranch(wt), repoID)
 }
 
-// planOneDatabase renders the dry-run plan for one configured database.
+// planOneStore renders the dry-run plan for one configured store.
 // Extracted from prepareDryRunTool so the outer function stays under
 // the cyclomatic-complexity budget; the per-DB block has its own
 // branching for templates, dump entries, migrate/seed, and fanout.
-func planOneDatabase(
+func planOneStore(
 	ctx context.Context,
 	st *store.Store,
-	d config.DatabaseConfig,
-	idx int,
+	d config.StoreConfig,
+	id string,
 	wt string,
 	tplCtx template.Context,
 ) prepareDryRunDB {
-	entry := prepareDryRunDB{DBIndex: idx, Engine: d.Engine, BranchScoped: d.BranchScoped}
-	if d.NameTemplate != "" {
-		if n, rErr := template.Render(d.NameTemplate, tplCtx); rErr == nil {
-			entry.SourceDB = n
-		}
+	entry := prepareDryRunDB{Store: id, Engine: d.Engine, PerBranch: d.Per == config.PerBranch}
+	name, err := template.Render(d.Name, tplCtx)
+	if err != nil {
+		entry.Notes = append(entry.Notes, fmt.Sprintf("name %q does not render: %v", d.Name, err))
 	}
-	if d.KeyPrefix != "" {
-		if p, rErr := template.Render(d.KeyPrefix, tplCtx); rErr == nil {
-			entry.KeyPrefix = p
-		}
-	}
+	entry.Name = name
 	for _, ds := range d.Dump {
 		abs := ds.Path
 		if !filepath.IsAbs(abs) {
@@ -998,18 +988,18 @@ func planOneDatabase(
 	if d.Seed != nil {
 		entry.Seed = &prepareDryRunStep{Run: d.Seed.Run, Env: d.Seed.Env}
 	}
-	if d.TestClones != nil {
-		if d.TestClones.Clones.Auto {
+	if d.Workers != nil {
+		if d.Workers.Count.Auto {
 			entry.FanoutTarget = -1 // -1 → "auto: derived from runner config at prepare time"
 		} else {
-			entry.FanoutTarget = int(d.TestClones.Clones.Fixed)
+			entry.FanoutTarget = int(d.Workers.Count.Fixed)
 		}
 	}
-	entry.Fingerprint = prepare.InspectFingerprint(ctx, st, d, wt, entry.SourceDB, "")
+	entry.Fingerprint = prepare.InspectFingerprint(ctx, st, d, wt, entry.Name, "")
 	if d.Migrate != nil && d.Migrate.Run == "" {
 		entry.Notes = append(entry.Notes, "migrate.run is empty — prepare will skip migrate")
 	}
-	if len(d.Dump) == 0 && d.Engine != "redis" && !d.BranchScoped {
+	if len(d.Dump) == 0 && d.Engine != "redis" && d.Per != config.PerBranch {
 		entry.Notes = append(entry.Notes, "no dump configured — source DB will start empty before migrate")
 	}
 	return entry

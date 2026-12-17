@@ -9,42 +9,42 @@ import (
 	"github.com/stubbedev/treeman/internal/migrations/runner"
 )
 
-// TestRecoverDBIndices: per-database failures stay attributable through
+// TestRecoverStores: per-store failures stay attributable through
 // %w wrapping, so finalize recovery can drop only the
-// databases that failed (#119).
-func TestRecoverDBIndices(t *testing.T) {
+// stores that failed (#119).
+func TestRecoverStores(t *testing.T) {
 	cause := errors.New("migrate failed")
 	joined := &RunError{Failed: []*DBError{
-		{Index: 0, Engine: "mysql", Err: cause},
-		{Index: 2, Engine: "redis", Err: errors.New("dial")},
+		{Store: "app", Engine: "mysql", Err: cause},
+		{Store: "cache", Engine: "redis", Err: errors.New("dial")},
 	}}
 	if !errors.Is(fmt.Errorf("prepare: %w", joined), cause) {
 		t.Fatal("RunError must unwrap to each database's cause")
 	}
-	if got := RecoverDBIndices(fmt.Errorf("prepare: %w", joined)); !slices.Equal(got, []int{0, 2}) {
-		t.Fatalf("RecoverDBIndices = %v, want [0 2]", got)
+	if got := RecoverStores(fmt.Errorf("prepare: %w", joined)); !slices.Equal(got, []string{"app", "cache"}) {
+		t.Fatalf("RecoverStores = %v, want [app cache]", got)
 	}
-	if got := RecoverDBIndices(errors.New("create-after-engines hook failed")); got != nil {
+	if got := RecoverStores(errors.New("create-after-engines hook failed")); got != nil {
 		t.Fatalf("unattributed error: got %v, want nil", got)
 	}
-	if got := RecoverDBIndices(nil); got != nil {
+	if got := RecoverStores(nil); got != nil {
 		t.Fatalf("nil error: got %v, want nil", got)
 	}
 }
 
-// TestRecoverDBIndicesSkipsMissingCommand: a database whose step command
+// TestRecoverStoresSkipsMissingCommand: a store whose step command
 // did not resolve was never touched, so recovery leaves it alone (#183).
-func TestRecoverDBIndicesSkipsMissingCommand(t *testing.T) {
+func TestRecoverStoresSkipsMissingCommand(t *testing.T) {
 	missing := &runner.StepError{Label: "migrate", Target: "db", Outcome: runner.Outcome{ExitCode: 127}}
 	err := fmt.Errorf("prepare: %w", &RunError{Failed: []*DBError{
-		{Index: 1, Engine: "mysql", Err: fmt.Errorf("wrapped: %w", missing)},
-		{Index: 3, Engine: "postgres", Err: errors.New("migrate failed")},
+		{Store: "app", Engine: "mysql", Err: fmt.Errorf("wrapped: %w", missing)},
+		{Store: "events", Engine: "postgres", Err: errors.New("migrate failed")},
 	}})
-	if got := RecoverDBIndices(err); !slices.Equal(got, []int{3}) {
-		t.Fatalf("RecoverDBIndices = %v, want [3]", got)
+	if got := RecoverStores(err); !slices.Equal(got, []string{"events"}) {
+		t.Fatalf("RecoverStores = %v, want [events]", got)
 	}
-	onlyMissing := &RunError{Failed: []*DBError{{Index: 1, Engine: "mysql", Err: missing}}}
-	if got := RecoverDBIndices(onlyMissing); got == nil || len(got) != 0 {
-		t.Fatalf("RecoverDBIndices = %#v, want an empty non-nil slice so nothing is recovered", got)
+	onlyMissing := &RunError{Failed: []*DBError{{Store: "app", Engine: "mysql", Err: missing}}}
+	if got := RecoverStores(onlyMissing); got == nil || len(got) != 0 {
+		t.Fatalf("RecoverStores = %#v, want an empty non-nil slice so nothing is recovered", got)
 	}
 }

@@ -251,7 +251,7 @@ type Outcome struct {
 	Fingerprint  string
 	CacheHit     bool
 	Clones       []string
-	// Decision is set only for branch_scoped databases: how the active
+	// Decision is set only for per-branch stores: how the active
 	// namespace was filled this run — `seed:empty`, `seed:dump`,
 	// `seed:parent`, `seed:parent-snapshot`, `swap:resume`, `swap:parent`,
 	// `swap:parent-snapshot`, `seed:parent-main`, `swap:parent-main`,
@@ -261,8 +261,8 @@ type Outcome struct {
 	// Empty for the template/clone path.
 	Decision string
 	// Skipped is true when the engine's connection block is absent
-	// from the resolved config — declaring `databases: [{engine:
-	// mysql, ...}]` without `connections.mysql` is now a no-op
+	// from the resolved config — declaring `stores: {app: {engine:
+	// mysql, ...}}` without `connections.mysql` is now a no-op
 	// (logged via `prepare:skip`) instead of a worktree:create:error error.
 	// Lets repos like treeman's own checkout declare a sample
 	// `.treeman.yaml` for schema-validation purposes without spawning
@@ -309,7 +309,7 @@ func emitPrepareSkipped(ctx context.Context, st *store.Store, repoID, worktreeID
 type cloneRestorer func(ctx context.Context, template, target string) error
 
 // fanOutLimits is the conservative-default outer-concurrency cap per
-// engine, used when neither an explicit `databases[].fanout` nor a
+// engine, used when neither an explicit `stores.<id>.fanout` nor a
 // connection-budget probe is available.
 //
 // MySQL's SnapshotRestore uses up to ~6 inner connections (parallel
@@ -386,7 +386,7 @@ func autoTuneOuter(fam engine.Family, maxConns int) int {
 // ceiling.
 //
 // `override` (>0) replaces the default limit — sourced from the
-// `databases[].fanout` YAML field. Users who've raised
+// `stores.<id>.fanout` YAML field. Users who've raised
 // max_connections (or who run a beefier PG that doesn't contend on
 // pg_database) can opt into higher concurrency without recompiling.
 //
@@ -624,7 +624,7 @@ func fanOutLimit(override uint32, maxConns, numClones int, eng string) (limit in
 // AND every test clone from `template` in a SINGLE parallel fan-out.
 //
 // Folding the source restore into the fan-out set is the win: the bare
-// name_template DB (read by non-parallel test runs, dev shells, tinker —
+// store-name DB (read by non-parallel test runs, dev shells, tinker —
 // anything that connects without the per-worker `_test_N` suffix) is
 // rebuilt CONCURRENTLY with the clones instead of serially in front of
 // them. That removes one full template-copy of latency from every cache
@@ -645,7 +645,7 @@ func cacheHitRestoreAndFanout(
 	repoID, worktreeID int64,
 	exists func(context.Context, string) (bool, error),
 	restore cloneRestorer,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	template, source string,
 	clones []string,
 	budget fanoutBudget,
@@ -682,7 +682,7 @@ func cacheHitRestoreAndFanout(
 	return true, nil
 }
 
-// Run drives prepare for every database declared by cfg.Databases.
+// Run drives prepare for every store declared by cfg.Stores.
 //
 // `worktreePath` is the linked-worktree checkout root — migration
 // files, dump file, lockfiles, and the framework migrate command all
@@ -709,14 +709,10 @@ func Run(
 // RunOptions tunes RunFiltered. Zero value runs every database with
 // normal cache-hit semantics — equivalent to the pre-refactor `Run`.
 type RunOptions struct {
-	// OnlyDBIndex restricts the run to a single database when >= 0.
-	// Used by the watcher path so an edit under `databases[i].watch`
-	// only re-prepares that one database. Default 0 means "no
-	// filter" — callers must set OnlyDBIndex = -1 to *explicitly*
-	// skip filtering, OR leave it at the zero value via Run().
-	OnlyDBIndex int
-	// FilterDBs is true when OnlyDBIndex should be honoured.
-	FilterDBs bool
+	// OnlyStore restricts the run to the store with this id. Used by
+	// the watcher path so an edit under one store's inputs only
+	// re-prepares that store. Empty runs every store.
+	OnlyStore string
 	// Fresh restores every templated database and its test clones from
 	// the cached template even when this worktree already holds them at
 	// the current fingerprint, discarding whatever state they picked up
@@ -730,12 +726,12 @@ type RunOptions struct {
 	// clone slots, so the caller can tell a run that waits for or makes
 	// clone progress from a wedged one.
 	Progress ProgressFunc
-	// CatchUp, when set, lets a database with `ephemeral_server` be
+	// CatchUp, when set, lets a store with `server: private` be
 	// served by a private mysqld instead of waiting for the shared one;
 	// CatchUp receives each such server and must bring the shared server
 	// up to date in the background. nil prepares every database on its
 	// shared server.
-	CatchUp func(dbIdx int, srv store.EphemeralServer)
+	CatchUp func(storeID string, srv store.EphemeralServer)
 	// OnBackgroundWork, when set, takes over the drain of the background
 	// work a database's prepare leaves running after it returns (the
 	// mysql restore-stage drops), so the run does not wait for it; the
@@ -761,15 +757,14 @@ func (o RunOptions) handOffBackgroundWork(drain dbmysql.DrainFunc) {
 	o.OnBackgroundWork(drain)
 }
 
-func (o RunOptions) Includes(dbIdx int) bool {
-	return !o.FilterDBs || o.OnlyDBIndex == dbIdx
+func (o RunOptions) Includes(storeID string) bool {
+	return o.OnlyStore == "" || o.OnlyStore == storeID
 }
 
 // RunFiltered prepares the configured databases, optionally
 // restricted to one DB and/or forced to rebuild past the cache.
-// Used by the daemon's watcher dispatch path so `on: rebuild` on a
-// `databases[i].watch` glob actually forces a fresh template build
-// for `databases[i]`, not just a cache-hit restore.
+// Used by the daemon's watcher dispatch path so an edit under one
+// store's inputs re-prepares only that store.
 func RunFiltered(
 	ctx context.Context,
 	cfg *config.Config,
@@ -788,7 +783,7 @@ func RunFiltered(
 	return runLocked(ctx, cfg, worktreePath, sl, st, repoID, worktreeID, inheritedEnv, opts, nil)
 }
 
-// ResetAndReseed resets every branch_scoped database engineFilter
+// ResetAndReseed resets every per-branch store engineFilter
 // selects (see ResetBranchScoped) and prepares the worktree again so
 // each is re-seeded from the live parent branch, as one unit under the
 // worktree's prepare lock: no other prepare, in this process or
@@ -815,9 +810,8 @@ func ResetAndReseed(
 	if err := resetBranchScoped(ctx, cfg, sl, repoID, worktreeID, st, filterLabel); err != nil {
 		return nil, err
 	}
-	reset := func(dbIdx int) bool {
-		_, ok := branchScopedTarget(cfg.Databases[dbIdx], filterLabel)
-		return ok
+	reset := func(storeID string) bool {
+		return branchScopedTarget(cfg.Stores[storeID], filterLabel)
 	}
 	return runLocked(ctx, cfg, worktreePath, sl, st, repoID, worktreeID, inheritedEnv, opts, reset)
 }
@@ -862,7 +856,7 @@ func runLocked(
 	repoID, worktreeID int64,
 	inheritedEnv map[string]string,
 	opts RunOptions,
-	report func(dbIdx int) bool,
+	report func(storeID string) bool,
 ) ([]Outcome, error) {
 	if err := checkRunPreconditions(ctx, st, worktreeID, opts); err != nil {
 		return nil, err
@@ -879,21 +873,23 @@ func runLocked(
 		return nil, err
 	}
 
-	results := make([]Outcome, len(cfg.Databases))
-	hasResult := make([]bool, len(cfg.Databases))
-	errs := make([]*DBError, len(cfg.Databases))
+	ids := cfg.StoreIDs()
+	results := make([]Outcome, len(ids))
+	hasResult := make([]bool, len(ids))
+	errs := make([]*DBError, len(ids))
 	// A plain Group, not errgroup.WithContext: databases are independent,
 	// so one failing must not cancel its siblings mid-step (#119 — a dev
 	// DB's failed migrate killed the testing DB's rollback halfway and
 	// left it unmigrated). Every database runs to completion and the
 	// failures are collected into one RunError.
 	var g errgroup.Group
-	for i, d := range cfg.Databases {
-		if !opts.Includes(i) {
+	for i, id := range ids {
+		if !opts.Includes(id) {
 			continue
 		}
+		d := cfg.Stores[id]
 		g.Go(func() error {
-			o, err := prepareOneEngine(ctx, cfg, d, i, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
+			o, err := prepareOneEngine(ctx, cfg, d, id, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
 			if err == nil && !o.CacheHit && o.Fingerprint != "" && o.SourceDB != "" {
 				err = recordTemplateBuilt(ctx, st, worktreeID, o.SourceDB, d.Engine, d.Connection,
 					store.TemplateBuilt{Fingerprint: o.Fingerprint, Watermarks: o.watermarks})
@@ -902,7 +898,7 @@ func runLocked(
 				results[i] = o
 				hasResult[i] = true
 			} else {
-				errs[i] = &DBError{Index: i, Engine: d.Engine, Err: err}
+				errs[i] = &DBError{Store: id, Engine: d.Engine, Err: err}
 			}
 			return nil
 		})
@@ -912,7 +908,7 @@ func runLocked(
 	// can log a partial-success picture before surfacing it.
 	var outcomes []Outcome
 	for i, ok := range hasResult {
-		if ok && (report == nil || report(i)) {
+		if ok && (report == nil || report(ids[i])) {
 			outcomes = append(outcomes, results[i])
 		}
 	}
@@ -944,12 +940,12 @@ func checkRunPreconditions(ctx context.Context, st *store.Store, worktreeID int6
 	return nil
 }
 
-// WithDatabases renders every database's namespace in this context
-// and the server holding each MySQL one, for `{db:<index>}`,
-// `{db_host:<index>}` and `{db_port:<index>}` in step env and patches.
-// cfg already carries the main-worktree overlay when the context is the
-// main worktree's, so a sibling resolves to the name it actually has
-// there. File engines resolve to the path `{target_db}` would give that
+// WithDatabases renders every store's namespace in this context, in
+// StoreIDs order, and the server holding each MySQL one, for
+// `{db:<index>}`, `{db_host:<index>}` and `{db_port:<index>}` in step
+// env and patches. cfg is already Config.ForMain when the context is
+// the main worktree's, so a sibling resolves to the name it actually
+// has there. File engines resolve to the path `{target_db}` would give that
 // database's own steps. A database an ephemeral server currently serves
 // for worktreeID resolves to its name and address on that server.
 func WithDatabases(
@@ -967,11 +963,12 @@ func WithDatabases(
 			return tplCtx, err
 		}
 	}
-	dbs := make([]template.DB, len(cfg.Databases))
-	for i, d := range cfg.Databases {
-		db, err := renderDatabase(ctx, cfg, d, tplCtx, worktreePath)
+	ids := cfg.StoreIDs()
+	dbs := make([]template.DB, len(ids))
+	for i, id := range ids {
+		db, err := renderDatabase(ctx, cfg, cfg.Stores[id], tplCtx, worktreePath)
 		if err != nil {
-			return tplCtx, fmt.Errorf("databases[%d]: %w", i, err)
+			return tplCtx, fmt.Errorf("stores.%s: %w", id, err)
 		}
 		if srv, ok := ephemeral[db.Name]; ok && db.Server != nil {
 			db = template.DB{Name: srv.ServedDB, Server: &template.Server{Host: srv.Host, Port: srv.Port}}
@@ -1002,18 +999,14 @@ func PatchContext(
 func renderDatabase(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 ) (template.DB, error) {
 	fam, _ := engine.Canonical(d.Engine)
-	tmpl, field := d.NameTemplate, "name_template"
-	if fam.Scope() == engine.ScopePrefix {
-		tmpl, field = d.KeyPrefix, "key_prefix"
-	}
-	name, err := template.Render(tmpl, tplCtx)
+	name, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return template.DB{}, fmt.Errorf("%s: %w", field, err)
+		return template.DB{}, fmt.Errorf("name: %w", err)
 	}
 	if fam == engine.FamilyFile {
 		name, err = dbfile.SourcePathFor(cfg, d.Connection, worktreePath, name)
@@ -1052,21 +1045,21 @@ func mysqlServer(ctx context.Context, conn *config.MysqlConn) (template.Server, 
 	return srv, nil
 }
 
-// DBError is one database's failure inside the error RunFiltered
-// returns. Index is the database's position in cfg.Databases.
+// DBError is one store's failure inside the error RunFiltered
+// returns.
 type DBError struct {
-	Index  int
+	Store  string
 	Engine string
 	Err    error
 }
 
 func (e *DBError) Error() string {
-	return fmt.Sprintf("databases[%d] (%s): %v", e.Index, e.Engine, e.Err)
+	return fmt.Sprintf("stores.%s (%s): %v", e.Store, e.Engine, e.Err)
 }
 func (e *DBError) Unwrap() error { return e.Err }
 
-// RunError is the error RunFiltered returns: every database that failed,
-// in cfg.Databases order. Each one still matches errors.Is / errors.As
+// RunError is the error RunFiltered returns: every store that failed,
+// in StoreIDs order. Each one still matches errors.Is / errors.As
 // through Unwrap.
 type RunError struct {
 	Failed []*DBError
@@ -1088,26 +1081,25 @@ func (e *RunError) Unwrap() []error {
 	return out
 }
 
-// RecoverDBIndices lists the cfg.Databases indices a failed prepare
-// left needing recovery, from an error returned (possibly wrapped) by
-// Run / RunFiltered. A database whose step command did not resolve is
-// left out: nothing ran against it, so dropping it would only discard
-// healthy data over a configuration error. nil means err carries no
-// per-database attribution, so the caller cannot tell which databases
-// are healthy.
-func RecoverDBIndices(err error) []int {
+// RecoverStores lists the ids of the stores a failed prepare left
+// needing recovery, from an error returned (possibly wrapped) by Run /
+// RunFiltered. A store whose step command did not resolve is left out:
+// nothing ran against it, so dropping it would only discard healthy
+// data over a configuration error. nil means err carries no per-store
+// attribution, so the caller cannot tell which stores are healthy.
+func RecoverStores(err error) []string {
 	var re *RunError
 	if !errors.As(err, &re) {
 		return nil
 	}
-	idx := make([]int, 0, len(re.Failed))
+	ids := make([]string, 0, len(re.Failed))
 	for _, f := range re.Failed {
 		if runner.IsCommandNotFound(f.Err) {
 			continue
 		}
-		idx = append(idx, f.Index)
+		ids = append(ids, f.Store)
 	}
-	return idx
+	return ids
 }
 
 // prepareOneEngine dispatches one database to its engine prepare
@@ -1116,8 +1108,8 @@ func RecoverDBIndices(err error) []int {
 func prepareOneEngine(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
-	dbIdx int,
+	d config.StoreConfig,
+	storeID string,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -1133,7 +1125,7 @@ func prepareOneEngine(
 		return Outcome{}, nil
 	}
 	progress.Report(ctx)
-	out, err := prepareFamily(ctx, fam, cfg, d, dbIdx, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
+	out, err := prepareFamily(ctx, fam, cfg, d, storeID, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
 	progress.Report(ctx)
 	maybeSpawnPrewarm(cfg, st, repoID, worktreeID, d, out, err)
 	return out, err
@@ -1145,8 +1137,8 @@ func prepareFamily(
 	ctx context.Context,
 	fam engine.Family,
 	cfg *config.Config,
-	d config.DatabaseConfig,
-	dbIdx int,
+	d config.StoreConfig,
+	storeID string,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -1156,17 +1148,17 @@ func prepareFamily(
 ) (Outcome, error) {
 	switch fam {
 	case engine.FamilyMySQL:
-		return prepareMySQL(ctx, cfg, d, dbIdx, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
+		return prepareMySQL(ctx, cfg, d, storeID, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
 	case engine.FamilyPostgres:
-		return preparePostgres(ctx, cfg, d, dbIdx, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
+		return preparePostgres(ctx, cfg, d, storeID, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
 	case engine.FamilyMongo:
-		return prepareMongo(ctx, cfg, d, dbIdx, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
+		return prepareMongo(ctx, cfg, d, storeID, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
 	case engine.FamilyRedis:
-		return prepareRedis(ctx, cfg, d, dbIdx, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
+		return prepareRedis(ctx, cfg, d, storeID, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
 	case engine.FamilyES:
-		return prepareES(ctx, cfg, d, dbIdx, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
+		return prepareES(ctx, cfg, d, storeID, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
 	case engine.FamilyS3:
-		return prepareS3(ctx, cfg, d, dbIdx, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv)
+		return prepareS3(ctx, cfg, d, storeID, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv)
 	case engine.FamilyFile:
 		return prepareFileEngine(ctx, cfg, d, tplCtx, worktreePath, st, repoID, worktreeID, inheritedEnv, opts)
 	}
@@ -1177,8 +1169,8 @@ func prepareFamily(
 func prepareMySQL(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
-	dbIdx int,
+	d config.StoreConfig,
+	storeID string,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -1187,9 +1179,9 @@ func prepareMySQL(
 	opts RunOptions,
 ) (Outcome, error) {
 	started := time.Now()
-	sourceDB, err := template.Render(d.NameTemplate, tplCtx)
+	sourceDB, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("render name_template: %w", err)
+		return Outcome{}, fmt.Errorf("render name: %w", err)
 	}
 	mysqlConn, err := cfg.Connections.ResolveMysql(d.Connection)
 	if err != nil {
@@ -1218,13 +1210,13 @@ func prepareMySQL(
 	budget := opts.serverBudget(maxConns, mysqlServerKey(drv))
 	drv.GateBackgroundDrops(budget.dropGate(d.Fanout, d.Engine))
 
-	// branch_scoped databases bypass the fingerprint template cache
+	// per-branch stores bypass the fingerprint template cache
 	// entirely — their content is per-branch live data swapped through
 	// the active namespace, not a migrations-only template shared
 	// across worktrees.
-	if d.BranchScoped {
+	if d.Per == config.PerBranch {
 		return runBranchScopedAt(ctx, version, branchScopedArgs{
-			cfg: cfg, d: d, dbIdx: dbIdx, tplCtx: tplCtx, worktreePath: worktreePath,
+			cfg: cfg, d: d, storeID: storeID, tplCtx: tplCtx, worktreePath: worktreePath,
 			st: st, repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv,
 			eng: &branchEngine{drv: mysqlNS{drv}, scope: scopeName, engine: "mysql", connection: d.Connection},
 			loadDump: func(ctx context.Context, active string, dump dumpFile) error {
@@ -1251,7 +1243,7 @@ func prepareMySQL(
 	defer unpinTemplate()
 
 	if out, handled, err := serveEphemeral(ctx, ephemeralArgs{
-		d: d, dbIdx: dbIdx, tplCtx: tplCtx, worktreePath: worktreePath, st: st,
+		d: d, storeID: storeID, tplCtx: tplCtx, worktreePath: worktreePath, st: st,
 		repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv, shared: drv, conn: *mysqlConn,
 		sourceDB: sourceDB, version: version, key: key, inputs: inputs, catchUp: opts.CatchUp,
 	}); err != nil || handled {
@@ -1433,7 +1425,7 @@ func cacheHitGeneric(
 	exists func(context.Context, string) (bool, error),
 	restore func(context.Context, string, string) error,
 	watermark watermarker,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -1518,7 +1510,7 @@ func cacheHitGeneric(
 	// Cache-hit skips the cold-build path that populates the source DB
 	// via dump+migrate. Restore source from the template so non-parallel
 	// runs (a single test command, dev shells — anything that reads the
-	// user-facing name_template without a per-worker suffix) see a
+	// user-facing store name without a per-worker suffix) see a
 	// populated DB. The source is folded into the clone fan-out so it's
 	// repopulated in parallel with the clones rather than serially first.
 	//
@@ -1722,7 +1714,7 @@ func runPhase(
 	ctx context.Context,
 	st *store.Store,
 	repoID, worktreeID int64,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath, target, phase string,
 	spec runner.Spec,
@@ -1750,7 +1742,7 @@ func mysqlColdBuildSteps(
 	ctx context.Context,
 	drv *dbmysql.Driver,
 	mc *config.MysqlConn,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -1829,7 +1821,7 @@ func recordSnapshot(
 	ctx context.Context,
 	st *store.Store,
 	key snapshot.Key,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	version, source, template string,
 	inputs map[string]store.InputVector,
 	ledger *store.AppliedLedger,
@@ -1855,7 +1847,7 @@ func recordSnapshot(
 	return nil
 }
 
-func writeAheadTemplate(ctx context.Context, st *store.Store, d config.DatabaseConfig, template string) (end func(), err error) {
+func writeAheadTemplate(ctx context.Context, st *store.Store, d config.StoreConfig, template string) (end func(), err error) {
 	fam, ok := engine.Canonical(d.Engine)
 	if !ok {
 		return nil, fmt.Errorf("write ahead the %s template %s: unknown engine", d.Engine, template)
@@ -2014,7 +2006,7 @@ func builtLedger(
 	ctx context.Context,
 	st *store.Store,
 	repoID, worktreeID int64,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	source string,
 	inputs map[string]store.InputVector,
 	read batchReader,
@@ -2081,7 +2073,7 @@ func builtLedger(
 func tryIncrementalBuild(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -2226,7 +2218,7 @@ func migrateIncrementalSource(
 	ctx context.Context,
 	st *store.Store,
 	repoID, worktreeID int64,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath, source string,
 	inheritedEnv map[string]string,
@@ -2333,7 +2325,7 @@ func migrateInPlace(
 	ctx context.Context,
 	st *store.Store,
 	repoID, worktreeID int64,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath, source string,
 	inheritedEnv map[string]string,
@@ -2437,7 +2429,7 @@ func dumpOnlySnapshotKey(engineName, connection, version, dumpHash string) snaps
 func seedDumpOnlyTemplate(
 	ctx context.Context,
 	st *store.Store,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	repoID, worktreeID int64,
 	sourceDB, version string,
 	dumpKey snapshot.Key,
@@ -2488,7 +2480,7 @@ func seedDumpOnlyTemplate(
 func snapshotRecordFanout(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -2516,7 +2508,7 @@ func snapshotRecordFanout(
 func buildTemplateAndClones(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	st *store.Store,
 	repoID, worktreeID int64,
 	source, templateName, version string,
@@ -2590,7 +2582,7 @@ func buildTemplateAndClones(
 func tryDumpOnlyBuild(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -2680,7 +2672,7 @@ func tryDumpOnlyBuild(
 
 // tryRollbackIncrementalBuild handles an edit to an ALREADY-APPLIED
 // migration (its content changed mid-sequence, so no prefix ancestor
-// matched). Opt-in via `databases[].rollback`. It clones the diverging
+// matched). Opt-in via `stores.<id>.rollback`. It clones the diverging
 // ancestor template, runs the rollback command to unwind the changed
 // tail (TREEMAN_ROLLBACK_STEPS migrations), then re-runs migrate forward
 // — the only path that re-applies an edit whose ledger row is baked into
@@ -2705,7 +2697,7 @@ func tryDumpOnlyBuild(
 func tryRollbackIncrementalBuild(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -2837,8 +2829,8 @@ func tryRollbackIncrementalBuild(
 func preparePostgres(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
-	dbIdx int,
+	d config.StoreConfig,
+	storeID string,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -2847,9 +2839,9 @@ func preparePostgres(
 	opts RunOptions,
 ) (out Outcome, err error) {
 	started := time.Now()
-	sourceDB, err := template.Render(d.NameTemplate, tplCtx)
+	sourceDB, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("render name_template: %w", err)
+		return Outcome{}, fmt.Errorf("render name: %w", err)
 	}
 	pgConn, err := cfg.Connections.ResolvePostgres(d.Connection)
 	if err != nil {
@@ -2872,9 +2864,9 @@ func preparePostgres(
 	maxConns, _ := cachedProbe(ctx, "postgres-maxconns:"+d.Connection, func() (int, error) { return drv.MaxConnections(ctx) })
 	budget := opts.serverBudget(maxConns, postgresServerKey(drv))
 
-	if d.BranchScoped {
+	if d.Per == config.PerBranch {
 		return runBranchScopedAt(ctx, version, branchScopedArgs{
-			cfg: cfg, d: d, dbIdx: dbIdx, tplCtx: tplCtx, worktreePath: worktreePath,
+			cfg: cfg, d: d, storeID: storeID, tplCtx: tplCtx, worktreePath: worktreePath,
 			st: st, repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv,
 			eng: &branchEngine{drv: postgresNS{drv}, scope: scopeName, engine: "postgres"},
 			loadDump: func(ctx context.Context, active string, dump dumpFile) error {
@@ -3021,7 +3013,7 @@ func postgresColdBuildSteps(
 	ctx context.Context,
 	drv *dbpostgres.Driver,
 	pc *config.PostgresConn,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -3126,8 +3118,8 @@ func postgresColdBuildSteps(
 func prepareMongo(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
-	dbIdx int,
+	d config.StoreConfig,
+	storeID string,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -3136,9 +3128,9 @@ func prepareMongo(
 	opts RunOptions,
 ) (Outcome, error) {
 	started := time.Now()
-	sourceDB, err := template.Render(d.NameTemplate, tplCtx)
+	sourceDB, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("render name_template: %w", err)
+		return Outcome{}, fmt.Errorf("render name: %w", err)
 	}
 	mongoConn, err := cfg.Connections.ResolveMongodb(d.Connection)
 	if err != nil {
@@ -3156,9 +3148,9 @@ func prepareMongo(
 
 	version, _ := cachedProbe(ctx, "mongo-version:"+d.Connection, func() (string, error) { return drv.EngineVersion(ctx) })
 
-	if d.BranchScoped {
+	if d.Per == config.PerBranch {
 		return runBranchScopedAt(ctx, version, branchScopedArgs{
-			cfg: cfg, d: d, dbIdx: dbIdx, tplCtx: tplCtx, worktreePath: worktreePath,
+			cfg: cfg, d: d, storeID: storeID, tplCtx: tplCtx, worktreePath: worktreePath,
 			st: st, repoID: repoID, worktreeID: worktreeID, inheritedEnv: inheritedEnv,
 			eng: &branchEngine{drv: mongoNS{d: drv, capture: d.Capture}, scope: scopeName, engine: "mongodb"},
 			loadDump: func(ctx context.Context, active string, dump dumpFile) error {
@@ -3270,7 +3262,7 @@ func mongoColdBuildSteps(
 	ctx context.Context,
 	drv *dbmongo.Driver,
 	mc *config.MongoConn,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -3345,7 +3337,7 @@ func mongoColdBuildSteps(
 //     DB 0 under a per-worktree prefix. No 16-DB limit, no FLUSHDB
 //     blast radius, works on cluster mode. Template caching via
 //     SCAN + server-side COPY with prefix rewrite. Fanout produces
-//     N independent prefixes from `test_clones.name_template`.
+//     N independent prefixes from `workers.name`.
 //   - `namespaces.db_index_template` (legacy) — per-worktree
 //     logical DB (0-15). FLUSHDB clears the index; no template
 //     caching since the 16-slot space can't hold both. Kept for
@@ -3357,8 +3349,8 @@ func mongoColdBuildSteps(
 func prepareRedis(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
-	dbIdx int,
+	d config.StoreConfig,
+	storeID string,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -3371,14 +3363,14 @@ func prepareRedis(
 		return Outcome{}, err
 	}
 	if redisConn == nil {
-		// No sourceDB to render here — KeyPrefix is the source identifier
+		// No sourceDB to render here — the name is the source identifier
 		// for redis, and rendering it before the skip is harmless but
 		// noisy in the event payload, so pass the raw prefix template.
-		return emitPrepareSkipped(ctx, st, repoID, worktreeID, d.Engine, d.KeyPrefix,
+		return emitPrepareSkipped(ctx, st, repoID, worktreeID, d.Engine, d.Name,
 			"connections.redis not configured"), nil
 	}
-	if d.KeyPrefix == "" {
-		return Outcome{}, errors.New("redis: key_prefix required")
+	if d.Name == "" {
+		return Outcome{}, errors.New("redis: name required")
 	}
 	drv, err := dbredis.Connect(ctx, *redisConn)
 	if err != nil {
@@ -3386,7 +3378,7 @@ func prepareRedis(
 	}
 	defer func() { _ = drv.Close() }()
 
-	if d.BranchScoped {
+	if d.Per == config.PerBranch {
 		others, err := siblingSlugs(ctx, st, repoID, worktreeID)
 		if err != nil {
 			return Outcome{}, err
@@ -3394,7 +3386,7 @@ func prepareRedis(
 		return runBranchScoped(ctx, branchScopedArgs{
 			cfg:          cfg,
 			d:            d,
-			dbIdx:        dbIdx,
+			storeID:      storeID,
 			tplCtx:       tplCtx,
 			worktreePath: worktreePath,
 			st:           st,
@@ -3417,7 +3409,7 @@ func prepareRedis(
 func prepareRedisPrefix(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	rc *config.RedisConn,
 	drv *dbredis.Driver,
 	tplCtx template.Context,
@@ -3428,9 +3420,9 @@ func prepareRedisPrefix(
 	opts RunOptions,
 ) (Outcome, error) {
 	started := time.Now()
-	sourcePrefix, err := template.Render(d.KeyPrefix, tplCtx)
+	sourcePrefix, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("render key_prefix: %w", err)
+		return Outcome{}, fmt.Errorf("render name: %w", err)
 	}
 	version, _ := cachedProbe(ctx, "redis-version:"+d.Connection, func() (string, error) { return drv.EngineVersion(ctx) })
 	key, inputs, err := computeKeyAndVectors(ctx, st, d, worktreePath, version)
@@ -3539,7 +3531,7 @@ func redisColdBuildSteps(
 	ctx context.Context,
 	drv *dbredis.Driver,
 	rc *config.RedisConn,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -3637,8 +3629,8 @@ func redisColdBuildSteps(
 func prepareES(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
-	dbIdx int,
+	d config.StoreConfig,
+	storeID string,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -3647,12 +3639,12 @@ func prepareES(
 	opts RunOptions,
 ) (Outcome, error) {
 	started := time.Now()
-	if d.KeyPrefix == "" {
-		return Outcome{}, errors.New("elasticsearch: missing key_prefix")
+	if d.Name == "" {
+		return Outcome{}, errors.New("elasticsearch: missing name")
 	}
-	sourcePrefix, err := template.Render(d.KeyPrefix, tplCtx)
+	sourcePrefix, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("render key_prefix: %w", err)
+		return Outcome{}, fmt.Errorf("render name: %w", err)
 	}
 	esConnCfg, err := cfg.Connections.ResolveElasticsearch(d.Connection)
 	if err != nil {
@@ -3668,7 +3660,7 @@ func prepareES(
 	}
 
 	version, _ := cachedProbe(ctx, "es-version:"+d.Connection, func() (string, error) { return drv.EngineVersion(ctx) })
-	if d.BranchScoped {
+	if d.Per == config.PerBranch {
 		others, err := siblingSlugs(ctx, st, repoID, worktreeID)
 		if err != nil {
 			return Outcome{}, err
@@ -3676,7 +3668,7 @@ func prepareES(
 		return runBranchScopedAt(ctx, version, branchScopedArgs{
 			cfg:          cfg,
 			d:            d,
-			dbIdx:        dbIdx,
+			storeID:      storeID,
 			tplCtx:       tplCtx,
 			worktreePath: worktreePath,
 			st:           st,
@@ -3816,7 +3808,7 @@ func prepareES(
 // prepareS3 prepares the per-worktree S3 bucket.
 //
 // Two modes, gated by `branch_scoped`:
-//   - default (lifecycle-only): EnsureBucket(rendered key_prefix). The
+//   - default (lifecycle-only): EnsureBucket(rendered name). The
 //     rendered prefix IS the bucket name (bucket-per-worktree model).
 //   - branch_scoped: the bucket's object set is swapped per branch via
 //     the engine-agnostic durable-copy lifecycle (runBranchScoped) —
@@ -3832,8 +3824,8 @@ func prepareES(
 func prepareS3(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
-	dbIdx int,
+	d config.StoreConfig,
+	storeID string,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -3847,19 +3839,19 @@ func prepareS3(
 	if s3Conn2 == nil {
 		return Outcome{}, errors.New("connections.s3 not configured")
 	}
-	if d.KeyPrefix == "" {
-		return Outcome{}, errors.New("s3: key_prefix required (renders the bucket name)")
+	if d.Name == "" {
+		return Outcome{}, errors.New("s3: name required (renders the bucket name)")
 	}
 	drv, err := dbs3.Connect(ctx, *s3Conn2)
 	if err != nil {
 		return Outcome{}, err
 	}
 
-	if d.BranchScoped {
+	if d.Per == config.PerBranch {
 		return runBranchScoped(ctx, branchScopedArgs{
 			cfg:          cfg,
 			d:            d,
-			dbIdx:        dbIdx,
+			storeID:      storeID,
 			tplCtx:       tplCtx,
 			worktreePath: worktreePath,
 			st:           st,
@@ -3875,12 +3867,12 @@ func prepareS3(
 	}
 
 	started := time.Now()
-	bucket, err := template.Render(d.KeyPrefix, tplCtx)
+	bucket, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("render key_prefix: %w", err)
+		return Outcome{}, fmt.Errorf("render name: %w", err)
 	}
 	if err := dbs3.ValidateBucketName(bucket); err != nil {
-		return Outcome{}, fmt.Errorf("s3: rendered key_prefix produced invalid %w (check the template in databases[].key_prefix)", err)
+		return Outcome{}, fmt.Errorf("s3: rendered name produced invalid %w (check stores.<id>.name)", err)
 	}
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtPrepareStart,
 		"engine=s3 bucket="+bucket,
@@ -3917,7 +3909,7 @@ func resolveFileClones(names []string, resolve func(string) (string, error)) ([]
 
 // prepareFileEngine is the file-backed family's prepare (engine
 // "sqlite" / "duckdb"). The "database" is a regular file at the
-// rendered `name_template` path (inside the worktree, or under
+// rendered `name` path (inside the worktree, or under
 // connections.sqlite.base_dir), the template cache is a fingerprint-
 // named sibling file, and every snapshot op is a reflink-preferring
 // copy. No server, so there's no connection probe and no skip path —
@@ -3925,7 +3917,7 @@ func resolveFileClones(names []string, resolve func(string) (string, error)) ([]
 func prepareFileEngine(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -3934,9 +3926,9 @@ func prepareFileEngine(
 	opts RunOptions,
 ) (Outcome, error) {
 	started := time.Now()
-	rendered, err := template.Render(d.NameTemplate, tplCtx)
+	rendered, err := template.Render(d.Name, tplCtx)
 	if err != nil {
-		return Outcome{}, fmt.Errorf("render name_template: %w", err)
+		return Outcome{}, fmt.Errorf("render name: %w", err)
 	}
 	sourceFile, err := dbfile.SourcePathFor(cfg, d.Connection, worktreePath, rendered)
 	if err != nil {
@@ -4048,7 +4040,7 @@ func prepareFileEngine(
 // phases, with {target_db} resolving to the file path.
 func fileColdBuildSteps(
 	ctx context.Context,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -4116,7 +4108,7 @@ func esColdBuildSteps(
 	ctx context.Context,
 	drv *dbes.Driver,
 	ec *config.EsConn,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	worktreePath string,
 	st *store.Store,
@@ -4204,7 +4196,7 @@ func esColdBuildSteps(
 // content depends only on the engine, version, and the hashed inputs
 // (migrations, dumps, commands) — not the name it's restored into. See
 // snapshot.FormatVersion v5.
-// inputWalk is one databases[].inputs[] glob's expansion: the matched
+// inputWalk is one stores.<id>.inputs[] glob's expansion: the matched
 // absolute paths plus their per-file content hashes, from one batched
 // stat-gated cache round-trip. The snapshot key's per-glob folds and
 // the ancestor vectors both derive from it, so the glob walk runs once
@@ -4214,7 +4206,7 @@ type inputWalk struct {
 	hashByAbs map[string]string
 }
 
-func walkInputs(ctx context.Context, st *store.Store, d config.DatabaseConfig, worktreePath string) ([]inputWalk, error) {
+func walkInputs(ctx context.Context, st *store.Store, d config.StoreConfig, worktreePath string) ([]inputWalk, error) {
 	if st == nil {
 		return nil, nil
 	}
@@ -4243,7 +4235,7 @@ func walkInputs(ctx context.Context, st *store.Store, d config.DatabaseConfig, w
 func computeKeyAndVectors(
 	ctx context.Context,
 	st *store.Store,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	worktreePath, engineVersion string,
 ) (snapshot.Key, map[string]store.InputVector, error) {
 	walks, err := walkInputs(ctx, st, d, worktreePath)
@@ -4260,7 +4252,7 @@ func computeKeyAndVectors(
 func computeSnapshotKey(
 	ctx context.Context,
 	st *store.Store,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	worktreePath, engineVersion string,
 ) (snapshot.Key, error) {
 	walks, err := walkInputs(ctx, st, d, worktreePath)
@@ -4275,7 +4267,7 @@ func keyFromWalks(
 	ctx context.Context,
 	st *store.Store,
 	walks []inputWalk,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	worktreePath, engineVersion string,
 ) (snapshot.Key, error) {
 	// 1. Fold each glob's per-file hashes into one entry, keyed by the
@@ -4377,7 +4369,7 @@ type FingerprintReport struct {
 func InspectFingerprint(
 	ctx context.Context,
 	st *store.Store,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	worktreePath, sourceDB, engineVersion string,
 ) FingerprintReport {
 	key, err := computeSnapshotKey(ctx, st, d, worktreePath, engineVersion)
@@ -4417,7 +4409,7 @@ func InspectFingerprint(
 // vectorsFromWalks renders the ancestor vectors (the per-input ordered
 // file vectors stored alongside a snapshot so FindAncestorSnapshot can
 // detect a content-prefix ancestor) from a completed input walk: each
-// `databases[].inputs[]` glob contributes one vector of repo-relative
+// `stores.<id>.inputs[]` glob contributes one vector of repo-relative
 // paths with per-file content hashes (keyed by absolute path so
 // duplicate basenames in different subdirs don't collide). Empty or
 // missing globs contribute no entry.
@@ -4441,7 +4433,7 @@ func vectorsFromWalks(worktreePath string, walks []inputWalk) map[string]store.I
 // commandsHash digests the user-declared migrate/seed run strings
 // and env maps. If the user changes what gets run, the fingerprint
 // flips — even when the input files themselves don't change.
-func commandsHash(d config.DatabaseConfig) string {
+func commandsHash(d config.StoreConfig) string {
 	parts := []string{}
 	if d.Migrate != nil {
 		parts = append(parts, "migrate.run="+d.Migrate.Run)
@@ -4523,32 +4515,36 @@ func sortedKeys(m map[string]string) []string {
 // All three engines also need a seed mechanism to populate the
 // template the first time (postcreate hooks already serve this,
 // but they fire per-worktree, not per-fingerprint). A future
-// `databases[].seed:` field could capture the one-time bootstrap
+// `stores.<id>.seed:` field could capture the one-time bootstrap
 // command — runs once into the template, never per worktree.
 //
 
-func resolveCloneNames(p *config.TestClonesSpec, tplCtx template.Context, repoRoot string) ([]string, error) {
-	if p == nil {
+// resolveCloneNames renders the names of the store's worker copies:
+// workers.name with `{name}` the store's rendered name source and
+// `{n}` each worker number.
+func resolveCloneNames(w *config.WorkersSpec, source string, tplCtx template.Context, repoRoot string) ([]string, error) {
+	if w == nil {
 		return nil, nil
 	}
 	var n uint32
-	if p.Clones.Auto {
+	if w.Count.Auto {
 		n = testfw.DetectedCloneCount(repoRoot)
 		if n == 0 {
 			n = testfw.NumCPUs()
 		}
 		n = min(n, config.MaxTestClones)
 	} else {
-		n = p.Clones.Fixed
+		n = w.Count.Fixed
 	}
 	if n == 0 {
 		return nil, nil
 	}
+	named := tplCtx.WithName(source)
 	out := make([]string, 0, n)
 	for i := uint32(1); i <= n; i++ {
-		name, err := template.Render(p.NameTemplate, tplCtx.WithN(int(i)))
+		name, err := template.Render(w.Name, named.WithN(int(i)))
 		if err != nil {
-			return nil, fmt.Errorf("render paratest name_template: %w", err)
+			return nil, fmt.Errorf("render workers.name %q: %w", w.Name, err)
 		}
 		out = append(out, name)
 	}
@@ -4556,7 +4552,7 @@ func resolveCloneNames(p *config.TestClonesSpec, tplCtx template.Context, repoRo
 }
 
 // TeardownDatabases drops every per-worktree namespace declared by
-// cfg.Databases and returns every engine's failure, joined in config
+// cfg.Stores and returns every engine's failure, joined in StoreIDs
 // order. One engine failing doesn't stop the others: a missing redis
 // must not block dropping mysql.
 //
@@ -4592,9 +4588,11 @@ func TeardownDatabases(
 		return fmt.Errorf("teardown slug %s: %w", sl, err)
 	}
 
-	errs := make([]error, len(cfg.Databases))
+	ids := cfg.StoreIDs()
+	errs := make([]error, len(ids))
 	var wg sync.WaitGroup
-	for i, d := range cfg.Databases {
+	for i, id := range ids {
+		d := cfg.Stores[id]
 		wg.Go(func() {
 			err := teardownOne(ctx, cfg, d, tplCtx, sl, repoID, worktreeID, wtPath, st, slots)
 			if err == nil {
@@ -4602,7 +4600,7 @@ func TeardownDatabases(
 			}
 			_ = st.WriteEvent(ctx, store.LevelWarn, store.EvtDBTeardownError,
 				err.Error(), repoID, worktreeID, "", 0, nil)
-			errs[i] = fmt.Errorf("teardown %s database %d (slug %s): %w", d.Engine, i, sl, err)
+			errs[i] = fmt.Errorf("teardown %s store %s (slug %s): %w", d.Engine, id, sl, err)
 		})
 	}
 	wg.Wait()
@@ -4736,16 +4734,17 @@ func (b *batchTeardown) run(ctx context.Context, targets []batchSlug) (int, erro
 func (b *batchTeardown) slug(ctx context.Context, sl string) error {
 	tplCtx := template.FromSlug(slug.Slug{Value: sl, Source: slug.SourceTicket}, b.cfg.RedisDBRange())
 	var errs []error
-	for _, d := range b.cfg.Databases {
+	for _, id := range b.cfg.StoreIDs() {
+		d := b.cfg.Stores[id]
 		if err := b.database(ctx, d, sl, tplCtx); err != nil {
-			errs = append(errs, fmt.Errorf("%s database: %w", d.Engine, err))
+			errs = append(errs, fmt.Errorf("stores.%s (%s): %w", id, d.Engine, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (b *batchTeardown) database(ctx context.Context, d config.DatabaseConfig, sl string, tplCtx template.Context) error {
-	if d.BranchScoped {
+func (b *batchTeardown) database(ctx context.Context, d config.StoreConfig, sl string, tplCtx template.Context) error {
+	if d.Per == config.PerBranch {
 		return teardownBranchScoped(ctx, b.cfg, d, slug.Slug{Value: sl}, b.repoID, b.worktreeID, b.st)
 	}
 	fam, ok := engine.Canonical(d.Engine)
@@ -4770,7 +4769,7 @@ func (b *batchTeardown) database(ctx context.Context, d config.DatabaseConfig, s
 func teardownOne(
 	ctx context.Context,
 	cfg *config.Config,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	tplCtx template.Context,
 	sl string,
 	repoID, worktreeID int64,
@@ -4778,10 +4777,10 @@ func teardownOne(
 	st *store.Store,
 	slots *CloneSlots,
 ) error {
-	// branch_scoped databases tear down through the engine-agnostic
+	// per-branch stores tear down through the engine-agnostic
 	// swap layer: capture the current branch into its durable copy,
 	// drop the active namespace, keep the per-branch durable copies.
-	if d.BranchScoped {
+	if d.Per == config.PerBranch {
 		return teardownBranchScoped(ctx, cfg, d, slug.Slug{Value: sl}, repoID, worktreeID, st)
 	}
 	fam, ok := engine.Canonical(d.Engine)

@@ -21,7 +21,7 @@ func TestLoadLayeredForWorktreeHierarchicalFragments(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "services", "foo", ".treeman.yaml"), []byte(
-		"databases:\n    - engine: postgres\n      name_template: foo_svc_{slug}\n"), 0o644); err != nil {
+		"stores:\n    app:\n      engine: postgres\n      name: foo_svc_{slug}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -42,24 +42,24 @@ func TestLoadLayeredForWorktreeHierarchicalFragments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("worktree under services/foo: %v", err)
 	}
-	if len(cfgUnder.Databases) != 1 || cfgUnder.Databases[0].NameTemplate != "foo_svc_{slug}" {
-		t.Errorf("fragment must apply under services/foo, got %+v", cfgUnder.Databases)
+	if len(cfgUnder.Stores) != 1 || cfgUnder.Stores["app"].Name != "foo_svc_{slug}" {
+		t.Errorf("fragment must apply under services/foo, got %+v", cfgUnder.Stores)
 	}
 
 	cfgElsewhere, err := LoadLayeredForWorktree(root, wtElsewhere)
 	if err != nil {
 		t.Fatalf("worktree outside services/foo: %v", err)
 	}
-	if len(cfgElsewhere.Databases) != 0 {
-		t.Errorf("fragment must NOT apply outside services/foo, got %+v", cfgElsewhere.Databases)
+	if len(cfgElsewhere.Stores) != 0 {
+		t.Errorf("fragment must NOT apply outside services/foo, got %+v", cfgElsewhere.Stores)
 	}
 
 	cfgRoot, err := LoadLayered(root)
 	if err != nil {
 		t.Fatalf("repo-root load: %v", err)
 	}
-	if len(cfgRoot.Databases) != 0 {
-		t.Errorf("repo-root load must ignore fragments, got %+v", cfgRoot.Databases)
+	if len(cfgRoot.Stores) != 0 {
+		t.Errorf("repo-root load must ignore fragments, got %+v", cfgRoot.Stores)
 	}
 
 	// Deeper fragment overrides the shallower one's overlapping key:
@@ -69,15 +69,15 @@ func TestLoadLayeredForWorktreeHierarchicalFragments(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "services", "foo", "api", ".treeman.yaml"), []byte(
-		"databases:\n    - engine: postgres\n      name_template: api_svc_{slug}\n"), 0o644); err != nil {
+		"stores:\n    app:\n      engine: postgres\n      name: api_svc_{slug}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfgDeep, err := LoadLayeredForWorktree(root, filepath.Join(root, "services", "foo", "api", "pool", "w3"))
 	if err != nil {
 		t.Fatalf("deep worktree: %v", err)
 	}
-	if len(cfgDeep.Databases) != 1 || cfgDeep.Databases[0].NameTemplate != "api_svc_{slug}" {
-		t.Errorf("deeper fragment should override: %+v", cfgDeep.Databases)
+	if len(cfgDeep.Stores) != 1 || cfgDeep.Stores["app"].Name != "api_svc_{slug}" {
+		t.Errorf("deeper fragment should override: %+v", cfgDeep.Stores)
 	}
 }
 

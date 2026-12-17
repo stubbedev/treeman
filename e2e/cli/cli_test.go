@@ -161,9 +161,10 @@ connections:
     port: 13406
     user: root
     password: $MYSQL_PW
-databases:
-  - engine: mysql
-    name_template: tm_cli_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_cli_{slug}
     dump: seed.sql
 `)
 	mustGit(t, mainRepo, "add", "-A")

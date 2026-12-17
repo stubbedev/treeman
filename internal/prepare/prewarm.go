@@ -126,7 +126,7 @@ func restoreFor(
 	plainRestore func(ctx context.Context, template, target string) error,
 	st *store.Store,
 	repoID, worktreeID int64,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 ) cloneRestorer {
 	if d.Prewarm == 0 {
 		return plainRestore
@@ -154,7 +154,7 @@ func maybeSpawnPrewarm(
 	cfg *config.Config,
 	st *store.Store,
 	repoID, worktreeID int64,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	out Outcome,
 	err error,
 ) {

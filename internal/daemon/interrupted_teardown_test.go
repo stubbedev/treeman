@@ -105,7 +105,7 @@ func TestResumedTeardownFailingOnItsConfigEndsInDeleteError(t *testing.T) {
 		"daemon-detached teardown hooks + db teardown + git remove beginning", repoID, wtID, "", 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	writeRepoConfig(t, repo, "databases: [")
+	writeRepoConfig(t, repo, "stores: [")
 
 	SweepInterruptedTeardowns(ctx, st)
 

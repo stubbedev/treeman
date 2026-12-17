@@ -14,7 +14,7 @@ import (
 )
 
 func LinkPaths(ctx context.Context, cfg *config.Config, repoRoot, wtPath string) ([]string, error) {
-	dumps, err := ignoredDumpLinks(ctx, cfg.Databases, repoRoot, wtPath)
+	dumps, err := ignoredDumpLinks(ctx, cfg, repoRoot, wtPath)
 	if err != nil {
 		return nil, err
 	}
@@ -28,18 +28,19 @@ func LinkPaths(ctx context.Context, cfg *config.Config, repoRoot, wtPath string)
 }
 
 type dumpRef struct {
-	db, dump int
-	spec     config.DumpSpec
+	store string
+	dump  int
+	spec  config.DumpSpec
 }
 
-func ignoredDumpLinks(ctx context.Context, dbs []config.DatabaseConfig, repoRoot, wtPath string) ([]string, error) {
+func ignoredDumpLinks(ctx context.Context, cfg *config.Config, repoRoot, wtPath string) ([]string, error) {
 	if filepath.Clean(repoRoot) == filepath.Clean(wtPath) {
 		return nil, nil
 	}
 	var refs []dumpRef
-	for i, d := range dbs {
-		for j, ds := range d.Dump {
-			refs = append(refs, dumpRef{db: i, dump: j, spec: ds})
+	for _, id := range cfg.StoreIDs() {
+		for j, ds := range cfg.Stores[id].Dump {
+			refs = append(refs, dumpRef{store: id, dump: j, spec: ds})
 		}
 	}
 	if len(refs) == 0 {
@@ -67,8 +68,8 @@ func ignoredDumpLinks(ctx context.Context, dbs []config.DatabaseConfig, repoRoot
 				continue
 			}
 			return nil, fmt.Errorf(
-				"databases[%d].dump[%d] %s is gitignored, so worktrees never check it out, and the main checkout has no copy to link: %w",
-				r.db, r.dump, r.spec.Path, err,
+				"stores.%s.dump[%d] %s is gitignored, so worktrees never check it out, and the main checkout has no copy to link: %w",
+				r.store, r.dump, r.spec.Path, err,
 			)
 		}
 		if !slices.Contains(out, r.spec.Path) {

@@ -126,9 +126,10 @@ connections:
     port: 13506
     user: root
     password: rootpw
-databases:
-  - engine: mysql
-    name_template: tm_race_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_race_{slug}
     dump: seed.sql
 `)
 	must("seed.sql", "CREATE TABLE widgets (id INT PRIMARY KEY); INSERT INTO widgets VALUES (1);")
@@ -270,9 +271,10 @@ connections:
     port: 13506
     user: root
     password: rootpw
-databases:
-  - engine: mysql
-    name_template: tm_race_imm_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_race_imm_{slug}
     dump: seed.sql
 `)
 	must("seed.sql", "CREATE TABLE widgets (id INT PRIMARY KEY);")

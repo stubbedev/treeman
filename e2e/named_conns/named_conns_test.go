@@ -76,14 +76,14 @@ func twoServerConfig() *config.Config {
 				"reporting": {Host: "127.0.0.1", Port: 15442, User: "postgres", Password: "pgpw"},
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine: "postgres", NameTemplate: "nc_app_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"app": {
+				Engine: "postgres", Name: "nc_app_{slug}",
 				Connection: "app",
 				Dump:       config.DumpList{{Path: "seed.sql"}},
 			},
-			{
-				Engine: "postgres", NameTemplate: "nc_bi_{slug}",
+			"bi": {
+				Engine: "postgres", Name: "nc_bi_{slug}",
 				Connection: "reporting",
 				Dump:       config.DumpList{{Path: "seed.sql"}},
 			},
@@ -147,9 +147,11 @@ func TestNamedConnectionsEndToEnd(t *testing.T) {
 
 	// Branch-scoped entry rides its connection selector too.
 	bcfg := twoServerConfig()
-	bcfg.Databases = bcfg.Databases[:1]
-	bcfg.Databases[0].BranchScoped = true
-	bcfg.Databases[0].NameTemplate = "ncbs_app_{slug}"
+	delete(bcfg.Stores, "bi")
+	harness.EditStore(t, bcfg, "app", func(s *config.StoreConfig) {
+		s.Per = config.PerBranch
+		s.Name = "ncbs_app_{slug}"
+	})
 	env.RunPrepare(t, bcfg)
 	if !pgDBExists(t, mainAddr, "ncbs_app_"+env.Slug.Value) {
 		t.Errorf("branch-scoped entry did not land on pg-main")
@@ -169,8 +171,8 @@ func TestSingularBlockStillDefault(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 15441, User: "postgres", Password: "pgpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine: "postgres", NameTemplate: "ncsolo_{slug}",
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres", Name: "ncsolo_{slug}",
 			Dump: config.DumpList{{Path: "seed.sql"}},
 		}},
 	}

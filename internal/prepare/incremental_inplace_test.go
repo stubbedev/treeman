@@ -30,7 +30,7 @@ type inPlaceRun struct {
 	repoID     int64
 	wtID       int64
 	worktree   string
-	d          config.DatabaseConfig
+	d          config.StoreConfig
 	watermarks map[string]string
 }
 
@@ -43,11 +43,11 @@ func newInPlaceRun(t *testing.T, failMigrateOn string) *inPlaceRun {
 	if failMigrateOn != "" {
 		run += ` && [ "$TREEMAN_TARGET_DB" != "` + failMigrateOn + `" ]`
 	}
-	d := config.DatabaseConfig{
-		Engine:     "mysql",
-		Inputs:     []config.Input{{Glob: ancestorMigrations}},
-		Migrate:    &config.Step{Run: run},
-		TestClones: mysqlTestClones(),
+	d := config.StoreConfig{
+		Engine:  "mysql",
+		Inputs:  []config.Input{{Glob: ancestorMigrations}},
+		Migrate: &config.Step{Run: run},
+		Workers: mysqlTestClones(),
 	}
 	recordAncestor(t, st, repoID, "ancestor", d, map[string]store.InputVector{ancestorMigrations: migrations(1)})
 	return &inPlaceRun{

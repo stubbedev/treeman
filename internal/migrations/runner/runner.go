@@ -1,6 +1,6 @@
 // Package runner invokes a user-declared shell command (either a
-// migration runner from `databases[].migrate` or a seeder from
-// `databases[].seed`) against a target database. The command and
+// migration runner from `stores.<id>.migrate` or a seeder from
+// `stores.<id>.seed`) against a target database. The command and
 // env-var overrides come verbatim from YAML — no framework-based
 // dispatch lives here.
 package runner
@@ -47,17 +47,17 @@ type Spec struct {
 	ExtraEnv map[string]string
 }
 
-// FromMigrate converts a `databases[].migrate` block to a Spec.
+// FromMigrate converts a `stores.<id>.migrate` block to a Spec.
 func FromMigrate(s config.Step) Spec {
 	return Spec{Run: s.Run, Env: s.Env, Label: "migrate"}
 }
 
-// FromSeed converts a `databases[].seed` block to a Spec.
+// FromSeed converts a `stores.<id>.seed` block to a Spec.
 func FromSeed(s config.Step) Spec {
 	return Spec{Run: s.Run, Env: s.Env, Label: "seed"}
 }
 
-// FromRollback converts a `databases[].rollback` block to a Spec.
+// FromRollback converts a `stores.<id>.rollback` block to a Spec.
 // `steps` is the number of migrations to unwind; it's exposed to the
 // command as the TREEMAN_ROLLBACK_STEPS env var (Run is not template-
 // rendered, so a brace placeholder wouldn't be substituted).

@@ -22,9 +22,9 @@ func TestWithDatabasesRendersTheServerThatServesEachDatabase(t *testing.T) {
 	wtID, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/a", "a", "a")
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Mysql: &config.MysqlConn{Host: "10.0.0.7", Port: 3307, User: "root"}},
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "app_{slug}"},
-			{Engine: "redis", KeyPrefix: "app:{slug}:"},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {Engine: "mysql", Name: "app_{slug}"},
+			"redis": {Engine: "redis", Name: "app:{slug}:"},
 		},
 	}
 	tplCtx := template.FromSlug(slug.Slug{Value: "a"}, slug.DefaultRedisDBRange())

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Shared pointers for DatabaseConfig.PhysicalCloneMinBytes cases —
+// Shared pointers for StoreConfig.PhysicalCloneMinBytes cases —
 // the field is *int64 so config can distinguish "unset" from 0
 // ("always attempt the physical clone path").
 var (
@@ -95,98 +95,152 @@ func TestValidate(t *testing.T) {
 		{
 			name: "database engine required",
 			cfg: Config{
-				Databases: []DatabaseConfig{{NameTemplate: "x_{slug}"}},
+				Stores: map[string]StoreConfig{"store": {Name: "x_{slug}"}},
 			},
 			want: "engine is required",
 		},
 		{
 			name: "database engine unknown",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "sqlite3", NameTemplate: "x_{slug}"}},
+				Stores: map[string]StoreConfig{"sqlite3": {Engine: "sqlite3", Name: "x_{slug}"}},
 			},
 			want: "unknown engine",
 		},
 		{
-			name: "name_template required for mysql",
+			name: "name required for mysql",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "mysql"}},
+				Stores: map[string]StoreConfig{"mysql": {Engine: "mysql"}},
 			},
-			want: "name_template is required",
+			want: `stores.mysql: name is required for engine "mysql"`,
 		},
 		{
-			name: "redis without name_template ok",
+			name: "redis with a key prefix name ok",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "redis", KeyPrefix: "app:{slug}:"}},
-			},
-			want: "",
-		},
-		{
-			name: "elasticsearch without name_template ok",
-			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "elasticsearch", KeyPrefix: "app_{slug}_"}},
+				Stores: map[string]StoreConfig{"redis": {Engine: "redis", Name: "app:{slug}:"}},
 			},
 			want: "",
 		},
 		{
-			name: "redis without key_prefix rejected",
+			name: "elasticsearch with an index prefix name ok",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "redis"}},
+				Stores: map[string]StoreConfig{"elasticsearch": {Engine: "elasticsearch", Name: "app_{slug}_"}},
 			},
-			want: "key_prefix is required for engine \"redis\"",
+			want: "",
 		},
 		{
-			name: "name_template without a slug key rejected",
+			name: "redis without name rejected",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "mysql", NameTemplate: "app_testing"}},
+				Stores: map[string]StoreConfig{"redis": {Engine: "redis"}},
+			},
+			want: "name is required for engine \"redis\"",
+		},
+		{
+			name: "name without a slug key rejected",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"mysql": {Engine: "mysql", Name: "app_testing"}},
 			},
 			want: "must contain {slug} or {slug_dash}",
 		},
 		{
-			name: "key_prefix without a slug key rejected",
+			name: "prefix name without a slug key rejected",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "elasticsearch", KeyPrefix: "app_"}},
+				Stores: map[string]StoreConfig{"elasticsearch": {Engine: "elasticsearch", Name: "app_"}},
 			},
 			want: "must contain {slug} or {slug_dash}",
 		},
 		{
 			name: "slug_dash satisfies the slug requirement",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "s3", KeyPrefix: "myapp-{slug_dash}"}},
+				Stores: map[string]StoreConfig{"s3": {Engine: "s3", Name: "myapp-{slug_dash}"}},
 			},
 			want: "",
 		},
 		{
-			name: "test_clones template without {n} rejected",
+			name: "workers name without {n} rejected",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					TestClones:   &TestClonesSpec{Clones: ClonesSetting{Fixed: 2}, NameTemplate: "app_{slug}_test"},
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine:  "mysql",
+					Name:    "app_{slug}",
+					Workers: &WorkersSpec{Count: ClonesSetting{Fixed: 2}, Name: "app_{slug}_test"},
 				}},
 			},
-			want: "must contain {n} exactly once",
+			want: "stores.mysql.workers.name: \"app_{slug}_test\" must contain {n} exactly once",
 		},
 		{
-			name: "main_worktree overlay may bind a bare name",
+			name: "workers name with {n} twice rejected",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					TestClones:   &TestClonesSpec{Clones: ClonesSetting{Fixed: 2}, NameTemplate: "app_{slug}_test_{n}"},
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine:  "mysql",
+					Name:    "app_{slug}",
+					Workers: &WorkersSpec{Count: ClonesSetting{Fixed: 2}, Name: "{name}_{n}_{n}"},
 				}},
-				MainWorktree: MainWorktreeConfig{Databases: []DatabaseOverlay{{
-					NameTemplate: "app",
-					TestClones:   &TestClonesSpec{Clones: ClonesSetting{Fixed: 2}, NameTemplate: "app_test_{n}"},
-				}}},
+			},
+			want: "must contain {n} exactly once (found 2)",
+		},
+		{
+			name: "workers name may use the store name",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine:  "mysql",
+					Name:    "app_{slug}",
+					Workers: &WorkersSpec{Count: ClonesSetting{Auto: true}, Name: DefaultWorkersName},
+				}},
+			},
+			want: "",
+		},
+		{
+			name: "store name may not use {name}",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"mysql": {Engine: "mysql", Name: "{name}_{slug}"}},
+			},
+			want: "stores.mysql.name: unknown template key: name",
+		},
+		{
+			name: "main may bind a bare name",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine:  "mysql",
+					Name:    "app_{slug}",
+					Main:    "app",
+					Workers: &WorkersSpec{Count: ClonesSetting{Fixed: 2}, Name: DefaultWorkersName},
+				}},
+			},
+			want: "",
+		},
+		{
+			name: "main with an unknown key rejected",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"mysql": {Engine: "mysql", Name: "app_{slug}", Main: "app_{slag}"}},
+			},
+			want: "stores.mysql.main: unknown template key: slag",
+		},
+		{
+			name: "store id must start with a letter",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"1app": {Engine: "mysql", Name: "app_{slug}"}},
+			},
+			want: `stores.1app: store id "1app" must match ^[a-z][a-z0-9_]*$`,
+		},
+		{
+			name: "store id rejects upper case and dashes",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"App-db": {Engine: "mysql", Name: "app_{slug}"}},
+			},
+			want: `store id "App-db" must match`,
+		},
+		{
+			name: "store id with digits and underscores is valid",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"app_2": {Engine: "mysql", Name: "app_{slug}"}},
 			},
 			want: "",
 		},
 		{
 			name: "valid config is valid",
 			cfg: Config{
-				Databases: []DatabaseConfig{
-					{Engine: "mysql", NameTemplate: "app_{slug}"},
-					{Engine: "redis", KeyPrefix: "app:{slug}:"},
+				Stores: map[string]StoreConfig{
+					"mysql": {Engine: "mysql", Name: "app_{slug}"},
+					"redis": {Engine: "redis", Name: "app:{slug}:"},
 				},
 			},
 			want: "",
@@ -238,36 +292,36 @@ func TestValidate(t *testing.T) {
 			want: "unknown template key: port_octane",
 		},
 		{
-			name: "branch_scoped and test_clones are mutually exclusive",
+			name: "per branch and workers are mutually exclusive",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					BranchScoped: true,
-					TestClones:   &TestClonesSpec{NameTemplate: "app_{slug}_test_{n}"},
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine:  "mysql",
+					Name:    "app_{slug}",
+					Per:     PerBranch,
+					Workers: &WorkersSpec{Name: "app_{slug}_test_{n}"},
 				}},
 			},
-			want: "branch_scoped and test_clones are mutually exclusive",
+			want: "stores.mysql: per: branch and workers are mutually exclusive",
 		},
 		{
-			name: "branch_scoped rejects fanout",
+			name: "per branch rejects fanout",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "postgres",
-					NameTemplate: "app_{slug}",
-					BranchScoped: true,
-					Fanout:       8,
+				Stores: map[string]StoreConfig{"postgres": {
+					Engine: "postgres",
+					Name:   "app_{slug}",
+					Per:    PerBranch,
+					Fanout: 8,
 				}},
 			},
-			want: "branch_scoped databases do not fan out",
+			want: "stores.postgres: per: branch and fanout are mutually exclusive",
 		},
 		{
-			name: "branch_scoped alone is valid",
+			name: "per branch alone is valid",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					BranchScoped: true,
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine: "mysql",
+					Name:   "app_{slug}",
+					Per:    PerBranch,
 				}},
 			},
 			want: "",
@@ -275,10 +329,10 @@ func TestValidate(t *testing.T) {
 		{
 			name: "prewarm on postgres is valid",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "postgres",
-					NameTemplate: "app_{slug}",
-					Prewarm:      2,
+				Stores: map[string]StoreConfig{"postgres": {
+					Engine:  "postgres",
+					Name:    "app_{slug}",
+					Prewarm: 2,
 				}},
 			},
 			want: "",
@@ -286,9 +340,9 @@ func TestValidate(t *testing.T) {
 		{
 			name: "prewarm accepts capability-bearing engines",
 			cfg: Config{
-				Databases: []DatabaseConfig{
-					{Engine: "mysql", NameTemplate: "app_{slug}", Prewarm: 2},
-					{Engine: "postgres", NameTemplate: "app_{slug}", Prewarm: 2},
+				Stores: map[string]StoreConfig{
+					"mysql":    {Engine: "mysql", Name: "app_{slug}", Prewarm: 2},
+					"postgres": {Engine: "postgres", Name: "app_{slug}", Prewarm: 2},
 				},
 			},
 			want: "",
@@ -296,10 +350,10 @@ func TestValidate(t *testing.T) {
 		{
 			name: "prewarm rejects engines without the spare capability",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:    "redis",
-					KeyPrefix: "app:{slug}:",
-					Prewarm:   2,
+				Stores: map[string]StoreConfig{"redis": {
+					Engine:  "redis",
+					Name:    "app:{slug}:",
+					Prewarm: 2,
 				}},
 			},
 			want: "prewarm is not supported",
@@ -307,80 +361,66 @@ func TestValidate(t *testing.T) {
 		{
 			name: "prewarm accepts the maximum",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "mysql", NameTemplate: "app_{slug}", Prewarm: MaxPrewarm}},
+				Stores: map[string]StoreConfig{"mysql": {Engine: "mysql", Name: "app_{slug}", Prewarm: MaxPrewarm}},
 			},
 			want: "",
 		},
 		{
 			name: "prewarm above the maximum is refused naming the database",
 			cfg: Config{
-				Databases: []DatabaseConfig{
-					{Engine: "mysql", NameTemplate: "app_{slug}"},
-					{Engine: "postgres", NameTemplate: "app_{slug}", Prewarm: MaxPrewarm + 1},
+				Stores: map[string]StoreConfig{
+					"mysql":    {Engine: "mysql", Name: "app_{slug}"},
+					"postgres": {Engine: "postgres", Name: "app_{slug}", Prewarm: MaxPrewarm + 1},
 				},
 			},
-			want: fmt.Sprintf("databases[1]: prewarm %d exceeds the maximum of %d spares", MaxPrewarm+1, MaxPrewarm),
+			want: fmt.Sprintf("stores.postgres: prewarm %d exceeds the maximum of %d spares", MaxPrewarm+1, MaxPrewarm),
 		},
 		{
-			name: "test_clones accepts the maximum",
+			name: "workers accepts the maximum",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					TestClones: &TestClonesSpec{
-						Clones:       ClonesSetting{Fixed: MaxTestClones},
-						NameTemplate: "app_{slug}_test_{n}",
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine: "mysql",
+					Name:   "app_{slug}",
+					Workers: &WorkersSpec{
+						Count: ClonesSetting{Fixed: MaxTestClones},
+						Name:  "app_{slug}_test_{n}",
 					},
 				}},
 			},
 			want: "",
 		},
 		{
-			name: "test_clones above the maximum is refused naming the database",
+			name: "workers above the maximum is refused naming the store",
 			cfg: Config{
-				Databases: []DatabaseConfig{
-					{Engine: "mysql", NameTemplate: "app_{slug}"},
-					{Engine: "postgres", NameTemplate: "app_{slug}", TestClones: &TestClonesSpec{
-						Clones:       ClonesSetting{Fixed: MaxTestClones + 1},
-						NameTemplate: "app_{slug}_test_{n}",
+				Stores: map[string]StoreConfig{
+					"mysql": {Engine: "mysql", Name: "app_{slug}"},
+					"postgres": {Engine: "postgres", Name: "app_{slug}", Workers: &WorkersSpec{
+						Count: ClonesSetting{Fixed: MaxTestClones + 1},
+						Name:  "app_{slug}_test_{n}",
 					}},
 				},
 			},
-			want: fmt.Sprintf("databases[1].test_clones.clones: %d exceeds the maximum of %d clones",
+			want: fmt.Sprintf("stores.postgres.workers.count: %d exceeds the maximum of %d workers",
 				MaxTestClones+1, MaxTestClones),
 		},
 		{
-			name: "main_worktree test_clones above the maximum is refused naming the database",
+			name: "prewarm rejects per branch",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "mysql", NameTemplate: "app_{slug}"}},
-				MainWorktree: MainWorktreeConfig{Databases: []DatabaseOverlay{{
-					TestClones: &TestClonesSpec{
-						Clones:       ClonesSetting{Fixed: MaxTestClones + 1},
-						NameTemplate: "app_test_{n}",
-					},
-				}}},
-			},
-			want: fmt.Sprintf("main_worktree.databases[0].test_clones.clones: %d exceeds the maximum of %d clones",
-				MaxTestClones+1, MaxTestClones),
-		},
-		{
-			name: "prewarm rejects branch_scoped",
-			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "postgres",
-					NameTemplate: "app_{slug}",
-					BranchScoped: true,
-					Prewarm:      1,
+				Stores: map[string]StoreConfig{"postgres": {
+					Engine:  "postgres",
+					Name:    "app_{slug}",
+					Per:     PerBranch,
+					Prewarm: 1,
 				}},
 			},
-			want: "branch_scoped and prewarm are mutually exclusive",
+			want: "stores.postgres: per: branch and prewarm are mutually exclusive",
 		},
 		{
 			name: "physical_clone_min_bytes on mysql is valid",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
+				Stores: map[string]StoreConfig{"mysql": {
 					Engine:                "mysql",
-					NameTemplate:          "app_{slug}",
+					Name:                  "app_{slug}",
 					PhysicalCloneMinBytes: &zeroInt64,
 				}},
 			},
@@ -389,9 +429,9 @@ func TestValidate(t *testing.T) {
 		{
 			name: "physical_clone_min_bytes accepts an alias engine",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
+				Stores: map[string]StoreConfig{"mariadb": {
 					Engine:                "mariadb",
-					NameTemplate:          "app_{slug}",
+					Name:                  "app_{slug}",
 					PhysicalCloneMinBytes: &someInt64,
 				}},
 			},
@@ -400,9 +440,9 @@ func TestValidate(t *testing.T) {
 		{
 			name: "physical_clone_min_bytes rejects non-mysql engines",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
+				Stores: map[string]StoreConfig{"postgres": {
 					Engine:                "postgres",
-					NameTemplate:          "app_{slug}",
+					Name:                  "app_{slug}",
 					PhysicalCloneMinBytes: &someInt64,
 				}},
 			},
@@ -411,122 +451,139 @@ func TestValidate(t *testing.T) {
 		{
 			name: "physical_clone_min_bytes rejects negatives",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
+				Stores: map[string]StoreConfig{"mysql": {
 					Engine:                "mysql",
-					NameTemplate:          "app_{slug}",
+					Name:                  "app_{slug}",
 					PhysicalCloneMinBytes: &negInt64,
 				}},
 			},
 			want: "physical_clone_min_bytes must be >= 0",
 		},
 		{
-			name: "branch_scoped + main_worktree.enabled with no overlay rejects slug-bearing main name",
+			name: "per branch + main_worktree.enabled needs main",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					BranchScoped: true,
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine: "mysql",
+					Name:   "app_{slug}",
+					Per:    PerBranch,
 				}},
 				MainWorktree: MainWorktreeConfig{Enabled: true},
 			},
-			want: "requires a slug-free main_worktree.databases[0].name_template",
+			want: "stores.mysql: per: branch with main_worktree.enabled needs main",
 		},
 		{
-			name: "branch_scoped + main_worktree.enabled with slug-bearing overlay still rejected",
+			name: "per branch + main_worktree.enabled with slug-bearing main rejected",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					BranchScoped: true,
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine: "mysql",
+					Name:   "app_{slug}",
+					Main:   "app_{slug}_main",
+					Per:    PerBranch,
 				}},
-				MainWorktree: MainWorktreeConfig{
-					Enabled:   true,
-					Databases: []DatabaseOverlay{{NameTemplate: "app_{slug}_main"}},
-				},
+				MainWorktree: MainWorktreeConfig{Enabled: true},
 			},
-			want: "slug-free",
+			want: `needs a slug-free main (got "app_{slug}_main")`,
 		},
 		{
-			name: "branch_scoped + main_worktree.enabled with bare overlay is valid",
+			name: "per branch + main_worktree.enabled with bare main is valid",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					BranchScoped: true,
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine: "mysql",
+					Name:   "app_{slug}",
+					Main:   "app",
+					Per:    PerBranch,
 				}},
-				MainWorktree: MainWorktreeConfig{
-					Enabled:   true,
-					Databases: []DatabaseOverlay{{NameTemplate: "app"}},
-				},
+				MainWorktree: MainWorktreeConfig{Enabled: true},
 			},
 			want: "",
 		},
 		{
-			name: "branch_scoped redis + main_worktree.enabled requires slug-free key_prefix",
+			name: "per branch without main is valid while the main worktree is off",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "redis",
-					KeyPrefix:    "{slug}:",
-					BranchScoped: true,
+				Stores: map[string]StoreConfig{"mysql": {Engine: "mysql", Name: "app_{slug}", Per: PerBranch}},
+			},
+			want: "",
+		},
+		{
+			name: "per branch redis + main_worktree.enabled needs main",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"redis": {
+					Engine: "redis",
+					Name:   "{slug}:",
+					Per:    PerBranch,
 				}},
 				MainWorktree: MainWorktreeConfig{Enabled: true},
 			},
-			want: "key_prefix",
+			want: "stores.redis: per: branch with main_worktree.enabled needs main",
 		},
 		{
-			name: "s3 missing key_prefix",
+			name: "s3 missing name",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "s3"}},
+				Stores: map[string]StoreConfig{"s3": {Engine: "s3"}},
 			},
-			want: "key_prefix is required for engine \"s3\"",
+			want: "name is required for engine \"s3\"",
 		},
 		{
-			name: "s3 key_prefix literal too short",
+			name: "s3 name literal too short",
 			cfg: Config{
-				Databases: []DatabaseConfig{{Engine: "s3", KeyPrefix: "dev-{slug}"}},
+				Stores: map[string]StoreConfig{"s3": {Engine: "s3", Name: "dev-{slug}"}},
 			},
-			want: "literal portion",
+			want: `stores.s3.name: literal portion "dev-" is too short`,
+		},
+		{
+			name: "s3 main literal too short",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"s3": {Engine: "s3", Name: "myapp-{slug}", Main: "dev"}},
+			},
+			want: `stores.s3.main: literal portion "dev" is too short`,
+		},
+		{
+			name: "s3 main with a long literal is valid",
+			cfg: Config{
+				Stores: map[string]StoreConfig{"s3": {Engine: "s3", Name: "myapp-{slug}", Main: "myapp-dev"}},
+			},
+			want: "",
 		},
 		{
 			name: "s3 rejects dump",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:    "s3",
-					KeyPrefix: "myapp-{slug}",
-					Dump:      DumpList{{Path: "dump.sql"}},
+				Stores: map[string]StoreConfig{"s3": {
+					Engine: "s3",
+					Name:   "myapp-{slug}",
+					Dump:   DumpList{{Path: "dump.sql"}},
 				}},
 			},
 			want: "engine \"s3\" does not support `dump:`",
 		},
 		{
-			name: "s3 accepts branch_scoped",
+			name: "s3 accepts per branch",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "s3",
-					KeyPrefix:    "myapp-{slug}",
-					BranchScoped: true,
+				Stores: map[string]StoreConfig{"s3": {
+					Engine: "s3",
+					Name:   "myapp-{slug}",
+					Per:    PerBranch,
 				}},
 			},
-			want: "", // branch_scoped is supported (per-branch durable bucket copy)
+			want: "",
 		},
 		{
-			name: "s3 rejects test_clones",
+			name: "s3 rejects workers",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:     "s3",
-					KeyPrefix:  "myapp-{slug}",
-					TestClones: &TestClonesSpec{NameTemplate: "x"},
+				Stores: map[string]StoreConfig{"s3": {
+					Engine:  "s3",
+					Name:    "myapp-{slug}",
+					Workers: &WorkersSpec{Name: "x"},
 				}},
 			},
-			want: "engine \"s3\" does not support `test_clones:`",
+			want: "engine \"s3\" does not support `workers:`",
 		},
 		{
 			name: "s3 rejects migrate",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:    "s3",
-					KeyPrefix: "myapp-{slug}",
-					Migrate:   &Step{Run: "./mig.sh"},
+				Stores: map[string]StoreConfig{"s3": {
+					Engine:  "s3",
+					Name:    "myapp-{slug}",
+					Migrate: &Step{Run: "./mig.sh"},
 				}},
 			},
 			want: "engine \"s3\" does not support `migrate:`",
@@ -534,10 +591,10 @@ func TestValidate(t *testing.T) {
 		{
 			name: "s3 rejects seed",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:    "s3",
-					KeyPrefix: "myapp-{slug}",
-					Seed:      &Step{Run: "./seed.sh"},
+				Stores: map[string]StoreConfig{"s3": {
+					Engine: "s3",
+					Name:   "myapp-{slug}",
+					Seed:   &Step{Run: "./seed.sh"},
 				}},
 			},
 			want: "engine \"s3\" does not support `seed:`",
@@ -545,60 +602,60 @@ func TestValidate(t *testing.T) {
 		{
 			name: "s3 with long literal prefix is valid",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:    "s3",
-					KeyPrefix: "myapp-{slug}",
+				Stores: map[string]StoreConfig{"s3": {
+					Engine: "s3",
+					Name:   "myapp-{slug}",
 				}},
 			},
 			want: "",
 		},
 		{
-			name: "non-branch_scoped slug name on main worktree is fine",
+			name: "per worktree slug name on main worktree is fine",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine: "mysql",
+					Name:   "app_{slug}",
 				}},
 				MainWorktree: MainWorktreeConfig{Enabled: true},
 			},
 			want: "",
 		},
 		{
-			name: "step env may reference a sibling database by index",
+			name: "step env may reference a sibling store by index",
 			cfg: Config{
-				Databases: []DatabaseConfig{
-					{
-						Engine:       "mysql",
-						NameTemplate: "app_testing_{slug}",
-						Migrate:      &Step{Run: "./mig.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
-						Rollback:     &Step{Run: "./rb.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
-						Seed:         &Step{Run: "./seed.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
+				Stores: map[string]StoreConfig{
+					"app": {
+						Engine:   "mysql",
+						Name:     "app_testing_{slug}",
+						Migrate:  &Step{Run: "./mig.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
+						Rollback: &Step{Run: "./rb.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
+						Seed:     &Step{Run: "./seed.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
 					},
-					{Engine: "mongodb", NameTemplate: "mongodb_testing_{slug}"},
+					"logs": {Engine: "mongodb", Name: "logs_testing_{slug}"},
 				},
 			},
 			want: "",
 		},
 		{
-			name: "step env db index past the declared databases",
+			name: "step env db index past the declared stores",
 			cfg: Config{
-				Databases: []DatabaseConfig{{
-					Engine:       "mysql",
-					NameTemplate: "app_{slug}",
-					Migrate:      &Step{Run: "./mig.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
+				Stores: map[string]StoreConfig{"mysql": {
+					Engine:  "mysql",
+					Name:    "app_{slug}",
+					Migrate: &Step{Run: "./mig.sh", Env: map[string]string{"MONGO_DB_DATABASE": "{db:1}"}},
 				}},
 			},
-			want: "databases[0].migrate.env[MONGO_DB_DATABASE]: unknown template key: db:1",
+			want: "stores.mysql.migrate.env[MONGO_DB_DATABASE]: unknown template key: db:1",
 		},
 		{
 			name: "db token outside step env",
 			cfg: Config{
-				Databases: []DatabaseConfig{
-					{Engine: "mysql", NameTemplate: "app_{slug}_{db:1}"},
-					{Engine: "mysql", NameTemplate: "other_{slug}"},
+				Stores: map[string]StoreConfig{
+					"mysql":   {Engine: "mysql", Name: "app_{slug}_{db:1}"},
+					"mysql_2": {Engine: "mysql", Name: "other_{slug}"},
 				},
 			},
-			want: "databases[0].name_template: unknown template key: db:1",
+			want: "stores.mysql.name: unknown template key: db:1",
 		},
 	}
 	for _, c := range cases {
@@ -621,72 +678,82 @@ func TestValidate(t *testing.T) {
 }
 
 // TestValidateFileFamily locks the file-backed engines' (sqlite /
-// duckdb) constraints: name_template IS the database file path, so it
-// must be relative and stay inside the worktree (or base_dir);
-// key_prefix and branch_scoped have no file-family meaning; and a
-// duckdb entry can't execute .sql dumps from Go.
+// duckdb) constraints: the name IS the database file path, so it and
+// `main` must be relative and stay inside the worktree (or base_dir);
+// `per: branch` has no file-family meaning; and a duckdb store can't
+// execute .sql dumps from Go.
 func TestValidateFileFamily(t *testing.T) {
 	cases := []struct {
 		name string
-		d    DatabaseConfig
+		d    StoreConfig
 		want string
 	}{
 		{
 			name: "sqlite with relative path ok",
-			d:    DatabaseConfig{Engine: "sqlite", NameTemplate: "data/{slug}.db"},
+			d:    StoreConfig{Engine: "sqlite", Name: "data/{slug}.db"},
 			want: "",
 		},
 		{
 			name: "duckdb with base-file dump ok",
-			d: DatabaseConfig{
-				Engine:       "duckdb",
-				NameTemplate: "warehouse/{slug}.duckdb",
-				Dump:         DumpList{{Path: "fixtures/seed.duckdb"}},
+			d: StoreConfig{
+				Engine: "duckdb",
+				Name:   "warehouse/{slug}.duckdb",
+				Dump:   DumpList{{Path: "fixtures/seed.duckdb"}},
 			},
 			want: "",
 		},
 		{
 			name: "sqlite with .sql dump ok",
-			d: DatabaseConfig{
-				Engine:       "sqlite",
-				NameTemplate: "data/{slug}.db",
-				Dump:         DumpList{{Path: "fixtures/schema.sql"}},
+			d: StoreConfig{
+				Engine: "sqlite",
+				Name:   "data/{slug}.db",
+				Dump:   DumpList{{Path: "fixtures/schema.sql"}},
 			},
 			want: "",
 		},
 		{
-			name: "absolute name_template rejected",
-			d:    DatabaseConfig{Engine: "sqlite", NameTemplate: "/tmp/app.db"},
-			want: "relative path",
+			name: "absolute name rejected",
+			d:    StoreConfig{Engine: "sqlite", Name: "/tmp/app.db"},
+			want: `stores.app.name: "/tmp/app.db" must be a relative path`,
+		},
+		{
+			name: "absolute main rejected",
+			d:    StoreConfig{Engine: "sqlite", Name: "data/{slug}.db", Main: "/tmp/app.db"},
+			want: `stores.app.main: "/tmp/app.db" must be a relative path`,
+		},
+		{
+			name: "main escaping the worktree rejected",
+			d:    StoreConfig{Engine: "sqlite", Name: "data/{slug}.db", Main: "../app.db"},
+			want: "stores.app.main",
+		},
+		{
+			name: "slug-free file name ok",
+			d:    StoreConfig{Engine: "sqlite", Name: "data/app.db"},
+			want: "",
 		},
 		{
 			name: "dotdot escape rejected",
-			d:    DatabaseConfig{Engine: "sqlite", NameTemplate: "data/../../escape.db"},
+			d:    StoreConfig{Engine: "sqlite", Name: "data/../../escape.db"},
 			want: `escape`,
 		},
 		{
-			name: "key_prefix rejected",
-			d:    DatabaseConfig{Engine: "sqlite", NameTemplate: "data/{slug}.db", KeyPrefix: "app:{slug}:"},
-			want: "key_prefix",
-		},
-		{
-			name: "branch_scoped rejected",
-			d:    DatabaseConfig{Engine: "sqlite", NameTemplate: "data/{slug}.db", BranchScoped: true},
-			want: "branch_scoped",
+			name: "per branch rejected",
+			d:    StoreConfig{Engine: "sqlite", Name: "data/{slug}.db", Per: PerBranch},
+			want: "does not support `per: branch`",
 		},
 		{
 			name: "duckdb .sql dump rejected",
-			d: DatabaseConfig{
-				Engine:       "duckdb",
-				NameTemplate: "warehouse/{slug}.duckdb",
-				Dump:         DumpList{{Path: "fixtures/schema.sql"}},
+			d: StoreConfig{
+				Engine: "duckdb",
+				Name:   "warehouse/{slug}.duckdb",
+				Dump:   DumpList{{Path: "fixtures/schema.sql"}},
 			},
 			want: ".sql",
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := c.d.validate("databases[0]", []bool{false})
+			err := (&Config{Stores: map[string]StoreConfig{"app": c.d}}).Validate()
 			if c.want == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -703,41 +770,83 @@ func TestValidateFileFamily(t *testing.T) {
 	}
 }
 
-func TestValidateEphemeralServer(t *testing.T) {
-	clones := &TestClonesSpec{Clones: ClonesSetting{Fixed: 2}, NameTemplate: "app_{slug}_test_{n}"}
+func TestValidatePrivateServer(t *testing.T) {
+	workers := &WorkersSpec{Count: ClonesSetting{Fixed: 2}, Name: DefaultWorkersName}
 	redirected := &Step{Run: "migrate", Env: map[string]string{
 		"DB_DATABASE": "{target_db}", "DB_HOST": "{target_host}", "DB_PORT": "{target_port}",
 	}}
-	valid := DatabaseConfig{
-		Engine: "mysql", NameTemplate: "app_{slug}", TestClones: clones, Migrate: redirected, EphemeralServer: true,
+	valid := StoreConfig{
+		Engine: "mysql", Name: "app_{slug}", Workers: workers, Migrate: redirected,
+		Server: ServerPrivate, Port: "mysql_test",
+	}
+	validCfg := func(d StoreConfig) Config {
+		return Config{
+			Connections: ConnectionsConfig{Mysql: &MysqlConn{User: "root", Container: "db"}},
+			Ports:       map[string]PortSpec{"mysql_test": {Range: PortRange{Min: 33000, Max: 33099}}},
+			Stores:      map[string]StoreConfig{"test": d},
+		}
 	}
 	cases := []struct {
 		name string
-		edit func(*DatabaseConfig)
+		edit func(*Config, *StoreConfig)
 		want string
 	}{
-		{name: "valid", edit: func(*DatabaseConfig) {}},
-		{name: "mariadb rejected", edit: func(d *DatabaseConfig) { d.Engine = "mariadb" }, want: "mysql-only"},
-		{name: "test_clones required", edit: func(d *DatabaseConfig) { d.TestClones = nil }, want: "needs test_clones"},
-		{name: "branch_scoped rejected", edit: func(d *DatabaseConfig) { d.BranchScoped = true }, want: "mutually exclusive"},
+		{name: "valid", edit: func(*Config, *StoreConfig) {}},
+		{
+			name: "mariadb rejected",
+			edit: func(_ *Config, d *StoreConfig) { d.Engine = "mariadb" },
+			want: "stores.test: server: private is mysql-only",
+		},
+		{
+			name: "workers required",
+			edit: func(_ *Config, d *StoreConfig) { d.Workers = nil },
+			want: "stores.test: server: private needs workers",
+		},
+		{
+			name: "per branch rejected",
+			edit: func(_ *Config, d *StoreConfig) { d.Per = PerBranch },
+			want: "stores.test: per: branch and server: private are mutually exclusive",
+		},
+		{
+			name: "port required",
+			edit: func(_ *Config, d *StoreConfig) { d.Port = "" },
+			want: "stores.test: server: private needs port: <slot>",
+		},
+		{
+			name: "port must name a declared slot",
+			edit: func(_ *Config, d *StoreConfig) { d.Port = "mysql_tset" },
+			want: `stores.test: port "mysql_tset" is not a declared ports: slot (declared: mysql_test)`,
+		},
+		{
+			name: "port without a private server rejected",
+			edit: func(_ *Config, d *StoreConfig) { d.Server = ServerShared },
+			want: `stores.test: port "mysql_test" needs server: private`,
+		},
+		{
+			name: "container connection required",
+			edit: func(c *Config, _ *StoreConfig) { c.Connections.Mysql = &MysqlConn{User: "root"} },
+			want: "stores.test: server: private runs the shared server's image, so its mysql connection needs container or compose_service",
+		},
 		{
 			name: "migrate env must target the private server",
-			edit: func(d *DatabaseConfig) {
+			edit: func(_ *Config, d *StoreConfig) {
 				d.Migrate = &Step{Run: "migrate", Env: map[string]string{"DB_HOST": "{target_host}"}}
 			},
-			want: "migrate.env: ephemeral_server builds the template on a private server, so a value must use {target_port}",
+			want: "stores.test.migrate.env: server: private builds the template on a private server, so a value must use {target_port}",
 		},
 		{
 			name: "seed env must target the private server",
-			edit: func(d *DatabaseConfig) { d.Seed = &Step{Run: "seed"} },
-			want: "seed.env: ephemeral_server builds the template on a private server, so a value must use {target_host}",
+			edit: func(_ *Config, d *StoreConfig) { d.Seed = &Step{Run: "seed"} },
+			want: "stores.test.seed.env: server: private builds the template on a private server, so a value must use {target_host}",
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			d := valid
-			c.edit(&d)
-			err := d.validate("databases[0]", []bool{true})
+			cfg := validCfg(d)
+			c.edit(&cfg, &d)
+			cfg.Stores["test"] = d
+			err := cfg.Validate()
 			if c.want == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -748,16 +857,5 @@ func TestValidateEphemeralServer(t *testing.T) {
 				t.Fatalf("error %v should contain %q", err, c.want)
 			}
 		})
-	}
-
-	withConn := func(conn MysqlConn) error {
-		c := Config{Connections: ConnectionsConfig{Mysql: &conn}, Databases: []DatabaseConfig{valid}}
-		return c.Validate()
-	}
-	if err := withConn(MysqlConn{User: "root", Container: "db"}); err != nil {
-		t.Fatalf("container connection: unexpected error %v", err)
-	}
-	if err := withConn(MysqlConn{User: "root"}); err == nil || !strings.Contains(err.Error(), "needs container or compose_service") {
-		t.Fatalf("plain connection: error %v should demand a container", err)
 	}
 }

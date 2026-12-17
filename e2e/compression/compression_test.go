@@ -99,11 +99,11 @@ func TestCompressionFormatsLoadEndToEnd(t *testing.T) {
 						User: "root", Password: "rootpw",
 					},
 				},
-				Databases: []config.DatabaseConfig{
-					{
-						Engine:       "mysql",
-						NameTemplate: fmt.Sprintf("tm_cmp_%s_{slug}", c.name),
-						Dump:         config.DumpList{{Path: "seed.sql"}},
+				Stores: map[string]config.StoreConfig{
+					"mysql": {
+						Engine: "mysql",
+						Name:   fmt.Sprintf("tm_cmp_%s_{slug}", c.name),
+						Dump:   config.DumpList{{Path: "seed.sql"}},
 					},
 				},
 			}

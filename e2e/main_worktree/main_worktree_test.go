@@ -3,10 +3,10 @@
 // Package mainworktree_e2e drives the main-worktree feature
 // end-to-end: opt the repo root into the branch-aware lifecycle, fire
 // real HEAD + FS events, and assert the checkout / file-change
-// hooks fire with the right env vars under three overlay variants
-// (none / partial / full). Catches the dispatcher-slug + missing-
-// overlay-in-rendering bugs that the pre-existing unit tests for the
-// feature didn't cover.
+// hooks fire with the right env vars with and without a store's
+// `main` name. Catches the dispatcher-slug + missing-main-name-in-
+// rendering bugs that the pre-existing unit tests for the feature
+// didn't cover.
 //
 // No docker is required: hooks fire in goroutines parallel to
 // prepare.Run, so a missing database connection just logs a warning
@@ -93,46 +93,30 @@ hooks:
 }
 
 // TestMainWorktreeOnFileChange runs the file-change variant matrix
-// (no overlay / partial overlay / full overlay) and asserts the hook
-// fires with TREEMAN_WATCH_DB_NAME rendered from the right template.
-// The pre-fix fireOnFileChange read cfg.Databases[i].NameTemplate
-// without applying the main-wt overlay, so an overlay's name_template
-// silently never reached the hook env.
+// (no `main` / `main` set) and asserts the hook fires with
+// TREEMAN_WATCH_DB_NAME rendered from the right name. The pre-fix
+// fireOnFileChange read the store's name without applying the main
+// worktree's view, so a main-worktree name silently never reached the
+// hook env.
 func TestMainWorktreeOnFileChange(t *testing.T) {
 	requireGit(t)
 
 	cases := []struct {
 		name         string
-		overlayBlock string // YAML under `main_worktree:` (after `enabled: true`)
+		mainLine     string // `main:` line of the store, or ""
 		wantDBPrefix string // TREEMAN_WATCH_DB_NAME prefix the witness must start with
 		branch       string // git branch at which the event fires
 	}{
 		{
-			name:         "NoOverlay",
-			overlayBlock: "",
+			name:         "NoMain",
+			mainLine:     "",
 			wantDBPrefix: "tm_mw_main_",
 			branch:       "main",
 		},
 		{
-			name: "PartialOverlay_NameTemplateOnly",
-			overlayBlock: `
-  databases:
-    - name_template: "tm_mw_dev_{slug}"
-`,
+			name:         "Main",
+			mainLine:     `    main: "tm_mw_dev_{slug}"` + "\n",
 			wantDBPrefix: "tm_mw_dev_main_",
-			branch:       "main",
-		},
-		{
-			name: "FullOverlay_NameTemplateAndFanout",
-			overlayBlock: `
-  databases:
-    - name_template: "tm_mw_full_{slug}"
-      fanout: 0
-      test_clones:
-        clones: 0
-        name_template: ""
-`,
-			wantDBPrefix: "tm_mw_full_main_",
 			branch:       "main",
 		},
 	}
@@ -156,14 +140,15 @@ func TestMainWorktreeOnFileChange(t *testing.T) {
 
 			yaml := `
 main_worktree:
-  enabled: true` + tc.overlayBlock + `
+  enabled: true
 debounce_ms: 100
-databases:
-  - engine: mysql
-    name_template: "tm_mw_{slug}"
-    test_clones:
-      clones: 4
-      name_template: "tm_mw_{slug}_t{n}"
+stores:
+  mysql:
+    engine: mysql
+    name: "tm_mw_{slug}"
+` + tc.mainLine + `    workers:
+      count: 4
+      name: "tm_mw_{slug}_t{n}"
     fanout: 4
     inputs:
       - { glob: "db/migrations/*.sql", label: migrations }
@@ -200,7 +185,7 @@ hooks:
 				t.Errorf("TREEMAN_SLUG = %q, want %q (dispatcher used wrong slug for main-wt)", gotSlug, want)
 			}
 			if !strings.HasPrefix(gotDBName, tc.wantDBPrefix) {
-				t.Errorf("TREEMAN_WATCH_DB_NAME = %q, want prefix %q (overlay did not flow into the rendered template)",
+				t.Errorf("TREEMAN_WATCH_DB_NAME = %q, want prefix %q (main did not flow into the rendered name)",
 					gotDBName, tc.wantDBPrefix)
 			}
 			if gotLabel != "migrations" {
@@ -218,13 +203,11 @@ hooks:
 	}
 }
 
-// TestMainWorktreeKeyPrefixOverlay covers the prefix-scoped overlay
-// field: a redis database whose main-worktree overlay replaces the
-// key_prefix. Asserts the file-change hook receives
-// TREEMAN_WATCH_DB_NAME rendered from the OVERLAY key_prefix (not the
-// base one) — which also pins the fix for prefix engines reporting an
-// empty TREEMAN_WATCH_DB_NAME (dispatch rendered name_template only, but
-// redis/es carry key_prefix). No docker: the hook fires off the file
+// TestMainWorktreeKeyPrefixOverlay covers a prefix-scoped store: a
+// redis store whose `main` replaces its name in the main worktree.
+// Asserts the file-change hook receives TREEMAN_WATCH_DB_NAME rendered
+// from `main` (not `name`) — which also pins the fix for prefix engines
+// reporting an empty TREEMAN_WATCH_DB_NAME. No docker: the hook fires off the file
 // watcher independent of any redis connection.
 func TestMainWorktreeKeyPrefixOverlay(t *testing.T) {
 	requireGit(t)
@@ -245,14 +228,14 @@ func TestMainWorktreeKeyPrefixOverlay(t *testing.T) {
 	yaml := `
 main_worktree:
   enabled: true
-  databases:
-    - key_prefix: "mainpfx_{slug}_"
 debounce_ms: 100
-databases:
-  - engine: redis
-    key_prefix: "basepfx_{slug}_"
+stores:
+  redis:
+    engine: redis
+    name: "basepfx_{slug}_"
     inputs:
       - { glob: "db/migrations/*.sql", label: migrations }
+    main: "mainpfx_{slug}_"
 hooks:
   file-change:
     - match: migrations
@@ -279,16 +262,16 @@ hooks:
 		t.Fatalf("witness %q: want db_name|engine", body)
 	}
 	gotDB, gotEngine := parts[0], parts[1]
-	// Main slug is main_main → overlay "mainpfx_{slug}_" renders
-	// "mainpfx_main_main_". The base "basepfx_" must NOT appear.
+	// Main slug is main_main → main "mainpfx_{slug}_" renders
+	// "mainpfx_main_main_". The name's "basepfx_" must NOT appear.
 	if !strings.HasPrefix(gotDB, "mainpfx_main") {
 		t.Errorf(
-			"TREEMAN_WATCH_DB_NAME = %q, want overlay key_prefix (mainpfx_main…); base key_prefix leaked or prefix-engine name was empty",
+			"TREEMAN_WATCH_DB_NAME = %q, want main (mainpfx_main…); name leaked or prefix-engine name was empty",
 			gotDB,
 		)
 	}
 	if strings.Contains(gotDB, "basepfx") {
-		t.Errorf("TREEMAN_WATCH_DB_NAME = %q used the BASE key_prefix, overlay did not apply", gotDB)
+		t.Errorf("TREEMAN_WATCH_DB_NAME = %q used the store name, main did not apply", gotDB)
 	}
 	if gotEngine != "redis" {
 		t.Errorf("TREEMAN_WATCH_ENGINE = %q, want redis", gotEngine)
@@ -316,7 +299,7 @@ func TestMainWorktreeEnableFiresOnCreateHooks(t *testing.T) {
 	mustGit(t, repoRoot, "config", "user.name", "t")
 	writeFile(t, repoRoot, "README", "hi")
 
-	// No databases declared so prepare.Run short-circuits — the hooks
+	// No stores declared so prepare.Run short-circuits — the hooks
 	// dispatcher fires before prepare anyway, but skipping it keeps
 	// this test independent of any engine reachability.
 	yaml := `

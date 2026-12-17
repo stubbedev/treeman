@@ -63,10 +63,10 @@ func TestLaravelEndToEnd(t *testing.T) {
 				User: "root", Password: "rootpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mysql",
-				NameTemplate: "tm_lv_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine: "mysql",
+				Name:   "tm_lv_{slug}",
 				// The Laravel preset's canonical migrate command:
 				Migrate: &config.Step{
 					Run: "php artisan migrate",

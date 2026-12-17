@@ -61,13 +61,14 @@ connections:
     port: 13386
     user: root
     password: $MYSQL_PW
-databases:
-  - engine: mysql
-    name_template: tm_td_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_td_{slug}
     dump: seed.sql
-    test_clones:
-      clones: 3
-      name_template: tm_td_{slug}_w{n}
+    workers:
+      count: 3
+      name: tm_td_{slug}_w{n}
 `
 	if err := os.WriteFile(filepath.Join(repoRoot, ".treeman.yaml"),
 		[]byte(yaml), 0o644); err != nil {

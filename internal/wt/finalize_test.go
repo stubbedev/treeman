@@ -95,8 +95,8 @@ func TestRunLocalFinalizeFailsOnPrepareError(t *testing.T) {
 	f := newFinalizeFixture(t)
 	after := filepath.Join(f.wt, "after.ran")
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "sqlite", NameTemplate: "data/fail_{slug}.db", Migrate: &config.Step{Run: "exit 1"}},
+		Stores: map[string]config.StoreConfig{
+			"sqlite": {Engine: "sqlite", Name: "data/fail_{slug}.db", Migrate: &config.Step{Run: "exit 1"}},
 		},
 		Hooks: config.HooksConfig{OnCreateAfterEngines: []config.Action{{Run: []string{"touch " + after}}}},
 	}
@@ -138,8 +138,8 @@ func TestRunLocalFinalizeSuccessClearsEarlierError(t *testing.T) {
 
 func TestRunLocalFinalizeFailureRecordsErrorState(t *testing.T) {
 	f := newFinalizeFixture(t)
-	cfg := &config.Config{Databases: []config.DatabaseConfig{
-		{Engine: "sqlite", NameTemplate: "data/fail_{slug}.db", Migrate: &config.Step{Run: "exit 1"}},
+	cfg := &config.Config{Stores: map[string]config.StoreConfig{
+		"sqlite": {Engine: "sqlite", Name: "data/fail_{slug}.db", Migrate: &config.Step{Run: "exit 1"}},
 	}}
 	if err := f.run(context.Background(), cfg, nil); err == nil {
 		t.Fatal("want the prepare failure")
@@ -193,8 +193,8 @@ func TestRunLocalFinalizeWaitsForRunningFinalize(t *testing.T) {
 	f := newFinalizeFixture(t)
 	migrated := filepath.Join(f.wt, "migrated")
 	dbFile := filepath.Join(f.wt, "data", "ok_wtslug.db")
-	cfg := &config.Config{Databases: []config.DatabaseConfig{
-		{Engine: "sqlite", NameTemplate: "data/ok_{slug}.db", Migrate: &config.Step{Run: "touch " + dbFile + " " + migrated}},
+	cfg := &config.Config{Stores: map[string]config.StoreConfig{
+		"sqlite": {Engine: "sqlite", Name: "data/ok_{slug}.db", Migrate: &config.Step{Run: "touch " + dbFile + " " + migrated}},
 	}}
 
 	release, err := wtlock.Acquire(context.Background(), wtlock.Finalize, f.wt, nil)
@@ -237,8 +237,8 @@ func TestRunLocalFinalizeFailsOnBeforeEnginesHook(t *testing.T) {
 	migrated := filepath.Join(f.wt, "migrated")
 	dbFile := filepath.Join(f.wt, "data", "ok_wtslug.db")
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "sqlite", NameTemplate: "data/ok_{slug}.db", Migrate: &config.Step{Run: "touch " + dbFile + " " + migrated}},
+		Stores: map[string]config.StoreConfig{
+			"sqlite": {Engine: "sqlite", Name: "data/ok_{slug}.db", Migrate: &config.Step{Run: "touch " + dbFile + " " + migrated}},
 		},
 		Hooks: config.HooksConfig{OnCreateBeforeEngines: []config.Action{{Run: []string{"exit 3"}}}},
 	}
@@ -273,8 +273,8 @@ func TestRunLocalFinalizeRecordsAfterEnginesFailureWithoutPrepare(t *testing.T) 
 				return f.runSkippingPrepare(context.Background(), cfg)
 			},
 			cfg: &config.Config{
-				Databases: []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: "data/ok_{slug}.db"}},
-				Hooks:     failing,
+				Stores: map[string]config.StoreConfig{"sqlite": {Engine: "sqlite", Name: "data/ok_{slug}.db"}},
+				Hooks:  failing,
 			},
 		},
 	}

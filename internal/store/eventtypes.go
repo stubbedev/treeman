@@ -31,7 +31,7 @@ const (
 	EvtHooksStart = "hooks:start"
 	EvtHooksEnd   = "hooks:end"
 
-	// databases — prepare pipeline
+	// stores — prepare pipeline
 	EvtPrepareStart               = "prepare:start"
 	EvtPreparePhase               = "prepare:phase"
 	EvtPrepareEnd                 = "prepare:end"
@@ -47,7 +47,7 @@ const (
 	EvtPrepareUnsupported         = "prepare:unsupported"
 	EvtPrepareWait                = "prepare:wait"
 
-	// databases — db operations
+	// stores — db operations
 	EvtDBDrop             = "db:drop"
 	EvtDBReset            = "db:reset"
 	EvtDBSave             = "db:save"
@@ -56,16 +56,16 @@ const (
 	EvtDBTeardownProgress = "db:teardown:progress"
 	EvtDBTeardownRetry    = "db:teardown:retry"
 
-	// databases[].migrate
+	// stores.<id>.migrate
 	EvtMigrateSkip = "migrate:skip"
 
-	// databases[].test_clones — fanout + per-clone restore
+	// stores.<id>.workers — fanout + per-clone restore
 	EvtClonesStart        = "clones:start"
 	EvtClonesEnd          = "clones:end"
 	EvtClonesRestoreEnd   = "clones:restore:end"
 	EvtClonesRestoreError = "clones:restore:error"
 
-	// databases[].ephemeral_server — private mysqld lifecycle
+	// stores.<id>.server: private — private mysqld lifecycle
 	EvtEphemeralTemplateStart = "ephemeral:template:start"
 	EvtEphemeralTemplateEnd   = "ephemeral:template:end"
 	EvtEphemeralServe         = "ephemeral:serve"
@@ -102,7 +102,7 @@ const (
 	// only-capture corruption class from #41.
 	EvtBranchVerifyWarn = "branch:verify:warn"
 
-	// databases[].inputs + HEAD — watcher
+	// stores.<id>.inputs + HEAD — watcher
 	EvtWatchStart = "watch:start"
 	EvtWatchInput = "watch:input"
 	EvtWatchHead  = "watch:head"

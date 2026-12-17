@@ -49,14 +49,14 @@ func TestConfigSetGlobal_CreatesAndReads(t *testing.T) {
 }
 
 // TestConfigGlobal_RejectsRepoOnlyKey — the scope guard must refuse a
-// repo-only key (databases) in the global file, mirroring the existing
+// repo-only key (stores) in the global file, mirroring the existing
 // repo-side guard.
 func TestConfigGlobal_RejectsRepoOnlyKey(t *testing.T) {
 	ctx := context.Background()
 	globalCfgEnv(t)
 
-	if _, _, err := configSetTool(ctx, nil, configSetIn{Scope: "global", Path: "databases[0].engine", Value: "mysql"}); err == nil {
-		t.Errorf("config_set databases in global should be rejected")
+	if _, _, err := configSetTool(ctx, nil, configSetIn{Scope: "global", Path: "stores.app.engine", Value: "mysql"}); err == nil {
+		t.Errorf("config_set stores in global should be rejected")
 	}
 	if _, _, err := configWriteTool(ctx, nil, configWriteIn{Scope: "global", Body: "patches:\n  - file: .env\n"}); err == nil {
 		t.Errorf("config_write with repo-only patches: in global should be rejected")

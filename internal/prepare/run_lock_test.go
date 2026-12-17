@@ -48,8 +48,8 @@ func newLockFixture(t *testing.T) lockFixture {
 	return lockFixture{
 		st: st, wt: wt, repoID: repoID, wtID: wtID,
 		sl: slug.Slug{Value: "wtslug", Source: slug.SourceTicket},
-		cfg: &config.Config{Databases: []config.DatabaseConfig{
-			{Engine: "sqlite", NameTemplate: "data/ok_{slug}.db", Migrate: &config.Step{Run: "touch " + dbFile + " " + migrated}},
+		cfg: &config.Config{Stores: map[string]config.StoreConfig{
+			"sqlite": {Engine: "sqlite", Name: "data/ok_{slug}.db", Migrate: &config.Step{Run: "touch " + dbFile + " " + migrated}},
 		}},
 		migrateWitness: migrated,
 	}

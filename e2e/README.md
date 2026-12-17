@@ -58,7 +58,7 @@ Each suite binds a unique port inside the sandbox (13306–15562, 16380,
 | `headwatcher/` | `git checkout` between branches fires HEAD watcher with new ref |
 | `oncheckout/` | HEAD watcher fire → configured `checkout` action runs |
 | `onfilechange/` | Full daemon-managed watcher → `file-change` action with all env vars |
-| `fanout/` | `test_clones: 4` produces 4 populated clones; cache-hit on rerun |
+| `fanout/` | `workers: 4` produces 4 populated workers; cache-hit on rerun |
 | `switchback/` | Worktree A → B → A → B cycle; revisits are cache hits, both fingerprints survive |
 | `teardown/` | `TeardownWorktree` drops source + clones, **preserves** the cached template |
 | `retention/` | `CapPerRepo: 3` inline LRU eviction — building 5 snapshots evicts the 2 oldest, keeps 3 newest |

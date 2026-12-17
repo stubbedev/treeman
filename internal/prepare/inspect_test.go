@@ -27,9 +27,9 @@ func TestInspectFingerprint_DerivesPerInputHashes(t *testing.T) {
 	lock := filepath.Join(dir, "composer.lock")
 	_ = os.WriteFile(lock, []byte("{\"version\":\"1\"}"), 0o644)
 
-	d := config.DatabaseConfig{
-		Engine:       "mysql",
-		NameTemplate: "app_{slug}",
+	d := config.StoreConfig{
+		Engine: "mysql",
+		Name:   "app_{slug}",
 		Inputs: []config.Input{
 			{Glob: "db/migrations/*.sql"},
 			{Glob: "composer.lock"}, // default checksum
@@ -72,10 +72,10 @@ func TestInspectFingerprint_DerivesPerInputHashes(t *testing.T) {
 func TestInspectFingerprint_DetectsCachedSnapshot(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	d := config.DatabaseConfig{
-		Engine:       "mysql",
-		NameTemplate: "x",
-		Migrate:      &config.Step{Run: "echo m"},
+	d := config.StoreConfig{
+		Engine:  "mysql",
+		Name:    "x",
+		Migrate: &config.Step{Run: "echo m"},
 	}
 	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -115,7 +115,7 @@ func TestInspectFingerprint_DetectsCachedSnapshot(t *testing.T) {
 func TestInspectFingerprint_VersionChangesFlipFingerprint(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	d := config.DatabaseConfig{Engine: "mysql", NameTemplate: "x"}
+	d := config.StoreConfig{Engine: "mysql", Name: "x"}
 	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -149,11 +149,11 @@ func TestInspectFingerprint_DoublestarChecksumGlobFoldsBaseDirFiles(t *testing.T
 	_ = os.WriteFile(nested, []byte("<?php // b"), 0o644)
 
 	glob := "database/migrations/**/*.php"
-	d := config.DatabaseConfig{
-		Engine:       "mysql",
-		NameTemplate: "app_{slug}",
-		Inputs:       []config.Input{{Glob: glob}},
-		Migrate:      &config.Step{Run: "php artisan migrate"},
+	d := config.StoreConfig{
+		Engine:  "mysql",
+		Name:    "app_{slug}",
+		Inputs:  []config.Input{{Glob: glob}},
+		Migrate: &config.Step{Run: "php artisan migrate"},
 	}
 
 	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))

@@ -770,7 +770,7 @@ Usage: `treeman config set <path> <value>`
 work) and falls back to a literal string otherwise.
 
 Examples:
-  treeman config set databases[0].engine mariadb
+  treeman config set stores.app.engine mariadb
   treeman config set worktrees.links '["./.env", "./.envrc"]'
   treeman config set --global snapshots.gc_interval_minutes 30
 ```
@@ -914,7 +914,7 @@ Usage: `treeman slug [path]`
 | `--force` |  |
 | `--json` |  |
 | `--global` | scaffold the user-global ~/.config/treeman/config.yaml (machine-wide defaults) instead of a per-repo .treeman.yaml |
-| `--engine` | comma-separated engines to activate in databases: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework |
+| `--engine` | comma-separated engines to activate in stores: (e.g. mysql,postgres,redis) — emits minimal blocks when detection found no framework |
 | `--interactive` | pick engines from a terminal picker instead of --engine (needs a terminal) |
 
 ### `treeman doctor`

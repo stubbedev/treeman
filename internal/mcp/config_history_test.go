@@ -124,8 +124,8 @@ func TestInitRepoGlobalTool(t *testing.T) {
 	if !strings.Contains(bs, "daemon:") {
 		t.Errorf("global config missing daemon::\n%s", bs)
 	}
-	if strings.Contains(bs, "databases:") {
-		t.Errorf("global config should not contain repo-only databases::\n%s", bs)
+	if strings.Contains(bs, "stores:") {
+		t.Errorf("global config should not contain repo-only stores::\n%s", bs)
 	}
 	if out.Schema == "" {
 		t.Errorf("expected schema path in output")

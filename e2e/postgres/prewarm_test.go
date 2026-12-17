@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"github.com/stubbedev/treeman/e2e/harness"
+	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
-// TestPrewarmPoolClaimReplenishAndPurge exercises `databases[].prewarm`
+// TestPrewarmPoolClaimReplenishAndPurge exercises `stores.<id>.prewarm`
 // end-to-end against a real Postgres:
 //
 //  1. cold build with prewarm: 2 → the detached replenisher creates
@@ -43,7 +44,9 @@ func TestPrewarmPoolClaimReplenishAndPurge(t *testing.T) {
 	wt := t.TempDir()
 	copyTree(t, "fixtures", filepath.Join(wt, "fixtures"))
 	cfg := buildConfig()
-	cfg.Databases[0].Prewarm = 2
+	harness.EditStore(t, cfg, "postgres", func(s *config.StoreConfig) {
+		s.Prewarm = 2
+	})
 	env := harness.NewEnv(t, wt)
 
 	// ── pass 1: cold build, then the detached replenisher fills the pool ──

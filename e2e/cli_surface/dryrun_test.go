@@ -28,12 +28,13 @@ connections:
     host: 127.0.0.1
     port: 33990
     user: nobody
-databases:
-  - engine: mysql
-    name_template: app_{slug}
-    test_clones:
-      clones: 2
-      name_template: app_{slug}_test_{n}
+stores:
+  mysql:
+    engine: mysql
+    name: app_{slug}
+    workers:
+      count: 2
+      name: app_{slug}_test_{n}
 `)
 
 	res := e.run(t, repo, "wt", "delete", filepath.Base(wtA), "--dry-run", "--yes")

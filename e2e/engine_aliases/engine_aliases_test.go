@@ -49,10 +49,10 @@ func TestEngineAliases(t *testing.T) {
 				Connections: config.ConnectionsConfig{
 					Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13343, User: "root", Password: "rootpw"},
 				},
-				Databases: []config.DatabaseConfig{{
-					Engine:       alias,
-					NameTemplate: "tmal_" + alias + "_{slug}",
-					Dump:         config.DumpList{{Path: "seed.sql"}},
+				Stores: map[string]config.StoreConfig{"aliased": {
+					Engine: alias,
+					Name:   "tmal_" + alias + "_{slug}",
+					Dump:   config.DumpList{{Path: "seed.sql"}},
 				}},
 			}
 			o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), alias, false)
@@ -70,10 +70,10 @@ func TestEngineAliases(t *testing.T) {
 			Connections: config.ConnectionsConfig{
 				Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 15433, User: "postgres", Password: "pgpw"},
 			},
-			Databases: []config.DatabaseConfig{{
-				Engine:       "postgresql",
-				NameTemplate: "tmal_pg_{slug}",
-				Dump:         config.DumpList{{Path: "seed.sql"}},
+			Stores: map[string]config.StoreConfig{"postgresql": {
+				Engine: "postgresql",
+				Name:   "tmal_pg_{slug}",
+				Dump:   config.DumpList{{Path: "seed.sql"}},
 			}},
 		}
 		o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "postgresql", false)
@@ -90,10 +90,10 @@ func TestEngineAliases(t *testing.T) {
 			Connections: config.ConnectionsConfig{
 				Elasticsearch: &config.EsConn{URL: esURL},
 			},
-			Databases: []config.DatabaseConfig{{
-				Engine:    "opensearch",
-				KeyPrefix: "tmal_os_{slug}_",
-				Dump:      config.DumpList{{Path: "dump.ndjson"}},
+			Stores: map[string]config.StoreConfig{"opensearch": {
+				Engine: "opensearch",
+				Name:   "tmal_os_{slug}_",
+				Dump:   config.DumpList{{Path: "dump.ndjson"}},
 			}},
 		}
 		o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "opensearch", false)

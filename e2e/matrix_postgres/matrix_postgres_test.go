@@ -2,7 +2,7 @@
 
 // Package matrixpg_e2e fills the postgres cells of the option×engine
 // matrix that were previously mysql-only: compose_service resolution,
-// test_clones:auto detection, password $ENV-ref resolution, and
+// workers: auto detection, password $ENV-ref resolution, and
 // pool_max concurrency capping — all against a real postgres.
 package matrixpg_e2e
 
@@ -58,8 +58,8 @@ func TestPostgresComposeService(t *testing.T) {
 				ContainerRef: config.ContainerRef{ComposeService: "postgres", ComposeProject: project},
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine: "postgres", NameTemplate: "mxpg_svc_{slug}", Dump: config.DumpList{{Path: "seed.sql"}},
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres", Name: "mxpg_svc_{slug}", Dump: config.DumpList{{Path: "seed.sql"}},
 		}},
 	}
 	o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "postgres", false)
@@ -68,7 +68,7 @@ func TestPostgresComposeService(t *testing.T) {
 	}
 }
 
-// ─── test_clones: auto ───────────────────────────────────────────────
+// ─── workers: auto ───────────────────────────────────────────────────
 
 func TestPostgresClonesAuto(t *testing.T) {
 	harness.SkipIfNoDocker(t)
@@ -81,9 +81,9 @@ func TestPostgresClonesAuto(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 15440, User: "postgres", Password: "pgpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine: "postgres", NameTemplate: "mxpg_ca_{slug}", Dump: config.DumpList{{Path: "seed.sql"}},
-			TestClones: &config.TestClonesSpec{Clones: config.ClonesSetting{Auto: true}, NameTemplate: "mxpg_ca_{slug}_w{n}"},
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres", Name: "mxpg_ca_{slug}", Dump: config.DumpList{{Path: "seed.sql"}},
+			Workers: &config.WorkersSpec{Count: config.ClonesSetting{Auto: true}, Name: "mxpg_ca_{slug}_w{n}"},
 		}},
 	}
 	o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "postgres", false)
@@ -118,9 +118,10 @@ func TestPostgresPasswordEnvRef(t *testing.T) {
     user: postgres
     password: $PG_PW
 env_sources: [.env]
-databases:
-  - engine: postgres
-    name_template: mxpg_pw_{slug}
+stores:
+  postgres:
+    engine: postgres
+    name: mxpg_pw_{slug}
     dump: seed.sql
 `)
 	cfg, err := resolve.LoadResolved(wt)

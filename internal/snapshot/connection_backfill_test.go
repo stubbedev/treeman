@@ -17,10 +17,14 @@ func connectionless(connection string) store.ConnectionlessSnapshot {
 }
 
 func TestOwningConnectionComesFromTheConfiguredDatabase(t *testing.T) {
-	two := &config.Config{Databases: []config.DatabaseConfig{
-		{Engine: "mysql"}, {Engine: "mariadb", Connection: "replica"}, {Engine: "postgres", Connection: "pg"},
+	two := &config.Config{Stores: map[string]config.StoreConfig{
+		"mysql": {
+			Engine: "mysql",
+		},
+		"mariadb":  {Engine: "mariadb", Connection: "replica"},
+		"postgres": {Engine: "postgres", Connection: "pg"},
 	}}
-	one := &config.Config{Databases: []config.DatabaseConfig{{Engine: "mysql", Connection: "replica"}}}
+	one := &config.Config{Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Connection: "replica"}}}
 	for _, c := range []struct {
 		what string
 		row  store.ConnectionlessSnapshot
@@ -39,7 +43,9 @@ func TestOwningConnectionComesFromTheConfiguredDatabase(t *testing.T) {
 }
 
 func TestOwningConnectionRefusesToGuess(t *testing.T) {
-	two := &config.Config{Databases: []config.DatabaseConfig{{Engine: "mysql"}, {Engine: "mysql", Connection: "replica"}}}
+	two := &config.Config{
+		Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql"}, "mysql_2": {Engine: "mysql", Connection: "replica"}},
+	}
 	if got, err := OwningConnection(
 		connectionless("gone"),
 		two,
@@ -47,7 +53,7 @@ func TestOwningConnectionRefusesToGuess(t *testing.T) {
 		!strings.Contains(err.Error(), "refusing to guess") {
 		t.Errorf("ambiguous connections: OwningConnection = %q, %v; want a refusal", got, err)
 	}
-	none := &config.Config{Databases: []config.DatabaseConfig{{Engine: "postgres"}}}
+	none := &config.Config{Stores: map[string]config.StoreConfig{"postgres": {Engine: "postgres"}}}
 	if got, err := OwningConnection(
 		connectionless("gone"),
 		none,

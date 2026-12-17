@@ -107,9 +107,9 @@ func mysqlConfig(wt string, ref config.ContainerRef) *config.Config {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{User: "root", Password: "rootpw", ContainerRef: ref},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine: "mysql", NameTemplate: sanitize(ref.Container) + "_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine: "mysql", Name: sanitize(ref.Container) + "_{slug}",
 				Dump: config.DumpList{{Path: "seed.sql"}},
 			},
 		},
@@ -125,9 +125,9 @@ func postgresConfig(wt string, ref config.ContainerRef) *config.Config {
 		Connections: config.ConnectionsConfig{
 			Postgres: &config.PostgresConn{User: "postgres", Password: "pgpw", ContainerRef: ref},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine: "postgres", NameTemplate: sanitize(ref.Container) + "_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres", Name: sanitize(ref.Container) + "_{slug}",
 				Dump: config.DumpList{{Path: "seed.sql"}},
 			},
 		},
@@ -143,9 +143,9 @@ func mongoConfig(_ string, ref config.ContainerRef) *config.Config {
 			// URI host is a sentinel — containerip rewrites at dial.
 			Mongodb: &config.MongoConn{URI: "mongodb://placeholder:27017", ContainerRef: ref},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine: "mongodb", NameTemplate: sanitize(ref.Container) + "_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"mongodb": {
+				Engine: "mongodb", Name: sanitize(ref.Container) + "_{slug}",
 			},
 		},
 	}
@@ -156,11 +156,10 @@ func redisConfig(_ string, ref config.ContainerRef) *config.Config {
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://placeholder:6379", ContainerRef: ref},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "redis",
-				NameTemplate: sanitize(ref.Container) + "_{slug}",
-				KeyPrefix:    "ctra:{slug}:",
+		Stores: map[string]config.StoreConfig{
+			"redis": {
+				Engine: "redis",
+				Name:   "ctra:{slug}:",
 				// No seed — just confirms the dial+snapshot path works.
 			},
 		},
@@ -172,11 +171,10 @@ func esConfig(_ string, ref config.ContainerRef) *config.Config {
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: "http://placeholder:9200", ContainerRef: ref},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "elasticsearch",
-				NameTemplate: sanitize(ref.Container) + "_{slug}",
-				KeyPrefix:    "ctra_{slug}_",
+		Stores: map[string]config.StoreConfig{
+			"elasticsearch": {
+				Engine: "elasticsearch",
+				Name:   "ctra_{slug}_",
 			},
 		},
 	}

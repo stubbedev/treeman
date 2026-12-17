@@ -41,7 +41,7 @@ func purgeMainDatabasesVia(
 	if current := gitenv.DetectBranch(ctx, repoRoot); current != "" {
 		branches[current] = struct{}{}
 	}
-	config.ApplyMainWorktreeOverlay(&cfg)
+	cfg = cfg.ForMain()
 
 	sorted := slices.Sorted(maps.Keys(branches))
 	targets := make([]batchSlug, 0, len(sorted))

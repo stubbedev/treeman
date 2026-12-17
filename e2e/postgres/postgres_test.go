@@ -127,9 +127,9 @@ func TestMultipleDumpsLoadInOrder(t *testing.T) {
 				Host: "127.0.0.1", Port: 15432, User: "postgres", Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "postgres",
-			NameTemplate: "tm_mdump_{slug}",
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres",
+			Name:   "tm_mdump_{slug}",
 			Dump: config.DumpList{
 				{Path: "fixtures/base.sql"},
 				{Path: "fixtures/extras.sql"},
@@ -147,8 +147,8 @@ func TestMultipleDumpsLoadInOrder(t *testing.T) {
 	// would mean different DB content). Use InspectFingerprint with a
 	// blank engineVersion on both sides so the only varying input is
 	// the dump order.
-	rep1 := prepare.InspectFingerprint(env.Ctx, env.Store, cfg.Databases[0], wt, o.SourceDB, "")
-	swappedCfg := cfg.Databases[0]
+	rep1 := prepare.InspectFingerprint(env.Ctx, env.Store, cfg.Stores["postgres"], wt, o.SourceDB, "")
+	swappedCfg := cfg.Stores["postgres"]
 	swappedCfg.Dump = config.DumpList{
 		{Path: "fixtures/extras.sql"},
 		{Path: "fixtures/base.sql"},
@@ -214,10 +214,12 @@ func TestPostgresFanoutConcurrency(t *testing.T) {
 	cfg := buildConfig()
 	// 8 clones: large enough to expose serialisation without
 	// overwhelming the dev box's max_connections (~100).
-	cfg.Databases[0].TestClones = &config.TestClonesSpec{
-		Clones:       config.ClonesSetting{Fixed: 8},
-		NameTemplate: "tm_pgcc_{slug}_w{n}",
-	}
+	harness.EditStore(t, cfg, "postgres", func(s *config.StoreConfig) {
+		s.Workers = &config.WorkersSpec{
+			Count: config.ClonesSetting{Fixed: 8},
+			Name:  "tm_pgcc_{slug}_w{n}",
+		}
+	})
 	env := harness.NewEnv(t, wt)
 
 	// Cold build: creates the template + first fan-out.
@@ -437,11 +439,11 @@ func buildConfig() *config.Config {
 				Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "postgres",
-				NameTemplate: "treeman_e2e_{slug}",
-				Dump:         config.DumpList{{Path: "fixtures/seed.sql"}},
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres",
+				Name:   "treeman_e2e_{slug}",
+				Dump:   config.DumpList{{Path: "fixtures/seed.sql"}},
 				Migrate: &config.Step{
 					Run: "./fixtures/migrate.sh",
 					Env: map[string]string{
@@ -454,9 +456,9 @@ func buildConfig() *config.Config {
 				},
 				// Fanout: pre-warm 2 paratest clones so teardown's
 				// per-worktree cleanup (source + clones) is exercised.
-				TestClones: &config.TestClonesSpec{
-					Clones:       config.ClonesSetting{Fixed: 2},
-					NameTemplate: "treeman_e2e_{slug}_w{n}",
+				Workers: &config.WorkersSpec{
+					Count: config.ClonesSetting{Fixed: 2},
+					Name:  "treeman_e2e_{slug}_w{n}",
 				},
 			},
 		},
@@ -564,13 +566,13 @@ func TestBeefyPostgresTemplateFanout(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Postgres: &config.PostgresConn{Host: "127.0.0.1", Port: 15432, User: "postgres", Password: "pgpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "postgres",
-			NameTemplate: "tm_beefy_{slug}",
-			Dump:         config.DumpList{{Path: "beefy.sql"}},
-			TestClones: &config.TestClonesSpec{
-				Clones:       config.ClonesSetting{Fixed: nClones},
-				NameTemplate: "tm_beefy_{slug}_w{n}",
+		Stores: map[string]config.StoreConfig{"postgres": {
+			Engine: "postgres",
+			Name:   "tm_beefy_{slug}",
+			Dump:   config.DumpList{{Path: "beefy.sql"}},
+			Workers: &config.WorkersSpec{
+				Count: config.ClonesSetting{Fixed: nClones},
+				Name:  "tm_beefy_{slug}_w{n}",
 			},
 		}},
 	}

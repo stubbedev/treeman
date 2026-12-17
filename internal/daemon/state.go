@@ -170,9 +170,9 @@ type inFlightFinalize struct {
 	startedAt time.Time
 	lease     leaseState
 	// watchReruns holds the watch-triggered re-prepares that arrived
-	// while this finalize ran, keyed by database index (-1 = every
-	// database). They are handed back by UnmarkFinalizeInFlight.
-	watchReruns map[int]WatchRerun
+	// while this finalize ran, keyed by store id ("" = every store).
+	// They are handed back by UnmarkFinalizeInFlight.
+	watchReruns map[string]WatchRerun
 	// headRerun is the latest HEAD / git-op change that arrived while
 	// this finalize ran. Its full finalize supersedes watchReruns.
 	headRerun *HeadRerun
@@ -201,9 +201,11 @@ type QueuedReruns struct {
 // run releases instead of being dropped.
 type WatchRerun struct {
 	RepoPath string
-	DBIndex  int
-	Env      map[string]string
-	RunID    string
+	// Store is the id of the store whose inputs changed; "" re-prepares
+	// every store.
+	Store string
+	Env   map[string]string
+	RunID string
 }
 
 // WatcherEntry is a running watcher: its repo, the worktree count the
@@ -400,23 +402,23 @@ func (st *State) MarkFinalizeInFlight(wtPath string, cancel context.CancelCauseF
 
 // MarkFinalizeInFlightOrQueue is MarkFinalizeInFlight for the watch
 // re-prepare path: when another finalize of wtPath is in flight it
-// queues r on that finalize (coalesced per database index) and returns
+// queues r on that finalize (coalesced per store) and returns
 // false. Claiming and queueing share one critical section with
 // UnmarkFinalizeInFlight, so a rerun can never be queued on a finalize
 // that has already handed its queue back.
 func (st *State) MarkFinalizeInFlightOrQueue(wtPath string, cancel context.CancelCauseFunc, r WatchRerun) bool {
 	return st.markFinalizeOrQueue(wtPath, cancel, func(entry *inFlightFinalize) {
-		_, all := entry.watchReruns[-1]
+		_, all := entry.watchReruns[""]
 		switch {
 		case all:
-			r.DBIndex = -1
-		case r.DBIndex == -1:
+			r.Store = ""
+		case r.Store == "":
 			clear(entry.watchReruns)
 		}
 		if entry.watchReruns == nil {
-			entry.watchReruns = map[int]WatchRerun{}
+			entry.watchReruns = map[string]WatchRerun{}
 		}
-		entry.watchReruns[r.DBIndex] = r
+		entry.watchReruns[r.Store] = r
 	})
 }
 
@@ -454,7 +456,7 @@ func (st *State) markFinalizeLocked(wtPath string, cancel context.CancelCauseFun
 // UnmarkFinalizeInFlight clears the in-flight marker for wtPath and
 // returns the reruns queued on it. A queued HEAD rerun runs a full
 // finalize, so it absorbs the watch reruns; otherwise they come back
-// ordered by database index.
+// ordered by store id.
 func (st *State) UnmarkFinalizeInFlight(wtPath string) QueuedReruns {
 	st.inFlightMu.Lock()
 	entry := st.inFlightFinalizes[wtPath]
@@ -464,7 +466,7 @@ func (st *State) UnmarkFinalizeInFlight(wtPath string) QueuedReruns {
 		return QueuedReruns{Head: entry.headRerun}
 	}
 	reruns := slices.Collect(maps.Values(entry.watchReruns))
-	slices.SortFunc(reruns, func(a, b WatchRerun) int { return cmp.Compare(a.DBIndex, b.DBIndex) })
+	slices.SortFunc(reruns, func(a, b WatchRerun) int { return cmp.Compare(a.Store, b.Store) })
 	return QueuedReruns{Watch: reruns}
 }
 

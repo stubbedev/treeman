@@ -7,18 +7,18 @@ import (
 )
 
 // TestAggregateWatchesTagsByDB asserts every input glob is projected
-// into a WatcherPath tagged with the owning DBIndex and its label.
+// into a WatcherPath tagged with the owning store id and its label, in StoreIDs order.
 func TestAggregateWatchesTagsByDB(t *testing.T) {
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
 				Engine: "mysql",
 				Inputs: []config.Input{
 					{Glob: "db1/migrations/**/*.sql", Label: "migrations"},
 					{Glob: "db1/fixtures/**/*.yaml", Label: "fixtures"},
 				},
 			},
-			{
+			"postgres": {
 				Engine: "postgres",
 				Inputs: []config.Input{
 					{Glob: "db2/migrations/**/*.sql"}, // no label
@@ -33,20 +33,20 @@ func TestAggregateWatchesTagsByDB(t *testing.T) {
 	cases := []struct {
 		idx   int
 		glob  string
-		dbIdx int
+		store string
 		label string
 	}{
-		{0, "db1/migrations/**/*.sql", 0, "migrations"},
-		{1, "db1/fixtures/**/*.yaml", 0, "fixtures"},
-		{2, "db2/migrations/**/*.sql", 1, ""},
+		{0, "db1/migrations/**/*.sql", "mysql", "migrations"},
+		{1, "db1/fixtures/**/*.yaml", "mysql", "fixtures"},
+		{2, "db2/migrations/**/*.sql", "postgres", ""},
 	}
 	for _, c := range cases {
 		got := out[c.idx]
 		if got.Glob != c.glob {
 			t.Errorf("paths[%d].glob = %q, want %q", c.idx, got.Glob, c.glob)
 		}
-		if got.DBIndex != c.dbIdx {
-			t.Errorf("paths[%d].DBIndex = %d, want %d", c.idx, got.DBIndex, c.dbIdx)
+		if got.Store != c.store {
+			t.Errorf("paths[%d].Store = %q, want %q", c.idx, got.Store, c.store)
 		}
 		if got.Label != c.label {
 			t.Errorf("paths[%d].Label = %q, want %q", c.idx, got.Label, c.label)

@@ -2,7 +2,7 @@
 
 // Package watcher_e2e exercises the fsnotify-driven file watcher end
 // to end: writes a real file under a real glob, asserts the dispatch
-// callback fires with the correct DBIndex + Label inside the
+// callback fires with the correct store id + Label inside the
 // debounce window. No engine container needed — the watcher itself
 // is engine-independent.
 package watcher_e2e
@@ -42,8 +42,8 @@ func TestFileWatcherDispatchesOnInputEdit(t *testing.T) {
 	}
 
 	paths := []config.WatcherPath{
-		{Glob: "db/migrations/**/*.sql", Label: "migrations", DBIndex: 0},
-		{Glob: "db/seeders/**/*.sql", Label: "seeders", DBIndex: 0},
+		{Glob: "db/migrations/**/*.sql", Label: "migrations", Store: "app"},
+		{Glob: "db/seeders/**/*.sql", Label: "seeders", Store: "app"},
 	}
 	w, err := watcher.New(repoRoot, paths, 200, dispatch) // 200ms debounce
 	if err != nil {
@@ -83,6 +83,9 @@ func TestFileWatcherDispatchesOnInputEdit(t *testing.T) {
 	}
 	gotLabels := map[string]bool{}
 	for _, ev := range events {
+		if got := ev.Matches[0].Store; got != "app" {
+			t.Errorf("event %s matched store %q, want app", ev.Path, got)
+		}
 		gotLabels[ev.Matches[0].Label] = true
 	}
 	for _, want := range []string{"migrations", "seeders"} {
@@ -113,7 +116,7 @@ func TestFileWatcherDebouncesBurst(t *testing.T) {
 		mu.Unlock()
 		return nil
 	}
-	paths := []config.WatcherPath{{Glob: "watched/*.txt", Label: "burst", DBIndex: 0}}
+	paths := []config.WatcherPath{{Glob: "watched/*.txt", Label: "burst", Store: "app"}}
 	w, err := watcher.New(repoRoot, paths, 500, dispatch)
 	if err != nil {
 		t.Fatal(err)

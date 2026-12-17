@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -110,7 +109,7 @@ func recordFinalizeFailure(ctx context.Context, st *State, cfg *config.Config, f
 		// and not the ones whose step command was missing (#183).
 		// Otherwise (a post-engine hook failed, say) recover them all.
 		prepare.RecoverDatabases(termCtx, cfg, f.slugVal, f.wtRoot, f.repoID, f.wtID, st.Store,
-			prepare.RecoverDBIndices(f.err))
+			prepare.RecoverStores(f.err))
 	}
 	payload := map[string]any{
 		"repo_path":     f.repoRoot,
@@ -715,7 +714,7 @@ func runFinalizeSetupPipeline(
 		return err == nil, err
 	}
 	var prepErr error
-	if !skipPrepare && len(cfg.Databases) > 0 {
+	if !skipPrepare && len(cfg.Stores) > 0 {
 		progress.enginesTouched = true
 		// Serialise against a queued `prepare` / `db reset` task or a
 		// watcher re-prepare for this same worktree — they build the same
@@ -916,20 +915,20 @@ func replayReruns(st *State, wtRoot string, q QueuedReruns) {
 				return
 			}
 			ctx := runid.With(st.BgCtx, r.RunID)
-			if err := FinalizeWorktreeForWatch(ctx, st, r.RepoPath, wtRoot, r.DBIndex, r.Env); err != nil {
-				slog.Warn("queued watcher-triggered finalize", "wt", wtRoot, "db_idx", r.DBIndex, "err", err)
+			if err := FinalizeWorktreeForWatch(ctx, st, r.RepoPath, wtRoot, r.Store, r.Env); err != nil {
+				slog.Warn("queued watcher-triggered finalize", "wt", wtRoot, "store", r.Store, "err", err)
 			}
 		}
 	})
 }
 
-// watchRunOptions narrows base to the database a watch re-prepare
-// matched while the worktree is ready; otherwise every database runs.
-func watchRunOptions(prior store.Event, dbIdx, dbCount int, base prepare.RunOptions) prepare.RunOptions {
-	if state, _ := store.DeriveWorktreeState(prior); state != store.StateReady || dbIdx < 0 || dbIdx >= dbCount {
+// watchRunOptions narrows base to the store a watch re-prepare
+// matched while the worktree is ready; otherwise every store runs.
+func watchRunOptions(prior store.Event, storeID string, base prepare.RunOptions) prepare.RunOptions {
+	if state, _ := store.DeriveWorktreeState(prior); state != store.StateReady {
 		return base
 	}
-	base.FilterDBs, base.OnlyDBIndex = true, dbIdx
+	base.OnlyStore = storeID
 	return base
 }
 
@@ -1022,7 +1021,7 @@ func watchPrepareOptions(
 	st *State,
 	wtRoot string,
 	repoID, wtID int64,
-	dbIdx, dbCount int,
+	storeID string,
 ) (opts prepare.RunOptions, run bool, err error) {
 	setupFailure, setupFailed, err := st.Store.SetupFailure(ctx, wtID)
 	if err != nil {
@@ -1032,26 +1031,26 @@ func watchPrepareOptions(
 		_ = st.Store.WriteEvent(ctx, store.LevelWarn, store.EvtWatchSkip,
 			"watch re-prepare skipped: the last finalize failed before it prepared the databases, "+
 				"so they stay as it left them until `treeman worktree finalize` succeeds",
-			repoID, wtID, "", 0, map[string]string{"db_idx": strconv.Itoa(dbIdx), "failure": setupFailure.Message})
+			repoID, wtID, "", 0, map[string]string{"store": storeID, "failure": setupFailure.Message})
 		return prepare.RunOptions{}, false, nil
 	}
 	prior, err := st.Store.LatestWorktreeStateEvent(ctx, wtID)
 	if err != nil {
 		return prepare.RunOptions{}, false, err
 	}
-	return watchRunOptions(prior, dbIdx, dbCount, st.finalizeRunOptions(wtRoot)), true, nil
+	return watchRunOptions(prior, storeID, st.finalizeRunOptions(wtRoot)), true, nil
 }
 
 // FinalizeWorktreeForWatch is the watcher-driven re-prepare path.
-// Called when a file matching one of the owning database's
+// Called when a file matching one of the owning store's
 // `inputs:` globs changes. Re-applies patches (cheap, idempotent)
-// and re-runs prepare scoped to the matched database while the
-// worktree is ready, every database otherwise. The cache-
+// and re-runs prepare scoped to the matched store while the
+// worktree is ready, every store otherwise. The cache-
 // hit / cold-build decision is derived purely from the input hash
 // fingerprint — no force-rebuild override.
 //
-// `dbIdx == -1` means the matched glob was top-level / applies to
-// every database; in that case every DB re-prepares.
+// An empty storeID, or one the reloaded config no longer declares,
+// re-prepares every store.
 //
 // Setup hooks are NOT re-run by this path — they're for
 // initial worktree setup, not edit-driven re-prep. Use the regular
@@ -1062,7 +1061,7 @@ func FinalizeWorktreeForWatch(
 	ctx context.Context,
 	st *State,
 	repoPath, worktreePath string,
-	dbIdx int,
+	storeID string,
 	inheritedEnv map[string]string,
 ) error {
 	setUp, err := st.Store.WorktreeAtPathSetUp(ctx, repoPath, worktreePath)
@@ -1070,17 +1069,17 @@ func FinalizeWorktreeForWatch(
 		return err
 	}
 	if !setUp {
-		slog.Info("watch re-prepare skipped: the worktree is dormant", "wt", worktreePath, "db_idx", dbIdx)
+		slog.Info("watch re-prepare skipped: the worktree is dormant", "wt", worktreePath, "store", storeID)
 		return nil
 	}
-	return rePrepareForWatch(ctx, st, repoPath, worktreePath, dbIdx, inheritedEnv)
+	return rePrepareForWatch(ctx, st, repoPath, worktreePath, storeID, inheritedEnv)
 }
 
 func rePrepareForWatch(
 	ctx context.Context,
 	st *State,
 	repoPath, worktreePath string,
-	dbIdx int,
+	storeID string,
 	inheritedEnv map[string]string,
 ) (err error) {
 	repoRoot := repoPath
@@ -1114,12 +1113,12 @@ func rePrepareForWatch(
 	ctx = gitcmd.WithPath(ctx, inheritedEnv["PATH"])
 	claimed := st.MarkFinalizeInFlightOrQueue(wtRoot, cancel, WatchRerun{
 		RepoPath: repoRoot,
-		DBIndex:  dbIdx,
+		Store:    storeID,
 		Env:      inheritedEnv,
 		RunID:    runid.From(ctx),
 	})
 	if !claimed {
-		slog.Info("watch re-prepare queued behind in-flight finalize", "wt", wtRoot, "db_idx", dbIdx)
+		slog.Info("watch re-prepare queued behind in-flight finalize", "wt", wtRoot, "store", storeID)
 	}
 	release, err = beginFinalize(ctx, st, wtRoot, claimed, scopeSetup)
 	if release == nil {
@@ -1176,13 +1175,16 @@ func rePrepareForWatch(
 		applyFinalizePatches(ctx, st, &cfg, wtRoot, sl, repoID, wtID)
 	}
 
-	if len(cfg.Databases) == 0 {
+	if len(cfg.Stores) == 0 {
 		return nil
 	}
 	if ctx.Err() != nil {
 		return unlessCancelled(ctx, ctx.Err())
 	}
-	opts, run, err := watchPrepareOptions(ctx, st, wtRoot, repoID, wtID, dbIdx, len(cfg.Databases))
+	if _, declared := cfg.Stores[storeID]; !declared {
+		storeID = ""
+	}
+	opts, run, err := watchPrepareOptions(ctx, st, wtRoot, repoID, wtID, storeID)
 	if !run {
 		return err
 	}
@@ -1441,7 +1443,7 @@ func runTeardownBeforeRemoval(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(cfg.Databases) > 0 {
+	if len(cfg.Stores) > 0 {
 		if err := teardownDatabasesWithHeartbeat(ctx, cfg, row.Slug, req.repoID, row.ID, st.Store, st.cloneSlots); err != nil {
 			slog.Warn("teardown DB drop", "wt", req.wtRoot, "err", err)
 		}

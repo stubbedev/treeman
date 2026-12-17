@@ -8,9 +8,9 @@ import (
 )
 
 // TestIncludeMergesFragment pins the #78 acceptance criteria: a repo
-// config with `include: [shared/dbs.yaml]` loads IDENTICAL databases
-// to an inlined copy, the including file's own keys win over the
-// fragment, includes merge before the file's keys, and a cycle errors
+// config with `include: [shared/dbs.yaml]` loads IDENTICAL stores
+// to an inlined copy, the including file's own store of the same id
+// wins over the fragment's while other ids add to it, includes merge before the file's keys, and a cycle errors
 // instead of looping.
 func TestIncludeMergesFragment(t *testing.T) {
 	dir := t.TempDir()
@@ -25,10 +25,11 @@ func TestIncludeMergesFragment(t *testing.T) {
 		}
 	}
 
-	frag := `databases:
-  - engine: mysql
-    name_template: fleet_{slug}
-    branch_scoped: true
+	frag := `stores:
+  app:
+    engine: mysql
+    name: fleet_{slug}
+    per: branch
 `
 	write("shared/dbs.yaml", frag)
 
@@ -38,28 +39,35 @@ func TestIncludeMergesFragment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadLayered with include: %v", err)
 	}
-	if len(included.Databases) != 1 || included.Databases[0].NameTemplate != "fleet_{slug}" {
-		t.Fatalf("included databases = %+v, want the fragment's entry", included.Databases)
+	if len(included.Stores) != 1 || included.Stores["app"].Name != "fleet_{slug}" {
+		t.Fatalf("included stores = %+v, want the fragment's store", included.Stores)
 	}
 
-	// Inlined form must produce the identical databases slice.
+	// Inlined form must produce the identical stores.
 	write(".treeman.yaml", frag)
 	inlined, err := LoadLayered(dir)
 	if err != nil {
 		t.Fatalf("LoadLayered inlined: %v", err)
 	}
-	if !reflect.DeepEqual(included.Databases, inlined.Databases) {
-		t.Errorf("included != inlined:\n%+v\n%+v", included.Databases, inlined.Databases)
+	if !reflect.DeepEqual(included.Stores, inlined.Stores) {
+		t.Errorf("included != inlined:\n%+v\n%+v", included.Stores, inlined.Stores)
 	}
 
-	// The including file's own keys override the fragment.
-	write(".treeman.yaml", "include: [shared/dbs.yaml]\ndatabases:\n  - engine: postgres\n    name_template: override_{slug}\n")
+	// The including file's own store replaces the fragment's store of
+	// the same id; a store under another id is added beside it.
+	write(
+		".treeman.yaml",
+		"include: [shared/dbs.yaml]\nstores:\n  app:\n    engine: postgres\n    name: override_{slug}\n  cache:\n    engine: redis\n    name: cache_{slug}\n",
+	)
 	overridden, err := LoadLayered(dir)
 	if err != nil {
 		t.Fatalf("LoadLayered override: %v", err)
 	}
-	if len(overridden.Databases) != 1 || overridden.Databases[0].Engine != "postgres" {
-		t.Errorf("including file should override the fragment, got %+v", overridden.Databases)
+	if got := overridden.Stores["app"]; got.Engine != "postgres" || got.Name != "override_{slug}" || got.Per != PerWorktree {
+		t.Errorf("including file should replace the fragment's app store, got %+v", got)
+	}
+	if got := overridden.StoreIDs(); !reflect.DeepEqual(got, []string{"app", "cache"}) {
+		t.Errorf("store ids = %v, want [app cache]", got)
 	}
 }
 

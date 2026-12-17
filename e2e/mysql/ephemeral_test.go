@@ -33,10 +33,11 @@ func buildEphemeralConfig() *config.Config {
 				Host: "127.0.0.1", Port: 3306, User: "root", Password: "rootpw", Container: "treeman-e2e-mysql",
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "treeman_eph_{slug}",
-			Dump:         config.DumpList{{Path: "fixtures/seed.sql"}},
+		Ports: map[string]config.PortSpec{"mysql_test": {Range: config.PortRange{Min: 24000, Max: 24099}}},
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "treeman_eph_{slug}",
+			Dump:   config.DumpList{{Path: "fixtures/seed.sql"}},
 			Migrate: &config.Step{
 				Run: "./fixtures/migrate_tcp.sh",
 				Env: map[string]string{
@@ -44,29 +45,30 @@ func buildEphemeralConfig() *config.Config {
 				},
 			},
 			Inputs: []config.Input{{Glob: "fixtures/migrations/*.sql", Label: "migrations"}},
-			TestClones: &config.TestClonesSpec{
-				Clones:       config.ClonesSetting{Fixed: 2},
-				NameTemplate: "treeman_eph_{slug}_test_{n}",
+			Workers: &config.WorkersSpec{
+				Count: config.ClonesSetting{Fixed: 2},
+				Name:  config.DefaultWorkersName,
 			},
-			EphemeralServer: true,
+			Server: config.ServerPrivate,
+			Port:   "mysql_test",
 		}},
 	}
 }
 
 type servedCollector struct {
 	mu     sync.Mutex
-	served map[int]store.EphemeralServer
+	served map[string]store.EphemeralServer
 }
 
-func (c *servedCollector) add(dbIdx int, srv store.EphemeralServer) {
+func (c *servedCollector) add(storeID string, srv store.EphemeralServer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.served[dbIdx] = srv
+	c.served[storeID] = srv
 }
 
 func prepareEphemeral(t *testing.T, env *harness.Env, cfg *config.Config) (store.EphemeralServer, prepare.Outcome, time.Duration) {
 	t.Helper()
-	c := &servedCollector{served: map[int]store.EphemeralServer{}}
+	c := &servedCollector{served: map[string]store.EphemeralServer{}}
 	started := time.Now()
 	outs, err := prepare.RunFiltered(env.Ctx, cfg, env.WTPath, env.Slug, env.Store, env.RepoID, env.WTID, nil,
 		prepare.RunOptions{CatchUp: c.add})
@@ -74,9 +76,9 @@ func prepareEphemeral(t *testing.T, env *harness.Env, cfg *config.Config) (store
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	srv, ok := c.served[0]
+	srv, ok := c.served["mysql"]
 	if !ok {
-		t.Fatalf("prepare served databases[0] from the shared server; want an ephemeral server")
+		t.Fatalf("prepare served stores.mysql from the shared server; want an ephemeral server")
 	}
 	o := harness.AssertOutcome(t, outs, "mysql", false)
 	if o.EphemeralServer != srv.Container {
@@ -176,7 +178,7 @@ func TestEphemeralServerServesUntilTheSharedServerCatchesUp(t *testing.T) {
 	}
 
 	repatched := 0
-	if err := prepare.CatchUpEphemeral(env1.Ctx, cfg, env1.WTPath, env1.Slug, env1.Store, env1.RepoID, env1.WTID, 0,
+	if err := prepare.CatchUpEphemeral(env1.Ctx, cfg, env1.WTPath, env1.Slug, env1.Store, env1.RepoID, env1.WTID, "mysql",
 		srv1, nil, prepare.RunOptions{}, func(context.Context) { repatched++ }); err != nil {
 		t.Fatalf("catch up: %v", err)
 	}

@@ -1,13 +1,14 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 )
 
-func rerunIndexes(rs []WatchRerun) []int {
-	out := make([]int, len(rs))
+func rerunStores(rs []WatchRerun) []string {
+	out := make([]string, len(rs))
 	for i, r := range rs {
-		out[i] = r.DBIndex
+		out[i] = r.Store
 	}
 	return out
 }
@@ -16,7 +17,7 @@ func TestWatchRerunQueuesOnlyBehindInFlightFinalize(t *testing.T) {
 	st, cleanup := setup(t)
 	defer cleanup()
 
-	if !st.MarkFinalizeInFlightOrQueue("/wt", nil, WatchRerun{DBIndex: 0}) {
+	if !st.MarkFinalizeInFlightOrQueue("/wt", nil, WatchRerun{Store: "app"}) {
 		t.Fatal("free slot: want the watch run to claim it")
 	}
 	if got := st.UnmarkFinalizeInFlight("/wt"); len(got.Watch) != 0 || got.Head != nil {
@@ -32,20 +33,20 @@ func TestWatchRerunCoalescesPerDatabase(t *testing.T) {
 		t.Fatal("mark in-flight")
 	}
 	for _, r := range []WatchRerun{
-		{DBIndex: 1, RunID: "a"},
-		{DBIndex: 0, RunID: "b"},
-		{DBIndex: 1, RunID: "c"},
+		{Store: "testing", RunID: "a"},
+		{Store: "app", RunID: "b"},
+		{Store: "testing", RunID: "c"},
 	} {
 		if st.MarkFinalizeInFlightOrQueue("/wt", nil, r) {
 			t.Fatalf("busy slot claimed by %+v", r)
 		}
 	}
 	got := st.UnmarkFinalizeInFlight("/wt").Watch
-	if idx := rerunIndexes(got); len(idx) != 2 || idx[0] != 0 || idx[1] != 1 {
-		t.Fatalf("queued db indexes = %v, want [0 1]", idx)
+	if ids := rerunStores(got); !slices.Equal(ids, []string{"app", "testing"}) {
+		t.Fatalf("queued stores = %v, want [app testing]", ids)
 	}
 	if got[1].RunID != "c" {
-		t.Errorf("db 1 rerun = %+v, want the latest event (c)", got[1])
+		t.Errorf("testing rerun = %+v, want the latest event (c)", got[1])
 	}
 	if st.IsFinalizeInFlight("/wt") {
 		t.Error("unmark left the slot in flight")
@@ -59,11 +60,11 @@ func TestWatchRerunAllDatabasesAbsorbsPerDatabase(t *testing.T) {
 	if !st.MarkFinalizeInFlight("/wt", nil) {
 		t.Fatal("mark in-flight")
 	}
-	for _, idx := range []int{0, -1, 2} {
-		st.MarkFinalizeInFlightOrQueue("/wt", nil, WatchRerun{DBIndex: idx})
+	for _, id := range []string{"app", "", "testing"} {
+		st.MarkFinalizeInFlightOrQueue("/wt", nil, WatchRerun{Store: id})
 	}
-	if idx := rerunIndexes(st.UnmarkFinalizeInFlight("/wt").Watch); len(idx) != 1 || idx[0] != -1 {
-		t.Fatalf("queued db indexes = %v, want [-1]", idx)
+	if ids := rerunStores(st.UnmarkFinalizeInFlight("/wt").Watch); !slices.Equal(ids, []string{""}) {
+		t.Fatalf("queued stores = %q, want [\"\"] (every store)", ids)
 	}
 }
 
@@ -74,7 +75,7 @@ func TestHeadRerunQueuesLatestAndAbsorbsWatchReruns(t *testing.T) {
 	if !st.MarkFinalizeInFlight("/wt", nil) {
 		t.Fatal("mark in-flight")
 	}
-	st.MarkFinalizeInFlightOrQueue("/wt", nil, WatchRerun{DBIndex: 0})
+	st.MarkFinalizeInFlightOrQueue("/wt", nil, WatchRerun{Store: "app"})
 	for _, id := range []string{"merge-start", "merge-commit"} {
 		if st.MarkFinalizeInFlightOrQueueHead("/wt", nil, HeadRerun{RunID: id}) {
 			t.Fatalf("busy slot claimed by head rerun %s", id)

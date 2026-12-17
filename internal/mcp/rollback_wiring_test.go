@@ -62,7 +62,7 @@ func TestFwDetectSurfacesRollbackPreset(t *testing.T) {
 }
 
 // TestInitRepoScaffoldsRollback proves the MCP init_repo tool writes a
-// rollback block that binds to DatabaseConfig.Rollback — confirming the
+// rollback block that binds to StoreConfig.Rollback — confirming the
 // preset reaches the scaffolder through the MCP path, not just the unit
 // RenderTemplate path.
 func TestInitRepoScaffoldsRollback(t *testing.T) {
@@ -84,10 +84,11 @@ func TestInitRepoScaffoldsRollback(t *testing.T) {
 	if err := yaml.Unmarshal(body, &cfg); err != nil {
 		t.Fatalf("scaffolded config does not load: %v\n%s", err, body)
 	}
-	if len(cfg.Databases) == 0 || cfg.Databases[0].Rollback == nil {
-		t.Fatalf("init_repo scaffold missing databases[0].rollback\n%s", body)
+	mysql, ok := cfg.Stores["mysql"]
+	if !ok || mysql.Rollback == nil {
+		t.Fatalf("init_repo scaffold missing stores.mysql.rollback\n%s", body)
 	}
-	if !strings.Contains(cfg.Databases[0].Rollback.Run, "TREEMAN_ROLLBACK_STEPS") {
-		t.Errorf("scaffolded rollback.run = %q", cfg.Databases[0].Rollback.Run)
+	if !strings.Contains(mysql.Rollback.Run, "TREEMAN_ROLLBACK_STEPS") {
+		t.Errorf("scaffolded rollback.run = %q", mysql.Rollback.Run)
 	}
 }

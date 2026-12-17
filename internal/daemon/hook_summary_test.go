@@ -45,7 +45,7 @@ func TestPipelineContinueOnError(t *testing.T) {
 				required = "exit 9"
 			}
 			cfg := config.Config{
-				Databases: []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "db_{slug}"}},
+				Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "db_{slug}"}},
 				Hooks: config.HooksConfig{
 					OnCreateBeforeEngines: []config.Action{
 						{Run: []string{"echo invalid-lockfile >&2; exit 7"}, ContinueOnError: tc.optional},

@@ -16,14 +16,28 @@ import (
 // doctor` report through this table.
 var removedKeys = map[string]string{
 	"hooks.on-create-before-engines": "renamed to hooks.create-before-engines",
-	"paratest":                       "renamed to databases[].test_clones",
+	"paratest":                       "renamed to stores.<id>.workers",
 	"env_scoping":                    "renamed to env_sources",
-	"migrations":                     "replaced by databases[].inputs",
-	"databases[].watch":              "replaced by databases[].inputs",
+	"migrations":                     "replaced by stores.<id>.inputs",
 	"hooks.*[].background":           "removed: hooks are always async",
 	"hooks.*[].steps":                "replaced by run: with a list of strings",
 	"hooks.*[].in_container":         "renamed to container",
 	"hooks.*[].engine":               "renamed to container_engine",
+	"databases":                      reworked("stores, a map keyed by store id"),
+	"main_worktree.databases":        reworked("stores.<id>.main"),
+	"stores.*.name_template":         reworked("stores.<id>.name"),
+	"stores.*.key_prefix":            reworked("stores.<id>.name"),
+	"stores.*.branch_scoped":         reworked("stores.<id>.per: branch"),
+	"stores.*.test_clones":           reworked("stores.<id>.workers"),
+	"stores.*.ephemeral_server":      reworked("stores.<id>.server: private"),
+	"stores.*.watch":                 "replaced by stores.<id>.inputs",
+	"stores.*.workers.clones":        "renamed to stores.<id>.workers.count",
+	"stores.*.workers.name_template": "renamed to stores.<id>.workers.name",
+}
+
+// reworked is the hint of a key the config rework (#274) replaced.
+func reworked(replacement string) string {
+	return "replaced by " + replacement
 }
 
 // removedKeyHint returns what replaced the key at generic path p, or ""
@@ -99,8 +113,8 @@ func (e *UnknownKeysError) Error() string {
 }
 
 // keyPath locates a node twice: concretely for the message
-// (`databases[2].inputs[0]`) and generically for the removedKeys lookup
-// (`databases[].inputs[]`).
+// (`patches[2].set`) and generically for the removedKeys lookup
+// (`patches[].set`).
 type keyPath struct {
 	concrete string
 	generic  string

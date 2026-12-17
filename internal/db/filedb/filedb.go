@@ -182,7 +182,7 @@ func EngineVersion(ctx context.Context, path string) (string, error) {
 	return v, nil
 }
 
-// SourcePath joins a rendered name_template onto the family's base
+// SourcePath joins a rendered store name onto the family's base
 // directory — connections.sqlite.base_dir when set (absolute), else
 // the worktree root — and refuses paths that escape it. Both prepare
 // and teardown resolve the same rendered name through this, so the

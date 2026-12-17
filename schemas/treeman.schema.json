@@ -85,26 +85,8 @@
         "always",
         "append-only"
       ],
-      "description": "`always` (default): copy the active namespace on every branch switch and teardown unless the engine proves it unwritten. `append-only`: the app never updates a document in place, so MongoDB may skip the copy when no collection's document count or newest `_id` moved. branch_scoped MongoDB only.",
+      "description": "`always` (default): copy the active namespace on every branch switch and teardown unless the engine proves it unwritten. `append-only`: the app never updates a document in place, so MongoDB may skip the copy when no collection's document count or newest `_id` moved. `per: branch` MongoDB only.",
       "default": "always"
-    },
-    "ClonesSetting": {
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "auto"
-          ],
-          "description": "Detect the test framework and pre-warm one clone per CPU when it parallelizes per-worker (else 1)."
-        },
-        {
-          "type": "integer",
-          "maximum": 128,
-          "minimum": 0,
-          "description": "Explicit clone count. 0 disables pre-warming entirely."
-        }
-      ],
-      "description": "Number of test-clone databases to pre-warm. Either the literal string `auto` (treeman detects the test framework and uses the CPU count for per-worker runners) or a non-negative integer (0 disables pre-warming)."
     },
     "ConnectionsConfig": {
       "properties": {
@@ -136,10 +118,10 @@
                 }
               },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
+              "description": "Named connection blocks — a `stores.\u003cid\u003e.connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
-          "description": "MySQL / MariaDB / TiDB connection. Set when any `databases:`\nentry uses one of those engines. Treeman dials this server to\ncreate clones, dump templates."
+          "description": "MySQL / MariaDB / TiDB connection. Set when any `stores:`\nentry uses one of those engines. Treeman dials this server to\ncreate clones, dump templates."
         },
         "postgres": {
           "anyOf": [
@@ -167,10 +149,10 @@
                 }
               },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
+              "description": "Named connection blocks — a `stores.\u003cid\u003e.connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
-          "description": "PostgreSQL connection. Required when any `databases:` entry\nuses `engine: postgres` (or the `postgresql` alias)."
+          "description": "PostgreSQL connection. Required when any `stores:` entry\nuses `engine: postgres` (or the `postgresql` alias)."
         },
         "mongodb": {
           "anyOf": [
@@ -195,7 +177,7 @@
                 }
               },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
+              "description": "Named connection blocks — a `stores.\u003cid\u003e.connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "MongoDB connection. URI form (`mongodb://...`); host/port get\nrewritten at dial time when a `container` ref is set."
@@ -225,7 +207,7 @@
                 }
               },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
+              "description": "Named connection blocks — a `stores.\u003cid\u003e.connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "Redis connection. URL form (`redis://...`); ContainerRef\nsemantics match MongoDB."
@@ -253,7 +235,7 @@
                 }
               },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
+              "description": "Named connection blocks — a `stores.\u003cid\u003e.connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
           "description": "Elasticsearch / OpenSearch connection. HTTP URL form."
@@ -284,10 +266,10 @@
                 }
               },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
+              "description": "Named connection blocks — a `stores.\u003cid\u003e.connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
-          "description": "S3-compatible object storage connection (AWS S3, MinIO, RustFS,\nGarage, Ceph RGW, Backblaze B2, Cloudflare R2, ...). Required when any\n`databases:` entry uses `engine: s3`. One connection serves many\nper-worktree buckets named via the entry's `key_prefix`."
+          "description": "S3-compatible object storage connection (AWS S3, MinIO, RustFS,\nGarage, Ceph RGW, Backblaze B2, Cloudflare R2, ...). Required when any\n`stores:` entry uses `engine: s3`. One connection serves many\nper-worktree buckets named via the entry's `name`."
         },
         "sqlite": {
           "anyOf": [
@@ -306,10 +288,10 @@
                 }
               },
               "type": "object",
-              "description": "Named connection blocks — a `databases[].connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
+              "description": "Named connection blocks — a `stores.\u003cid\u003e.connection` selector picks one. A mapping that sets any connection field is the single block, so no block may be named after one."
             }
           ],
-          "description": "File-backed engines (sqlite / duckdb). Entirely optional — files\nneed no server, so the family works with no connections block at\nall. `base_dir` relocates the per-worktree database files (and\ntheir cached templates) outside the worktree; by default each\nfile lives at its rendered `name_template` path inside the\nworktree."
+          "description": "File-backed engines (sqlite / duckdb). Entirely optional — files\nneed no server, so the family works with no connections block at\nall. `base_dir` relocates the per-worktree database files (and\ntheir cached templates) outside the worktree; by default each\nfile lives at its rendered `name` path inside the\nworktree."
         }
       },
       "additionalProperties": false,
@@ -330,7 +312,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Glob patterns for the directories holding migration files.\nCarried on the detection Spec reported by `treeman frameworks\ndetect` / `treeman doctor`; `treeman init` combines each with\n`file_pattern` into a scaffolded `databases[].inputs[]` entry."
+          "description": "Glob patterns for the directories holding migration files.\nCarried on the detection Spec reported by `treeman frameworks\ndetect` / `treeman doctor`; `treeman init` combines each with\n`file_pattern` into a scaffolded `stores.\u003cid\u003e.inputs[]` entry."
         },
         "file_pattern": {
           "type": "string",
@@ -341,26 +323,26 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Lockfiles (e.g. `requirements.txt`, `pyproject.toml`,\n`composer.lock`) carried on the detection Spec. `treeman init`\nscaffolds each as a `kind: lockfile` entry under\n`databases[].inputs[]`, which folds it into the snapshot hash."
+          "description": "Lockfiles (e.g. `requirements.txt`, `pyproject.toml`,\n`composer.lock`) carried on the detection Spec. `treeman init`\nscaffolds each as a `kind: lockfile` entry under\n`stores.\u003cid\u003e.inputs[]`, which folds it into the snapshot hash."
         },
         "engine_hint": {
           "type": "string",
-          "description": "Optional hint about the database engine this framework\ntargets — `mysql`, `postgres`, etc. `treeman init` scaffolds a\n`databases[]` entry for this engine."
+          "description": "Optional hint about the database engine this framework\ntargets — `mysql`, `postgres`, etc. `treeman init` scaffolds a\n`stores:` entry for this engine."
         },
         "migrate_run": {
           "type": "string",
-          "description": "MigrateRun is the shell command `treeman init` writes into the\nscaffolded `databases[].migrate.run` field (e.g. `php artisan\nmigrate --force`). Declaring it lets an unlisted framework get a\nrunnable migrate block instead of a hand-written one (#74)."
+          "description": "MigrateRun is the shell command `treeman init` writes into the\nscaffolded `stores.\u003cid\u003e.migrate.run` field (e.g. `php artisan\nmigrate --force`). Declaring it lets an unlisted framework get a\nrunnable migrate block instead of a hand-written one (#74)."
         },
         "migrate_env": {
           "additionalProperties": {
             "type": "string"
           },
           "type": "object",
-          "description": "MigrateEnv is the env-var override map `treeman init` writes into\n`databases[].migrate.env`. Each value may use the `{target_db}`\nplaceholder so the runtime substitutes the per-run template DB."
+          "description": "MigrateEnv is the env-var override map `treeman init` writes into\n`stores.\u003cid\u003e.migrate.env`. Each value may use the `{target_db}`\nplaceholder so the runtime substitutes the per-run template DB."
         },
         "rollback_run": {
           "type": "string",
-          "description": "RollbackRun is the shell command `treeman init` writes into the\noptional `databases[].rollback.run` field. Treeman injects the\nstep count via the TREEMAN_ROLLBACK_STEPS env var, so the command\nreferences it directly."
+          "description": "RollbackRun is the shell command `treeman init` writes into the\noptional `stores.\u003cid\u003e.rollback.run` field. Treeman injects the\nstep count via the TREEMAN_ROLLBACK_STEPS env var, so the command\nreferences it directly."
         },
         "rollback_env": {
           "additionalProperties": {
@@ -377,7 +359,7 @@
         "migration_dirs",
         "file_pattern"
       ],
-      "description": "CustomFramework — `frameworks:` entry, lets users declare\nmigration frameworks treeman doesn't know about natively. Added to\nthe detector registry (via RegistryFor) consulted by `treeman\nframeworks detect`, `treeman doctor`, the MCP `fw_detect` tool and\nthe `treeman init` scaffold; init reads the entries from the global\nconfig, since the repo config does not exist yet when it scaffolds.\nAt runtime treeman watches `databases[].inputs[]` directly."
+      "description": "CustomFramework — `frameworks:` entry, lets users declare\nmigration frameworks treeman doesn't know about natively. Added to\nthe detector registry (via RegistryFor) consulted by `treeman\nframeworks detect`, `treeman doctor`, the MCP `fw_detect` tool and\nthe `treeman init` scaffold; init reads the entries from the global\nconfig, since the repo config does not exist yet when it scaffolds.\nAt runtime treeman watches `stores.\u003cid\u003e.inputs[]` directly."
     },
     "DaemonConfig": {
       "properties": {
@@ -393,123 +375,6 @@
       "additionalProperties": false,
       "type": "object",
       "description": "DaemonConfig — `daemon:` block. `log_level` and `lifecycle_slots`\nare user-tunable; the socket path and event-log location are derived from\n$XDG_RUNTIME_DIR / $XDG_STATE_HOME respectively and are not\nconfigurable through YAML (one source of truth — the runtime\ndirs the OS already manages)."
-    },
-    "DatabaseConfig": {
-      "properties": {
-        "engine": {
-          "type": "string",
-          "enum": [
-            "mysql",
-            "mariadb",
-            "tidb",
-            "postgres",
-            "postgresql",
-            "mongodb",
-            "redis",
-            "valkey",
-            "dragonfly",
-            "elasticsearch",
-            "opensearch",
-            "s3",
-            "sqlite",
-            "duckdb"
-          ],
-          "description": "Engine discriminator. Gates which connection block is dialed\nand which sub-fields (dump, migrations, namespaces) are valid.\n`postgresql` is an alias for `postgres`; `opensearch` is an\nalias for `elasticsearch`; `valkey` and `dragonfly` are aliases\nfor `redis` (same wire protocol, same key-prefix scoping).\nThe rendered schema's enum is injected from engine.Known by\nschema.Reflect, so the alias list lives in exactly one place."
-        },
-        "connection": {
-          "type": "string",
-          "description": "Connection selects a named block from `connections.\u003cfamily\u003e`\n(see ConnectionsConfig's named-blocks docs). Omitted means the\nsingular block — valid when the family declares one. Required\nwhen the family declares ONLY named blocks, and always an error\nwhen it names a block that doesn't exist. Two entries on one\nfamily with different `connection:` values prepare on different\nservers (monorepo services, app+reporting splits)."
-        },
-        "name_template": {
-          "type": "string",
-          "description": "Template for the per-worktree database/index name. Supports\n`{slug}`, `{slug_dash}`, `{slug_redis_queue}`, `{slug_redis_cache}`\n(see the `template` package for definitions). Example:\n`app_{slug}` → `app_feature-x`. Required for engines that\nscope by database name (MySQL, Postgres, Mongo). Validated at\nconfig-load time — typos fail loud."
-        },
-        "dump": {
-          "$ref": "#/$defs/DumpList",
-          "description": "Source dump(s) used to seed the source DB before migrate/seed\nrun. Each path is relative to the repo root. Treeman hashes\nevery dump into the snapshot key, so changes invalidate the\ncache. Three shapes:\n\n  dump: seed.sql                       # bare string\n  dump: { path: seed.sql, optional: true }  # mapping\n  dump:                                # sequence\n    - base.sql\n    - { path: extras.sql, optional: true }\n\nSequence entries load in declared ORDER, so a base schema dump\nfollowed by per-feature patches is supported without splicing\nthem into one file. Order matters for the fingerprint too —\nreordering reproducible dumps is a content change."
-        },
-        "migrate": {
-          "$ref": "#/$defs/Step",
-          "description": "Migrate is the shell command that brings a freshly-loaded\nsource DB up to the current schema. Required when any input\nglob matches migration files; optional otherwise (e.g. a DB\nthat's purely seed-driven)."
-        },
-        "rollback": {
-          "$ref": "#/$defs/Step",
-          "description": "Rollback is the OPTIONAL shell command that unwinds the most\nrecently applied migrations, used to keep templates correct when\nan *already-applied* migration's content is edited. Treeman runs\nit against a clone of the prior template, then re-runs Migrate\nforward — the only path that re-applies an edit to a migration\nwhose ledger row is baked into the source dump.\n\nTreeman injects the number of migrations to unwind as the env var\nTREEMAN_ROLLBACK_STEPS; reference it in Run, e.g.\n  rollback: { run: \"php artisan migrate:rollback --step=$TREEMAN_ROLLBACK_STEPS\" }\n(Run is passed verbatim to `sh -c`; only Env values are\n`{placeholder}`-rendered, so use the shell env var, not a brace\nplaceholder.)\n\nWARNING: rollback runs the migration's CURRENT down() — the edited\nfile on disk — not the original down() that matched the applied\nschema. For edits that change down(), or for lossy/irreversible\ndown()s, this can produce a wrong or failing schema. Treeman\nhard-falls-back to a full cold rebuild on ANY rollback or migrate\nerror, so a broken down() degrades to \"slow but correct\", never\n\"fast but wrong\"-at-the-engine — but a down() that *succeeds* while\nnot faithfully inverting up() is the user's responsibility. A prior\ntemplate built from a source ahead of the branch (migrations the\nbranch does not contain) or holding a migration file the branch\nremoved is never chosen — the branch has no down() for it and\nstep-based CLIs skip it silently, baking the schema change into the\ntemplate — so those divergences always cold-rebuild.\n\nMigrations present only on the branch (e.g. earlier-dated files\nmerged in from another branch) are never unwound: they are\npending, so the prior template is restored and Migrate applies\nthem forward without running Rollback. They then run after\nlater-dated migrations that are already applied, unlike a cold\nbuild, which applies everything in date order. Treeman records\nwhich migrate run applied each file, because Laravel unwinds the\nnewest run first while Rails, Ecto and golang-migrate unwind by\ndate; TREEMAN_ROLLBACK_STEPS is widened until both orders unwind\nthe same migrations. Leave this unset to disable the rollback path\nentirely (cold rebuild only)."
-        },
-        "seed": {
-          "$ref": "#/$defs/Step",
-          "description": "Seed is the shell command that populates non-migration data\n(fixtures, ES mappings, Redis warm-cache keys, etc.). Runs\nAFTER dump-load + migrate as the final cold-build step,\nbefore treeman snapshots the populated state into the\ntemplate DB."
-        },
-        "inputs": {
-          "items": {
-            "$ref": "#/$defs/Input"
-          },
-          "type": "array",
-          "description": "Inputs declare every file that determines this database's\ntemplate state. Each entry:\n  1. Contributes a hash to the snapshot fingerprint (so any\n     change auto-invalidates the cached template).\n  2. Subscribes fsnotify in a set-up worktree so changes trigger\n     a re-prep; a dormant worktree does not watch its inputs.\n  3. Carries an optional `label:` that `hooks.file-change`\n     actions can match against.\n\nGlob patterns are repo-root-relative. Every matched file is\ncontent-hashed (BLAKE3); a content, add, or remove moves the\nfingerprint.\n\nCache-hit vs cold-build is derived purely from the input\nhashes — there's no separate `on: rebuild` knob. If you want\nto force a rebuild, change an input."
-        },
-        "test_clones": {
-          "$ref": "#/$defs/TestClonesSpec",
-          "description": "Test-clone fanout: how many parallel database clones to\npre-warm for paratest/pytest-xdist/Jest workers/etc."
-        },
-        "key_prefix": {
-          "type": "string",
-          "description": "KeyPrefix scopes every key/index a worktree creates under a\nper-worktree prefix. Used by engines that don't scope by\ndatabase name — Redis (key prefix in DB 0) and Elasticsearch\n/ OpenSearch (index-name prefix). Example: `{slug}:` →\n`feature-x:`. The app must honour the prefix — Laravel's\n`CACHE_PREFIX`, Rails `Rails.cache.options[:namespace]`,\nioredis `keyPrefix`, etc.\n\nSupports the same placeholders as `name_template`: `{slug}`,\n`{slug_dash}`, `{slug_redis_queue}`, `{slug_redis_cache}`.\nValidated at config-load time."
-        },
-        "fanout": {
-          "type": "integer",
-          "maximum": 64,
-          "minimum": 0,
-          "description": "Outer concurrency cap for clone restore + DropMatching.\nDefaults to the per-engine safe value from internal/prepare.\nRange 0–64. Raise only if the server is provisioned\n(max_connections, PG pg_database lock contention, etc.)."
-        },
-        "prewarm": {
-          "type": "integer",
-          "maximum": 16,
-          "minimum": 0,
-          "description": "Prewarm keeps N spare clones pre-restored from this database's\ncached template (MySQL and Postgres; rejected at config load for\nother engines). A cache-hit prepare claims a spare instead of\ncopying the template per restore: Postgres renames the spare\ndatabase over the target (`ALTER DATABASE … RENAME`), MySQL moves\nthe spare's tables into the target with one `RENAME TABLE` and\nreplays the template's views and triggers. Both are metadata-only\nand independent of data size. A claim consumes its spare; a\ndetached replenisher then tops the pool back up. Spares are\nnamed `\u003ctemplate\u003e_spare\u003cn\u003e`, survive worktree teardown (they\nbelong to the template cache, not a worktree), and are dropped\nwith their template on snapshot eviction. Range 0–16; default\n0 (off). Mutually exclusive with `branch_scoped`."
-        },
-        "physical_clone_min_bytes": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "PhysicalCloneMinBytes is the MySQL-only source-size floor (in\nbytes) at or above which snapshots switch from the logical\nINSERT…SELECT loader to InnoDB transferable tablespaces. Below\nthe floor logical is faster (physical pays a fixed per-table\nFLUSH/copy/IMPORT cost that dominates for many-small-tables\nschemas); at or above it physical wins because tablespaces copy\nat disk speed instead of row speed. Raise it when physical\nclone's per-table overhead swamps a wide-and-tiny schema even at\nsize; lower it to take the disk-speed win earlier on a large\ndataset. Default 1073741824 (1 GiB). The TREEMAN_MYSQL_PHYSICAL_MIN_BYTES\nenv var overrides this key (config \u003c env) — e2e tests set it to 0\nto exercise the physical path on small fixtures; a value that is\nnot a non-negative integer fails every MySQL connect. Rejected at\nconfig load for non-MySQL engines so the knob never reads as\ndead config."
-        },
-        "ephemeral_server": {
-          "type": "boolean",
-          "description": "EphemeralServer serves this database's source and test clones\nfrom a private mysqld while the shared server is still building\nthem, so a new worktree or a migration change is usable in\nseconds. The private server boots on a reflink copy of a template\ndatadir built once per migration fingerprint; the daemon builds\nthe shared copies in the background, points the patches back at\nthe shared server and stops the private one once no client uses\nit. Patches reach the database through `{db:\u003ci\u003e}`,\n`{db_host:\u003ci\u003e}` and `{db_port:\u003ci\u003e}`; `migrate.env` / `seed.env`\nmust point at `{target_host}` / `{target_port}`. MySQL with\n`test_clones` and a container connection only."
-        },
-        "branch_scoped": {
-          "type": "boolean",
-          "description": "BranchScoped turns this database into a git-for-databases\nworking copy: the app always talks to one stable ACTIVE\nnamespace, while treeman keeps a DURABLE per-branch copy of its\ncontents and swaps them in/out as the branch changes. One flag,\nthe whole lifecycle — no per-feature sub-fields, no\nuser-configured durable names (treeman derives them internally).\n\nThe active namespace is fixed per checkout, so the app's\nconnection string (`.env`) is patched once and never churns:\n  - main worktree → the `main_worktree.databases[].name_template`\n    overlay (typically a bare, unprefixed name the repo-root app\n    already points at, e.g. `kontainer`).\n  - linked worktree → `name_template` (or `key_prefix` for\n    prefix-scoped engines) rendered against the worktree's\n    branch-independent slug, so switching branches inside the\n    worktree doesn't rename its DB.\n\nLifecycle, driven by HEAD changes + create/delete:\n  - create / first switch onto a branch → seed the active\n    namespace from the branch's own durable copy (resume) or,\n    failing that, from its parent branch's data (tracked\n    upstream, via the main overlay or a sibling worktree), or\n    `dump.path`, or empty.\n  - switch off a branch → capture the active namespace into that\n    branch's durable copy first (manual data changes live on).\n  - switch back → restore that durable copy. `treeman db reset`\n    drops the durable copy + re-seeds from the live parent.\n\nEngine-agnostic: name-scoped engines (MySQL, Postgres, MongoDB)\nswap whole databases; prefix-scoped engines (Redis,\nElasticsearch/OpenSearch) swap the key/index namespace under the\nrendered `key_prefix`. All five participate.\n\nMutually exclusive with `test_clones` / `fanout`: a branch_scoped\ndatabase is a stateful per-branch snapshot the app mutates in\nplace, not a reproducible source for throwaway parallel-test\nclones. Config-load rejects the combination.\n\nPostgres caveats (both stem from `CREATE DATABASE … TEMPLATE`,\nwhich needs exclusive access to its source):\n  - Capturing a branch on a switch briefly force-disconnects every\n    session on the active database (the swap fences it and\n    terminates backends), so the app momentarily loses its DB\n    connections and must reconnect. Expected; not data loss.\n  - Seeding a branch from its parent branch's LIVE database fails\n    while other sessions are connected to the parent (treeman does\n    NOT force-terminate another worktree's connections). Close\n    those connections, or set `dump.path` to seed from the dump.\nMySQL/MongoDB copy logically and have neither constraint."
-        },
-        "capture": {
-          "$ref": "#/$defs/CaptureMode",
-          "description": "Capture decides when a branch_scoped database's switch or teardown\nmay skip copying the active namespace into the branch's durable\ncopy. `always` (default) copies unless the engine proves nothing\nwas written. `append-only` declares that the app only inserts and\ndeletes documents and never updates one in place, which lets\nMongoDB prove \"nothing written\" from each collection's document\ncount and newest `_id`. Only valid on a branch_scoped MongoDB\ndatabase: the other engines either expose a sound write signal\nwithout it or have none it could enable."
-        }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "engine"
-      ],
-      "description": "DatabaseConfig — one `databases:` entry. The `engine` discriminator\ngates which sub-fields are valid.\n\n`Fanout` is the optional override for the outer concurrency cap\nduring clone restore + DropMatching. Leave unset (omitempty / 0)\nto use the safe per-engine default from internal/prepare. Raise\nonly if the server is provisioned for it (max_connections raised,\nPG pg_database lock contention acceptable, etc.). On MySQL and\nPostgres the daemon also holds the restores of every worktree on one\nserver to that cap together, so concurrent creates queue instead of\nmultiplying it."
-    },
-    "DatabaseOverlay": {
-      "properties": {
-        "name_template": {
-          "type": "string"
-        },
-        "key_prefix": {
-          "type": "string"
-        },
-        "test_clones": {
-          "$ref": "#/$defs/TestClonesSpec"
-        },
-        "fanout": {
-          "type": "integer"
-        }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "description": "DatabaseOverlay holds the subset of `DatabaseConfig` fields that\ncan be tweaked per-context (main wt vs linked wt). Engine + Dump\nare intentionally absent — changing engines per-context produces\nschema chaos, and main / linked worktrees should always share the\nsame seed dump for snapshot-cache coherence.\n\nField semantics:\n\n  - Strings: empty value means \"inherit\". Setting to a non-empty\n    value replaces the base template.\n  - TestClones: nil pointer means \"inherit\". A non-nil value\n    replaces the entire spec (Clones + NameTemplate).\n  - Fanout: nil pointer means \"inherit\". A non-nil value (including\n    0) replaces the base — necessary because uint32(0) is a valid\n    \"use per-engine default\" sentinel that's distinct from \"no\n    override\"."
     },
     "DumpList": {
       "oneOf": [
@@ -586,7 +451,7 @@
       },
       "additionalProperties": false,
       "type": "object",
-      "description": "DurablesConfig — `durables:` block. A branch_scoped durable is\ndropped as soon as its local branch is gone; this bounds the ones\nwhose branch lingers. Dropping one discards the branch's saved\ndatabase state: checking the branch out again re-seeds it from the\nparent branch, the base branch's durable or the dump, then migrates."
+      "description": "DurablesConfig — `durables:` block. A `per: branch` durable is\ndropped as soon as its local branch is gone; this bounds the ones\nwhose branch lingers. Dropping one discards the branch's saved\ndatabase state: checking the branch out again re-seeds it from the\nparent branch, the base branch's durable or the dump, then migrates."
     },
     "EsConn": {
       "oneOf": [
@@ -735,26 +600,26 @@
             "$ref": "#/$defs/Action"
           },
           "type": "array",
-          "description": "OnCheckout — actions fire when the HEAD watcher detects a\nbranch switch inside an existing worktree, once the finalize\nthat switch re-runs has completed: the branch_scoped\ncapture/restore is finished and create-after-engines has run."
+          "description": "OnCheckout — actions fire when the HEAD watcher detects a\nbranch switch inside an existing worktree, once the finalize\nthat switch re-runs has completed: the per-branch\ncapture/restore is finished and create-after-engines has run."
         },
         "reset-after-engines": {
           "items": {
             "$ref": "#/$defs/Action"
           },
           "type": "array",
-          "description": "OnResetAfterEngines — actions fire after `treeman db reset`\nhas re-seeded every reset branch_scoped namespace and\ncreate-after-engines has run."
+          "description": "OnResetAfterEngines — actions fire after `treeman db reset`\nhas re-seeded every reset per-branch namespace and\ncreate-after-engines has run."
         },
         "file-change": {
           "items": {
             "$ref": "#/$defs/FilteredAction"
           },
           "type": "array",
-          "description": "OnFileChange — actions fire when any `databases[].inputs[]`\nglob matches a filesystem event. Each action can optionally\n`match: \u003clabel\u003e` to fire only when the matched input entry\ncarries that label; actions without `match:` fire for every\ninput event (any engine, any label).\n\nThe subprocess receives extra env vars naming the trigger:\n  TREEMAN_WATCH_PATH   — absolute path that fired\n  TREEMAN_WATCH_LABEL  — the label on the matched watch entry (or \"\")\n  TREEMAN_WATCH_ENGINE — engine of the owning database (mysql, postgres, …)\n  TREEMAN_WATCH_DB_NAME — rendered name_template of the owning database"
+          "description": "OnFileChange — actions fire when any `stores.\u003cid\u003e.inputs[]`\nglob matches a filesystem event. Each action can optionally\n`match: \u003clabel\u003e` to fire only when the matched input entry\ncarries that label; actions without `match:` fire for every\ninput event (any engine, any label).\n\nThe subprocess receives extra env vars naming the trigger:\n  TREEMAN_WATCH_PATH   — absolute path that fired\n  TREEMAN_WATCH_LABEL  — the label on the matched watch entry (or \"\")\n  TREEMAN_WATCH_ENGINE — engine of the owning store (mysql, postgres, …)\n  TREEMAN_WATCH_DB_NAME — rendered name of the owning store"
         }
       },
       "additionalProperties": false,
       "type": "object",
-      "description": "HooksConfig — `hooks:` block. A flat set of trigger-keyed action\nlists. Each key's value is a list of Actions that fire when that\ntrigger happens. Actions in the same list run in parallel; the\ntrigger key itself encodes BOTH the lifecycle phase AND the timing\npoint, so there's no separate `when:` field anywhere.\n\nTriggers (all optional — omit any you don't need):\n\n  - create-before-engines — during `worktree create`, after patches +\n    bring-in (copies/links), BEFORE engine prepare. Standard\n    home of dependency installs (composer/yarn/pip) so migrate\n    can find vendor/. The engine databases do NOT exist yet in\n    this phase, so a hook that BOOTS THE APP and queries the DB\n    (e.g. a Laravel `composer install` whose post-autoload-dump\n    runs a framework command) fails with \"Unknown database\". Keep\n    DB-touching work in create-after-engines.\n  - create-after-engines — during `worktree create`, after engine\n    prepare. Use when actions need a populated database\n    (cache warming, seed verification).\n  - delete-before-engines — during `worktree delete`, BEFORE DB\n    drop. Graceful shutdown: drain queues, docker compose stop.\n  - delete-after-engines — during `worktree delete`, AFTER DB drop +\n    git worktree remove. External notifications (Slack, CDN\n    purge) that should announce only once the data is gone.\n    Both delete triggers undo setup, so the delete of a dormant\n    worktree (never set up) runs neither.\n  - checkout — fires when the HEAD watcher sees a branch\n    switch inside an existing worktree, as the last step of the\n    finalize that switch re-runs: after engine prepare has\n    finished the branch_scoped capture/restore and after\n    create-after-engines, so its actions see the new branch's\n    restored data. A switch made while a finalize runs fires it\n    once the queued re-run completes; a re-run that fails or is\n    deferred by a merge/rebase in progress does not fire it. A\n    failing checkout action is recorded but does not fail the\n    finalize.\n  - reset-after-engines — during `treeman db reset` (CLI and the\n    MCP db_reset tool), after every reset branch_scoped namespace\n    has been re-seeded and after create-after-engines. The\n    active namespace keeps its name across a reset, so this is\n    where caches keyed on the database name are flushed.\n  - file-change — fires when any `databases[].inputs[]` glob\n    matches a filesystem event. Each action can optionally\n    `match: \u003clabel\u003e` to filter by the input entry's label.\n\nDaemon execution is always non-blocking from the CLI's\nperspective — each list of actions dispatches in parallel."
+      "description": "HooksConfig — `hooks:` block. A flat set of trigger-keyed action\nlists. Each key's value is a list of Actions that fire when that\ntrigger happens. Actions in the same list run in parallel; the\ntrigger key itself encodes BOTH the lifecycle phase AND the timing\npoint, so there's no separate `when:` field anywhere.\n\nTriggers (all optional — omit any you don't need):\n\n  - create-before-engines — during `worktree create`, after patches +\n    bring-in (copies/links), BEFORE engine prepare. Standard\n    home of dependency installs (composer/yarn/pip) so migrate\n    can find vendor/. The engine databases do NOT exist yet in\n    this phase, so a hook that BOOTS THE APP and queries the DB\n    (e.g. a Laravel `composer install` whose post-autoload-dump\n    runs a framework command) fails with \"Unknown database\". Keep\n    DB-touching work in create-after-engines.\n  - create-after-engines — during `worktree create`, after engine\n    prepare. Use when actions need a populated database\n    (cache warming, seed verification).\n  - delete-before-engines — during `worktree delete`, BEFORE DB\n    drop. Graceful shutdown: drain queues, docker compose stop.\n  - delete-after-engines — during `worktree delete`, AFTER DB drop +\n    git worktree remove. External notifications (Slack, CDN\n    purge) that should announce only once the data is gone.\n    Both delete triggers undo setup, so the delete of a dormant\n    worktree (never set up) runs neither.\n  - checkout — fires when the HEAD watcher sees a branch\n    switch inside an existing worktree, as the last step of the\n    finalize that switch re-runs: after engine prepare has\n    finished the per-branch capture/restore and after\n    create-after-engines, so its actions see the new branch's\n    restored data. A switch made while a finalize runs fires it\n    once the queued re-run completes; a re-run that fails or is\n    deferred by a merge/rebase in progress does not fire it. A\n    failing checkout action is recorded but does not fail the\n    finalize.\n  - reset-after-engines — during `treeman db reset` (CLI and the\n    MCP db_reset tool), after every reset per-branch namespace\n    has been re-seeded and after create-after-engines. The\n    active namespace keeps its name across a reset, so this is\n    where caches keyed on the database name are flushed.\n  - file-change — fires when any `stores.\u003cid\u003e.inputs[]` glob\n    matches a filesystem event. Each action can optionally\n    `match: \u003clabel\u003e` to filter by the input entry's label.\n\nDaemon execution is always non-blocking from the CLI's\nperspective — each list of actions dispatches in parallel."
     },
     "Input": {
       "oneOf": [
@@ -808,13 +673,6 @@
         "enabled": {
           "type": "boolean",
           "description": "Enabled toggles main-wt enrollment for this repo. Default false\n— every existing install sees zero behaviour change until the\nflag is set. Once true, the daemon ensures a worktrees row with\nis_main=1 exists for the repo, spawns the per-wt HEAD + file\nwatchers against the repo root, and re-runs prepare on every\nbranch switch."
-        },
-        "databases": {
-          "items": {
-            "$ref": "#/$defs/DatabaseOverlay"
-          },
-          "type": "array",
-          "description": "Databases is a sparse, index-aligned overlay over `databases:`.\nEach entry's set fields replace the same field on the main-\nindexed database when finalize runs against the main worktree;\nunset fields inherit the top-level value. Linked worktrees are\nuntouched.\n\nCommon uses: a different `name_template` so the main wt's app\nDB lives at `app_dev_{slug}` while linked wts use `app_{slug}`;\ndisabling test-clone fanout in main (`test_clones.clones: 0`)\nbecause the main checkout doesn't run parallel test workers.\n\nOverlay length must be \u003c= len(databases). Entries beyond the\ndeclared count are a config error caught at load time."
         }
       },
       "additionalProperties": false,
@@ -1160,6 +1018,15 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "ServerMode": {
+      "type": "string",
+      "enum": [
+        "shared",
+        "private"
+      ],
+      "description": "`shared` (default): the configured connection's server. `private`: a private mysqld serves the store until the shared server has built it. MySQL with `workers`, `port` and a container connection only.",
+      "default": "shared"
+    },
     "SnapshotsConfig": {
       "properties": {
         "cap_per_repo": {
@@ -1191,7 +1058,7 @@
       "properties": {
         "base_dir": {
           "type": "string",
-          "description": "BaseDir is the directory per-worktree database files are placed\nin (the rendered `name_template` file name is joined onto it).\nEmpty means \"inside the worktree\", the default. Templates are\ncached as siblings of the rendered files, so keep the directory\non the same filesystem as the worktrees to get reflink\n(copy-on-write) clones."
+          "description": "BaseDir is the directory per-worktree database files are placed\nin (the rendered `name` file name is joined onto it).\nEmpty means \"inside the worktree\", the default. Templates are\ncached as siblings of the rendered files, so keep the directory\non the same filesystem as the worktrees to get reflink\n(copy-on-write) clones."
         }
       },
       "additionalProperties": false,
@@ -1286,25 +1153,170 @@
       "required": [
         "run"
       ],
-      "description": "Step is one user-declared shell command executed against a target\ndatabase. Used by both `databases[].migrate:` and\n`databases[].seed:` — the same shape, different lifecycle slots.\n\nThe framework's CLI reads its target DB from its own config — for\nmost stacks that's a connection string the user already keeps in\n`.env` (or wires up in `config/database.yml`, `data-source.ts`,\netc.). Treeman builds per-worktree template databases with names\nlike `myapp_template_feature-x` and needs to redirect the command\nat *that* DB, not the one the committed `.env` references. The\n`Env` map says which env-var names to override; values are\nrendered through the same `template` pass that produces the\nper-run DB name. The scaffold convention is to set `DB_NAME`\n(Laravel's preset uses the framework-native `DB_DATABASE`); the\nuser weaves `${DB_NAME}` into the relevant slot of their Run\ncommand (typically inside a DSN) or wires their config to read\nit. Supported substitutions:\n\n\t{target_db}         — resolved per-run database name / key prefix\n\t{slug}              — the slug value\n\t{slug_dash}         — slug with underscores → hyphens\n\t{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)\n\t{slug_redis_cache}  — slug-derived Redis cache DB index (same window)\n\t{db:\u003cindex\u003e}        — rendered name of `databases[\u003cindex\u003e]` in the\n\t                      current context (main-worktree overlay applied),\n\t                      for a step that also migrates a sibling engine\n\nUnknown keys fail loud at config-load time. Treeman also exports\n`TREEMAN_TARGET_DB` to the subprocess unconditionally as a safety\nnet for tooling that wants the resolved name without a custom env\nmapping."
+      "description": "Step is one user-declared shell command executed against a target\ndatabase. Used by both `stores.\u003cid\u003e.migrate:` and\n`stores.\u003cid\u003e.seed:` — the same shape, different lifecycle slots.\n\nThe framework's CLI reads its target DB from its own config — for\nmost stacks that's a connection string the user already keeps in\n`.env` (or wires up in `config/database.yml`, `data-source.ts`,\netc.). Treeman builds per-worktree template databases with names\nlike `myapp_template_feature-x` and needs to redirect the command\nat *that* DB, not the one the committed `.env` references. The\n`Env` map says which env-var names to override; values are\nrendered through the same `template` pass that produces the\nper-run DB name. The scaffold convention is to set `DB_NAME`\n(Laravel's preset uses the framework-native `DB_DATABASE`); the\nuser weaves `${DB_NAME}` into the relevant slot of their Run\ncommand (typically inside a DSN) or wires their config to read\nit. Supported substitutions:\n\n\t{target_db}         — resolved per-run database name / key prefix\n\t{slug}              — the slug value\n\t{slug_dash}         — slug with underscores → hyphens\n\t{slug_redis_queue}  — slug-derived Redis queue DB index (db_min..db_max, default 6..15)\n\t{slug_redis_cache}  — slug-derived Redis cache DB index (same window)\n\t{db:\u003cindex\u003e}        — rendered name of the \u003cindex\u003eth store (in\n\t                      StoreIDs order) in the current context,\n\t                      for a step that also migrates a sibling engine\n\nUnknown keys fail loud at config-load time. Treeman also exports\n`TREEMAN_TARGET_DB` to the subprocess unconditionally as a safety\nnet for tooling that wants the resolved name without a custom env\nmapping."
     },
-    "TestClonesSpec": {
+    "StoreConfig": {
       "properties": {
-        "clones": {
-          "$ref": "#/$defs/ClonesSetting",
-          "description": "Number of test-clone databases to pre-warm. `auto` detects the\nproject's test framework and pre-warms one clone per CPU\n(`runtime.NumCPU`) when that framework clones per-worker,\notherwise 1 (falling back to the CPU count when no framework is\ndetected), capped at the maximum. Explicit integer overrides; 0\ndisables pre-warming entirely. Range 0–128."
-        },
-        "name_template": {
+        "engine": {
           "type": "string",
-          "description": "Template for clone database names. Supports the same\nplaceholders as `databases[].name_template` plus `{n}` —\nthe 1-based clone index (only valid here). Required.\nExample: `app_{slug}_test_{n}`."
+          "enum": [
+            "mysql",
+            "mariadb",
+            "tidb",
+            "postgres",
+            "postgresql",
+            "mongodb",
+            "redis",
+            "valkey",
+            "dragonfly",
+            "elasticsearch",
+            "opensearch",
+            "s3",
+            "sqlite",
+            "duckdb"
+          ],
+          "description": "Engine discriminator. Gates which connection block is dialed\nand which sub-fields (dump, migrations, namespaces) are valid.\n`postgresql` is an alias for `postgres`; `opensearch` is an\nalias for `elasticsearch`; `valkey` and `dragonfly` are aliases\nfor `redis` (same wire protocol, same key-prefix scoping).\nThe rendered schema's enum is injected from engine.Known by\nschema.Reflect, so the alias list lives in exactly one place."
+        },
+        "connection": {
+          "type": "string",
+          "description": "Connection selects a named block from `connections.\u003cfamily\u003e`\n(see ConnectionsConfig's named-blocks docs). Omitted means the\nsingular block — valid when the family declares one. Required\nwhen the family declares ONLY named blocks, and always an error\nwhen it names a block that doesn't exist. Two entries on one\nfamily with different `connection:` values prepare on different\nservers (monorepo services, app+reporting splits)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Name is the template of the store's per-worktree namespace. The\nengine decides what it names: a database (MySQL, Postgres,\nMongoDB), a key prefix (Redis), an index prefix (Elasticsearch /\nOpenSearch), a bucket (S3) or a file path relative to the\nworktree (SQLite / DuckDB). Supports `{slug}`, `{slug_dash}`,\n`{slug_redis_queue}` and `{slug_redis_cache}` (see the `template`\npackage). Example: `app_{slug}` → `app_feature-x`. Required, and\noutside the file engines it must contain `{slug}` or\n`{slug_dash}` so each worktree gets its own namespace. A\nprefix-scoped engine's app must honour the prefix — Laravel's\n`CACHE_PREFIX`, Rails `Rails.cache.options[:namespace]`, ioredis\n`keyPrefix`, etc."
+        },
+        "main": {
+          "type": "string",
+          "description": "Main is the store's name in the main worktree (the repo root),\nwhen `main_worktree.enabled` is set. Unset means the main\nworktree renders Name against its own slug. Required, and\nslug-free, for a `per: branch` store when the main worktree is\nenabled: the main checkout's `.env` is not patched, so treeman\nmust swap the bare name the app already connects to."
+        },
+        "per": {
+          "$ref": "#/$defs/StoreScope",
+          "description": "Per selects what one copy of the store belongs to. `worktree`\n(default) gives every worktree its own namespace, rebuilt from\nthe cached template. `branch` turns the store into a\ngit-for-databases working copy: the app always talks to one\nstable namespace per checkout, while treeman keeps a durable\nper-branch copy of its contents and swaps them in and out as the\nbranch changes.\n\nWith `per: branch` the active namespace is fixed per checkout,\nso the app's connection string is patched once and never\nchurns: the main worktree uses `main`; a linked worktree renders\n`name` against its branch-independent slug, so switching\nbranches inside the worktree doesn't rename its namespace.\n\nLifecycle, driven by HEAD changes + create/delete:\n  - create / first switch onto a branch → seed the active\n    namespace from the branch's own durable copy (resume) or,\n    failing that, from its parent branch's data (tracked\n    upstream, via the main worktree or a sibling worktree), or\n    `dump`, or empty.\n  - switch off a branch → capture the active namespace into that\n    branch's durable copy first (manual data changes live on).\n  - switch back → restore that durable copy. `treeman db reset`\n    drops the durable copy + re-seeds from the live parent.\n\nEvery engine except the file engines participates: name-scoped\nengines swap whole databases; prefix-scoped engines swap the\nkey/index namespace under the rendered name; S3 copies buckets.\n\nMutually exclusive with `workers`, `fanout`, `prewarm` and\n`server: private`: a per-branch store is a stateful snapshot the\napp mutates in place, not a reproducible source for throwaway\nparallel-test copies.\n\nPostgres caveats (both stem from `CREATE DATABASE … TEMPLATE`,\nwhich needs exclusive access to its source):\n  - Capturing a branch on a switch briefly force-disconnects every\n    session on the active database (the swap fences it and\n    terminates backends), so the app momentarily loses its DB\n    connections and must reconnect. Expected; not data loss.\n  - Seeding a branch from its parent branch's LIVE database fails\n    while other sessions are connected to the parent (treeman does\n    NOT force-terminate another worktree's connections). Close\n    those connections, or set `dump` to seed from the dump.\nMySQL/MongoDB copy logically and have neither constraint."
+        },
+        "dump": {
+          "$ref": "#/$defs/DumpList",
+          "description": "Source dump(s) used to seed the source DB before migrate/seed\nrun. Each path is relative to the repo root. Treeman hashes\nevery dump into the snapshot key, so changes invalidate the\ncache. Three shapes:\n\n  dump: seed.sql                       # bare string\n  dump: { path: seed.sql, optional: true }  # mapping\n  dump:                                # sequence\n    - base.sql\n    - { path: extras.sql, optional: true }\n\nSequence entries load in declared ORDER, so a base schema dump\nfollowed by per-feature patches is supported without splicing\nthem into one file. Order matters for the fingerprint too —\nreordering reproducible dumps is a content change."
+        },
+        "migrate": {
+          "$ref": "#/$defs/Step",
+          "description": "Migrate is the shell command that brings a freshly-loaded\nsource DB up to the current schema. Required when any input\nglob matches migration files; optional otherwise (e.g. a DB\nthat's purely seed-driven)."
+        },
+        "rollback": {
+          "$ref": "#/$defs/Step",
+          "description": "Rollback is the OPTIONAL shell command that unwinds the most\nrecently applied migrations, used to keep templates correct when\nan *already-applied* migration's content is edited. Treeman runs\nit against a clone of the prior template, then re-runs Migrate\nforward — the only path that re-applies an edit to a migration\nwhose ledger row is baked into the source dump.\n\nTreeman injects the number of migrations to unwind as the env var\nTREEMAN_ROLLBACK_STEPS; reference it in Run, e.g.\n  rollback: { run: \"php artisan migrate:rollback --step=$TREEMAN_ROLLBACK_STEPS\" }\n(Run is passed verbatim to `sh -c`; only Env values are\n`{placeholder}`-rendered, so use the shell env var, not a brace\nplaceholder.)\n\nWARNING: rollback runs the migration's CURRENT down() — the edited\nfile on disk — not the original down() that matched the applied\nschema. For edits that change down(), or for lossy/irreversible\ndown()s, this can produce a wrong or failing schema. Treeman\nhard-falls-back to a full cold rebuild on ANY rollback or migrate\nerror, so a broken down() degrades to \"slow but correct\", never\n\"fast but wrong\"-at-the-engine — but a down() that *succeeds* while\nnot faithfully inverting up() is the user's responsibility. A prior\ntemplate built from a source ahead of the branch (migrations the\nbranch does not contain) or holding a migration file the branch\nremoved is never chosen — the branch has no down() for it and\nstep-based CLIs skip it silently, baking the schema change into the\ntemplate — so those divergences always cold-rebuild.\n\nMigrations present only on the branch (e.g. earlier-dated files\nmerged in from another branch) are never unwound: they are\npending, so the prior template is restored and Migrate applies\nthem forward without running Rollback. They then run after\nlater-dated migrations that are already applied, unlike a cold\nbuild, which applies everything in date order. Treeman records\nwhich migrate run applied each file, because Laravel unwinds the\nnewest run first while Rails, Ecto and golang-migrate unwind by\ndate; TREEMAN_ROLLBACK_STEPS is widened until both orders unwind\nthe same migrations. Leave this unset to disable the rollback path\nentirely (cold rebuild only)."
+        },
+        "seed": {
+          "$ref": "#/$defs/Step",
+          "description": "Seed is the shell command that populates non-migration data\n(fixtures, ES mappings, Redis warm-cache keys, etc.). Runs\nAFTER dump-load + migrate as the final cold-build step,\nbefore treeman snapshots the populated state into the\ntemplate DB."
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/Input"
+          },
+          "type": "array",
+          "description": "Inputs declare every file that determines this database's\ntemplate state. Each entry:\n  1. Contributes a hash to the snapshot fingerprint (so any\n     change auto-invalidates the cached template).\n  2. Subscribes fsnotify in a set-up worktree so changes trigger\n     a re-prep; a dormant worktree does not watch its inputs.\n  3. Carries an optional `label:` that `hooks.file-change`\n     actions can match against.\n\nGlob patterns are repo-root-relative. Every matched file is\ncontent-hashed (BLAKE3); a content, add, or remove moves the\nfingerprint.\n\nCache-hit vs cold-build is derived purely from the input\nhashes — there's no separate `on: rebuild` knob. If you want\nto force a rebuild, change an input."
+        },
+        "workers": {
+          "$ref": "#/$defs/WorkersSpec",
+          "description": "Workers pre-warms one copy of the store per parallel test\nworker (paratest, pytest-xdist, Jest workers, …). Either a count\n(`auto` or an integer) or `{count, name}`; see WorkersSpec."
+        },
+        "fanout": {
+          "type": "integer",
+          "maximum": 64,
+          "minimum": 0,
+          "description": "Outer concurrency cap for clone restore + DropMatching.\nDefaults to the per-engine safe value from internal/prepare.\nRange 0–64. Raise only if the server is provisioned\n(max_connections, PG pg_database lock contention, etc.)."
+        },
+        "prewarm": {
+          "type": "integer",
+          "maximum": 16,
+          "minimum": 0,
+          "description": "Prewarm keeps N spare clones pre-restored from this database's\ncached template (MySQL and Postgres; rejected at config load for\nother engines). A cache-hit prepare claims a spare instead of\ncopying the template per restore: Postgres renames the spare\ndatabase over the target (`ALTER DATABASE … RENAME`), MySQL moves\nthe spare's tables into the target with one `RENAME TABLE` and\nreplays the template's views and triggers. Both are metadata-only\nand independent of data size. A claim consumes its spare; a\ndetached replenisher then tops the pool back up. Spares are\nnamed `\u003ctemplate\u003e_spare\u003cn\u003e`, survive worktree teardown (they\nbelong to the template cache, not a worktree), and are dropped\nwith their template on snapshot eviction. Range 0–16; default\n0 (off). Mutually exclusive with `per: branch`."
+        },
+        "physical_clone_min_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "PhysicalCloneMinBytes is the MySQL-only source-size floor (in\nbytes) at or above which snapshots switch from the logical\nINSERT…SELECT loader to InnoDB transferable tablespaces. Below\nthe floor logical is faster (physical pays a fixed per-table\nFLUSH/copy/IMPORT cost that dominates for many-small-tables\nschemas); at or above it physical wins because tablespaces copy\nat disk speed instead of row speed. Raise it when physical\nclone's per-table overhead swamps a wide-and-tiny schema even at\nsize; lower it to take the disk-speed win earlier on a large\ndataset. Default 1073741824 (1 GiB). The TREEMAN_MYSQL_PHYSICAL_MIN_BYTES\nenv var overrides this key (config \u003c env) — e2e tests set it to 0\nto exercise the physical path on small fixtures; a value that is\nnot a non-negative integer fails every MySQL connect. Rejected at\nconfig load for non-MySQL engines so the knob never reads as\ndead config."
+        },
+        "server": {
+          "$ref": "#/$defs/ServerMode",
+          "description": "Server selects where the store's source and workers are served.\n`shared` (default) uses the configured connection. `private`\nserves them from a private mysqld while the shared server is\nstill building them, so a new worktree or a migration change is\nusable in seconds. The private server boots on a reflink copy of\na template datadir built once per migration fingerprint; the\ndaemon builds the shared copies in the background, points the\npatches back at the shared server and stops the private one once\nno client uses it. Patches reach the store through `{db:\u003ci\u003e}`,\n`{db_host:\u003ci\u003e}` and `{db_port:\u003ci\u003e}`; `migrate.env` / `seed.env`\nmust point at `{target_host}` / `{target_port}`. MySQL with\n`workers`, `port` and a container connection only."
+        },
+        "port": {
+          "type": "string",
+          "description": "Port names the `ports:` slot of the private server. Required\nwith `server: private`, rejected otherwise."
+        },
+        "capture": {
+          "$ref": "#/$defs/CaptureMode",
+          "description": "Capture decides when a `per: branch` store's switch or teardown\nmay skip copying the active namespace into the branch's durable\ncopy. `always` (default) copies unless the engine proves nothing\nwas written. `append-only` declares that the app only inserts and\ndeletes documents and never updates one in place, which lets\nMongoDB prove \"nothing written\" from each collection's document\ncount and newest `_id`. Only valid on a `per: branch` MongoDB\nstore: the other engines either expose a sound write signal\nwithout it or have none it could enable."
         }
       },
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "name_template"
+        "engine",
+        "name"
       ],
-      "description": "TestClonesSpec — `test_clones:` sub-block. Used by every parallel\ntest runner (paratest, pest, pytest-xdist, Jest workers, Go\n`-parallel`, cargo nextest, …). `clones` is either `auto` (treeman\ndetects the test framework and uses the CPU count for per-worker\nrunners) or an explicit integer."
+      "description": "StoreConfig — one `stores:` entry. The `engine` discriminator\ngates which sub-fields are valid.\n\n`Fanout` is the optional override for the outer concurrency cap\nduring clone restore + DropMatching. Leave unset (omitempty / 0)\nto use the safe per-engine default from internal/prepare. Raise\nonly if the server is provisioned for it (max_connections raised,\nPG pg_database lock contention acceptable, etc.). On MySQL and\nPostgres the daemon also holds the restores of every worktree on one\nserver to that cap together, so concurrent creates queue instead of\nmultiplying it."
+    },
+    "StoreScope": {
+      "type": "string",
+      "enum": [
+        "worktree",
+        "branch"
+      ],
+      "description": "`worktree` (default): every worktree gets its own namespace, restored from the cached template. `branch`: one stable namespace per checkout whose contents are captured and swapped per branch.",
+      "default": "worktree"
+    },
+    "WorkersSpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "auto"
+          ],
+          "description": "Detect the test framework and pre-warm one clone per CPU when it parallelizes per-worker (else 1)."
+        },
+        {
+          "type": "integer",
+          "maximum": 128,
+          "minimum": 0,
+          "description": "Explicit clone count. 0 disables pre-warming entirely."
+        },
+        {
+          "properties": {
+            "count": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "auto"
+                  ],
+                  "description": "Detect the test framework and pre-warm one clone per CPU when it parallelizes per-worker (else 1)."
+                },
+                {
+                  "type": "integer",
+                  "maximum": 128,
+                  "minimum": 0,
+                  "description": "Explicit clone count. 0 disables pre-warming entirely."
+                }
+              ],
+              "description": "Number of worker copies to pre-warm. Either the literal string `auto` (treeman detects the test framework and uses the CPU count for per-worker runners) or a non-negative integer (0 disables pre-warming)."
+            },
+            "name": {
+              "type": "string",
+              "description": "Template of a worker copy's name: the slug placeholders, `{name}` (the store's rendered name) and `{n}` (the worker number) exactly once.",
+              "default": "{name}_test_{n}"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "count"
+          ],
+          "description": "Count plus a worker name template."
+        }
+      ],
+      "description": "Worker copies pre-warmed for parallel test runners: `auto`, a count, or `{count, name}`. Copies are named `{name}_test_{n}` unless `name` says otherwise."
     },
     "WorktreesConfig": {
       "properties": {
@@ -1347,7 +1359,7 @@
         "type": "string"
       },
       "type": "array",
-      "description": "Other config files to merge BEFORE this file's own keys\n(depth-first, cycle-checked). Paths are relative to the\nincluding file. Lets a fleet of repos share one\n`databases:`/`connections:` fragment (#78)."
+      "description": "Other config files to merge BEFORE this file's own keys\n(depth-first, cycle-checked). Paths are relative to the\nincluding file. Lets a fleet of repos share one\n`stores:`/`connections:` fragment (#78)."
     },
     "connections": {
       "$ref": "#/$defs/ConnectionsConfig",
@@ -1355,7 +1367,7 @@
     },
     "durables": {
       "$ref": "#/$defs/DurablesConfig",
-      "description": "Retention for branch_scoped durable copies: how long a branch's\npreserved databases survive unused while the branch still exists."
+      "description": "Retention for `per: branch` durable copies: how long a branch's\npreserved databases survive unused while the branch still exists."
     },
     "worktrees": {
       "$ref": "#/$defs/WorktreesConfig",
@@ -1375,12 +1387,16 @@
       "type": "array",
       "description": "Files to rewrite inside each worktree with per-worktree values\n(slug-substituted DB names, cache prefixes, etc.). Supports\ndotenv key=value files, phpunit.xml `\u003cenv\u003e` blocks, generic\nYAML, JSON, TOML, and INI. Each patched file is wired through\ngit's clean/smudge filter so the rewrite is hidden from\n`git status` while still letting `git pull` / `git checkout`\noverwrite the file on incoming changes (the smudge filter\nre-applies the per-worktree value on the way back to the\nworking tree).\n\nRe-applied on every `treeman worktree finalize` so a branch switch\ninside an existing worktree re-evaluates each patch against\nthe new HEAD's slug."
     },
-    "databases": {
-      "items": {
-        "$ref": "#/$defs/DatabaseConfig"
+    "stores": {
+      "additionalProperties": {
+        "$ref": "#/$defs/StoreConfig"
       },
-      "type": "array",
-      "description": "One entry per database the project owns. Each entry pairs an\nengine with a dump path, migration source, test-clone fanout,\nand optional namespace template."
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "type": "object",
+      "description": "Stores the project owns, keyed by id. An id matches\n`^[a-z][a-z0-9_]*$` and names the store in events, CLI filters\nand logs. Each store pairs an engine with its per-worktree name,\ndump, migration source and test workers. Code that walks the\nstores does so in StoreIDs order."
     },
     "hooks": {
       "$ref": "#/$defs/HooksConfig",

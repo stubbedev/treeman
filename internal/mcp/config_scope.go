@@ -105,7 +105,7 @@ func statConfigFile(scope, path string) configFileInfo {
 type configUnsetIn struct {
 	Scope string `json:"scope,omitempty" jsonschema:"repo (default — .treeman.yaml) | global (~/.config/treeman/config.yaml)"`
 	Repo  string `json:"repo,omitempty"`
-	Path  string `json:"path"            jsonschema:"dotted path to remove, like 'daemon.gc_interval' or 'databases[0]'. Drops the key/index entirely (config_set with null only nulls it)."`
+	Path  string `json:"path"            jsonschema:"dotted path to remove, like 'daemon.gc_interval' or 'stores.app'. Drops the key/index entirely (config_set with null only nulls it)."`
 }
 type configUnsetOut struct {
 	Path        string `json:"path"`
@@ -124,7 +124,7 @@ type configUnsetOut struct {
 //
 // Unlike config_set, it deliberately does NOT scope-check the key: a
 // removal is always safe regardless of layer, and refusing to drop a
-// misplaced key (e.g. a repo-only `databases:` that ended up in the
+// misplaced key (e.g. a repo-only `stores:` that ended up in the
 // global file) would block the very cleanup the user is trying to do.
 func configUnsetTool(ctx context.Context, _ *mcpsdk.CallToolRequest, in configUnsetIn) (*mcpsdk.CallToolResult, configUnsetOut, error) {
 	if in.Path == "" {

@@ -39,7 +39,7 @@ func TestPrepareNoDaemon(t *testing.T) {
 				if strings.Contains(mode, "failure") {
 					hook = "exit 17"
 				}
-				body := "databases: []\nhooks:\n  create-after-engines:\n    - run: " + hook + "\n"
+				body := "stores: {}\nhooks:\n  create-after-engines:\n    - run: " + hook + "\n"
 				if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}

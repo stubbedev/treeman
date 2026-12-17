@@ -51,7 +51,7 @@ func TestDetachedFinalizeIsQueuedBeforeThePlanIsAcknowledged(t *testing.T) {
 }
 
 func TestFinalizeFailingBeforeItsIdentityClosesTheQueuedState(t *testing.T) {
-	st, repo, wt := newWatchWorktreeWithConfig(t, "databases: [")
+	st, repo, wt := newWatchWorktreeWithConfig(t, "stores: [")
 	ctx := t.Context()
 	repoID, err := st.Store.EnsureRepo(ctx, repo, "repo")
 	if err != nil {

@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package matrixes_e2e fills the elasticsearch cells of the option×engine
-// matrix: compose_service resolution, test_clones:auto detection,
+// matrix: compose_service resolution, workers: auto detection,
 // connection-from-env (ELASTICSEARCH_URL), and the bare-URL scalar form.
 package matrixes_e2e
 
@@ -52,7 +52,7 @@ func TestESComposeService(t *testing.T) {
 				ContainerRef: config.ContainerRef{ComposeService: "elasticsearch", ComposeProject: project},
 			},
 		},
-		Databases: []config.DatabaseConfig{{Engine: "elasticsearch", KeyPrefix: "mxes_svc_{slug}_"}},
+		Stores: map[string]config.StoreConfig{"elasticsearch": {Engine: "elasticsearch", Name: "mxes_svc_{slug}_"}},
 	}
 	harness.AssertOutcome(t, harness.NewEnv(t, t.TempDir()).RunPrepare(t, cfg), "elasticsearch", false)
 }
@@ -65,9 +65,9 @@ func TestESClonesAuto(t *testing.T) {
 	write(t, wt, "package.json", `{"devDependencies":{"jest":"^29"}}`)
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Elasticsearch: &config.EsConn{URL: esURL}},
-		Databases: []config.DatabaseConfig{{
-			Engine: "elasticsearch", KeyPrefix: "mxes_ca_{slug}_",
-			TestClones: &config.TestClonesSpec{Clones: config.ClonesSetting{Auto: true}, NameTemplate: "mxes_ca_{slug}_w{n}_"},
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch", Name: "mxes_ca_{slug}_",
+			Workers: &config.WorkersSpec{Count: config.ClonesSetting{Auto: true}, Name: "mxes_ca_{slug}_w{n}_"},
 		}},
 	}
 	o := harness.AssertOutcome(t, harness.NewEnv(t, wt).RunPrepare(t, cfg), "elasticsearch", false)
@@ -90,9 +90,10 @@ func TestESConnFromEnvFile(t *testing.T) {
 	wt := t.TempDir()
 	write(t, wt, ".env", "ELASTICSEARCH_URL="+esURL+"\n")
 	write(t, wt, ".treeman.yaml", `env_sources: [.env]
-databases:
-  - engine: elasticsearch
-    key_prefix: "mxes_env_{slug}_"
+stores:
+  elasticsearch:
+    engine: elasticsearch
+    name: "mxes_env_{slug}_"
 `)
 	cfg, err := resolve.LoadResolved(wt)
 	if err != nil {
@@ -113,9 +114,10 @@ func TestESURLScalar(t *testing.T) {
 	wt := t.TempDir()
 	write(t, wt, ".treeman.yaml", `connections:
   elasticsearch: "`+esURL+`"
-databases:
-  - engine: elasticsearch
-    key_prefix: "mxes_url_{slug}_"
+stores:
+  elasticsearch:
+    engine: elasticsearch
+    name: "mxes_url_{slug}_"
 `)
 	cfg, err := config.LoadLayered(wt)
 	if err != nil {
@@ -135,8 +137,8 @@ func TestESMigrateAndSeedRun(t *testing.T) {
 	swit := filepath.Join(wt, "seed.out")
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Elasticsearch: &config.EsConn{URL: esURL}},
-		Databases: []config.DatabaseConfig{{
-			Engine: "elasticsearch", KeyPrefix: "mxes_ms_{slug}_",
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch", Name: "mxes_ms_{slug}_",
 			Migrate: &config.Step{Run: `echo "$TREEMAN_TARGET_DB" > ` + mwit},
 			Seed:    &config.Step{Run: `echo "$TREEMAN_TARGET_DB" > ` + swit},
 		}},

@@ -74,7 +74,7 @@ func TestCacheHitRestoreAndFanoutFoldsSource(t *testing.T) {
 		return nil
 	}
 
-	d := config.DatabaseConfig{Engine: "postgres"}
+	d := config.StoreConfig{Engine: "postgres"}
 	// `app` is both the source and (deliberately) one of the clone names
 	// to exercise dedup.
 	clones := []string{"app_t1", "app_t2", "app"}
@@ -128,7 +128,7 @@ func TestCacheHitRestoreAndFanoutFallbackDropsRowWhenTemplateGone(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	d := config.DatabaseConfig{Engine: "postgres"}
+	d := config.StoreConfig{Engine: "postgres"}
 	gone, err := cacheHitRestoreAndFanout(ctx, s, repoID, wtID, templateExists(false),
 		restoreFailingSource(errors.New("Unknown database '_tm_abc'")), d, "_tm_abc", "app", []string{"app_t1"}, fanoutBudget{}, fp)
 	if err != nil || !gone {
@@ -159,7 +159,7 @@ func TestCacheHitRestoreAndFanoutKeepsLiveTemplate(t *testing.T) {
 	}
 
 	boom := errors.New("pin mysql connection: Error 1040: Too many connections")
-	d := config.DatabaseConfig{Engine: "mysql"}
+	d := config.StoreConfig{Engine: "mysql"}
 	gone, err := cacheHitRestoreAndFanout(ctx, s, repoID, wtID, templateExists(true),
 		restoreFailingSource(boom), d, "_tm_abc", "app", []string{"app_t1"}, fanoutBudget{}, fp)
 	if gone || !errors.Is(err, boom) {

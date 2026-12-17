@@ -78,7 +78,7 @@ treeman doctor             # checks daemon, config, schema and registry drift
 ```
 
 `treeman init` detects the package manager and migration framework and
-writes a `.treeman.yaml` with a `databases:` block, the migrate command
+writes a `.treeman.yaml` with a `stores:` block, the migrate command
 and its inputs, and the patches that point your env files at the
 per-worktree databases. Review it, then commit it. The
 [configuration guide](configuration.md) explains every block.

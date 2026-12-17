@@ -37,19 +37,19 @@ import (
 type Event struct {
 	RepoPath string
 	Path     string
-	// Matches names every database whose inputs cover Path, one entry
-	// per database in config order; never empty. Two databases often
-	// share their inputs (a test template and the branch-scoped dev
-	// database both migrate from the same files), and each must
+	// Matches names every store whose inputs cover Path, one entry
+	// per store in StoreIDs order; never empty. Two stores often
+	// share their inputs (a test template and the per-branch dev
+	// store both migrate from the same files), and each must
 	// re-prepare.
 	Matches []Match
 }
 
-// Match is one database whose inputs cover an event's path.
+// Match is one store whose inputs cover an event's path.
 type Match struct {
-	// DBIndex is the index into cfg.Databases.
-	DBIndex int
-	// Label is the optional label on the database's first matching
+	// Store is the id of the store.
+	Store string
+	// Label is the optional label on the store's first matching
 	// Input, referenced by `hooks.file-change[].match:`.
 	Label string
 }
@@ -74,8 +74,8 @@ type Watcher struct {
 }
 
 // New constructs a Watcher. `paths` is the aggregated list of
-// WatcherPath entries (each one carries its DBIndex + optional
-// Label) the daemon collected by walking every database's
+// WatcherPath entries (each one carries its store id + optional
+// Label) the daemon collected by walking every store's
 // `inputs:` block. `debounceMs` is the coalesce window in ms (0 →
 // 500 ms default).
 func New(repoPath string, paths []config.WatcherPath, debounceMs uint64, dispatch Dispatcher) (*Watcher, error) {
@@ -321,8 +321,8 @@ func (w *Watcher) subscribe(dir string, onFile func(string)) {
 }
 
 // classify resolves an event path against the configured globs and
-// returns one Match per database with a matching glob, in config
-// order, labelled by that database's first matching glob. Unmatched
+// returns one Match per store with a matching glob, in StoreIDs
+// order, labelled by that store's first matching glob. Unmatched
 // paths drop on the floor (the user explicitly listed which paths
 // matter via inputs:; everything else is noise).
 func (w *Watcher) classify(path string) []Match {
@@ -333,11 +333,11 @@ func (w *Watcher) classify(path string) []Match {
 	rel = filepath.ToSlash(rel)
 	var matches []Match
 	for _, p := range w.paths {
-		if slices.ContainsFunc(matches, func(m Match) bool { return m.DBIndex == p.DBIndex }) {
+		if slices.ContainsFunc(matches, func(m Match) bool { return m.Store == p.Store }) {
 			continue
 		}
 		if ok, _ := doublestar.PathMatch(p.Glob, rel); ok {
-			matches = append(matches, Match{DBIndex: p.DBIndex, Label: p.Label})
+			matches = append(matches, Match{Store: p.Store, Label: p.Label})
 		}
 	}
 	return matches

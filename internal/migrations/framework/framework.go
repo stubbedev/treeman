@@ -43,17 +43,17 @@ type Spec struct {
 	OnModify      OnModify
 	EngineHint    string // "mysql", "postgres", "" if unknown
 	// MigrateRun is the shell command `treeman init` writes into the
-	// scaffolded `databases[].migrate.run` field. Example:
+	// scaffolded `stores.<id>.migrate.run` field. Example:
 	// `php artisan migrate --force`.
 	MigrateRun string
 	// MigrateEnv is the env-var override map `treeman init` writes
-	// into `databases[].migrate.env`. Each value uses the
+	// into `stores.<id>.migrate.env`. Each value uses the
 	// `{target_db}` placeholder so the runtime substitutes the
 	// per-run template DB name. Empty for frameworks that read the
 	// target DB from their own config rather than env.
 	MigrateEnv map[string]string
 	// RollbackRun is the shell command `treeman init` writes into the
-	// optional `databases[].rollback.run` field — the framework's
+	// optional `stores.<id>.rollback.run` field — the framework's
 	// step-based "undo last N migrations" CLI. Treeman injects the step
 	// count via the TREEMAN_ROLLBACK_STEPS env var (Run is not template-
 	// rendered), so the command references it directly. Empty for

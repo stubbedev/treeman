@@ -101,8 +101,8 @@ func TestResolveIdentityMainWtNoOverlay(t *testing.T) {
 	repoID, _ := s.EnsureRepo(ctx, repo, "repo")
 	cfg := &config.Config{
 		MainWorktree: config.MainWorktreeConfig{Enabled: true},
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "app_{slug}"},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {Engine: "mysql", Name: "app_{slug}"},
 		},
 	}
 
@@ -117,9 +117,8 @@ func TestResolveIdentityMainWtNoOverlay(t *testing.T) {
 	if id.Slug.Value != wantSlug {
 		t.Errorf("slug=%q want %q", id.Slug.Value, wantSlug)
 	}
-	if cfg.Databases[0].NameTemplate != "app_{slug}" {
-		t.Errorf("base template should be untouched without overlay, got %q",
-			cfg.Databases[0].NameTemplate)
+	if got := cfg.Stores["mysql"].Name; got != "app_{slug}" {
+		t.Errorf("name should be untouched without main, got %q", got)
 	}
 	row, _ := s.LookupMainWorktree(ctx, repoID)
 	if row.ID != id.WtID || !row.IsMain || row.Slug != wantSlug {
@@ -127,9 +126,8 @@ func TestResolveIdentityMainWtNoOverlay(t *testing.T) {
 	}
 }
 
-// TestResolveIdentityMainWtPartialOverlay: overlay touches only one
-// of two databases (sparse). The first DB must pick up the override;
-// the second must inherit from base unchanged.
+// TestResolveIdentityMainWtPartialOverlay: only one of two stores sets
+// main. That store must be named main; the other keeps its name.
 func TestResolveIdentityMainWtPartialOverlay(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -143,15 +141,10 @@ func TestResolveIdentityMainWtPartialOverlay(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	repoID, _ := s.EnsureRepo(ctx, repo, "repo")
 	cfg := &config.Config{
-		MainWorktree: config.MainWorktreeConfig{
-			Enabled: true,
-			Databases: []config.DatabaseOverlay{
-				{NameTemplate: "app_dev_{slug}"},
-			},
-		},
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "app_{slug}"},
-			{Engine: "postgres", NameTemplate: "analytics_{slug}"},
+		MainWorktree: config.MainWorktreeConfig{Enabled: true},
+		Stores: map[string]config.StoreConfig{
+			"mysql":    {Engine: "mysql", Name: "app_{slug}", Main: "app_dev_{slug}"},
+			"postgres": {Engine: "postgres", Name: "analytics_{slug}"},
 		},
 	}
 
@@ -162,21 +155,18 @@ func TestResolveIdentityMainWtPartialOverlay(t *testing.T) {
 	if !id.IsMain {
 		t.Fatal("expected isMain=true")
 	}
-	if cfg.Databases[0].NameTemplate != "app_dev_{slug}" {
-		t.Errorf("db[0] template = %q, want app_dev_{slug} (overlay miss)",
-			cfg.Databases[0].NameTemplate)
+	if got := cfg.Stores["mysql"].Name; got != "app_dev_{slug}" {
+		t.Errorf("mysql name = %q, want app_dev_{slug} (main not applied)", got)
 	}
-	if cfg.Databases[1].NameTemplate != "analytics_{slug}" {
-		t.Errorf("db[1] template = %q, want analytics_{slug} (sparse overlay leaked)",
-			cfg.Databases[1].NameTemplate)
+	if got := cfg.Stores["postgres"].Name; got != "analytics_{slug}" {
+		t.Errorf("postgres name = %q, want analytics_{slug} (another store's main leaked)", got)
 	}
 }
 
-// TestResolveIdentityMainWtFullOverlay: overlay touches both
-// databases including TestClones replacement. Catches a regression
-// where TestClones full-spec replacement gets accidentally merged
-// from base when only NameTemplate is supposed to.
-func TestResolveIdentityMainWtFullOverlay(t *testing.T) {
+// TestResolveIdentityMainWtKeepsWorkersAndFanout: the main worktree
+// renames every store that sets main and keeps everything else — its
+// workers and fanout are the store's own.
+func TestResolveIdentityMainWtKeepsWorkersAndFanout(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	repo := filepath.Join(tmp, "repo")
@@ -188,27 +178,17 @@ func TestResolveIdentityMainWtFullOverlay(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	repoID, _ := s.EnsureRepo(ctx, repo, "repo")
-	zero := uint32(0)
 	cfg := &config.Config{
-		MainWorktree: config.MainWorktreeConfig{
-			Enabled: true,
-			Databases: []config.DatabaseOverlay{
-				{
-					NameTemplate: "app_dev_{slug}",
-					TestClones:   &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 0}},
-					Fanout:       &zero,
-				},
-				{NameTemplate: "analytics_dev_{slug}"},
+		MainWorktree: config.MainWorktreeConfig{Enabled: true},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine:  "mysql",
+				Name:    "app_{slug}",
+				Main:    "app_dev_{slug}",
+				Workers: &config.WorkersSpec{Count: config.ClonesSetting{Fixed: 8}, Name: config.DefaultWorkersName},
+				Fanout:  8,
 			},
-		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mysql",
-				NameTemplate: "app_{slug}",
-				TestClones:   &config.TestClonesSpec{Clones: config.ClonesSetting{Fixed: 8}, NameTemplate: "app_{slug}_t{n}"},
-				Fanout:       8,
-			},
-			{Engine: "postgres", NameTemplate: "analytics_{slug}"},
+			"postgres": {Engine: "postgres", Name: "analytics_{slug}", Main: "analytics_dev_{slug}"},
 		},
 	}
 
@@ -219,18 +199,17 @@ func TestResolveIdentityMainWtFullOverlay(t *testing.T) {
 	if !id.IsMain {
 		t.Fatal("expected isMain=true")
 	}
-	if cfg.Databases[0].NameTemplate != "app_dev_{slug}" ||
-		cfg.Databases[0].TestClones == nil ||
-		cfg.Databases[0].TestClones.Clones.Fixed != 0 ||
-		cfg.Databases[0].Fanout != 0 {
-		t.Errorf("db[0] full-overlay mismatch: name=%q clones=%+v fanout=%d",
-			cfg.Databases[0].NameTemplate,
-			cfg.Databases[0].TestClones,
-			cfg.Databases[0].Fanout)
+	app := cfg.Stores["mysql"]
+	if app.Name != "app_dev_{slug}" ||
+		app.Workers == nil ||
+		app.Workers.Count.Fixed != 8 ||
+		app.Workers.Name != config.DefaultWorkersName ||
+		app.Fanout != 8 {
+		t.Errorf("mysql store for main: name=%q workers=%+v fanout=%d, want main's name and the store's own workers and fanout",
+			app.Name, app.Workers, app.Fanout)
 	}
-	if cfg.Databases[1].NameTemplate != "analytics_dev_{slug}" {
-		t.Errorf("db[1] template = %q, want analytics_dev_{slug}",
-			cfg.Databases[1].NameTemplate)
+	if got := cfg.Stores["postgres"].Name; got != "analytics_dev_{slug}" {
+		t.Errorf("postgres name = %q, want analytics_dev_{slug}", got)
 	}
 }
 
@@ -317,7 +296,7 @@ func mkRepoOnBranch(t *testing.T, path, branch string) {
 	}
 }
 
-func TestPlanIdentityAppliesOverlayWithoutWritingRows(t *testing.T) {
+func TestPlanIdentityAppliesMainWithoutWritingRows(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	repo := filepath.Join(tmp, "repo")
@@ -333,11 +312,8 @@ func TestPlanIdentityAppliesOverlayWithoutWritingRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		MainWorktree: config.MainWorktreeConfig{
-			Enabled:   true,
-			Databases: []config.DatabaseOverlay{{NameTemplate: "app_testing"}},
-		},
-		Databases: []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "app_{slug}"}},
+		MainWorktree: config.MainWorktreeConfig{Enabled: true},
+		Stores:       map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "app_{slug}", Main: "app_testing"}},
 	}
 
 	id, err := PlanIdentity(ctx, s, cfg, repo, repo, "main", repoID)
@@ -347,8 +323,8 @@ func TestPlanIdentityAppliesOverlayWithoutWritingRows(t *testing.T) {
 	if !id.IsMain || id.WtID != 0 || id.Slug.Value != slug.ForMain(repo, "main").Value {
 		t.Errorf("unexpected identity %+v", id)
 	}
-	if cfg.Databases[0].NameTemplate != "app_testing" {
-		t.Errorf("overlay not applied: %q", cfg.Databases[0].NameTemplate)
+	if got := cfg.Stores["mysql"].Name; got != "app_testing" {
+		t.Errorf("main not applied: %q", got)
 	}
 	var rows int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM worktrees WHERE repo_id = ?`, repoID).Scan(&rows); err != nil {

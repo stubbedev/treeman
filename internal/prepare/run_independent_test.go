@@ -36,17 +36,21 @@ func TestRunFilteredFailureDoesNotCancelSiblings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(slowDB), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{Databases: []config.DatabaseConfig{
-		{Engine: "sqlite", NameTemplate: "data/fail_{slug}.db", Migrate: &config.Step{Run: "exit 1"}},
-		{Engine: "sqlite", NameTemplate: "data/slow_{slug}.db", Migrate: &config.Step{Run: "sleep 0.5 && touch " + slowDB + " " + done}},
+	cfg := &config.Config{Stores: map[string]config.StoreConfig{
+		"sqlite": {Engine: "sqlite", Name: "data/fail_{slug}.db", Migrate: &config.Step{Run: "exit 1"}},
+		"sqlite_2": {
+			Engine:  "sqlite",
+			Name:    "data/slow_{slug}.db",
+			Migrate: &config.Step{Run: "sleep 0.5 && touch " + slowDB + " " + done},
+		},
 	}}
 
 	outs, err := Run(ctx, cfg, wt, slug.Slug{Value: "wtslug", Source: slug.SourceTicket}, st, repoID, wtID, nil)
 	if err == nil {
 		t.Fatal("want the failing database's error")
 	}
-	if got := RecoverDBIndices(err); !slices.Equal(got, []int{0}) {
-		t.Fatalf("RecoverDBIndices = %v, want [0] (err: %v)", got, err)
+	if got := RecoverStores(err); !slices.Equal(got, []string{"sqlite"}) {
+		t.Fatalf("RecoverStores = %v, want [sqlite] (err: %v)", got, err)
 	}
 	if _, serr := os.Stat(done); serr != nil {
 		t.Fatalf("sibling migrate was cut short: %v", serr)

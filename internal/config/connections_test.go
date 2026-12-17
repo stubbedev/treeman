@@ -22,12 +22,14 @@ connections:
       host: db-reporting
       user: app
   redis: redis://localhost:6379/0
-databases:
-  - engine: postgres
-    name_template: "app_{slug}"
+stores:
+  postgres:
+    engine: postgres
+    name: "app_{slug}"
     connection: app
-  - engine: redis
-    key_prefix: "q:{slug}:"
+  redis:
+    engine: redis
+    name: "q:{slug}:"
 `
 	var cfg Config
 	if err := yaml.Unmarshal([]byte(doc), &cfg); err != nil {
@@ -70,9 +72,10 @@ func TestNamedConnectionsValidate(t *testing.T) {
 connections:
   postgres:
     app: { host: db-main, user: app }
-databases:
-  - engine: postgres
-    name_template: "app_{slug}"
+stores:
+  postgres:
+    engine: postgres
+    name: "app_{slug}"
 `,
 			want: "declares only named connections",
 		},
@@ -82,9 +85,10 @@ databases:
 connections:
   postgres:
     app: { host: db, user: app }
-databases:
-  - engine: postgres
-    name_template: "app_{slug}"
+stores:
+  postgres:
+    engine: postgres
+    name: "app_{slug}"
     connection: nope
 `,
 			want: `no connections block named "nope"`,
@@ -94,9 +98,10 @@ databases:
 			doc: `
 connections:
   postgres: { host: db-main, user: app }
-databases:
-  - engine: postgres
-    name_template: "app_{slug}"
+stores:
+  postgres:
+    engine: postgres
+    name: "app_{slug}"
     connection: app
 `,
 			want: "no named blocks",
@@ -106,9 +111,10 @@ databases:
 			doc: `
 connections:
   postgres: { host: db-main, user: app }
-databases:
-  - engine: postgres
-    name_template: "app_{slug}"
+stores:
+  postgres:
+    engine: postgres
+    name: "app_{slug}"
 `,
 			want: "",
 		},
@@ -119,12 +125,14 @@ connections:
   postgres:
     app: { host: db-main, user: app }
     reporting: { host: db-reporting, user: app }
-databases:
-  - engine: postgres
-    name_template: "app_{slug}"
+stores:
+  postgres:
+    engine: postgres
+    name: "app_{slug}"
     connection: app
-  - engine: postgres
-    name_template: "bi_{slug}"
+  postgres_2:
+    engine: postgres
+    name: "bi_{slug}"
     connection: reporting
 `,
 			want: "",
@@ -158,9 +166,10 @@ connections:
   mysql:
     host: db-main
     port: 3306
-databases:
-  - engine: mysql
-    name_template: "app_{slug}"
+stores:
+  mysql:
+    engine: mysql
+    name: "app_{slug}"
 `
 	var cfg Config
 	if err := yaml.Unmarshal([]byte(doc), &cfg); err != nil {

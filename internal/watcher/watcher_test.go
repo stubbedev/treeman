@@ -187,14 +187,14 @@ func TestStaticPrefix(t *testing.T) {
 // database whose glob matches.
 func TestClassifyMatchesEveryDatabase(t *testing.T) {
 	w := &Watcher{repoPath: "/repo", paths: []config.WatcherPath{
-		{Glob: "database/migrations/**/*.php", Label: "migrations", DBIndex: 0},
-		{Glob: "composer.lock", Label: "lockfile", DBIndex: 0},
-		{Glob: "database/**", Label: "schema", DBIndex: 0},
-		{Glob: "database/migrations/**/*.php", Label: "migrations", DBIndex: 3},
-		{Glob: "seeds/*.sql", Label: "seeds", DBIndex: 5},
+		{Glob: "database/migrations/**/*.php", Label: "migrations", Store: "app"},
+		{Glob: "composer.lock", Label: "lockfile", Store: "app"},
+		{Glob: "database/**", Label: "schema", Store: "app"},
+		{Glob: "database/migrations/**/*.php", Label: "migrations", Store: "testing"},
+		{Glob: "seeds/*.sql", Label: "seeds", Store: "seeds"},
 	}}
 	got := w.classify("/repo/database/migrations/2026_10_15_000000_x.php")
-	want := []Match{{DBIndex: 0, Label: "migrations"}, {DBIndex: 3, Label: "migrations"}}
+	want := []Match{{Store: "app", Label: "migrations"}, {Store: "testing", Label: "migrations"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("classify = %+v, want %+v", got, want)
 	}

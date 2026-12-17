@@ -66,9 +66,10 @@ connections:
     port: 13466
     user: root
     password: $MYSQL_PW
-databases:
-  - engine: mysql
-    name_template: tm_rec_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_rec_{slug}
     dump: seed.sql
 `
 	// Phase 1: a create-after-engines hook that always fails. Prepare

@@ -68,7 +68,7 @@ func mainEnableAction(ctx context.Context, c *cli.Command) error {
 	// Kick off setup hooks + prepare for the freshly-enrolled main row.
 	// The reload above is synchronous: by the time it returns, Enroll
 	// MainWorktree has run and the row exists, so FinalizeWorktree
-	// routes through the main-wt path (slug.ForMain + overlay) and
+	// routes through the main-wt path (slug.ForMain + Config.ForMain) and
 	// fires create-* hooks with $TREEMAN_IS_MAIN=1.
 	resp := submitPlan(ctx, rpc.Plan(false, rpc.One(finalizeTask(repoRoot, repoRoot))))
 	if err := resp.Failure(); err != nil {

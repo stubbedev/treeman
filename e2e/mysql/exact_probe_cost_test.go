@@ -62,7 +62,7 @@ func TestExactNameProbesDoNotGrowWithUnrelatedSchemas(t *testing.T) {
 	conn := meteredConn(ctx, t, admin, "tm_probe_meter")
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Mysql: &conn},
-		Databases:   []config.DatabaseConfig{{Engine: "mysql", NameTemplate: "tm_probe_{slug}", BranchScoped: true}},
+		Stores:      map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "tm_probe_{slug}", Per: config.PerBranch}},
 	}
 
 	const counted, orphan, evicted, durable = "_tm_0123456789ab0001", "_tm_0123456789ab0002", "_tm_0123456789ab0003", "_tmbs_0123456789ab0004"
@@ -158,9 +158,9 @@ func TestTestCloneTeardownDropsRecordedNamesWithoutListing(t *testing.T) {
 	conn := meteredConn(ctx, t, admin, "tm_clone_meter")
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{Mysql: &conn},
-		Databases: []config.DatabaseConfig{{
-			Engine: "mysql", NameTemplate: "tm_clones_{slug}",
-			TestClones: &config.TestClonesSpec{NameTemplate: "tm_clones_{slug}_w{n}", Clones: config.ClonesSetting{Fixed: 2}},
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql", Name: "tm_clones_{slug}",
+			Workers: &config.WorkersSpec{Name: "tm_clones_{slug}_w{n}", Count: config.ClonesSetting{Fixed: 2}},
 		}},
 	}
 	const sl, source = "kon_1", "tm_clones_kon_1"

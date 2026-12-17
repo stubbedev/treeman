@@ -53,9 +53,9 @@ func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T
 	repo := mainPurgeRepo(t, "feature", "release")
 
 	cfg := config.Config{
-		Databases: []config.DatabaseConfig{
-			{Engine: "mysql", NameTemplate: "app_{slug}"},
-			{Engine: "postgres", NameTemplate: "app_{slug}"},
+		Stores: map[string]config.StoreConfig{
+			"mysql":    {Engine: "mysql", Name: "app_{slug}"},
+			"postgres": {Engine: "postgres", Name: "app_{slug}"},
 		},
 	}
 	cfg.Connections.Mysql = &config.MysqlConn{Host: "127.0.0.1", Port: 3306}
@@ -93,7 +93,7 @@ func TestPurgeMainDatabasesReusesConnectionsAndReportsFailingBranch(t *testing.T
 	if err == nil {
 		t.Fatal("purge with a failing mysql drop on branch feature returned no error")
 	}
-	for _, want := range []string{"branch feature", failingSlug, "mysql database", "lock wait timeout"} {
+	for _, want := range []string{"branch feature", failingSlug, "stores.mysql (mysql)", "lock wait timeout"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}
@@ -125,7 +125,7 @@ func TestPurgeMainDatabasesReportsBranchListingFailure(t *testing.T) {
 
 func TestPurgeMainDatabasesRemovesFileDatabasesUnderRepoRoot(t *testing.T) {
 	repo := mainPurgeRepo(t, "feature")
-	cfg := config.Config{Databases: []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: "app_{slug}.db"}}}
+	cfg := config.Config{Stores: map[string]config.StoreConfig{"sqlite": {Engine: "sqlite", Name: "app_{slug}.db"}}}
 	branches := []string{"main", "feature"}
 	files := make([]string, 0, len(branches))
 	for _, b := range branches {

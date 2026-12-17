@@ -57,11 +57,11 @@ INSERT INTO beta VALUES (10, 'ten'), (20, 'twenty');
 					User: "root", Password: "rootpw",
 				},
 			},
-			Databases: []config.DatabaseConfig{
-				{
-					Engine:       "mysql",
-					NameTemplate: "tm_swb_{slug}",
-					Dump:         config.DumpList{{Path: "seed.sql"}},
+			Stores: map[string]config.StoreConfig{
+				"mysql": {
+					Engine: "mysql",
+					Name:   "tm_swb_{slug}",
+					Dump:   config.DumpList{{Path: "seed.sql"}},
 				},
 			},
 		}
@@ -158,11 +158,11 @@ INSERT INTO gamma VALUES (1, 'one'), (2, 'two'), (3, 'three');
 					User: "root", Password: "rootpw",
 				},
 			},
-			Databases: []config.DatabaseConfig{
-				{
-					Engine:       "mysql",
-					NameTemplate: "tm_xwt_{slug}",
-					Dump:         config.DumpList{{Path: "seed.sql"}},
+			Stores: map[string]config.StoreConfig{
+				"mysql": {
+					Engine: "mysql",
+					Name:   "tm_xwt_{slug}",
+					Dump:   config.DumpList{{Path: "seed.sql"}},
 				},
 			},
 		}

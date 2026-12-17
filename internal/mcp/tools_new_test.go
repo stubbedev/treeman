@@ -292,7 +292,7 @@ func TestWorktreeRepair_NoPortsNoSnapshots(t *testing.T) {
 	repoID, _ := s.EnsureRepo(ctx, repo, filepath.Base(repo))
 	_, _ = s.EnsureWorktree(ctx, repoID, repo, "main", "")
 	// Write a minimal .treeman.yaml so resolve.LoadResolved succeeds.
-	yaml := []byte("databases: []\n")
+	yaml := []byte("stores: {}\n")
 	if err := writeFile(filepath.Join(repo, ".treeman.yaml"), yaml); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestPromptsList_ContainsAllRegistered(t *testing.T) {
 func TestEngineLogs_NoContainerRefRejects(t *testing.T) {
 	repo := newTempRepo(t)
 	// .treeman.yaml with a raw-host MySQL connection (no container).
-	yaml := []byte("databases: []\nconnections:\n  mysql:\n    host: 127.0.0.1\n    user: root\n")
+	yaml := []byte("stores: {}\nconnections:\n  mysql:\n    host: 127.0.0.1\n    user: root\n")
 	if err := writeFile(filepath.Join(repo, ".treeman.yaml"), yaml); err != nil {
 		t.Fatal(err)
 	}

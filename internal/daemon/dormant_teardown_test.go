@@ -30,9 +30,10 @@ connections:
     host: 127.0.0.1
     port: %d
     user: root
-databases:
-  - engine: mysql
-    name_template: tm_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_{slug}
 hooks:
   delete-before-engines:
     - run: 'touch %s'
@@ -109,9 +110,10 @@ func TestTeardownOfSetUpWorktreeRunsHooksAndEngineTeardown(t *testing.T) {
 connections:
   elasticsearch:
     url: %s
-databases:
-  - engine: elasticsearch
-    key_prefix: '{slug}_'
+stores:
+  elasticsearch:
+    engine: elasticsearch
+    name: '{slug}_'
 hooks:
   delete-before-engines:
     - run: 'touch %s'
@@ -165,7 +167,7 @@ func TestOrphanTeardownOfDormantWorktreeIgnoresABrokenConfig(t *testing.T) {
 	t.Setenv("TREEMAN_CONFIG", "")
 	st := newTestState(t)
 	repo := t.TempDir()
-	writeRepoConfig(t, repo, "databases: [")
+	writeRepoConfig(t, repo, "stores: [")
 	wt := filepath.Join(repo, "gone")
 	wtID := registerWorktree(t, st, repo, wt)
 	repoID, err := st.Store.LookupRepoID(t.Context(), repo)

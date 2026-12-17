@@ -98,11 +98,13 @@ func TestElasticsearchEndToEnd(t *testing.T) {
 		wt2 := t.TempDir()
 		copyTree(t, "fixtures", filepath.Join(wt2, "fixtures"))
 		fcfg := buildConfig()
-		fcfg.Databases[0].KeyPrefix = "wtfan_{slug}_"
-		fcfg.Databases[0].TestClones = &config.TestClonesSpec{
-			Clones:       config.ClonesSetting{Fixed: 2},
-			NameTemplate: "wtfan_{slug}_w{n}_",
-		}
+		harness.EditStore(t, fcfg, "elasticsearch", func(s *config.StoreConfig) {
+			s.Name = "wtfan_{slug}_"
+			s.Workers = &config.WorkersSpec{
+				Count: config.ClonesSetting{Fixed: 2},
+				Name:  "wtfan_{slug}_w{n}_",
+			}
+		})
 		env2 := harness.NewEnv(t, wt2)
 		fo := harness.AssertOutcome(t, env2.RunPrepare(t, fcfg), "elasticsearch", false)
 		if len(fo.Clones) != 2 {
@@ -273,9 +275,11 @@ func TestIncrementalAncestorBuild(t *testing.T) {
 	}
 
 	cfg := buildConfig()
-	cfg.Databases[0].Inputs = append(cfg.Databases[0].Inputs, config.Input{
-		Glob:  "extras/*.txt",
-		Label: "extras",
+	harness.EditStore(t, cfg, "elasticsearch", func(s *config.StoreConfig) {
+		s.Inputs = append(s.Inputs, config.Input{
+			Glob:  "extras/*.txt",
+			Label: "extras",
+		})
 	})
 
 	env := harness.NewEnv(t, wt)
@@ -311,12 +315,11 @@ func buildConfig() *config.Config {
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: "http://127.0.0.1:19200"},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "elasticsearch",
-				NameTemplate: "treeman_e2e_{slug}",
-				KeyPrefix:    "wte2e_{slug}_",
-				Dump:         config.DumpList{{Path: "fixtures/dump.ndjson"}},
+		Stores: map[string]config.StoreConfig{
+			"elasticsearch": {
+				Engine: "elasticsearch",
+				Name:   "wte2e_{slug}_",
+				Dump:   config.DumpList{{Path: "fixtures/dump.ndjson"}},
 			},
 		},
 	}
@@ -406,14 +409,13 @@ func TestBeefyEsCloneFanout(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Elasticsearch: &config.EsConn{URL: "http://127.0.0.1:19200"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "elasticsearch",
-			NameTemplate: "treeman_beefy_{slug}",
-			KeyPrefix:    "wtbeefy_{slug}_",
-			Dump:         config.DumpList{{Path: "beefy.ndjson"}},
-			TestClones: &config.TestClonesSpec{
-				Clones:       config.ClonesSetting{Fixed: nClones},
-				NameTemplate: "wtbeefy_{slug}_w{n}_",
+		Stores: map[string]config.StoreConfig{"elasticsearch": {
+			Engine: "elasticsearch",
+			Name:   "wtbeefy_{slug}_",
+			Dump:   config.DumpList{{Path: "beefy.ndjson"}},
+			Workers: &config.WorkersSpec{
+				Count: config.ClonesSetting{Fixed: nClones},
+				Name:  "wtbeefy_{slug}_w{n}_",
 			},
 		}},
 	}

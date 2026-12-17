@@ -82,11 +82,13 @@ func TestRedisEndToEnd(t *testing.T) {
 		wt2 := t.TempDir()
 		copyTree(t, "fixtures", filepath.Join(wt2, "fixtures"))
 		fcfg := buildConfig()
-		fcfg.Databases[0].KeyPrefix = "wtfan:{slug}:"
-		fcfg.Databases[0].TestClones = &config.TestClonesSpec{
-			Clones:       config.ClonesSetting{Fixed: 2},
-			NameTemplate: "wtfan:{slug}:w{n}:",
-		}
+		harness.EditStore(t, fcfg, "redis", func(s *config.StoreConfig) {
+			s.Name = "wtfan:{slug}:"
+			s.Workers = &config.WorkersSpec{
+				Count: config.ClonesSetting{Fixed: 2},
+				Name:  "wtfan:{slug}:w{n}:",
+			}
+		})
 		env2 := harness.NewEnv(t, wt2)
 		fo := harness.AssertOutcome(t, env2.RunPrepare(t, fcfg), "redis", false)
 		if len(fo.Clones) != 2 {
@@ -136,9 +138,11 @@ func TestIncrementalAncestorBuild(t *testing.T) {
 	}
 
 	cfg := buildConfig()
-	cfg.Databases[0].Inputs = append(cfg.Databases[0].Inputs, config.Input{
-		Glob:  "extras/*.txt",
-		Label: "extras",
+	harness.EditStore(t, cfg, "redis", func(s *config.StoreConfig) {
+		s.Inputs = append(s.Inputs, config.Input{
+			Glob:  "extras/*.txt",
+			Label: "extras",
+		})
 	})
 
 	env := harness.NewEnv(t, wt)
@@ -206,11 +210,10 @@ func TestRedisDumpLoadViaDockerExec(t *testing.T) {
 				},
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "redis",
-			NameTemplate: "treeman_e2e_{slug}",
-			KeyPrefix:    "wte2ex:",
-			Dump:         config.DumpList{{Path: "seed.resp"}},
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis",
+			Name:   "wte2ex:",
+			Dump:   config.DumpList{{Path: "seed.resp"}},
 		}},
 	}
 	env := harness.NewEnv(t, wt)
@@ -290,13 +293,12 @@ func TestRedisDumpWireFallback(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://127.0.0.1:16379"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "redis",
-			NameTemplate: "treeman_e2e_{slug}",
-			// Literal KeyPrefix (no {slug}) so the run's sourcePrefix
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis",
+			// Literal name (no {slug}) so the run's sourcePrefix
 			// matches the keys baked into the RESP fixture exactly.
-			KeyPrefix: "wte2ew:",
-			Dump:      config.DumpList{{Path: "seed.resp"}},
+			Name: "wte2ew:",
+			Dump: config.DumpList{{Path: "seed.resp"}},
 		}},
 	}
 	env := harness.NewEnv(t, wt)
@@ -333,11 +335,10 @@ func buildConfig() *config.Config {
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://127.0.0.1:16379"},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "redis",
-				NameTemplate: "treeman_e2e_{slug}",
-				KeyPrefix:    "wte2e:{slug}:",
+		Stores: map[string]config.StoreConfig{
+			"redis": {
+				Engine: "redis",
+				Name:   "wte2e:{slug}:",
 				Seed: &config.Step{
 					Run: "./fixtures/seed.sh",
 					Env: map[string]string{
@@ -446,18 +447,17 @@ seq 1 50000 | sed "s/.*/SET ${REDIS_PREFIX}k& &/" | docker exec -i "$container" 
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://127.0.0.1:16379"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "redis",
-			NameTemplate: "treeman_beefy_{slug}",
-			KeyPrefix:    "beefy:{slug}:",
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis",
+			Name:   "beefy:{slug}:",
 			Seed: &config.Step{
 				Run: "./seed.sh",
 				Env: map[string]string{"REDIS_PREFIX": "{target_db}", "REDIS_CONTAINER": "treeman-e2e-redis"},
 			},
 			Inputs: []config.Input{{Glob: "schema.txt", Label: "keyset"}},
-			TestClones: &config.TestClonesSpec{
-				Clones:       config.ClonesSetting{Fixed: nClones},
-				NameTemplate: "beefy:{slug}:w{n}:",
+			Workers: &config.WorkersSpec{
+				Count: config.ClonesSetting{Fixed: nClones},
+				Name:  "beefy:{slug}:w{n}:",
 			},
 		}},
 	}

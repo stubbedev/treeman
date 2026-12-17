@@ -34,7 +34,7 @@ func TestSingleDumpFingerprintMatchesV5(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	d := config.DatabaseConfig{
+	d := config.StoreConfig{
 		Engine: "postgres",
 		Dump:   config.DumpList{{Path: "seed.sql"}},
 	}
@@ -71,11 +71,11 @@ func TestMultiDumpFingerprintIsOrderSensitive(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	ab := config.DatabaseConfig{
+	ab := config.StoreConfig{
 		Engine: "postgres",
 		Dump:   config.DumpList{{Path: "a.sql"}, {Path: "b.sql"}},
 	}
-	ba := config.DatabaseConfig{
+	ba := config.StoreConfig{
 		Engine: "postgres",
 		Dump:   config.DumpList{{Path: "b.sql"}, {Path: "a.sql"}},
 	}
@@ -121,7 +121,7 @@ func mustSnapshotKey(
 	ctx context.Context,
 	t *testing.T,
 	st *store.Store,
-	d config.DatabaseConfig,
+	d config.StoreConfig,
 	worktreePath, engineVersion string,
 ) snapshot.Key {
 	t.Helper()

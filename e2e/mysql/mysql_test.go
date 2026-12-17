@@ -94,11 +94,11 @@ func buildConfig() *config.Config {
 				Password: "rootpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mysql",
-				NameTemplate: "treeman_e2e_{slug}",
-				Dump:         config.DumpList{{Path: "fixtures/seed.sql"}},
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine: "mysql",
+				Name:   "treeman_e2e_{slug}",
+				Dump:   config.DumpList{{Path: "fixtures/seed.sql"}},
 				Migrate: &config.Step{
 					Run: "./fixtures/migrate.sh",
 					Env: map[string]string{
@@ -436,10 +436,12 @@ func TestStagedFanoutRestoreParallel(t *testing.T) {
 		Container: "treeman-e2e-mysql",
 	}
 	const nClones = 4
-	cfg.Databases[0].TestClones = &config.TestClonesSpec{
-		Clones:       config.ClonesSetting{Fixed: nClones},
-		NameTemplate: "treeman_e2e_{slug}_w{n}",
-	}
+	harness.EditStore(t, cfg, "mysql", func(s *config.StoreConfig) {
+		s.Workers = &config.WorkersSpec{
+			Count: config.ClonesSetting{Fixed: nClones},
+			Name:  "treeman_e2e_{slug}_w{n}",
+		}
+	})
 
 	env := harness.NewEnv(t, wt)
 	o := harness.AssertOutcome(t, env.RunPrepare(t, cfg), "mysql", false)
@@ -537,13 +539,13 @@ func TestBeefyFanoutManyTables(t *testing.T) {
 				ContainerRef: config.ContainerRef{Container: "treeman-e2e-mysql"},
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "treeman_beefy_{slug}",
-			Dump:         config.DumpList{{Path: "beefy.sql"}},
-			TestClones: &config.TestClonesSpec{
-				Clones:       config.ClonesSetting{Fixed: nClones},
-				NameTemplate: "treeman_beefy_{slug}_w{n}",
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "treeman_beefy_{slug}",
+			Dump:   config.DumpList{{Path: "beefy.sql"}},
+			Workers: &config.WorkersSpec{
+				Count: config.ClonesSetting{Fixed: nClones},
+				Name:  "treeman_beefy_{slug}_w{n}",
 			},
 		}},
 	}

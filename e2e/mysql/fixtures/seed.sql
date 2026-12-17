@@ -1,7 +1,7 @@
 -- Seed dump loaded into the source DB before migrations run.
 -- mysqldump-style: USE statement is stripped by the loader; we land
 -- in whatever DB the connection is scoped to (the per-worktree
--- name_template-rendered DB).
+-- store-name-rendered DB).
 CREATE TABLE products (
   id INT PRIMARY KEY AUTO_INCREMENT,
   name VARCHAR(255) NOT NULL,

@@ -62,10 +62,10 @@ func TestWorktreeSwapMySQL(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bs_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bs_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -107,10 +107,10 @@ func TestWorktreeSwapRedis(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://" + redisAddr},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "redis",
-			KeyPrefix:    "bs:{slug}:",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"redis": {
+			Engine: "redis",
+			Name:   "bs:{slug}:",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -165,10 +165,10 @@ func TestTeardownPreservesBranchData(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bstd_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bstd_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -226,10 +226,10 @@ func TestTeardownNoOpWhenNeverPrepared(t *testing.T) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13390, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "tm_bstd_noop_{slug}",
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "tm_bstd_noop_{slug}",
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -243,7 +243,7 @@ func TestTeardownNoOpWhenNeverPrepared(t *testing.T) {
 //
 // Proves the full main-worktree path: enroll the repo root, attach the
 // real HEAD watcher, and `git checkout` to fire the swap through the
-// daemon's FinalizeWorktree. The active namespace is the bare overlay
+// daemon's FinalizeWorktree. The active namespace is the bare `main`
 // name the app's `.env` points at — it never changes; only its contents
 // swap.
 func TestMainSwapViaDaemon(t *testing.T) {
@@ -262,18 +262,18 @@ func TestMainSwapViaDaemon(t *testing.T) {
 	yaml := `
 main_worktree:
   enabled: true
-  databases:
-    - name_template: "tm_bsmain_app"
 connections:
   mysql:
     host: 127.0.0.1
     port: 13390
     user: root
     password: rootpw
-databases:
-  - engine: mysql
-    name_template: "tm_bsmain_{slug}"
-    branch_scoped: true
+stores:
+  mysql:
+    engine: mysql
+    name: "tm_bsmain_{slug}"
+    per: branch
+    main: "tm_bsmain_app"
 `
 	writeFile(t, repoRoot, ".treeman.yaml", yaml)
 	mustGit(t, repoRoot, "add", "-A")

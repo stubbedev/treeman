@@ -31,11 +31,11 @@ const sqliteMagic = "SQLite format 3\x00"
 
 func buildConfig(baseDir string) *config.Config {
 	cfg := &config.Config{
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "sqlite",
-				NameTemplate: "data/{slug}.db",
-				Dump:         config.DumpList{{Path: "fixtures/schema.sql"}},
+		Stores: map[string]config.StoreConfig{
+			"sqlite": {
+				Engine: "sqlite",
+				Name:   "data/{slug}.db",
+				Dump:   config.DumpList{{Path: "fixtures/schema.sql"}},
 				Inputs: []config.Input{
 					{Glob: "fixtures/schema.sql", Label: "schema"},
 				},
@@ -118,10 +118,12 @@ func TestFileEngineEndToEnd(t *testing.T) {
 
 	// ── fanout: `_test_{n}` copies of the template ──
 	fcfg := buildConfig(baseDir)
-	fcfg.Databases[0].TestClones = &config.TestClonesSpec{
-		Clones:       config.ClonesSetting{Fixed: 2},
-		NameTemplate: "data/{slug}_test_{n}.db",
-	}
+	harness.EditStore(t, fcfg, "sqlite", func(s *config.StoreConfig) {
+		s.Workers = &config.WorkersSpec{
+			Count: config.ClonesSetting{Fixed: 2},
+			Name:  "data/{slug}_test_{n}.db",
+		}
+	})
 	fo := harness.AssertOutcome(t, env.RunPrepare(t, fcfg), "sqlite", true)
 	if len(fo.Clones) != 2 {
 		t.Fatalf("fanout: got %d clones, want 2 (%v)", len(fo.Clones), fo.Clones)

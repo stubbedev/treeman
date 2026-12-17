@@ -17,7 +17,7 @@ config against the global-scoped one (`treeman schema install` /
 | Scope | Keys | Lives in |
 |-------|------|----------|
 | **global** | `daemon`, `snapshots`, `logs`, `status`, `notifications` | `~/.config/treeman/config.yaml` only |
-| **repo** | `databases`, `patches`, `hooks`, `main_worktree`, `env_sources` | `.treeman.yaml` only |
+| **repo** | `stores`, `patches`, `hooks`, `main_worktree`, `env_sources` | `.treeman.yaml` only |
 | **both** | `connections`, `worktrees`, `auto_fetch`, `ports`, `frameworks`, `debounce_ms` | either (global = default, repo overrides) |
 
 For the full per-key reference + auto-generated examples see
@@ -59,9 +59,11 @@ connections:
   redis:   { url: "redis://127.0.0.1:6379" }
   elasticsearch: { url: "http://127.0.0.1:9200" }
 
-databases:
-  - engine: mysql                          # mysql|mariadb|tidb|postgres|postgresql|mongodb|redis|elasticsearch|opensearch
-    name_template: "myapp_testing_{slug}"
+stores:                                   # keyed by store id: [a-z][a-z0-9_]*
+  testing:
+    engine: mysql                          # mysql|mariadb|tidb|postgres|postgresql|mongodb|redis|elasticsearch|opensearch|s3|sqlite|duckdb
+    name: "myapp_testing_{slug}"           # database name, key/index prefix, bucket or file path, per engine
+    main: "myapp_testing"                  # optional: the name in the main worktree (main_worktree.enabled)
     dump: { path: storage/dumps/seed.sql.gz }  # resolved in the worktree; a gitignored dump is symlinked from main
     fanout: 0                              # 0 = safe per-engine default (mysql 4, pg GOMAXPROCS, mongo 6, es 8).
                                            # raise only if the server is provisioned (max_connections bumped, etc.).
@@ -79,9 +81,9 @@ databases:
     inputs:                                # files folded into the snapshot key; also watched for changes
       - { glob: "database/migrations/**/*.php", label: migrations }
       - composer.lock                      # bare string = glob with no label
-    test_clones:                           # parallel-test-runner fan-out
-      clones: auto                         # auto = one clone per CPU when the detected framework parallelizes per-worker
-      name_template: "myapp_testing_{slug}_test_{n}"
+    workers: auto                          # parallel-test-runner fan-out: auto | <n> | {count, name}
+                                           # auto = one copy per CPU when the detected framework parallelizes per-worker;
+                                           # copies are named {name}_test_{n} (myapp_testing_<slug>_test_1, …)
 
 hooks:
   # Every entry under a trigger key is an action; actions in one
@@ -132,7 +134,7 @@ logs:
   keep_days: 14                            # daemon prunes the shared event log; 0 keeps forever
 
 durables:                                  # scope "both" — a repo may override
-  max_age_days: 30                         # drop branch_scoped durables unused this long; negative keeps forever
+  max_age_days: 30                         # drop per-branch durables unused this long; negative keeps forever
 
 auto_fetch:                                # scope "both" — global default cadence; a repo may opt out
   enabled: true
@@ -156,17 +158,18 @@ worktree's slug:
 | `{port_<name>}` | allocated port for the `ports:` slot `<name>` (e.g. `{port_octane}`) |
 | `{target_db}` | the rendered per-run DB name (only in `migrate.env` / `seed.env` / `rollback.env`) |
 | `{target_host}` / `{target_port}` | the server the step runs against (only in a MySQL database's `migrate.env` / `seed.env` / `rollback.env`) |
-| `{db:<index>}` | the rendered name of `databases[<index>]` in the current context (step env and patches) |
-| `{db_host:<index>}` / `{db_port:<index>}` | the server holding MySQL `databases[<index>]`: the connection's `host` / `port`, or its ephemeral server while one serves the worktree (step env and patches) |
-| `{n}` | test-clone index, 1-based (only in `test_clones.name_template`) |
+| `{db:<index>}` | the rendered name of the `<index>`th store, stores sorted by id, in the current context (step env and patches) |
+| `{db_host:<index>}` / `{db_port:<index>}` | the server holding that MySQL store: the connection's `host` / `port`, or its private server while one serves the worktree (step env and patches) |
+| `{name}` | the store's rendered name (only in `workers.name`) |
+| `{n}` | worker index, 1-based (only in `workers.name`) |
 
-A `databases[]` entry's `name_template` (or `key_prefix` for Redis,
-Elasticsearch and S3) must contain `{slug}` or `{slug_dash}`, so each
+A store's `name` must contain `{slug}` or `{slug_dash}`, so each
 worktree gets its own namespace. The file engines are exempt, because
-their path resolves inside the worktree. A `test_clones.name_template`
-must contain `{n}` exactly once. The `main_worktree.databases[]` overlay
-may bind bare names (`app_dev`), since the main checkout is a single
-worktree. Teardown drops exactly the names it owns: the source database,
+their path resolves inside the worktree. A `workers.name` must contain
+`{n}` exactly once; it defaults to `{name}_test_{n}`, the name Laravel's
+parallel testing derives. A store's `main` may bind a bare name
+(`app_dev`), since the main checkout is a single worktree; an S3 `main`
+is held to the same six-character literal prefix as its `name`. Teardown drops exactly the names it owns: the source database,
 plus every test clone recorded for it. Each clone name is recorded in the
 store before the clone is created, so a clone count that later shrinks
 still has its higher-numbered clones dropped, and teardown never lists
@@ -174,29 +177,31 @@ the server's databases. Worktrees prepared before treeman recorded clone
 names have their live clones recorded by one `treeman doctor --fix
 --legacy-sweep` run; their next prepare records only the clones it
 creates. For the main worktree that run records the clones of the
-checked-out branch and of every other local branch, named through the
-`main_worktree.databases[]` overlay as prepare names them. A clone
-count is at most 128; `clones: auto` stops at 128 on larger machines.
+checked-out branch and of every other local branch, named from each
+store's `main` as prepare names them. A worker count is at most 128;
+`workers: auto` stops at 128 on larger machines.
 
 `{db:<index>}` is for a step that migrates more than one engine at once
 (Laravel runs MySQL and MongoDB migrations in one `php artisan migrate`).
 Every connection the step does not redirect falls through to the
 worktree's `.env`, i.e. the dev databases, so point each sibling at its
-own entry. It resolves after the `main_worktree.databases` overlay, so
-the main worktree gets its overlay name and linked worktrees the
-slugged one:
+own store. It resolves after each store's `main` applies, so the main
+worktree gets its `main` name and linked worktrees the slugged one.
+Indices follow the store ids in sorted order:
 
 ```yaml
-databases:
-  - engine: mysql
-    name_template: "app_testing_{slug}"
+stores:
+  app:
+    engine: mysql
+    name: "app_testing_{slug}"
     migrate:
       run: "php artisan migrate --force"
       env:
         DB_DATABASE: "{target_db}"
-        MONGO_DB_DATABASE: "{db:1}"   # databases[1] in this context
-  - engine: mongodb
-    name_template: "mongodb_testing_{slug}"
+        MONGO_DB_DATABASE: "{db:1}"   # stores.logs: ids sort app, logs
+  logs:
+    engine: mongodb
+    name: "logs_testing_{slug}"
 ```
 
 ## Fully declarative — no hidden defaults
@@ -271,14 +276,14 @@ lifecycle phase.
 
 ### Flushing caches after a branch switch or reset
 
-A `branch_scoped` database keeps the same active name (`app_<slug>`)
+A `per: branch` store keeps the same active name (`app_<slug>`)
 across branch switches and `treeman db reset`, so an application cache
 that hashes the database name into its keys (Laravel Lada cache, a
 Redis-backed query cache) keeps serving results from the old contents.
 Two triggers fire once the data under that name has changed:
 
 - `checkout` runs last in the finalize a branch switch re-runs: after
-  engine prepare has finished the branch_scoped capture/restore and
+  engine prepare has finished the per-branch capture/restore and
   after `create-after-engines`. Its actions see the new branch's
   restored data. A switch made while a finalize is running fires it once
   the queued re-run completes; a re-run that fails, or is deferred by a
@@ -382,8 +387,8 @@ what disarms the boot. An inline env guard on the step
 (`DB_DATABASE=… composer install`) counts as deliberate too and silences
 the doctor warning.
 
-Per-step env vars are only available on `databases[].migrate.env`
-and `databases[].seed.env` (the framework-runner step), not on
+Per-step env vars are only available on `stores.<id>.migrate.env`
+and `stores.<id>.seed.env` (the framework-runner step), not on
 hook actions. Use the inherited shell environment + `cwd:` to
 control hook subprocesses.
 
@@ -430,7 +435,7 @@ shims, `.env`-loaded vars). When `direnv` is on that PATH, the environment of
 the directory the command runs in is applied on top, exactly as direnv's shell
 hook would on `cd`, so tools that only a `.envrc` provides (`use flake`,
 `layout php`, …) resolve without wrapping each command in `direnv exec`. The
-same environment applies to every `databases[]` `migrate`, `rollback` and
+same environment applies to every store's `migrate`, `rollback` and
 `seed` step. A `.envrc` that direnv refuses to load (blocked, or failing)
 fails the hook or step with direnv's message; run `direnv allow` in the
 worktree, or whitelist the worktree root in `direnv.toml`.
@@ -486,15 +491,20 @@ same way they do for linked worktrees.
 ```yaml
 main_worktree:
   enabled: true
-  # Optional: per-context overlay for the databases[] block.
-  # Sparse, index-aligned with databases[]. Set fields replace the
-  # base entry's field; unset fields inherit.
-  databases:
-    - name_template: "app_dev_{slug}"       # different DB name in main wt
-      test_clones:
-        clones: 0                            # no paratest fanout in main
-        name_template: ""
+stores:
+  app:
+    engine: mysql
+    name: "app_{slug}"     # linked worktrees
+    main: "app"            # the repo root: the bare name its .env already uses
+    per: branch
 ```
+
+A store's `main` names it in the main worktree; without one the main
+worktree renders `name` against its `main_<branch>_<tag>` slug. A
+`per: branch` store needs a slug-free `main` once the main worktree is
+enabled, because the repo root's `.env` is not patched. The main
+worktree uses the store's own `workers` and `fanout`, with worker names
+derived from `main` (`app_test_1`, …).
 
 Flip on with `treeman main enable` — this patches `.treeman.yaml`,
 asks the daemon to reload, then dispatches a finalize against the
@@ -506,33 +516,35 @@ remain). Add `--purge` to drop every per-branch DB the
 `treeman main status` reports the current enrollment state +
 branch-aware slug.
 
-## Example: per-stack `databases:` blocks
+## Example: per-stack `stores:` entries
 
 `treeman init` writes these for you when it detects the matching
-framework. Copy + paste into the `databases:` array of an existing
+framework. Copy + paste under the `stores:` map of an existing
 `.treeman.yaml` to add a stack.
 
 **Rails + Postgres** (db/migrate, Gemfile.lock invalidates):
 
 ```yaml
-- engine: postgres
-  name_template: "myapp_test_{slug}"
+test:
+  engine: postgres
+  name: "myapp_test_{slug}"
   migrate:
     run: "bin/rails db:migrate"
     env: { DB_NAME: "{target_db}" }
   inputs:
     - { glob: "db/migrate/**/*.rb", label: migrations }
     - Gemfile.lock
-  test_clones:
-    clones: auto          # auto = one clone per CPU (framework detected, not worker-config parsed)
-    name_template: "myapp_test_{slug}_w{n}"
+  workers:
+    count: auto           # auto = one copy per CPU (framework detected, not worker-config parsed)
+    name: "myapp_test_{slug}_w{n}"
 ```
 
 **Django + Postgres** (auto-discovered app `migrations/` dirs):
 
 ```yaml
-- engine: postgres
-  name_template: "myapp_test_{slug}"
+test:
+  engine: postgres
+  name: "myapp_test_{slug}"
   migrate:
     run: "python manage.py migrate --noinput"
     env: { DB_NAME: "{target_db}" }
@@ -541,16 +553,17 @@ framework. Copy + paste into the `databases:` array of an existing
     - poetry.lock
     - Pipfile.lock
     - requirements.txt
-  test_clones:
-    clones: auto          # auto = one clone per CPU (framework detected, not worker-config parsed)
-    name_template: "myapp_test_{slug}_w{n}"
+  workers:
+    count: auto           # auto = one copy per CPU (framework detected, not worker-config parsed)
+    name: "myapp_test_{slug}_w{n}"
 ```
 
 **golang-migrate + Postgres**:
 
 ```yaml
-- engine: postgres
-  name_template: "svc_test_{slug}"
+test:
+  engine: postgres
+  name: "svc_test_{slug}"
   migrate:
     # The CLI needs -path + -database; pull the DSN from
     # DATABASE_URL so treeman's per-run substitution can swap the
@@ -562,16 +575,17 @@ framework. Copy + paste into the `databases:` array of an existing
     - { glob: "migrations/**/*.up.sql", label: migrations }
     - { glob: "services/*/migrations/**/*.up.sql", label: migrations }
     - go.sum
-  test_clones:
-    clones: 4             # explicit count; Go's `-parallel` is per-package
-    name_template: "svc_test_{slug}_w{n}"
+  workers:
+    count: 4              # explicit count; Go's `-parallel` is per-package
+    name: "svc_test_{slug}_w{n}"
 ```
 
 **sqlx-cli + Postgres** (sqlx allows in-place migration edits — content hashing catches them):
 
 ```yaml
-- engine: postgres
-  name_template: "app_test_{slug}"
+test:
+  engine: postgres
+  name: "app_test_{slug}"
   migrate:
     run: "sqlx migrate run"
     env:
@@ -583,17 +597,15 @@ framework. Copy + paste into the `databases:` array of an existing
     - "migrations/**/*.sql"
     - "crates/*/migrations/**/*.sql"
     - Cargo.lock
-  test_clones:
-    clones: auto          # auto = one clone per CPU (framework detected, not worker-config parsed)
-    name_template: "app_test_{slug}_w{n}"
+  workers: auto           # copies named app_test_<slug>_test_<n>
 ```
 
-## Ephemeral MySQL servers
+## Private MySQL servers
 
 Restoring a MySQL schema with hundreds of tables into N test clones is
 DDL-bound, and the shared server serialises that DDL: a worktree waits
-minutes for databases that hold almost no data. `ephemeral_server: true`
-on a MySQL database with `test_clones` skips that wait.
+minutes for databases that hold almost no data. `server: private` on a
+MySQL store with `workers` skips that wait.
 
 - Once per migration fingerprint, treeman builds a **template datadir**
   in a private mysqld that runs the shared container's image with its
@@ -613,16 +625,22 @@ on a MySQL database with `test_clones` skips that wait.
 
 Patches must reach the database through tokens, so treeman can point
 them at whichever server serves it, and the steps must target the
-server they run against:
+server they run against. `port` names the `ports:` slot of the private
+server, and the connection must be a container (or compose service)
+whose image the private server runs:
 
 ```yaml
 connections:
   mysql: {host: 127.0.0.1, port: 3306, user: root, container: app-mysql}
-databases:
-  - engine: mysql
-    name_template: "app_testing_{slug}"
-    ephemeral_server: true
-    test_clones: {clones: auto, name_template: "app_testing_{slug}_test_{n}"}
+ports:
+  mysql_test: {range: [33060, 33159]}
+stores:
+  test:
+    engine: mysql
+    name: "app_testing_{slug}"
+    server: private
+    port: mysql_test
+    workers: auto
     migrate:
       run: php artisan migrate --force
       env: {DB_DATABASE: "{target_db}", DB_HOST: "{target_host}", DB_PORT: "{target_port}"}
@@ -750,7 +768,7 @@ still uses built-in defaults. Repo / repo-local / worktree-local precedence
 is unchanged.
 
 The default global file accepts only global and shared keys. An explicit
-file may also carry repo-scoped keys (`databases`, `patches`, `hooks`,
+file may also carry repo-scoped keys (`stores`, `patches`, `hooks`,
 `main_worktree`, `env_sources`), so a checkout without a `.treeman.yaml`
 of its own, such as a CI build, can be driven by one committed file:
 `treeman --config ci/treeman.yaml prepare --no-daemon`. The repo's

@@ -18,7 +18,7 @@ func TestFingerprintSeesEverySameNamedInput(t *testing.T) {
 			wt + "/frontend/package-lock.json": front,
 			wt + "/backend/package-lock.json":  back,
 		}}}
-		k, err := keyFromWalks(context.Background(), nil, walks, config.DatabaseConfig{Engine: "mysql"}, wt, "8.4")
+		k, err := keyFromWalks(context.Background(), nil, walks, config.StoreConfig{Engine: "mysql"}, wt, "8.4")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +37,7 @@ func TestFingerprintSeesEverySameNamedInput(t *testing.T) {
 		"/other/frontend/package-lock.json": "f1",
 		"/other/backend/package-lock.json":  "b1",
 	}}}
-	other, err := keyFromWalks(context.Background(), nil, walks, config.DatabaseConfig{Engine: "mysql"}, "/other", "8.4")
+	other, err := keyFromWalks(context.Background(), nil, walks, config.StoreConfig{Engine: "mysql"}, "/other", "8.4")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-# MySQL fixture for the main-worktree overlay → real-database e2e.
+# MySQL fixture for the main-worktree `main` name → real-database e2e.
 # Port 13342 is distinct from the other suites so they run concurrently.
 services:
   mysql:

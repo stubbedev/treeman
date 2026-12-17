@@ -24,7 +24,7 @@ func dormantTestConfig(setup string) string {
 		"worktrees:\n  setup: " + setup + "\n" +
 		"hooks:\n  create-before-engines:\n    - run: touch " + dormantHookWitness + "\n" +
 		"  checkout:\n    - run: touch " + dormantHookWitness + "\n" +
-		"databases:\n  - engine: sqlite\n    name_template: data/{slug}.db\n" +
+		"stores:\n  app:\n    engine: sqlite\n    name: data/{slug}.db\n" +
 		"    migrate:\n      run: 'test -f " + dormantHookWitness + " && mkdir -p data && touch \"$TREEMAN_TARGET_DB\"'\n"
 }
 
@@ -159,7 +159,7 @@ func TestHeadFinalizeRunsSetupOnlyInASetUpWorktree(t *testing.T) {
 
 func TestWatchRePrepareOfADormantWorktreeDoesNothing(t *testing.T) {
 	st, repo, wtPath, wtID := newDormantWorktree(t, "on-create")
-	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wtPath, -1, nil); err != nil {
+	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wtPath, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	assertSetupRan(t, st, wtPath, wtID, false)

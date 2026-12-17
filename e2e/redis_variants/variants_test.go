@@ -102,11 +102,10 @@ func buildConfig(v variant) *config.Config {
 		Connections: config.ConnectionsConfig{
 			Redis: &config.RedisConn{URL: "redis://" + v.addr},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       v.engine,
-				NameTemplate: "treeman_e2e_{slug}",
-				KeyPrefix:    "wtvar:{slug}:",
+		Stores: map[string]config.StoreConfig{
+			"cache": {
+				Engine: v.engine,
+				Name:   "wtvar:{slug}:",
 				Seed: &config.Step{
 					Run: "./fixtures/seed.sh",
 					Env: seedEnv,

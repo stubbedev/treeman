@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Package clones_auto_e2e exercises `test_clones.clones: auto` — the
+// Package clones_auto_e2e exercises `workers: auto` — the
 // branch where treeman reads the project's test-runner config to decide
 // how many paratest clone databases to pre-warm (instead of a fixed
 // integer). The other suites only cover explicit counts.
@@ -81,13 +81,13 @@ func runAutoCase(t *testing.T, prefix string, markers map[string]string) {
 		Connections: config.ConnectionsConfig{
 			Mysql: &config.MysqlConn{Host: "127.0.0.1", Port: 13340, User: "root", Password: "rootpw"},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: prefix + "_{slug}",
-			Dump:         config.DumpList{{Path: "seed.sql"}},
-			TestClones: &config.TestClonesSpec{
-				Clones:       config.ClonesSetting{Auto: true},
-				NameTemplate: prefix + "_{slug}_w{n}",
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   prefix + "_{slug}",
+			Dump:   config.DumpList{{Path: "seed.sql"}},
+			Workers: &config.WorkersSpec{
+				Count: config.ClonesSetting{Auto: true},
+				Name:  prefix + "_{slug}_w{n}",
 			},
 		}},
 	}

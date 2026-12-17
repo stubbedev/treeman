@@ -125,7 +125,7 @@ func TestPurgeMainDatabasesReportsFailingBranch(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o755) })
 	cfg := config.Config{
-		Databases:   []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: "data/{slug}.db"}},
+		Stores:      map[string]config.StoreConfig{"sqlite": {Engine: "sqlite", Name: "data/{slug}.db"}},
 		Connections: config.ConnectionsConfig{Sqlite: &config.SqliteConn{BaseDir: baseDir}},
 	}
 
@@ -133,7 +133,7 @@ func TestPurgeMainDatabasesReportsFailingBranch(t *testing.T) {
 	if err == nil {
 		t.Fatalf("purge with an undeletable feature database succeeded, purged %d", n)
 	}
-	for _, want := range []string{"branch feature", featureSlug, "sqlite database", "permission denied"} {
+	for _, want := range []string{"branch feature", featureSlug, "stores.sqlite (sqlite)", "permission denied"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}

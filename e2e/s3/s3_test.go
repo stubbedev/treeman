@@ -190,9 +190,10 @@ func containerReferencedAuth(ctx context.Context, t *testing.T, b backend) {
     region: ` + b.conn.Region + `
     use_path_style: true
     container: ` + b.container + `
-databases:
-  - engine: s3
-    key_prefix: "` + keyPrefix + `"
+stores:
+  s3:
+    engine: s3
+    name: "` + keyPrefix + `"
 `
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
@@ -231,10 +232,10 @@ func branchScopedSwap(ctx context.Context, t *testing.T, b backend) {
 	conn := b.conn
 	cfg := &config.Config{
 		Connections: config.ConnectionsConfig{S3: &conn},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "s3",
-			KeyPrefix:    keyPrefix,
-			BranchScoped: true,
+		Stores: map[string]config.StoreConfig{"s3": {
+			Engine: "s3",
+			Name:   keyPrefix,
+			Per:    config.PerBranch,
 		}},
 	}
 
@@ -388,9 +389,9 @@ func buildConfig(conn config.S3Conn) *config.Config {
 	c := conn
 	return &config.Config{
 		Connections: config.ConnectionsConfig{S3: &c},
-		Databases: []config.DatabaseConfig{{
-			Engine:    "s3",
-			KeyPrefix: keyPrefix,
+		Stores: map[string]config.StoreConfig{"s3": {
+			Engine: "s3",
+			Name:   keyPrefix,
 		}},
 	}
 }

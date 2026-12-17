@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Package fanout_e2e exercises test_clones: building N parallel
+// Package fanout_e2e exercises workers: building N parallel
 // clone DBs from the cached template. Asserts:
 //
 //   - Each declared clone DB exists.
@@ -56,14 +56,14 @@ INSERT INTO widgets VALUES (1, 'one'), (2, 'two'), (3, 'three');`), 0o644); err 
 				User: "root", Password: "rootpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mysql",
-				NameTemplate: "tm_fan_{slug}",
-				Dump:         config.DumpList{{Path: "seed.sql"}},
-				TestClones: &config.TestClonesSpec{
-					Clones:       config.ClonesSetting{Fixed: nClones},
-					NameTemplate: "tm_fan_{slug}_w{n}",
+		Stores: map[string]config.StoreConfig{
+			"mysql": {
+				Engine: "mysql",
+				Name:   "tm_fan_{slug}",
+				Dump:   config.DumpList{{Path: "seed.sql"}},
+				Workers: &config.WorkersSpec{
+					Count: config.ClonesSetting{Fixed: nClones},
+					Name:  "tm_fan_{slug}_w{n}",
 				},
 			},
 		},

@@ -68,7 +68,7 @@ func registerCoreReadTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "config_schema",
-		Description: "Get the JSON Schema for treeman config (reflected from config.Config). scope=repo (default, .treeman.yaml keys) | global (~/.config/treeman/config.yaml keys) | full. Repo and global accept different key subsets — daemon/snapshots/logs/status/notifications are global-only; databases/patches/hooks/main_worktree/env_sources are repo-only.",
+		Description: "Get the JSON Schema for treeman config (reflected from config.Config). scope=repo (default, .treeman.yaml keys) | global (~/.config/treeman/config.yaml keys) | full. Repo and global accept different key subsets — daemon/snapshots/logs/status/notifications are global-only; stores/patches/hooks/main_worktree/env_sources are repo-only.",
 		Annotations: readOnlyAnno("Get config schema", false),
 	}, configSchemaTool)
 
@@ -95,13 +95,13 @@ func registerWorktreeReadTools(srv *mcpsdk.Server) {
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "worktree_show",
-		Description: "Show the full dossier for one worktree: slug, branch, path, ports, branch_scoped active-namespace, recent events. Call before prepare_run/hook_run to confirm the worktree exists + reached finalize.",
+		Description: "Show the full dossier for one worktree: slug, branch, path, ports, per-branch store active namespaces, recent events. Call before prepare_run/hook_run to confirm the worktree exists + reached finalize.",
 		Annotations: readOnlyAnno("Show worktree", false),
 	}, worktreeShowTool)
 
 	addTool(srv, &mcpsdk.Tool{
 		Name:        "branch_scoped_status",
-		Description: "Inspect every branch_scoped DB — active namespace, occupying branch, resumable durable copies. Use to answer \"which branches can I resume?\" and \"why did the swap re-seed?\". No-op when no DBs are branch_scoped.",
+		Description: "Inspect every `per: branch` store — active namespace, occupying branch, resumable durable copies. Use to answer \"which branches can I resume?\" and \"why did the swap re-seed?\". No-op when no DBs are branch_scoped.",
 		Annotations: readOnlyAnno("Inspect branch-scoped status", true),
 	}, branchScopedStatusTool)
 
@@ -352,12 +352,12 @@ type configValidateIn struct {
 	Scope string `json:"scope,omitempty" jsonschema:"repo (default — .treeman.yaml, layered) | global (~/.config/treeman/config.yaml alone)"`
 }
 type configValidateOut struct {
-	OK        bool   `json:"ok"`
-	Scope     string `json:"scope,omitempty"`
-	Repo      string `json:"repo,omitempty"`
-	Path      string `json:"path,omitempty"`
-	Databases int    `json:"databases,omitempty"`
-	Error     string `json:"error,omitempty"`
+	OK     bool   `json:"ok"`
+	Scope  string `json:"scope,omitempty"`
+	Repo   string `json:"repo,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Stores int    `json:"stores,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 func configValidateTool(
@@ -397,7 +397,7 @@ func configValidateTool(
 		out := configValidateOut{OK: false, Scope: "repo", Repo: repoRoot, Error: err.Error()}
 		return nil, out, nil //nolint:nilerr // validation failure is tool output, not a transport error
 	}
-	return nil, configValidateOut{OK: true, Scope: "repo", Repo: repoRoot, Databases: len(cfg.Databases)}, nil
+	return nil, configValidateOut{OK: true, Scope: "repo", Repo: repoRoot, Stores: len(cfg.Stores)}, nil
 }
 
 type configSchemaIn struct {
@@ -863,7 +863,7 @@ type snapshotsListRow struct {
 	TemplateName string `json:"template_name"`
 	SourceDB     string `json:"source_db"`
 	// Spares is the engine-side pre-warmed spare count for this
-	// template (databases[].prewarm). Spares carry no SQLite row, so
+	// template (stores.<id>.prewarm). Spares carry no SQLite row, so
 	// this is the only programmatic surface that exposes the pool.
 	Spares int `json:"spares,omitempty"`
 }

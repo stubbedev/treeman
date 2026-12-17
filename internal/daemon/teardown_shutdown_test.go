@@ -24,7 +24,7 @@ func blockingDropConfig(t *testing.T) (cfg string, entered, release chan struct{
 	server := httptest.NewServer(blockedOrphanDropHandler(entered, release, &drops))
 	t.Cleanup(server.Close)
 	cfg = fmt.Sprintf(
-		"auto_fetch:\n  enabled: false\nconnections:\n  elasticsearch:\n    url: %s\ndatabases:\n  - engine: elasticsearch\n    key_prefix: '{slug}_'\n",
+		"auto_fetch:\n  enabled: false\nconnections:\n  elasticsearch:\n    url: %s\nstores:\n  search:\n    engine: elasticsearch\n    name: '{slug}_'\n",
 		server.URL,
 	)
 	return cfg, entered, release

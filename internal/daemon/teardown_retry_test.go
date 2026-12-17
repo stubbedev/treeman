@@ -44,7 +44,7 @@ func TestRetryPendingTeardowns(t *testing.T) {
 		return ev
 	}
 
-	failing := &config.Config{Databases: []config.DatabaseConfig{{Engine: "sqlite", NameTemplate: ""}}}
+	failing := &config.Config{Stores: map[string]config.StoreConfig{"sqlite": {Engine: "sqlite", Name: ""}}}
 	retryPendingTeardowns(ctx, st, failing, repoID)
 	if pending, err := s.ListPendingTeardowns(ctx, repoID); err != nil || len(pending) != 1 {
 		t.Fatalf("after a failed retry: pending = %+v err=%v, want it still queued", pending, err)
@@ -53,7 +53,7 @@ func TestRetryPendingTeardowns(t *testing.T) {
 		t.Fatalf("retry events = %+v, want one warning", ev)
 	}
 
-	ok := &config.Config{Databases: []config.DatabaseConfig{{Engine: "postgress", NameTemplate: "app_{slug}"}}}
+	ok := &config.Config{Stores: map[string]config.StoreConfig{"postgress": {Engine: "postgress", Name: "app_{slug}"}}}
 	retryPendingTeardowns(ctx, st, ok, repoID)
 	if pending, err := s.ListPendingTeardowns(ctx, repoID); err != nil || len(pending) != 0 {
 		t.Fatalf("after a successful retry: pending = %+v err=%v, want none", pending, err)

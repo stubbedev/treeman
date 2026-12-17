@@ -149,10 +149,10 @@ func buildRollbackConfig() *config.Config {
 				Host: "127.0.0.1", Port: 13306, User: "root", Password: "rootpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mysql",
-			NameTemplate: "treeman_e2e_rb_{slug}",
-			Dump:         config.DumpList{{Path: "fixtures-rb/seed-baked.sql"}},
+		Stores: map[string]config.StoreConfig{"mysql": {
+			Engine: "mysql",
+			Name:   "treeman_e2e_rb_{slug}",
+			Dump:   config.DumpList{{Path: "fixtures-rb/seed-baked.sql"}},
 			Migrate: &config.Step{
 				Run: "./fixtures-rb/migrate.sh",
 				Env: map[string]string{"DB_DATABASE": "{target_db}", "MYSQL_CONTAINER": "treeman-e2e-mysql"},

@@ -55,10 +55,10 @@ func TestAlembicEndToEnd(t *testing.T) {
 				User: "postgres", Password: "pgpw",
 			},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "postgres",
-				NameTemplate: "tm_al_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"postgres": {
+				Engine: "postgres",
+				Name:   "tm_al_{slug}",
 				Migrate: &config.Step{
 					Run: fmt.Sprintf(
 						// +psycopg2 pins the dialect to the driver the

@@ -36,9 +36,10 @@ connections:
     host: 127.0.0.1
     port: 3306
     user: root
-databases:
-  - engine: mysql
-    name_template: app_{slug}
+stores:
+  app:
+    engine: mysql
+    name: app_{slug}
 `
 
 func TestConfigValidate(t *testing.T) {
@@ -58,7 +59,30 @@ func TestConfigValidate(t *testing.T) {
 		writeConfig(t, repo, minimalConfig+"hooks:\n  "+removedTrigger+": []\n")
 		e := newEnv(t)
 		res := e.run(t, repo, "config", "validate")
-		want := `.treeman.yaml:12: unknown key "` + removedTrigger + `" in hooks (renamed to hooks.create-before-engines)`
+		want := `.treeman.yaml:13: unknown key "` + removedTrigger + `" in hooks (renamed to hooks.create-before-engines)`
+		if res.err == nil || !strings.Contains(res.stderr, want) {
+			t.Errorf("validate should fail with %q\nstdout:\n%s\nstderr:\n%s", want, res.stdout, res.stderr)
+		}
+	})
+
+	t.Run("removed databases list names its replacement", func(t *testing.T) {
+		repo := newGitRepo(t)
+		writeConfig(t, repo, "databases:\n  - engine: mysql\n    name_template: app_{slug}\n")
+		e := newEnv(t)
+		res := e.run(t, repo, "config", "validate")
+		want := `.treeman.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id)`
+		if res.err == nil || !strings.Contains(res.stderr, want) {
+			t.Errorf("validate should fail with %q\nstdout:\n%s\nstderr:\n%s", want, res.stdout, res.stderr)
+		}
+	})
+
+	t.Run("removed store key names its replacement", func(t *testing.T) {
+		repo := newGitRepo(t)
+		const removedName = "name_template"
+		writeConfig(t, repo, "stores:\n  app:\n    engine: mysql\n    "+removedName+": app_{slug}\n")
+		e := newEnv(t)
+		res := e.run(t, repo, "config", "validate")
+		want := `.treeman.yaml:4: unknown key "` + removedName + `" in stores.app (replaced by stores.<id>.name)`
 		if res.err == nil || !strings.Contains(res.stderr, want) {
 			t.Errorf("validate should fail with %q\nstdout:\n%s\nstderr:\n%s", want, res.stdout, res.stderr)
 		}
@@ -85,7 +109,7 @@ func TestConfigShow(t *testing.T) {
 		if res.err != nil {
 			t.Fatalf("config show: %v\nstderr:\n%s", res.err, res.stderr)
 		}
-		if !strings.Contains(res.stdout, "name_template") {
+		if !strings.Contains(res.stdout, "name: app_{slug}") {
 			t.Errorf("expected config field in stdout:\n%s", res.stdout)
 		}
 	})
@@ -109,7 +133,7 @@ func TestConfigShow(t *testing.T) {
 		if res.err != nil {
 			t.Fatalf("config show --resolved: %v\nstderr:\n%s", res.err, res.stderr)
 		}
-		if !strings.Contains(res.stdout, "name_template") {
+		if !strings.Contains(res.stdout, "name: app_{slug}") {
 			t.Errorf("expected resolved config to include declared fields:\n%s", res.stdout)
 		}
 	})
@@ -364,7 +388,7 @@ func TestConfigGlobalScope(t *testing.T) {
 
 	t.Run("repo-only key rejected in the global layer", func(t *testing.T) {
 		before, _ := os.ReadFile(globalCfg)
-		res := e.run(t, repo, "config", "set", "--global", "databases", "[]")
+		res := e.run(t, repo, "config", "set", "--global", "stores", "{}")
 		if res.err == nil {
 			t.Errorf("global set of repo-only key should be rejected")
 		}
@@ -478,14 +502,14 @@ func TestSchemaDumpScoped(t *testing.T) {
 			t.Errorf("global schema missing %q", k)
 		}
 	}
-	for _, k := range []string{"databases", "patches", "hooks"} {
+	for _, k := range []string{"stores", "patches", "hooks"} {
 		if _, ok := g[k]; ok {
 			t.Errorf("global schema should drop repo-only %q", k)
 		}
 	}
 
 	r := props("repo")
-	for _, k := range []string{"databases", "patches", "hooks"} {
+	for _, k := range []string{"stores", "patches", "hooks"} {
 		if _, ok := r[k]; !ok {
 			t.Errorf("repo schema missing %q", k)
 		}
@@ -525,7 +549,7 @@ func TestInitGlobal(t *testing.T) {
 			t.Errorf("global config missing %q:\n%s", k, bs)
 		}
 	}
-	for _, k := range []string{"databases:", "patches:", "hooks:"} {
+	for _, k := range []string{"stores:", "patches:", "hooks:"} {
 		if strings.Contains(bs, k) {
 			t.Errorf("global config should not contain repo-only %q:\n%s", k, bs)
 		}
@@ -628,7 +652,8 @@ const repoRoot = "../.."
 
 // TestConfigExamplesHaveOnlyKnownKeys sweeps every config the repo
 // ships for keys the loader rejects: each yaml block in the docs (a
-// bare `- engine:` list is a databases[] excerpt) and each Go string
+// single unknown top-level key over an `engine:` is a stores excerpt)
+// and each Go string
 // literal under e2e/ that reads as a config document, i.e. a mapping
 // with at least one top-level config key.
 func TestConfigExamplesHaveOnlyKnownKeys(t *testing.T) {
@@ -639,8 +664,8 @@ func TestConfigExamplesHaveOnlyKnownKeys(t *testing.T) {
 	}
 	for _, f := range append(docs, filepath.Join(repoRoot, "README.md")) {
 		for line, block := range yamlBlocks(t, f) {
-			if strings.HasPrefix(strings.TrimSpace(block), "- ") {
-				block = "databases:\n" + block
+			if isStoreExcerpt(block) {
+				block = "stores:\n  " + strings.ReplaceAll(block, "\n", "\n  ")
 			}
 			examples[f+":"+strconv.Itoa(line)] = block
 		}
@@ -665,6 +690,18 @@ func TestConfigExamplesHaveOnlyKnownKeys(t *testing.T) {
 			t.Errorf("%s: %s", at, k)
 		}
 	}
+}
+
+// isStoreExcerpt reports whether a docs yaml block is one store
+// (`<id>:` over its fields) rather than a whole config document.
+func isStoreExcerpt(block string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(block), "\n")
+	id, rest, ok := strings.Cut(first, ":")
+	if !ok || strings.TrimSpace(rest) != "" || !config.StoreIDPattern.MatchString(id) {
+		return false
+	}
+	_, topLevel := config.FieldScopes()[id]
+	return !topLevel && strings.Contains(block, "engine:")
 }
 
 // yamlBlocks returns the ```yaml fenced blocks of a markdown file,

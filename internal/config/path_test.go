@@ -88,14 +88,14 @@ func TestConfigOverrideLoaders(t *testing.T) {
 			if cfg, err := loader.load(repo, wt); err != nil || cfg.DebounceMs != 500 {
 				t.Fatalf("empty explicit: %+v, %v", cfg, err)
 			}
-			writePathConfig(t, path, "databases:\n  - {engine: mysql, name_template: 'explicit_{slug}'}\n")
-			if got, err := loadedNameTemplate(loader.load, repo, wt); err != nil || got != "explicit_{slug}" {
+			writePathConfig(t, path, "stores:\n  app: {engine: mysql, name: 'explicit_{slug}'}\n")
+			if got, err := loadedStoreName(loader.load, repo, wt); err != nil || got != "explicit_{slug}" {
 				t.Fatalf("repo keys in explicit config: %q, %v", got, err)
 			}
 			if loader.name != "global" {
 				repoFile := filepath.Join(repo, ".treeman.yaml")
-				writePathConfig(t, repoFile, "databases:\n  - {engine: mysql, name_template: 'repo_{slug}'}\n")
-				if got, err := loadedNameTemplate(loader.load, repo, wt); err != nil || got != "repo_{slug}" {
+				writePathConfig(t, repoFile, "stores:\n  app: {engine: mysql, name: 'repo_{slug}'}\n")
+				if got, err := loadedStoreName(loader.load, repo, wt); err != nil || got != "repo_{slug}" {
 					t.Fatalf("repo file over explicit config: %q, %v", got, err)
 				}
 				writePathConfig(t, repoFile, "")
@@ -123,15 +123,15 @@ func TestConfigOverrideLoaders(t *testing.T) {
 	}
 }
 
-func loadedNameTemplate(load func(string, string) (Config, error), repo, wt string) (string, error) {
+func loadedStoreName(load func(string, string) (Config, error), repo, wt string) (string, error) {
 	cfg, err := load(repo, wt)
 	if err != nil {
 		return "", err
 	}
-	if len(cfg.Databases) != 1 {
-		return "", fmt.Errorf("want one database, got %+v", cfg.Databases)
+	if len(cfg.Stores) != 1 {
+		return "", fmt.Errorf("want one store, got %+v", cfg.Stores)
 	}
-	return cfg.Databases[0].NameTemplate, nil
+	return cfg.Stores["app"].Name, nil
 }
 
 func checkOverridePrecedence(t *testing.T, load func(string, string) (Config, error), worktree bool, repo, wt string) {

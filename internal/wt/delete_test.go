@@ -211,9 +211,10 @@ func TestInlineTeardownRunsHooksAndEnginesOnlyForASetUpWorktree(t *testing.T) {
     host: 127.0.0.1
     port: %d
     user: root
-databases:
-  - engine: mysql
-    name_template: tm_{slug}
+stores:
+  mysql:
+    engine: mysql
+    name: tm_{slug}
 hooks:
   delete-before-engines:
     - run: 'touch %s/"$TREEMAN_SLUG"'

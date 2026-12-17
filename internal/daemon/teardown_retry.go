@@ -17,7 +17,7 @@ import (
 // Only the databases are retried: the worktree's hooks already ran and
 // its checkout is gone.
 func retryPendingTeardowns(ctx context.Context, st *State, cfg *config.Config, repoID int64) {
-	if len(cfg.Databases) == 0 {
+	if len(cfg.Stores) == 0 {
 		return
 	}
 	pending, err := st.Store.ListPendingTeardowns(ctx, repoID)

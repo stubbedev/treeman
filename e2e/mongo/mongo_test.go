@@ -135,9 +135,11 @@ func TestIncrementalAncestorBuild(t *testing.T) {
 	}
 
 	cfg := buildConfig()
-	cfg.Databases[0].Inputs = append(cfg.Databases[0].Inputs, config.Input{
-		Glob:  "extras/*.txt",
-		Label: "extras",
+	harness.EditStore(t, cfg, "mongodb", func(s *config.StoreConfig) {
+		s.Inputs = append(s.Inputs, config.Input{
+			Glob:  "extras/*.txt",
+			Label: "extras",
+		})
 	})
 
 	env := harness.NewEnv(t, wt)
@@ -256,10 +258,10 @@ func buildConfig() *config.Config {
 		Connections: config.ConnectionsConfig{
 			Mongodb: &config.MongoConn{URI: "mongodb://127.0.0.1:27117"},
 		},
-		Databases: []config.DatabaseConfig{
-			{
-				Engine:       "mongodb",
-				NameTemplate: "treeman_e2e_{slug}",
+		Stores: map[string]config.StoreConfig{
+			"mongodb": {
+				Engine: "mongodb",
+				Name:   "treeman_e2e_{slug}",
 				Seed: &config.Step{
 					Run: "./fixtures/seed.sh",
 					Env: map[string]string{
@@ -272,9 +274,9 @@ func buildConfig() *config.Config {
 				},
 				// Fanout: pre-warm 2 clones so teardown's per-worktree
 				// cleanup (source + clones) is exercised.
-				TestClones: &config.TestClonesSpec{
-					Clones:       config.ClonesSetting{Fixed: 2},
-					NameTemplate: "treeman_e2e_{slug}_w{n}",
+				Workers: &config.WorkersSpec{
+					Count: config.ClonesSetting{Fixed: 2},
+					Name:  "treeman_e2e_{slug}_w{n}",
 				},
 			},
 		},
@@ -387,17 +389,17 @@ print('seeded');
 				ContainerRef: config.ContainerRef{Container: "treeman-e2e-mongo"},
 			},
 		},
-		Databases: []config.DatabaseConfig{{
-			Engine:       "mongodb",
-			NameTemplate: "treeman_beefy_{slug}",
+		Stores: map[string]config.StoreConfig{"mongodb": {
+			Engine: "mongodb",
+			Name:   "treeman_beefy_{slug}",
 			Seed: &config.Step{
 				Run: "./seed.sh",
 				Env: map[string]string{"MONGO_DB": "{target_db}", "MONGO_CONTAINER": "treeman-e2e-mongo"},
 			},
 			Inputs: []config.Input{{Glob: "schema.txt", Label: "schema"}},
-			TestClones: &config.TestClonesSpec{
-				Clones:       config.ClonesSetting{Fixed: nClones},
-				NameTemplate: "treeman_beefy_{slug}_w{n}",
+			Workers: &config.WorkersSpec{
+				Count: config.ClonesSetting{Fixed: nClones},
+				Name:  "treeman_beefy_{slug}_w{n}",
 			},
 		}},
 	}
