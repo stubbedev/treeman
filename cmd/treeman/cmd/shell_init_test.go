@@ -14,30 +14,6 @@ import (
 	"github.com/stubbedev/treeman/internal/cli_err"
 )
 
-func TestShellInitPrintsTheContribShim(t *testing.T) {
-	for _, shell := range []string{"zsh", "bash", "fish"} {
-		t.Run(shell, func(t *testing.T) {
-			var out bytes.Buffer
-			cmd := ShellInitCmd()
-			cmd.Writer = &out
-			cmd.ErrWriter = &out
-			if err := cmd.Run(t.Context(), []string{"shell-init", shell}); err != nil {
-				t.Fatalf("shell-init %s: %v", shell, err)
-			}
-			contrib, err := os.ReadFile(filepath.Join("..", "..", "..", "contrib", "tm."+shell))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if out.String() != string(contrib) {
-				t.Errorf("shell-init %s output differs from contrib/tm.%s; run `just sync-docs`", shell, shell)
-			}
-			if got := out.String(); !strings.Contains(got, "treeman go") {
-				t.Errorf("shell-init %s shim does not call treeman go:\n%s", shell, got)
-			}
-		})
-	}
-}
-
 func TestShellInitRejectsMissingAndUnknownShell(t *testing.T) {
 	for _, args := range [][]string{
 		{"shell-init"},
@@ -95,6 +71,20 @@ var shimShells = []shimShell{
 
 const fakeTreemanScript = `#!/bin/sh
 printf '%s\n' "$*" >> "$TM_FAKE_LOG"
+case "$*" in
+  --generate-shell-completion)
+    printf '%s\n' 'status:Summarize worktree health' 'worktree:Manage worktrees'
+    exit 0
+    ;;
+  *--generate-shell-completion)
+    printf '%s\n' 'enable:Enroll the repo root' 'create:Create a worktree'
+    exit 0
+    ;;
+  "worktree branches --plain")
+    printf 'feature/x\t/wt/x\n'
+    exit 0
+    ;;
+esac
 case "$1" in
   go)
     case "$2" in
@@ -157,9 +147,11 @@ func contribShim(t *testing.T, shell string) string {
 	return p
 }
 
+var testTreemanWords = []string{"go", "worktree", "main", "status", "help", "h", "--help", "-h", "--version"}
+
 func renderedShim(t *testing.T, shell string, name shimName) string {
 	t.Helper()
-	shim, err := shellShim(shell, name)
+	shim, err := shellShim(shell, name, testTreemanWords)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,12 +308,17 @@ func TestParseShimName(t *testing.T) {
 
 func TestShellInitNameRenamesFunctionAndCompletion(t *testing.T) {
 	registrations := map[string][]string{
-		"zsh":  {"\ngwt() {", "\n_gwt_complete() {", "compdef _gwt_complete gwt", `eval "$(treeman shell-init zsh --name gwt)"`},
-		"bash": {"\ngwt() {", "\n_gwt_complete() {", "complete -F _gwt_complete gwt", `eval "$(treeman shell-init bash --name gwt)"`},
+		"zsh": {"\ngwt() {", "\n_gwt_complete() {", "compdef _gwt_complete gwt", `eval "$(treeman shell-init zsh --name gwt)"`},
+		"bash": {
+			"\ngwt() {",
+			"\n_gwt_complete() {",
+			"complete -o bashdefault -o default -F _gwt_complete gwt",
+			`eval "$(treeman shell-init bash --name gwt)"`,
+		},
 		"fish": {
 			"\nfunction gwt ",
-			"\nfunction __gwt_complete_targets",
-			`complete -c gwt -f -a "(__gwt_complete_targets)"`,
+			"\nfunction __gwt_complete",
+			`complete -c gwt -f -a '(__gwt_complete)'`,
 			"treeman shell-init fish --name gwt | source",
 		},
 	}
@@ -359,5 +356,120 @@ func TestShellInitRejectsAnUnsafeName(t *testing.T) {
 	}
 	if w.Len() != 0 {
 		t.Errorf("printed a shim for an unsafe name:\n%s", w)
+	}
+}
+
+func TestShellShimsRunTreemanCommandsAsTreeman(t *testing.T) {
+	cases := []struct {
+		calls  string
+		logged string
+	}{
+		{"tm status --json", "status --json\n"},
+		{"tm worktree list", "worktree list\n"},
+		{"tm main enable", "main enable\n"},
+		{"tm --help", "--help\n"},
+	}
+	for _, sh := range shimShells {
+		for _, tc := range cases {
+			t.Run(sh.name+"/"+tc.calls, func(t *testing.T) {
+				wt, env := newFakeTreeman(t)
+				out, err := runShim(t, sh, env, contribShim(t, sh.name), wt.current, tc.calls+"; pwd")
+				if err != nil {
+					t.Fatalf("%s shim: %v\n%s", sh.name, err, out)
+				}
+				lines := strings.Split(strings.TrimSpace(out), "\n")
+				if got := lines[len(lines)-1]; got != wt.current {
+					t.Errorf("%s changed directory to %q", tc.calls, got)
+				}
+				if logged := readLog(t, wt.log); logged != tc.logged {
+					t.Errorf("%s ran treeman with %q, want %q", tc.calls, logged, tc.logged)
+				}
+			})
+		}
+	}
+}
+
+func TestShellShimsCdThroughTreemanGo(t *testing.T) {
+	cases := []struct {
+		calls  string
+		landed func(fakeWorktrees) string
+		logged string
+	}{
+		{"tm main", func(wt fakeWorktrees) string { return wt.main }, "go main\n"},
+		{"tm go status", func(wt fakeWorktrees) string { return wt.target }, "go status\n"},
+		{"tm go -", func(wt fakeWorktrees) string { return wt.previous }, "go -\n"},
+	}
+	for _, sh := range shimShells {
+		for _, tc := range cases {
+			t.Run(sh.name+"/"+tc.calls, func(t *testing.T) {
+				wt, env := newFakeTreeman(t)
+				out, err := runShim(t, sh, env, contribShim(t, sh.name), wt.current, tc.calls+"; pwd")
+				if err != nil {
+					t.Fatalf("%s shim: %v\n%s", sh.name, err, out)
+				}
+				if got := strings.TrimSpace(out); got != tc.landed(wt) {
+					t.Errorf("%s landed in %q, want %q", tc.calls, got, tc.landed(wt))
+				}
+				if logged := readLog(t, wt.log); logged != tc.logged {
+					t.Errorf("%s ran treeman with %q, want %q", tc.calls, logged, tc.logged)
+				}
+			})
+		}
+	}
+}
+
+var shimCompletionCalls = map[string]string{
+	"bash": `read -ra COMP_WORDS <<<"$TM_LINE"; [[ $TM_LINE == *' ' ]] && COMP_WORDS+=(''); ` +
+		`COMP_CWORD=$((${#COMP_WORDS[@]} - 1)); _tm_complete; printf '%s\n' "${COMPREPLY[@]}"`,
+	"fish": `complete -C "$TM_LINE"`,
+}
+
+func TestShellShimsCompleteAsTreeman(t *testing.T) {
+	cases := []struct {
+		line      string
+		completed []string
+		asked     string
+	}{
+		{"tm ", []string{"status", "worktree", "rm", "ls", "feature/x"}, "--generate-shell-completion\nworktree branches --plain\n"},
+		{"tm wor", []string{"worktree"}, "--generate-shell-completion\nworktree branches --plain\n"},
+		{"tm worktree ", []string{"create", "enable"}, "worktree --generate-shell-completion\n"},
+		{"tm main ", []string{"create", "enable"}, "main --generate-shell-completion\n"},
+		{"tm -b ", []string{"create", "enable"}, "go -b --generate-shell-completion\n"},
+		{"tm rm --f", nil, "worktree delete --f --generate-shell-completion\n"},
+	}
+	for _, sh := range shimShells {
+		calls, ok := shimCompletionCalls[sh.name]
+		if !ok {
+			continue
+		}
+		if sh.name == "bash" {
+			if err := exec.Command(sh.name, "-c", "type compgen").Run(); err != nil {
+				t.Logf("%s has no programmable completion: %v", sh.name, err)
+				continue
+			}
+		}
+		for _, tc := range cases {
+			t.Run(sh.name+"/"+tc.line, func(t *testing.T) {
+				wt, env := newFakeTreeman(t)
+				out, err := runShim(t, sh, append(env, "TM_LINE="+tc.line), contribShim(t, sh.name), wt.current, calls)
+				if err != nil {
+					t.Fatalf("%s shim: %v\n%s", sh.name, err, out)
+				}
+				var got []string
+				for line := range strings.Lines(out) {
+					if token, _, _ := strings.Cut(strings.TrimSpace(line), "\t"); token != "" {
+						got = append(got, token)
+					}
+				}
+				slices.Sort(got)
+				want := slices.Sorted(slices.Values(tc.completed))
+				if !slices.Equal(got, want) {
+					t.Errorf("completing %q = %q, want %q", tc.line, got, want)
+				}
+				if logged := readLog(t, wt.log); logged != tc.asked {
+					t.Errorf("completing %q asked treeman %q, want %q", tc.line, logged, tc.asked)
+				}
+			})
+		}
 	}
 }

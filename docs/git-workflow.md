@@ -39,8 +39,9 @@ respect `NO_COLOR` and `--color`.
 ## Changing directory
 
 A child process can't `cd` its parent shell, so commands that land you
-somewhere print the destination path and a two-line shell function does
-the `cd`:
+somewhere print the destination path and the `tm` shell function does
+the `cd`. `tm` is also treeman under a short name: a treeman command runs
+as treeman and completes as treeman does.
 
 ```sh
 eval "$(treeman shell-init zsh)"    # or bash / fish
@@ -51,6 +52,8 @@ tm -b develop KON-1235             # create the worktree from develop, then cd t
 tm rm                               # delete the current worktree, then cd to main
 tm rm --force                       # the same, passing --force to treeman worktree delete
 tm ls                               # list worktrees
+tm status                           # treeman status
+tm go status                        # cd to a worktree named like a treeman command
 ```
 
 `tm rm` refuses to run in the main worktree. `--name` picks another
