@@ -144,21 +144,36 @@ func renderCommand(b *strings.Builder, c *cli.Command, parents []string) {
 	full = append(full, c.Name)
 	path := strings.Join(full, " ")
 
-	fmt.Fprintf(b, "### `%s`\n\n", path)
+	heading := path
+	if c.ArgsUsage != "" {
+		heading += " " + c.ArgsUsage
+	}
+	fmt.Fprintf(b, "### `%s`\n\n", heading)
 	if len(c.Aliases) > 0 {
 		fmt.Fprintf(b, "Aliases: %s\n\n", "`"+strings.Join(c.Aliases, "`, `")+"`")
 	}
 	if c.Usage != "" {
 		fmt.Fprintf(b, "%s\n\n", c.Usage)
 	}
-	if c.ArgsUsage != "" {
-		fmt.Fprintf(b, "Usage: `%s %s`\n\n", path, c.ArgsUsage)
-	}
 	if cmd.TakesWorktree(c) {
 		b.WriteString("The worktree is named as in [Naming a worktree](#naming-a-worktree).\n\n")
 	}
 	if c.Description != "" {
 		fmt.Fprintf(b, "```\n%s\n```\n\n", strings.TrimSpace(c.Description))
+	}
+	if examples := cmd.ExamplesOf(c); len(examples) > 0 {
+		b.WriteString("Examples:\n\n```\n")
+		for _, example := range examples {
+			b.WriteString(example + "\n")
+		}
+		b.WriteString("```\n\n")
+	}
+	if seeAlso := cmd.SeeAlsoOf(c); len(seeAlso) > 0 {
+		refs := make([]string, len(seeAlso))
+		for i, ref := range seeAlso {
+			refs[i] = "`" + ref + "`"
+		}
+		fmt.Fprintf(b, "See also: %s.\n\n", strings.Join(refs, ", "))
 	}
 	if _, ok := cmd.DeclaredResult(c); ok {
 		fmt.Fprintf(b, "`--json`: see [%s](cli-json.md#%s).\n\n", path, anchor(path))

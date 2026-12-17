@@ -45,10 +45,9 @@ import (
 
 // PrepareCmd — `treeman db prepare` runs the full pipeline.
 func PrepareCmd() *cli.Command {
-	return withResult[cliout.Preparation](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[cliout.Preparation](&cli.Command{
 		Name:          "prepare",
-		Usage:         "build or refresh the worktree's stores",
-		ArgsUsage:     worktreeArgUsage,
+		Usage:         "Build or refresh the worktree's stores",
 		ShellComplete: completeWorktrees,
 		Description: `Default is dispatch-and-return; --wait blocks until the
 prepare finished. With --json it always runs to completion and prints
@@ -73,11 +72,7 @@ the per-database outcomes.`,
 			if err != nil {
 				return err
 			}
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
-			target, err := targetCheckout(ctx, selector)
+			target, err := targetCheckout(ctx, worktreeSelector(c))
 			if err != nil {
 				return err
 			}
@@ -100,7 +95,12 @@ the per-database outcomes.`,
 			}
 			return runResultTask[cliout.Preparation](ctx, task, wait, "prepare")
 		},
-	}, variant[cliout.PreparePlan]("dry-run"))
+	}, variant[cliout.PreparePlan]("dry-run")), worktreeArgSpec),
+		`treeman db prepare`,
+		`treeman db prepare PROJ-1234 --wait`,
+		`treeman db prepare --no-daemon`,
+		`treeman db prepare --fresh`,
+	), "treeman db reset", "treeman db status", "treeman worktree setup")
 }
 
 // runResultTask dispatches task like any other, or with --json runs it
@@ -412,7 +412,7 @@ func previewPrepare(ctx context.Context, wtPath, repoRoot string) error {
 func DbCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "db",
-		Usage: "the worktree's stores",
+		Usage: "Manage a worktree's database stores",
 		Commands: []*cli.Command{
 			PrepareCmd(),
 			dbResetCmd(),
@@ -423,10 +423,10 @@ func DbCmd() *cli.Command {
 }
 
 func dbResetCmd() *cli.Command {
-	return withResult[cliout.Preparation](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[cliout.Preparation](&cli.Command{
 		Name:          "reset",
-		Usage:         "re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)",
-		ArgsUsage:     worktreeArgUsage,
+		Usage:         "Re-sync branch-scoped stores from the base",
+		Description:   "Operates on the worktree containing the current directory unless named.",
 		ShellComplete: completeWorktrees,
 		Flags: append([]cli.Flag{
 			&cli.StringFlag{
@@ -444,11 +444,7 @@ func dbResetCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
-			target, err := targetCheckout(ctx, selector)
+			target, err := targetCheckout(ctx, worktreeSelector(c))
 			if err != nil {
 				return err
 			}
@@ -466,14 +462,18 @@ func dbResetCmd() *cli.Command {
 			}
 			return runResultTask[cliout.Preparation](ctx, task, wait, "db reset")
 		},
-	}, variant[cliout.StorePlan]("dry-run"))
+	}, variant[cliout.StorePlan]("dry-run")), worktreeArgSpec),
+		`treeman db reset`,
+		`treeman db reset PROJ-1234`,
+		`treeman db reset --engine postgres --wait`,
+	), "treeman db prepare", "treeman db save")
 }
 
 func dbSaveCmd() *cli.Command {
-	return withResult[cliout.BranchSaves](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[cliout.BranchSaves](&cli.Command{
 		Name:          "save",
-		Usage:         "capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)",
-		ArgsUsage:     worktreeArgUsage,
+		Usage:         "Save branch-scoped stores into durable copies",
+		Description:   "Operates on the worktree containing the current directory unless named.",
 		ShellComplete: completeWorktrees,
 		Flags: append([]cli.Flag{
 			&cli.StringFlag{
@@ -486,11 +486,7 @@ func dbSaveCmd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
-			target, err := targetCheckout(ctx, selector)
+			target, err := targetCheckout(ctx, worktreeSelector(c))
 			if err != nil {
 				return err
 			}
@@ -502,26 +498,25 @@ func dbSaveCmd() *cli.Command {
 			}
 			return runResultTask[cliout.BranchSaves](ctx, task, wait, "db save")
 		},
-	})
+	}), worktreeArgSpec),
+		`treeman db save`,
+		`treeman db save PROJ-1234 --wait`,
+	), "treeman db reset", "treeman db prepare")
 }
 
 func dbStatusCmd() *cli.Command {
-	return withResult[[]cliout.StoreStatus](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[[]cliout.StoreStatus](&cli.Command{
 		Name:          "status",
-		Usage:         "show each store's name, scope, server and last build (defaults to the cwd's worktree)",
-		ArgsUsage:     worktreeArgUsage,
+		Usage:         "Show each store's name, scope and last build",
+		Description:   "Operates on the worktree containing the current directory unless named.",
 		ShellComplete: completeWorktrees,
 		Action: func(ctx context.Context, c *cli.Command) error {
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
 			st, closer, err := openLogStore(ctx)
 			if err != nil {
 				return err
 			}
 			defer closer()
-			row, err := targetWorktree(ctx, st, selector)
+			row, err := targetWorktree(ctx, st, worktreeSelector(c))
 			if err != nil {
 				return err
 			}
@@ -551,7 +546,10 @@ func dbStatusCmd() *cli.Command {
 			}
 			return out.Result(docs, func(io.Writer) { out.Table(tbl) })
 		},
-	})
+	}), worktreeArgSpec),
+		`treeman db status`,
+		`treeman db status PROJ-1234`,
+	), "treeman worktree show", "treeman db prepare")
 }
 
 func storeStatuses(ctx context.Context, st *store.Store, wtID int64, view wt2.View) ([]cliout.StoreStatus, error) {
@@ -686,43 +684,46 @@ func decodePayload(raw string) map[string]string {
 func HookCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "hook",
-		Usage: "run a hook phase",
-		Commands: []*cli.Command{withResult[cliout.HookTriggerRun](&cli.Command{
-			Name:      "run",
-			Usage:     "run a hook phase in a worktree using its repo's config",
-			ArgsUsage: "<" + hooks.JoinTriggers(hooks.ManualTriggers()) + "> " + worktreeArgUsage,
-			Flags:     waitFlags(),
-			Action: func(ctx context.Context, c *cli.Command) error {
-				wait, err := waitFrom(c)
-				if err != nil {
-					return err
-				}
-				if c.NArg() < 1 {
-					return clierr.Usagef("<%s> is required", hooks.JoinTriggers(hooks.ManualTriggers()))
-				}
-				trigger, err := hooks.ParseManualTrigger(c.Args().First())
-				if err != nil {
-					return clierr.Usagef("%v", err)
-				}
-				phase := trigger.String()
-				selector, err := worktreeArg(c, 1)
-				if err != nil {
-					return err
-				}
-				target, err := targetCheckout(ctx, selector)
-				if err != nil {
-					return err
-				}
-				wtPath, repoRoot := target.Path, target.RepoRoot
-				task := rpc.Task{
-					Type: rpc.TaskHookRun, RepoPath: repoRoot, WorktreePath: wtPath,
-					Params:       map[string]string{rpc.ParamPhase: phase},
-					InheritedEnv: shellenv.Inherited(),
-				}
-				return runResultTask[cliout.HookTriggerRun](ctx, task, wait, "hook "+phase)
-			},
-		})},
+		Usage: "Run hook phases for a worktree",
+		Commands: []*cli.Command{
+			hookRunCmd(),
+		},
 	}
+}
+
+func hookRunCmd() *cli.Command {
+	spec := argsSpec{usage: "<" + hooks.JoinTriggers(hooks.ManualTriggers()) + "> " + worktreeArgUsage, min: 1, max: 2}
+	cmd := withResult[cliout.HookTriggerRun](&cli.Command{
+		Name:  "run",
+		Usage: "Run a hook phase in a worktree",
+		Flags: waitFlags(),
+		Action: func(ctx context.Context, c *cli.Command) error {
+			wait, err := waitFrom(c)
+			if err != nil {
+				return err
+			}
+			trigger, err := hooks.ParseManualTrigger(spec.first(c))
+			if err != nil {
+				return clierr.Usagef("%v", err)
+			}
+			phase := trigger.String()
+			target, err := targetCheckout(ctx, spec.at(c, 1))
+			if err != nil {
+				return err
+			}
+			wtPath, repoRoot := target.Path, target.RepoRoot
+			task := rpc.Task{
+				Type: rpc.TaskHookRun, RepoPath: repoRoot, WorktreePath: wtPath,
+				Params:       map[string]string{rpc.ParamPhase: phase},
+				InheritedEnv: shellenv.Inherited(),
+			}
+			return runResultTask[cliout.HookTriggerRun](ctx, task, wait, "hook "+phase)
+		},
+	})
+	return withSeeAlso(withExamples(withArgs(cmd, spec),
+		`treeman hook run setup`,
+		`treeman hook run ready PROJ-1234 --wait`,
+	), "treeman worktree setup", "treeman logs hooks")
 }
 
 // padRight pads a possibly-ANSI-colored cell with trailing spaces.
@@ -774,11 +775,11 @@ func timeFromUnix(sec int64) tparts {
 func ConfigCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "config",
-		Usage: "config helpers",
+		Usage: "Inspect and edit the config",
 		Commands: []*cli.Command{
-			withResult[cliout.ConfigDocument](&cli.Command{
+			withSeeAlso(withExamples(withResult[cliout.ConfigDocument](&cli.Command{
 				Name:  "show",
-				Usage: "dump the resolved config",
+				Usage: "Print the resolved config",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{Name: "resolved", Usage: "also print the connection each engine resolves to"},
 					pagerFlag(),
@@ -804,10 +805,10 @@ func ConfigCmd() *cli.Command {
 						return out.Result(doc, func(w io.Writer) { _, _ = io.WriteString(w, text) })
 					})
 				},
-			}),
-			withResult[cliout.ConfigValidation](&cli.Command{
+			}), `treeman config show`, `treeman config show --resolved`, `treeman config show --pager`), "treeman config validate", "treeman config set"),
+			withSeeAlso(withExamples(withResult[cliout.ConfigValidation](&cli.Command{
 				Name:  "validate",
-				Usage: "validate the config loads without error",
+				Usage: "Validate that the config loads",
 				Action: func(ctx context.Context, c *cli.Command) error {
 					repoRoot, err := resolveRepo()
 					if err != nil {
@@ -821,7 +822,7 @@ func ConfigCmd() *cli.Command {
 					out.Success("config loaded (%d stores configured)", len(cfg.Stores))
 					return out.Result(cliout.ConfigValidation{Repo: repoRoot, Stores: len(cfg.Stores)}, noText)
 				},
-			}),
+			}), `treeman config validate`), "treeman config show", "treeman doctor"),
 			configSet(),
 			configUnset(),
 			configHistory(),
@@ -839,22 +840,14 @@ func ConfigCmd() *cli.Command {
 // reload as set, so an unpatch lands in `config history` like any
 // other write.
 func configUnset() *cli.Command {
-	return withResult[cliout.ConfigChange](&cli.Command{
-		Name:      "unset",
-		Usage:     "remove a key or sequence element from the config by dotted path (comments preserved, prior content lands in history)",
-		ArgsUsage: "<path>",
-		Description: `Examples:
-  treeman config unset files.vendor
-  treeman config unset files.node_modules
-  treeman config unset --global daemon.log_level`,
+	cmd := withResult[cliout.ConfigChange](&cli.Command{
+		Name:  "unset",
+		Usage: "Remove a config key by dotted path",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if c.NArg() < 1 {
-				return clierr.Usagef("%s is required", c.ArgsUsage)
-			}
-			path := c.Args().Get(0)
+			path := configUnsetSpec.at(c, 0)
 			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
 			if err != nil {
 				return err
@@ -871,7 +864,14 @@ func configUnset() *cli.Command {
 			return out.Result(cliout.ConfigChange{File: p, Scope: layer, Key: path, Previous: removed}, noText)
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, configUnsetSpec),
+		`treeman config unset files.vendor`,
+		`treeman config unset files.node_modules`,
+		`treeman config unset --global daemon.log_level`,
+	), "treeman config set", "treeman config restore")
 }
+
+var configUnsetSpec = argsSpec{usage: "<path>", min: 1, max: 1}
 
 // applyConfigUnset deletes the key/element at the dotted path and
 // returns the new file body plus the removed value (nil when nothing
@@ -917,9 +917,9 @@ func applyConfigUnset(p, layer, path string) (body []byte, removed any, err erro
 // generations of `.treeman.yaml` stashed in SQLite each time the file
 // was overwritten by `config set` / `config write` / `main enable`.
 func configHistory() *cli.Command {
-	return withResult[cliout.ConfigHistory](&cli.Command{
+	return withSeeAlso(withExamples(withResult[cliout.ConfigHistory](&cli.Command{
 		Name:  "history",
-		Usage: "list stored .treeman.yaml generations for this repo",
+		Usage: "List stored config generations",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "global", Usage: "list generations of the user-global config instead of .treeman.yaml"},
 		},
@@ -955,25 +955,21 @@ func configHistory() *cli.Command {
 			}
 			return out.Result(hist, func(io.Writer) { out.Table(tbl) })
 		},
-	})
+	}), `treeman config history`, `treeman config history --global`), "treeman config restore", "treeman config set")
 }
 
 // configRestore returns `treeman config restore <generation>` — writes
 // a stored generation back to `.treeman.yaml`. The current content is
 // itself snapshotted first, so a restore is reversible.
 func configRestore() *cli.Command {
-	return withResult[cliout.ConfigRestore](&cli.Command{
-		Name:      "restore",
-		Usage:     "write a stored generation back to .treeman.yaml",
-		ArgsUsage: "<generation>",
+	cmd := withResult[cliout.ConfigRestore](&cli.Command{
+		Name:  "restore",
+		Usage: "Restore a stored config generation",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "global", Usage: "restore a generation of the user-global config instead of .treeman.yaml"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if c.NArg() < 1 {
-				return clierr.Usagef("%s is required", c.ArgsUsage)
-			}
-			gen, err := strconv.ParseInt(c.Args().Get(0), 10, 64)
+			gen, err := strconv.ParseInt(configRestoreSpec.at(c, 0), 10, 64)
 			if err != nil {
 				return clierr.Usagef("generation must be an integer: %v", err)
 			}
@@ -1004,7 +1000,13 @@ func configRestore() *cli.Command {
 			return out.Result(cliout.ConfigRestore{File: p, Scope: layer, Generation: gen, Bytes: len(g.Content)}, noText)
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, configRestoreSpec),
+		`treeman config restore 3`,
+		`treeman config restore --global 1`,
+	), "treeman config history", "treeman config set")
 }
+
+var configRestoreSpec = argsSpec{usage: "<generation>", min: 1, max: 1}
 
 // configDocument is the merged config of repoRoot as the result of
 // `config show`, with the resolved connections when resolved is set.
@@ -1077,20 +1079,13 @@ func configText(doc cliout.ConfigDocument) (string, error) {
 // --install writes it to the repo or global schema path and updates the
 // config's modeline.
 func configSchema() *cli.Command {
-	return withResult[map[string]any](&cli.Command{
+	return withSeeAlso(withExamples(withResult[map[string]any](&cli.Command{
 		Name:  "schema",
-		Usage: "print or install the JSON Schema for the config",
+		Usage: "Print or install the config JSON Schema",
 		Description: `Without --install the schema is printed on stdout (or written to
 --out). With --install it is written to schemas/treeman.schema.json in the
 repo (or the user-global path with --global, or the upstream URL with
---url) and the # yaml-language-server modeline is updated to match.
-
-Examples:
-  treeman config schema
-  treeman config schema --scope repo --out schemas/treeman.schema.json
-  treeman config schema --install
-  treeman config schema --install --global
-  treeman config schema --install --url`,
+--url) and the # yaml-language-server modeline is updated to match.`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "install",
@@ -1132,7 +1127,13 @@ Examples:
 			_, err = ui.OutputFrom(ctx).Stdout().Write(append(b, '\n'))
 			return err
 		},
-	}, variant[cliout.SchemaInstall]("install"))
+	}, variant[cliout.SchemaInstall]("install")),
+		`treeman config schema`,
+		`treeman config schema --scope repo --out schemas/treeman.schema.json`,
+		`treeman config schema --install`,
+		`treeman config schema --install --global`,
+		`treeman config schema --install --url`,
+	), "treeman init", "treeman config validate")
 }
 
 func parseSchemaScope(raw string) (schema.Scope, error) {
@@ -1200,29 +1201,29 @@ func schemaInstall(ctx context.Context, c *cli.Command) error {
 func DaemonCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "daemon",
-		Usage: "daemon lifecycle",
+		Usage: "Start, stop and inspect treemand",
 		Commands: []*cli.Command{
-			withResult[cliout.DaemonStatus](&cli.Command{
+			withSeeAlso(withExamples(withResult[cliout.DaemonStatus](&cli.Command{
 				Name:   "start",
-				Usage:  "start treemand in the background (no-op when already running)",
+				Usage:  "Start treemand in the background",
 				Action: daemonStart,
-			}),
-			{
+			}), `treeman daemon start`), "treeman daemon status", "treeman daemon stop"),
+			withSeeAlso(withExamples(&cli.Command{
 				Name:   "stop",
-				Usage:  "request a graceful treemand shutdown",
+				Usage:  "Stop treemand gracefully",
 				Action: daemonStop,
-			},
-			{
+			}, `treeman daemon stop`), "treeman daemon start", "treeman daemon status"),
+			withSeeAlso(withExamples(&cli.Command{
 				Name:  "reload",
-				Usage: "ask the daemon to re-read config + restart watchers (no process restart)",
+				Usage: "Reload the daemon's config and watchers",
 				Flags: []cli.Flag{
 					repoFilterFlag("configs"),
 				},
 				Action: daemonReload,
-			},
-			withResult[cliout.DaemonStatus](&cli.Command{
+			}, `treeman daemon reload`, `treeman -C /abs/path daemon reload`), "treeman daemon start", "treeman daemon status"),
+			withSeeAlso(withExamples(withResult[cliout.DaemonStatus](&cli.Command{
 				Name:        "status",
-				Usage:       "show whether treemand is running (pid, version, watchers)",
+				Usage:       "Show whether treemand is running",
 				Description: "Exits 0 whether or not the daemon is up (a stopped daemon is a\nstatus, not an error) — pass --fail-if-down for scripting gates, which\nescalates a missing/mismatched daemon to exit code 3. With --verbose,\nprint the live runtime snapshot instead (watchers, in-flight setups and\nteardowns, auto-fetch backoffs); --json returns that full snapshot.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
@@ -1236,16 +1237,20 @@ func DaemonCmd() *cli.Command {
 				},
 				Action: daemonStatus,
 			}, variant[cliout.DaemonState]("verbose")),
-			{
+				`treeman daemon status`,
+				`treeman daemon status --verbose`,
+				`treeman daemon status --fail-if-down`,
+			), "treeman daemon start", "treeman daemon install"),
+			withSeeAlso(withExamples(&cli.Command{
 				Name:   "install",
-				Usage:  "install + enable the treemand auto-start unit (systemd user service on Linux, launchd on macOS)",
+				Usage:  "Install the treemand auto-start unit",
 				Action: daemonInstall,
-			},
-			{
+			}, `treeman daemon install`), "treeman daemon uninstall", "treeman daemon start"),
+			withSeeAlso(withExamples(&cli.Command{
 				Name:   "uninstall",
-				Usage:  "remove the treemand auto-start unit",
+				Usage:  "Remove the treemand auto-start unit",
 				Action: daemonUninstall,
-			},
+			}, `treeman daemon uninstall`), "treeman daemon install"),
 		},
 	}
 }
@@ -1541,8 +1546,9 @@ func slugForPath(ctx context.Context, path, branch string) (slug.Slug, slug.Redi
 // Errors only when `.treeman.yaml` already exists without `--force`.
 // Detection is best-effort: emit what we can, comment what we can't.
 func InitCmd() *cli.Command {
-	return withResult[cliout.Scaffold](&cli.Command{
-		Name: "init",
+	return withSeeAlso(withExamples(withResult[cliout.Scaffold](&cli.Command{
+		Name:  "init",
+		Usage: "Scaffold a tailored .treeman.yaml config",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "force", Usage: "overwrite an existing config file"},
 			&cli.BoolFlag{
@@ -1564,7 +1570,11 @@ func InitCmd() *cli.Command {
 			}
 			return initRepoAction(ui.OutputFrom(ctx), c)
 		},
-	})
+	}),
+		`treeman init`,
+		`treeman init --engine mysql,postgres`,
+		`treeman init --global`,
+	), "treeman config schema --install", "treeman doctor")
 }
 
 // initRepoAction scaffolds .treeman.yaml for the repo rooted at cwd:

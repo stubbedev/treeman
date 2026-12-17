@@ -29,9 +29,9 @@ import (
 // without a subcommand is `logs tail`.
 func LogsCmd() *cli.Command {
 	tail := logsTail()
-	return withResult[[]cliout.Event](&cli.Command{
+	return withSeeAlso(withExamples(withResult[[]cliout.Event](&cli.Command{
 		Name:  "logs",
-		Usage: "query the SQLite event log (defaults to tail)",
+		Usage: "Query the event log (defaults to tail)",
 		Flags: tail.Flags,
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if c.NArg() > 0 {
@@ -49,7 +49,9 @@ func LogsCmd() *cli.Command {
 			logsHooks(),
 			logsPurge(),
 		},
-	}, streamOf[cliout.Event](followFlagName))
+	}, streamOf[cliout.Event](followFlagName)),
+		`treeman logs`, `treeman logs --follow`,
+	), "treeman logs tail", "treeman logs grep", "treeman logs hooks")
 }
 
 // logsFilterFlags is the flag set of tail + grep: the event filters
@@ -67,9 +69,9 @@ func eventFilterFlags() []cli.Flag {
 			Aliases: []string{"f"},
 			Usage:   "stream new events as they arrive (with --json: one JSON object per line)",
 		},
-		&cli.BoolFlag{Name: "all", Aliases: []string{"A"}, Usage: "show events from every worktree (defeats the cwd auto-filter)"},
-		&cli.StringSliceFlag{Name: "level", Aliases: []string{"l"}, Usage: "filter by level (debug|info|warn|error); repeatable"},
-		&cli.StringSliceFlag{Name: "event-type", Aliases: []string{"t"}, Usage: "filter by exact event_type; repeatable"},
+		&cli.StringSliceFlag{Name: "all", Aliases: []string{"A"}, Usage: "show events from every worktree (defeats the cwd auto-filter)"},
+		levelFilterFlag(),
+		eventTypeFilterFlag(),
 		&cli.StringSliceFlag{Name: "phase", Aliases: []string{"p"}, Usage: "filter by phase (precreate|postcreate|...); repeatable"},
 		&cli.StringFlag{Name: "since", Usage: "only events newer than this (e.g. 10m, 2h, 2026-05-21T00:00)"},
 		&cli.StringFlag{Name: "payload", Usage: "substring match against payload_json"},
@@ -77,24 +79,24 @@ func eventFilterFlags() []cli.Flag {
 	}
 }
 
+// levelFilterFlag selects event levels for logs tail, grep and purge.
+func levelFilterFlag() cli.Flag {
+	return &cli.StringSliceFlag{Name: "level", Aliases: []string{"l"}, Usage: "filter by level (debug|info|warn|error); repeatable"}
+}
+
+// eventTypeFilterFlag selects exact event types for logs tail, grep and purge.
+func eventTypeFilterFlag() cli.Flag {
+	return &cli.StringSliceFlag{Name: "event-type", Aliases: []string{"t"}, Usage: "filter by exact event_type; repeatable"}
+}
+
 // followFlagName streams new events as they arrive.
 const followFlagName = "follow"
 
 func logsTail() *cli.Command {
-	return withResult[[]cliout.Event](&cli.Command{
+	return withSeeAlso(withExamples(withResult[[]cliout.Event](&cli.Command{
 		Name:  "tail",
-		Usage: "print recent events, optionally streaming new ones with --follow",
-		Description: `Examples:
-  treeman logs
-  treeman logs --follow
-  treeman logs -w PROJ-1234 --level warn --level error
-  treeman logs tail
-  treeman logs tail --follow
-  treeman logs tail -w PROJ-1234 --level warn --level error
-  treeman logs tail --since 5m --json | jq .
-  treeman logs tail --event-type worktree:create:end --event-type worktree:create:start
-
---json prints the events as one array; with --follow it prints one
+		Usage: "Print recent events, streaming with --follow",
+		Description: `--json prints the events as one array; with --follow it prints one
 event per line (JSON Lines) as they arrive. --pager pages the output
 through $PAGER (default: less -FRX) when stdout is a terminal.`,
 		Flags: logsFilterFlags(),
@@ -142,7 +144,16 @@ through $PAGER (default: less -FRX) when stdout is a terminal.`,
 			}
 			return followLoop(ctx, out, st, f, lastID, style)
 		},
-	}, streamOf[cliout.Event](followFlagName))
+	}, streamOf[cliout.Event](followFlagName)),
+		`treeman logs`,
+		`treeman logs --follow`,
+		`treeman logs -w PROJ-1234 --level warn --level error`,
+		`treeman logs tail`,
+		`treeman logs tail --follow`,
+		`treeman logs tail -w PROJ-1234 --level warn --level error`,
+		`treeman logs tail --since 5m --json | jq .`,
+		`treeman logs tail --event-type worktree:create:end --event-type worktree:create:start`,
+	), "treeman logs grep", "treeman logs hooks", "treeman logs purge")
 }
 
 // printEvents prints events as a command's result: one JSON array with
@@ -167,23 +178,15 @@ func printStreamedEvent(out *ui.Output, style eventStyle, e store.Event) error {
 }
 
 func logsGrep() *cli.Command {
-	return withResult[[]cliout.Event](&cli.Command{
-		Name:      "grep",
-		Usage:     "search events whose message (or --payload) matches a pattern",
-		ArgsUsage: "<pattern>",
-		Description: `Examples:
-  treeman logs grep "snapshot cache"
-  treeman logs grep "^prepare" --regex
-  treeman logs grep checksum --search-payload --level info`,
+	cmd := withResult[[]cliout.Event](&cli.Command{
+		Name:  "grep",
+		Usage: "Search events whose message matches a pattern",
 		Flags: append(logsFilterFlags(),
 			&cli.BoolFlag{Name: "regex", Aliases: []string{"e"}, Usage: "treat the pattern as a Go regexp instead of a substring"},
 			&cli.BoolFlag{Name: "search-payload", Usage: "search the payload_json column instead of the message"},
 		),
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if c.NArg() < 1 {
-				return clierr.Usagef("%s is required", c.ArgsUsage)
-			}
-			pattern := c.Args().First()
+			pattern := logsGrepSpec.first(c)
 			scope, err := buildFilterWithScope(ctx, c)
 			if err != nil {
 				return err
@@ -242,25 +245,24 @@ func logsGrep() *cli.Command {
 			return pageIf(ctx, c, func(out *ui.Output) error { return printEvents(out, eventStyle{}, matched) })
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, logsGrepSpec),
+		`treeman logs grep "snapshot cache"`,
+		`treeman logs grep "^prepare" --regex`,
+		`treeman logs grep checksum --search-payload --level info`,
+	), "treeman logs tail", "treeman logs purge")
 }
+
+var logsGrepSpec = argsSpec{usage: "<pattern>", min: 1, max: 1}
 
 // hookShowFlagName prints a hook run's captured output.
 const hookShowFlagName = "show"
 
 func logsHooks() *cli.Command {
-	return withResult[[]cliout.HookRun](&cli.Command{
+	cmd := withResult[[]cliout.HookRun](&cli.Command{
 		Name:          "hooks",
-		Usage:         "show recent hook_runs (precreate/postcreate/predelete/postdelete) for a worktree",
-		ArgsUsage:     worktreeArgUsage,
+		Usage:         "Show recent hook runs for a worktree",
 		ShellComplete: completeWorktrees,
-		Description: `Examples:
-  treeman logs hooks                # cwd-resolved worktree
-  treeman logs hooks PROJ-1234
-  treeman logs hooks --all          # every worktree
-  treeman logs hooks --show 42      # render captured stdout+stderr for run id 42
-  treeman logs hooks --json | jq .
-
-The worktree argument is optional — when omitted, the worktree
+		Description: `The worktree argument is optional — when omitted, the worktree
 containing the current working directory is used. Pass --all to
 span every worktree (e.g. when running from outside any repo).
 
@@ -310,6 +312,12 @@ included, so the original terminal colors round-trip.`,
 			})
 		},
 	}, variant[[]cliout.HookLogChunk](hookShowFlagName))
+	return withSeeAlso(withExamples(withArgs(cmd, worktreeArgSpec),
+		`treeman logs hooks`,
+		`treeman logs hooks PROJ-1234`,
+		`treeman logs hooks --all`,
+		`treeman logs hooks --show 42`,
+	), "treeman logs tail", "treeman logs purge")
 }
 
 // resolveHooksScope resolves the worktree id + display name to scope
@@ -317,10 +325,7 @@ included, so the original terminal colors round-trip.`,
 // else the worktree containing the cwd. Returns (0, "", nil) for the
 // --all span.
 func resolveHooksScope(ctx context.Context, st *store.Store, c *cli.Command, all bool) (int64, string, error) {
-	selector, err := worktreeArg(c, 0)
-	if err != nil {
-		return 0, "", err
-	}
+	selector := worktreeSelector(c)
 	if selector != "" {
 		row, err := targetWorktree(ctx, st, selector)
 		if err != nil {

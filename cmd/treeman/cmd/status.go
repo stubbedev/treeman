@@ -84,9 +84,9 @@ const noBranch = "-"
 // (like `cal`); `waybar` emits the `{text,tooltip,class}` JSON a
 // waybar custom module consumes; the global --json emits the raw shape.
 func StatusCmd() *cli.Command {
-	return withResult[cliout.Status](&cli.Command{
+	return withSeeAlso(withExamples(withResult[cliout.Status](&cli.Command{
 		Name:  "status",
-		Usage: "summarize worktree health across all repos (bar/waybar widget)",
+		Usage: "Summarize worktree health across all repos",
 		Description: `Aggregates every active worktree across all registered repos into
 four buckets — stable (ready), up (queued or preparing), down (queued
 or tearing down), failed (last finalize errored) — and renders them.
@@ -157,7 +157,7 @@ formats are all configured under the global config's status: block.`,
 			}
 			return out.Result(data.JSON(), func(w io.Writer) { printLines(w, []string{text}) })
 		},
-	})
+	}), `treeman status`, `treeman status --format waybar`, `treeman status --watch`), "treeman worktree list", "treeman daemon status")
 }
 
 // watchStatus re-collects + re-renders on a ticker, redrawing in place

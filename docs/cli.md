@@ -96,11 +96,9 @@ command that spans every registered repo (`status`, `worktree list`,
 
 ## Commands
 
-### `treeman go`
+### `treeman go <worktree|branch>`
 
-print the directory of a worktree or branch, creating its worktree if needed
-
-Usage: `treeman go <worktree|branch>`
+Print a worktree directory, creating it if needed
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
@@ -112,12 +110,17 @@ worktree. When nothing matches and the argument is a valid branch name,
 the branch's worktree is created and its path printed. treeman go never
 checks a branch out in the main worktree; use git switch there. --wait
 blocks until the worktree's setup has finished, failing when it failed.
+```
 
 Examples:
-  cd "$(treeman go feature/x)"
-  cd "$(treeman go -)"
-  cd "$(treeman go main)"
+
 ```
+cd "$(treeman go feature/x)"
+cd "$(treeman go -)"
+cd "$(treeman go main)"
+```
+
+See also: `treeman worktree show`, `treeman shell-init`.
 
 `--json`: see [treeman go](cli-json.md#treeman-go).
 
@@ -132,13 +135,20 @@ Examples:
 
 Aliases: `wt`
 
-worktree lifecycle
+Manage worktrees and their lifecycle
 
-### `treeman worktree create`
+Examples:
 
-create a worktree end-to-end
+```
+treeman worktree
+treeman worktree list
+```
 
-Usage: `treeman worktree create <branch>`
+See also: `treeman go`, `treeman worktree create`.
+
+### `treeman worktree create <branch>`
+
+Create a worktree end-to-end
 
 ```
 Creates a linked worktree, patches the env files, registers it
@@ -153,13 +163,18 @@ machine-parseable when piped).
 
 Prints the new worktree's path (with --json, the worktree object); its
 progress goes to stderr.
+```
 
 Examples:
-  treeman worktree create PROJ-1234
-  treeman worktree create feature/x --from origin/develop
-  treeman worktree create feature/x --setup --wait   # block until its databases exist
-  cd "$(treeman worktree create feat)"
+
 ```
+treeman worktree create PROJ-1234
+treeman worktree create feature/x --from origin/develop
+treeman worktree create feature/x --setup --wait
+cd "$(treeman worktree create feat)"
+```
+
+See also: `treeman worktree delete`, `treeman worktree setup`, `treeman go`.
 
 `--json`: see [treeman worktree create](cli-json.md#treeman-worktree-create).
 
@@ -174,11 +189,9 @@ Examples:
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman worktree delete`
+### `treeman worktree delete [worktree...]`
 
-delete a worktree end-to-end
-
-Usage: `treeman worktree delete [worktree...]`
+Delete a worktree and its databases
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
@@ -206,14 +219,19 @@ no worktree fails the whole command. A target that fails, or whose
 destroy confirmation is declined, is skipped: the others are still
 deleted, the result lists the skipped ones with why, and the command
 exits non-zero.
+```
 
 Examples:
-  treeman worktree delete PROJ-1234
-  treeman worktree delete PROJ-1234 --wait         # block until dropped
-  treeman worktree delete PROJ-1234 PROJ-5678       # several at once
-  treeman worktree delete '#12'                     # by registry id
-  treeman worktree delete /path/to/wt --force      # remove stale registry entry
+
 ```
+treeman worktree delete PROJ-1234
+treeman worktree delete PROJ-1234 --wait
+treeman worktree delete PROJ-1234 PROJ-5678
+treeman worktree delete '#12'
+treeman worktree delete /path/to/wt --force
+```
+
+See also: `treeman worktree setup`, `treeman worktree gc`.
 
 `--json`: see [treeman worktree delete](cli-json.md#treeman-worktree-delete).
 
@@ -221,13 +239,23 @@ Examples:
 |---|---|
 | `--force` | delete although the directory is gone (a stale registry entry) or a teardown already looks in progress, and carry on past a failed git worktree remove |
 | `-n`, `--dry-run` | resolve the target + print the git state and the per-engine drop plan; change nothing, connect nowhere |
-| `--detached` |  |
+| `--detached` | run the teardown inline instead of dispatching it to the daemon |
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
 ### `treeman worktree list`
 
-list active worktrees
+List active worktrees
+
+Examples:
+
+```
+treeman worktree list
+treeman worktree list --columns branch,path
+treeman worktree list --all
+```
+
+See also: `treeman worktree show`, `treeman worktree branches`.
 
 `--json`: see [treeman worktree list](cli-json.md#treeman-worktree-list).
 
@@ -239,21 +267,31 @@ list active worktrees
 | `--repo` | only the worktrees of the repo at this path |
 | `--all` | list every registered repo (default: the cwd's repo when inside one, every repo otherwise) |
 
-### `treeman worktree show`
+### `treeman worktree show [worktree]`
 
-show a worktree's identity, ports and stores (defaults to the worktree containing the current directory)
-
-Usage: `treeman worktree show [worktree]`
+Show a worktree's identity, ports and stores
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
+```
+Defaults to the worktree containing the current directory.
+```
+
+Examples:
+
+```
+treeman worktree show
+treeman worktree show PROJ-1234
+treeman worktree show main
+```
+
+See also: `treeman worktree get`, `treeman logs -w <worktree>`, `treeman db status`.
+
 `--json`: see [treeman worktree show](cli-json.md#treeman-worktree-show).
 
-### `treeman worktree get`
+### `treeman worktree get <field>... [worktree]`
 
-print one or more facts about a worktree
-
-Usage: `treeman worktree get <field>... [worktree]`
+Print one or more facts about a worktree
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
@@ -272,15 +310,33 @@ Fields:
   url.<slot>
 ```
 
+Examples:
+
+```
+treeman worktree get path
+treeman worktree get port.web PROJ-1234
+treeman worktree get state
+```
+
+See also: `treeman worktree show`, `treeman worktree env`.
+
 `--json`: see [treeman worktree get](cli-json.md#treeman-worktree-get).
 
-### `treeman worktree env`
+### `treeman worktree env [worktree]`
 
-print the TREEMAN_* environment variables hooks and services receive
-
-Usage: `treeman worktree env [worktree]`
+Print a worktree's TREEMAN_* variables
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman worktree env
+eval "$(treeman worktree env --export)"
+treeman worktree env PROJ-1234
+```
+
+See also: `treeman worktree get`, `treeman hook run`.
 
 `--json`: see [treeman worktree env](cli-json.md#treeman-worktree-env).
 
@@ -288,11 +344,9 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 |---|---|
 | `--export` | prefix each line with `export ` for `eval "$(treeman worktree env --export)"` |
 
-### `treeman worktree wait`
+### `treeman worktree wait [worktree]`
 
-block until the daemon's finalize for a worktree completes
-
-Usage: `treeman worktree wait [worktree]`
+Wait for a worktree's finalize to finish
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
@@ -305,19 +359,36 @@ the wait ends there. To block until its databases exist, run
 `treeman worktree setup <worktree> --wait` instead.
 ```
 
+Examples:
+
+```
+treeman worktree wait
+treeman worktree wait PROJ-1234 --timeout 60s
+```
+
+See also: `treeman worktree setup`, `treeman worktree create`.
+
 `--json`: see [treeman worktree wait](cli-json.md#treeman-worktree-wait).
 
 | Flag | Usage |
 |---|---|
 | `--timeout` | give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman worktree setup`
+### `treeman worktree setup [worktree]`
 
-set a worktree up now: setup steps and prepare, also for a dormant one
-
-Usage: `treeman worktree setup [worktree]`
+Set up a worktree's steps and databases
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman worktree setup
+treeman worktree setup PROJ-1234 --wait
+treeman worktree setup --local
+```
+
+See also: `treeman worktree create`, `treeman worktree wait`, `treeman db prepare`.
 
 `--json`: see [treeman worktree setup](cli-json.md#treeman-worktree-setup).
 
@@ -328,11 +399,19 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman worktree sync`
+### `treeman worktree sync [path]`
 
-fetch + advance worktrees to upstream (manual override of auto-fetch)
+Fetch and advance worktrees to upstream
 
-Usage: `treeman worktree sync [path]`
+Examples:
+
+```
+treeman worktree sync
+treeman worktree sync --all
+treeman worktree sync --status
+```
+
+See also: `treeman worktree list`, `treeman logs tail`.
 
 `--json`: see [treeman worktree sync](cli-json.md#treeman-worktree-sync).
 
@@ -343,7 +422,7 @@ Usage: `treeman worktree sync [path]`
 
 ### `treeman worktree gc`
 
-reclaim disk from merged/stale worktrees (delete merged, drop caches of stale)
+Reclaim disk from merged or stale worktrees
 
 ```
 Plans and executes a reclaim across every registered repo
@@ -363,6 +442,16 @@ With no selector, --stale 30d applies (the safe default). --dry-run
 prints the plan and reclaimable bytes without touching anything.
 ```
 
+Examples:
+
+```
+treeman worktree gc --dry-run
+treeman worktree gc --merged
+treeman worktree gc --stale 30d
+```
+
+See also: `treeman worktree delete`, `treeman worktree list`.
+
 `--json`: see [treeman worktree gc](cli-json.md#treeman-worktree-gc).
 
 | Flag | Usage |
@@ -376,7 +465,16 @@ prints the plan and reclaimable bytes without touching anything.
 
 ### `treeman worktree branches`
 
-list local + remote-only branches with worktree occupancy
+List branches and their worktree occupancy
+
+Examples:
+
+```
+treeman worktree branches
+treeman worktree branches --available
+```
+
+See also: `treeman worktree list`, `treeman go`.
 
 `--json`: see [treeman worktree branches](cli-json.md#treeman-worktree-branches).
 
@@ -388,15 +486,22 @@ list local + remote-only branches with worktree occupancy
 
 ### `treeman hook`
 
-run a hook phase
+Run hook phases for a worktree
 
-### `treeman hook run`
+### `treeman hook run <setup|ready|checkout|delete|deleted|reset> [worktree]`
 
-run a hook phase in a worktree using its repo's config
-
-Usage: `treeman hook run <setup|ready|checkout|delete|deleted|reset> [worktree]`
+Run a hook phase in a worktree
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+Examples:
+
+```
+treeman hook run setup
+treeman hook run ready PROJ-1234 --wait
+```
+
+See also: `treeman worktree setup`, `treeman logs hooks`.
 
 `--json`: see [treeman hook run](cli-json.md#treeman-hook-run).
 
@@ -407,13 +512,11 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 ### `treeman db`
 
-the worktree's stores
+Manage a worktree's database stores
 
-### `treeman db prepare`
+### `treeman db prepare [worktree]`
 
-build or refresh the worktree's stores
-
-Usage: `treeman db prepare [worktree]`
+Build or refresh the worktree's stores
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
@@ -422,6 +525,17 @@ Default is dispatch-and-return; --wait blocks until the
 prepare finished. With --json it always runs to completion and prints
 the per-database outcomes.
 ```
+
+Examples:
+
+```
+treeman db prepare
+treeman db prepare PROJ-1234 --wait
+treeman db prepare --no-daemon
+treeman db prepare --fresh
+```
+
+See also: `treeman db reset`, `treeman db status`, `treeman worktree setup`.
 
 `--json`: see [treeman db prepare](cli-json.md#treeman-db-prepare).
 
@@ -433,13 +547,25 @@ the per-database outcomes.
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman db reset`
+### `treeman db reset [worktree]`
 
-re-sync branch_scoped databases from the live base branch (defaults to the cwd's worktree)
-
-Usage: `treeman db reset [worktree]`
+Re-sync branch-scoped stores from the base
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+```
+Operates on the worktree containing the current directory unless named.
+```
+
+Examples:
+
+```
+treeman db reset
+treeman db reset PROJ-1234
+treeman db reset --engine postgres --wait
+```
+
+See also: `treeman db prepare`, `treeman db save`.
 
 `--json`: see [treeman db reset](cli-json.md#treeman-db-reset).
 
@@ -450,13 +576,24 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman db save`
+### `treeman db save [worktree]`
 
-capture branch_scoped databases into the current branch's durable copies without switching (defaults to the cwd's worktree)
-
-Usage: `treeman db save [worktree]`
+Save branch-scoped stores into durable copies
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+```
+Operates on the worktree containing the current directory unless named.
+```
+
+Examples:
+
+```
+treeman db save
+treeman db save PROJ-1234 --wait
+```
+
+See also: `treeman db reset`, `treeman db prepare`.
 
 `--json`: see [treeman db save](cli-json.md#treeman-db-save).
 
@@ -466,29 +603,57 @@ The worktree is named as in [Naming a worktree](#naming-a-worktree).
 | `--wait` | block until the work this command started has finished, exiting non-zero if it failed (default: dispatch and return) |
 | `--timeout` | with --wait: give up after this long and exit 5; the work keeps running (default: no limit) |
 
-### `treeman db status`
+### `treeman db status [worktree]`
 
-show each store's name, scope, server and last build (defaults to the cwd's worktree)
-
-Usage: `treeman db status [worktree]`
+Show each store's name, scope and last build
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
+
+```
+Operates on the worktree containing the current directory unless named.
+```
+
+Examples:
+
+```
+treeman db status
+treeman db status PROJ-1234
+```
+
+See also: `treeman worktree show`, `treeman db prepare`.
 
 `--json`: see [treeman db status](cli-json.md#treeman-db-status).
 
 ### `treeman snapshots`
 
-snapshot cache visibility + purge
+Inspect or purge cached templates
 
 ### `treeman snapshots list`
 
-list cached snapshots (template DBs) for this repo
+List cached snapshots for this repo
+
+Examples:
+
+```
+treeman snapshots list
+```
+
+See also: `treeman snapshots prune`, `treeman snapshots purge`.
 
 `--json`: see [treeman snapshots list](cli-json.md#treeman-snapshots-list).
 
 ### `treeman snapshots prune`
 
-delete snapshot rows whose engine-side template no longer exists (orphans); live templates untouched
+Delete snapshot rows for missing templates
+
+Examples:
+
+```
+treeman snapshots prune
+treeman snapshots prune --wait
+```
+
+See also: `treeman snapshots list`, `treeman snapshots purge`.
 
 `--json`: see [treeman snapshots prune](cli-json.md#treeman-snapshots-prune).
 
@@ -499,7 +664,15 @@ delete snapshot rows whose engine-side template no longer exists (orphans); live
 
 ### `treeman snapshots purge`
 
-drop every cached snapshot for this repo and force the next prepare to rebuild
+Drop every cached snapshot for this repo
+
+Examples:
+
+```
+treeman snapshots purge --wait
+```
+
+See also: `treeman snapshots list`, `treeman snapshots prune`.
 
 `--json`: see [treeman snapshots purge](cli-json.md#treeman-snapshots-purge).
 
@@ -510,7 +683,16 @@ drop every cached snapshot for this repo and force the next prepare to rebuild
 
 ### `treeman logs`
 
-query the SQLite event log (defaults to tail)
+Query the event log (defaults to tail)
+
+Examples:
+
+```
+treeman logs
+treeman logs --follow
+```
+
+See also: `treeman logs tail`, `treeman logs grep`, `treeman logs hooks`.
 
 `--json`: see [treeman logs](cli-json.md#treeman-logs).
 
@@ -529,23 +711,28 @@ query the SQLite event log (defaults to tail)
 
 ### `treeman logs tail`
 
-print recent events, optionally streaming new ones with --follow
+Print recent events, streaming with --follow
 
 ```
-Examples:
-  treeman logs
-  treeman logs --follow
-  treeman logs -w PROJ-1234 --level warn --level error
-  treeman logs tail
-  treeman logs tail --follow
-  treeman logs tail -w PROJ-1234 --level warn --level error
-  treeman logs tail --since 5m --json | jq .
-  treeman logs tail --event-type worktree:create:end --event-type worktree:create:start
-
 --json prints the events as one array; with --follow it prints one
 event per line (JSON Lines) as they arrive. --pager pages the output
 through $PAGER (default: less -FRX) when stdout is a terminal.
 ```
+
+Examples:
+
+```
+treeman logs
+treeman logs --follow
+treeman logs -w PROJ-1234 --level warn --level error
+treeman logs tail
+treeman logs tail --follow
+treeman logs tail -w PROJ-1234 --level warn --level error
+treeman logs tail --since 5m --json | jq .
+treeman logs tail --event-type worktree:create:end --event-type worktree:create:start
+```
+
+See also: `treeman logs grep`, `treeman logs hooks`, `treeman logs purge`.
 
 `--json`: see [treeman logs tail](cli-json.md#treeman-logs-tail).
 
@@ -562,18 +749,19 @@ through $PAGER (default: less -FRX) when stdout is a terminal.
 | `--pager` | page the output through $PAGER (less -FRX when unset) when stdout is a terminal |
 | `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
 
-### `treeman logs grep`
+### `treeman logs grep <pattern>`
 
-search events whose message (or --payload) matches a pattern
+Search events whose message matches a pattern
 
-Usage: `treeman logs grep <pattern>`
-
-```
 Examples:
-  treeman logs grep "snapshot cache"
-  treeman logs grep "^prepare" --regex
-  treeman logs grep checksum --search-payload --level info
+
 ```
+treeman logs grep "snapshot cache"
+treeman logs grep "^prepare" --regex
+treeman logs grep checksum --search-payload --level info
+```
+
+See also: `treeman logs tail`, `treeman logs purge`.
 
 `--json`: see [treeman logs grep](cli-json.md#treeman-logs-grep).
 
@@ -592,22 +780,13 @@ Examples:
 | `-e`, `--regex` | treat the pattern as a Go regexp instead of a substring |
 | `--search-payload` | search the payload_json column instead of the message |
 
-### `treeman logs hooks`
+### `treeman logs hooks [worktree]`
 
-show recent hook_runs (precreate/postcreate/predelete/postdelete) for a worktree
-
-Usage: `treeman logs hooks [worktree]`
+Show recent hook runs for a worktree
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 
 ```
-Examples:
-  treeman logs hooks                # cwd-resolved worktree
-  treeman logs hooks PROJ-1234
-  treeman logs hooks --all          # every worktree
-  treeman logs hooks --show 42      # render captured stdout+stderr for run id 42
-  treeman logs hooks --json | jq .
-
 The worktree argument is optional — when omitted, the worktree
 containing the current working directory is used. Pass --all to
 span every worktree (e.g. when running from outside any repo).
@@ -616,6 +795,17 @@ span every worktree (e.g. when running from outside any repo).
 captured merged stdout+stderr to stdout verbatim — ANSI escapes
 included, so the original terminal colors round-trip.
 ```
+
+Examples:
+
+```
+treeman logs hooks
+treeman logs hooks PROJ-1234
+treeman logs hooks --all
+treeman logs hooks --show 42
+```
+
+See also: `treeman logs tail`, `treeman logs purge`.
 
 `--json`: see [treeman logs hooks](cli-json.md#treeman-logs-hooks).
 
@@ -629,16 +819,22 @@ included, so the original terminal colors round-trip.
 
 ### `treeman logs purge`
 
-delete event-log rows by filter (at least one filter required)
+Delete event-log rows by filter
 
 ```
 At least one filter must be supplied so an unfiltered call can
 never wipe the whole table.
-
-  treeman logs purge --older-than 30d
-  treeman logs purge --worktree PROJ-1234
-  treeman logs purge --level debug --older-than 7d
 ```
+
+Examples:
+
+```
+treeman logs purge --older-than 30d
+treeman logs purge --worktree PROJ-1234
+treeman logs purge --level debug --older-than 7d
+```
+
+See also: `treeman logs tail`, `treeman logs hooks`.
 
 `--json`: see [treeman logs purge](cli-json.md#treeman-logs-purge).
 
@@ -647,12 +843,12 @@ never wipe the whole table.
 | `--repo` | only the events of the repo at this path (default: every registered repo) |
 | `-w`, `--worktree` | only the events of this worktree (named as a [worktree] argument is) |
 | `--older-than` | duration (24h, 7d) or RFC3339 cutoff |
-| `-l`, `--level` |  |
-| `-t`, `--event-type` |  |
+| `-l`, `--level` | filter by level (debug\|info\|warn\|error); repeatable |
+| `-t`, `--event-type` | filter by exact event_type; repeatable |
 
 ### `treeman status`
 
-summarize worktree health across all repos (bar/waybar widget)
+Summarize worktree health across all repos
 
 ```
 Aggregates every active worktree across all registered repos into
@@ -674,6 +870,16 @@ Icons, labels, separators, the hover header/row templates, and custom
 formats are all configured under the global config's status: block.
 ```
 
+Examples:
+
+```
+treeman status
+treeman status --format waybar
+treeman status --watch
+```
+
+See also: `treeman worktree list`, `treeman daemon status`.
+
 `--json`: see [treeman status](cli-json.md#treeman-status).
 
 | Flag | Usage |
@@ -685,13 +891,22 @@ formats are all configured under the global config's status: block.
 
 ### `treeman doctor`
 
-health-check the local treeman setup
+Check the local treeman setup and report fixes
 
 ```
 Prints one line per check on stderr and a verdict; the checks,
 the framework diagnostic and the current worktree's slug are the result
 with --json. Exits non-zero when a check failed.
 ```
+
+Examples:
+
+```
+treeman doctor
+treeman doctor --fix
+```
+
+See also: `treeman daemon status`, `treeman config validate`.
 
 `--json`: see [treeman doctor](cli-json.md#treeman-doctor).
 
@@ -701,6 +916,18 @@ with --json. Exits non-zero when a check failed.
 | `--legacy-sweep` | with --fix: also list every template, durable, mysql restore-stage and test-clone namespace on each engine once to drop the leftovers created before treeman recorded pending creates and record the test clones of existing worktrees (reads the whole server; never runs otherwise) |
 
 ### `treeman init`
+
+Scaffold a tailored .treeman.yaml config
+
+Examples:
+
+```
+treeman init
+treeman init --engine mysql,postgres
+treeman init --global
+```
+
+See also: `treeman config schema --install`, `treeman doctor`.
 
 `--json`: see [treeman init](cli-json.md#treeman-init).
 
@@ -713,11 +940,21 @@ with --json. Exits non-zero when a check failed.
 
 ### `treeman config`
 
-config helpers
+Inspect and edit the config
 
 ### `treeman config show`
 
-dump the resolved config
+Print the resolved config
+
+Examples:
+
+```
+treeman config show
+treeman config show --resolved
+treeman config show --pager
+```
+
+See also: `treeman config validate`, `treeman config set`.
 
 `--json`: see [treeman config show](cli-json.md#treeman-config-show).
 
@@ -728,25 +965,36 @@ dump the resolved config
 
 ### `treeman config validate`
 
-validate the config loads without error
+Validate that the config loads
+
+Examples:
+
+```
+treeman config validate
+```
+
+See also: `treeman config show`, `treeman doctor`.
 
 `--json`: see [treeman config validate](cli-json.md#treeman-config-validate).
 
-### `treeman config set`
+### `treeman config set <path> <value>`
 
-patch a single field of .treeman.yaml by dotted path (preserves comments + key order)
-
-Usage: `treeman config set <path> <value>`
+Set a config field by dotted path
 
 ```
 <value> is parsed as JSON when possible (so 30, true, "x", ["a","b"] all
 work) and falls back to a literal string otherwise.
+```
 
 Examples:
-  treeman config set stores.app.engine mariadb
-  treeman config set files.vendor link
-  treeman config set --global snapshots.gc_interval_minutes 30
+
 ```
+treeman config set stores.app.engine mariadb
+treeman config set files.vendor link
+treeman config set --global snapshots.gc_interval_minutes 30
+```
+
+See also: `treeman config unset`, `treeman config restore`.
 
 `--json`: see [treeman config set](cli-json.md#treeman-config-set).
 
@@ -754,18 +1002,19 @@ Examples:
 |---|---|
 | `--global` | edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml |
 
-### `treeman config unset`
+### `treeman config unset <path>`
 
-remove a key or sequence element from the config by dotted path (comments preserved, prior content lands in history)
+Remove a config key by dotted path
 
-Usage: `treeman config unset <path>`
-
-```
 Examples:
-  treeman config unset files.vendor
-  treeman config unset files.node_modules
-  treeman config unset --global daemon.log_level
+
 ```
+treeman config unset files.vendor
+treeman config unset files.node_modules
+treeman config unset --global daemon.log_level
+```
+
+See also: `treeman config set`, `treeman config restore`.
 
 `--json`: see [treeman config unset](cli-json.md#treeman-config-unset).
 
@@ -775,7 +1024,16 @@ Examples:
 
 ### `treeman config history`
 
-list stored .treeman.yaml generations for this repo
+List stored config generations
+
+Examples:
+
+```
+treeman config history
+treeman config history --global
+```
+
+See also: `treeman config restore`, `treeman config set`.
 
 `--json`: see [treeman config history](cli-json.md#treeman-config-history).
 
@@ -783,11 +1041,18 @@ list stored .treeman.yaml generations for this repo
 |---|---|
 | `--global` | list generations of the user-global config instead of .treeman.yaml |
 
-### `treeman config restore`
+### `treeman config restore <generation>`
 
-write a stored generation back to .treeman.yaml
+Restore a stored config generation
 
-Usage: `treeman config restore <generation>`
+Examples:
+
+```
+treeman config restore 3
+treeman config restore --global 1
+```
+
+See also: `treeman config history`, `treeman config set`.
 
 `--json`: see [treeman config restore](cli-json.md#treeman-config-restore).
 
@@ -797,21 +1062,26 @@ Usage: `treeman config restore <generation>`
 
 ### `treeman config schema`
 
-print or install the JSON Schema for the config
+Print or install the config JSON Schema
 
 ```
 Without --install the schema is printed on stdout (or written to
 --out). With --install it is written to schemas/treeman.schema.json in the
 repo (or the user-global path with --global, or the upstream URL with
 --url) and the # yaml-language-server modeline is updated to match.
+```
 
 Examples:
-  treeman config schema
-  treeman config schema --scope repo --out schemas/treeman.schema.json
-  treeman config schema --install
-  treeman config schema --install --global
-  treeman config schema --install --url
+
 ```
+treeman config schema
+treeman config schema --scope repo --out schemas/treeman.schema.json
+treeman config schema --install
+treeman config schema --install --global
+treeman config schema --install --url
+```
+
+See also: `treeman init`, `treeman config validate`.
 
 `--json`: see [treeman config schema](cli-json.md#treeman-config-schema).
 
@@ -823,11 +1093,9 @@ Examples:
 | `--global` | with --install: write to the user-global path instead of <repo>/schemas/ |
 | `--url` | with --install: skip the file write and point the modeline at the upstream URL |
 
-### `treeman config migrate`
+### `treeman config migrate [file...]`
 
 convert an old config to the current format (comments, key order and anchors preserved)
-
-Usage: `treeman config migrate [file...]`
 
 ```
 With no file, converts every layer of the current repo that exists:
@@ -849,21 +1117,46 @@ in place (temp file + rename).
 
 ### `treeman daemon`
 
-daemon lifecycle
+Start, stop and inspect treemand
 
 ### `treeman daemon start`
 
-start treemand in the background (no-op when already running)
+Start treemand in the background
+
+Examples:
+
+```
+treeman daemon start
+```
+
+See also: `treeman daemon status`, `treeman daemon stop`.
 
 `--json`: see [treeman daemon start](cli-json.md#treeman-daemon-start).
 
 ### `treeman daemon stop`
 
-request a graceful treemand shutdown
+Stop treemand gracefully
+
+Examples:
+
+```
+treeman daemon stop
+```
+
+See also: `treeman daemon start`, `treeman daemon status`.
 
 ### `treeman daemon reload`
 
-ask the daemon to re-read config + restart watchers (no process restart)
+Reload the daemon's config and watchers
+
+Examples:
+
+```
+treeman daemon reload
+treeman -C /abs/path daemon reload
+```
+
+See also: `treeman daemon start`, `treeman daemon status`.
 
 | Flag | Usage |
 |---|---|
@@ -871,7 +1164,7 @@ ask the daemon to re-read config + restart watchers (no process restart)
 
 ### `treeman daemon status`
 
-show whether treemand is running (pid, version, watchers)
+Show whether treemand is running
 
 ```
 Exits 0 whether or not the daemon is up (a stopped daemon is a
@@ -880,6 +1173,16 @@ escalates a missing/mismatched daemon to exit code 3. With --verbose,
 print the live runtime snapshot instead (watchers, in-flight setups and
 teardowns, auto-fetch backoffs); --json returns that full snapshot.
 ```
+
+Examples:
+
+```
+treeman daemon status
+treeman daemon status --verbose
+treeman daemon status --fail-if-down
+```
+
+See also: `treeman daemon start`, `treeman daemon install`.
 
 `--json`: see [treeman daemon status](cli-json.md#treeman-daemon-status).
 
@@ -890,21 +1193,37 @@ teardowns, auto-fetch backoffs); --json returns that full snapshot.
 
 ### `treeman daemon install`
 
-install + enable the treemand auto-start unit (systemd user service on Linux, launchd on macOS)
+Install the treemand auto-start unit
+
+Examples:
+
+```
+treeman daemon install
+```
+
+See also: `treeman daemon uninstall`, `treeman daemon start`.
 
 ### `treeman daemon uninstall`
 
-remove the treemand auto-start unit
+Remove the treemand auto-start unit
+
+Examples:
+
+```
+treeman daemon uninstall
+```
+
+See also: `treeman daemon install`.
 
 ### `treeman registry`
 
-SQLite worktree-registry maintenance
+Maintain the worktree registry
 
 ### `treeman registry list`
 
 Aliases: `ls`
 
-list repos enrolled in the registry
+List repos enrolled in the registry
 
 ```
 Reads the SQLite registry directly (no daemon round-trip), so it
@@ -913,17 +1232,33 @@ treeman touches it (worktree create, db prepare, or daemon watch); drop one
 with `treeman registry remove`.
 ```
 
+Examples:
+
+```
+treeman registry list
+```
+
+See also: `treeman registry remove`, `treeman registry repair`.
+
 `--json`: see [treeman registry list](cli-json.md#treeman-registry-list).
 
 ### `treeman registry repair`
 
-reconcile the SQLite registry with `git worktree list` (register drift / mark missing)
+Reconcile the registry with git worktrees
+
+Examples:
+
+```
+treeman registry repair
+```
+
+See also: `treeman registry list`.
 
 `--json`: see [treeman registry repair](cli-json.md#treeman-registry-repair).
 
 ### `treeman registry remove`
 
-drop a repo from the SQLite registry (stops watchers, removes tracking rows; leaves external state alone)
+Remove a repo from the registry
 
 ```
 Refuses by default when any worktree row under the repo is still
@@ -931,12 +1266,17 @@ active (deleted_at IS NULL) — that almost always means running
 services, on-disk checkouts, or per-worktree databases. Pass --force
 to remove anyway; this only deletes registry rows and never destroys
 external resources.
+```
 
 Examples:
-  treeman -C /abs/path registry remove
-  treeman -C /abs/path registry remove --force
-  treeman -C /abs/path registry remove --yes
+
 ```
+treeman -C /abs/path registry remove
+treeman -C /abs/path registry remove --force
+treeman -C /abs/path registry remove --yes
+```
+
+See also: `treeman registry list`, `treeman registry repair`.
 
 `--json`: see [treeman registry remove](cli-json.md#treeman-registry-remove).
 
@@ -944,34 +1284,57 @@ Examples:
 |---|---|
 | `--force` | remove even when active worktrees exist |
 
-### `treeman registry register`
+### `treeman registry register [path]`
 
-register a worktree path (metadata only)
+Register an existing worktree checkout
 
-Usage: `treeman registry register [path]`
+Examples:
+
+```
+treeman registry register .
+treeman registry register /path/to/wt --branch feature/x
+```
+
+See also: `treeman registry unregister`, `treeman worktree show`.
 
 `--json`: see [treeman registry register](cli-json.md#treeman-registry-register).
 
 | Flag | Usage |
 |---|---|
-| `-b`, `--branch` |  |
+| `-b`, `--branch` | branch to record for the worktree |
 | `--slug` | adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move |
 
-### `treeman registry unregister`
+### `treeman registry unregister [path]`
 
-mark a worktree deleted in SQLite without touching git
+Mark a worktree deleted in the registry
 
-Usage: `treeman registry unregister [path]`
+Examples:
+
+```
+treeman registry unregister .
+treeman registry unregister /path/to/wt
+```
+
+See also: `treeman registry register`.
 
 `--json`: see [treeman registry unregister](cli-json.md#treeman-registry-unregister).
 
 ### `treeman main`
 
-manage main-worktree enrollment (per-branch DBs at repo root)
+Manage main-worktree enrollment
 
 ### `treeman main enable`
 
-opt the repo root into the watcher lifecycle
+Enroll the repo root as a worktree
+
+Examples:
+
+```
+treeman main enable
+treeman main enable --wait
+```
+
+See also: `treeman main disable`, `treeman worktree show main`.
 
 `--json`: see [treeman main enable](cli-json.md#treeman-main-enable).
 
@@ -982,7 +1345,16 @@ opt the repo root into the watcher lifecycle
 
 ### `treeman main disable`
 
-remove the repo root from the watcher lifecycle
+Disable the repo root worktree
+
+Examples:
+
+```
+treeman main disable
+treeman main disable --purge
+```
+
+See also: `treeman main enable`.
 
 `--json`: see [treeman main disable](cli-json.md#treeman-main-disable).
 
@@ -990,11 +1362,9 @@ remove the repo root from the watcher lifecycle
 |---|---|
 | `--purge` | after disabling, drop every per-branch DB the main_<branch> slug owns (current branch + every local branch). Engine resources only — the worktrees row stays soft-deleted for resurrection. |
 
-### `treeman shell-init`
+### `treeman shell-init <shell>`
 
-print the `tm` shell shim for zsh, bash or fish
-
-Usage: `treeman shell-init <shell>`
+Print the tm shell shim for a shell
 
 ```
 Prints a shell function that wraps treeman go, so the shell can cd to
@@ -1015,35 +1385,86 @@ tm rm                  delete the current worktree, then cd to the main worktree
 tm ls                  list worktrees
 ```
 
+Examples:
+
+```
+eval "$(treeman shell-init zsh)"
+treeman shell-init fish | source
+```
+
+See also: `treeman go`.
+
 ### `treeman tui`
 
-full-screen dashboard: worktrees + live daemon events (needs a TTY)
+Open the full-screen worktree dashboard
+
+```
+Opens the worktree dashboard with the live daemon event stream. Needs a terminal.
+```
+
+Examples:
+
+```
+treeman tui
+```
+
+See also: `treeman worktree list`, `treeman logs tail --follow`.
 
 ### `treeman git`
 
-git workflow helpers (commit, push, add, diff, log, stash)
+Run common git workflow tasks
 
-### `treeman git commit`
+### `treeman git commit [initial message words...]`
 
-commit with auto ticket prefix (trailing \ opens editor)
+Commit with a branch ticket prefix
 
-Usage: `treeman git commit [initial message words...]`
+Examples:
+
+```
+treeman git commit PROJ-1234 fix the bug
+treeman git commit "fix the bug"
+```
+
+See also: `treeman git amend`, `treeman git push`.
 
 ### `treeman git push`
 
-push -u origin <branch> (guards protected branches + divergence)
+Push the current branch to origin
 
-### `treeman git add`
+Examples:
 
-interactively stage files (M→patch, D→removal, A→untracked)
+```
+treeman git push
+```
 
-Usage: `treeman git add [paths to pre-stage...]`
+See also: `treeman git pull`, `treeman git sync-branch`.
 
-### `treeman git diff`
+### `treeman git add [paths to pre-stage...]`
 
-working-tree diff, or three-dot diff vs a branch (--pick, --patch)
+Stage files interactively
 
-Usage: `treeman git diff [branch]`
+Examples:
+
+```
+treeman git add
+treeman git add internal/ cmd/
+```
+
+See also: `treeman git commit`, `treeman git discard`.
+
+### `treeman git diff [branch]`
+
+Diff the worktree or compare a branch
+
+Examples:
+
+```
+treeman git diff
+treeman git diff main
+treeman git diff main --patch
+```
+
+See also: `treeman git status`, `treeman git log`.
 
 | Flag | Usage |
 |---|---|
@@ -1052,11 +1473,29 @@ Usage: `treeman git diff [branch]`
 
 ### `treeman git status`
 
-short status
+Show a short git status
+
+Examples:
+
+```
+treeman git status
+```
+
+See also: `treeman git diff`, `treeman worktree show`.
 
 ### `treeman git pull`
 
-pull current branch (--all, --pick an origin branch, or --base for the branch it was forked off)
+Pull the current branch from origin
+
+Examples:
+
+```
+treeman git pull
+treeman git pull --all
+treeman git pull --base
+```
+
+See also: `treeman git fetch`, `treeman git push`.
 
 | Flag | Usage |
 |---|---|
@@ -1066,37 +1505,86 @@ pull current branch (--all, --pick an origin branch, or --base for the branch it
 
 ### `treeman git fetch`
 
-fetch (--all for all remotes)
+Fetch from origin or every remote
+
+Examples:
+
+```
+treeman git fetch
+treeman git fetch --all
+```
+
+See also: `treeman git pull`, `treeman worktree sync`.
 
 | Flag | Usage |
 |---|---|
-| `-a`, `--all` |  |
+| `-a`, `--all` | fetch from every remote |
 
 ### `treeman git stash`
 
-stash all local changes
+Stash all local changes
+
+Examples:
+
+```
+treeman git stash
+```
+
+See also: `treeman git stash pop`, `treeman git wipe`.
 
 ### `treeman git stash pop`
 
-pop a selected stash
+Pop a selected stash
+
+Examples:
+
+```
+treeman git stash pop
+```
+
+See also: `treeman git stash`, `treeman git wipe`.
 
 ### `treeman git stash clear`
 
-drop the entire stash stack (with confirmation)
+Drop the entire stash stack
+
+Examples:
+
+```
+treeman git stash clear
+```
+
+See also: `treeman git stash`, `treeman git wipe`.
 
 ### `treeman git wipe`
 
-wipe local changes (stash + drop; --all also clears the stash stack)
+Wipe local changes and drop them
+
+Examples:
+
+```
+treeman git wipe
+treeman git wipe --all
+```
+
+See also: `treeman git stash`, `treeman git discard`.
 
 | Flag | Usage |
 |---|---|
-| `-a`, `--all` |  |
+| `-a`, `--all` | also clear the entire stash stack |
 
-### `treeman git log`
+### `treeman git log [filter words...]`
 
-interactive log (Enter: show, Ctrl+X: cherry-pick, Ctrl+R: revert, Ctrl+Y: copy hash)
+Browse commits with cherry-pick and revert
 
-Usage: `treeman git log [filter words...]`
+Examples:
+
+```
+treeman git log
+treeman git log PROJ-1234
+```
+
+See also: `treeman git amend`, `treeman git undo`.
 
 | Flag | Usage |
 |---|---|
@@ -1104,7 +1592,16 @@ Usage: `treeman git log [filter words...]`
 
 ### `treeman git amend`
 
-amend the last commit (--no-edit keeps its message)
+Amend the last commit
+
+Examples:
+
+```
+treeman git amend
+treeman git amend --no-edit
+```
+
+See also: `treeman git undo`, `treeman git fixup`.
 
 | Flag | Usage |
 |---|---|
@@ -1112,19 +1609,52 @@ amend the last commit (--no-edit keeps its message)
 
 ### `treeman git undo`
 
-uncommit the last commit, keeping its changes staged (reset --soft HEAD~1)
+Undo the last commit, keeping changes staged
+
+Examples:
+
+```
+treeman git undo
+```
+
+See also: `treeman git amend`, `treeman git fixup`.
 
 ### `treeman git discard`
 
-discard working-tree changes on selected files (irreversible)
+Discard changes on selected files
+
+Examples:
+
+```
+treeman git discard
+```
+
+See also: `treeman git wipe`, `treeman git add`.
 
 ### `treeman git branch-delete`
 
-delete local branches (picker; merged branches marked)
+Delete local branches from a picker
+
+Examples:
+
+```
+treeman git branch-delete
+```
+
+See also: `treeman git push`, `treeman go`.
 
 ### `treeman git sync-branch`
 
-update the current branch from its base (fetch + merge/rebase base in)
+Update the branch from its base
+
+Examples:
+
+```
+treeman git sync-branch
+treeman git sync-branch --rebase
+```
+
+See also: `treeman git pull`, `treeman git push`.
 
 | Flag | Usage |
 |---|---|
@@ -1133,7 +1663,16 @@ update the current branch from its base (fetch + merge/rebase base in)
 
 ### `treeman git fixup`
 
-commit staged changes as a fixup! of a picked commit, then autosquash
+Fold staged changes into a picked commit
+
+Examples:
+
+```
+treeman git fixup
+treeman git fixup --no-rebase
+```
+
+See also: `treeman git commit`, `treeman git amend`.
 
 | Flag | Usage |
 |---|---|
@@ -1141,15 +1680,29 @@ commit staged changes as a fixup! of a picked commit, then autosquash
 
 ### `treeman mcp`
 
-run the Model Context Protocol server (stdio, or --http for a shared HTTP daemon)
+Run the MCP server for agents (stdio or HTTP)
+
+```
+Serves every treeman tool over the Model Context Protocol.
+The default transport is stdio (one server per client); pass --http to
+serve one shared HTTP daemon at a loopback address, or --http=<addr>
+to choose the bind address.
+```
+
+Examples:
+
+```
+treeman mcp
+treeman mcp --http
+```
 
 ### `treeman notify`
 
-desktop notification helpers
+Send and test desktop notifications
 
 ### `treeman notify test`
 
-send a sample desktop notification to verify the backend
+Send a sample desktop notification
 
 ```
 Fires a single test banner through the configured (or
@@ -1159,6 +1712,13 @@ enabling notifications: in your config.
 
 Works regardless of notifications.enabled — it tests the transport, not
 the opt-in. Use --backend to probe a specific sender.
+```
+
+Examples:
+
+```
+treeman notify test
+treeman notify test --backend notify-send
 ```
 
 `--json`: see [treeman notify test](cli-json.md#treeman-notify-test).

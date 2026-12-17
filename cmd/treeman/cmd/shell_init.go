@@ -28,10 +28,9 @@ var shellShimFiles = []struct {
 // ShellInitCmd — `treeman shell-init <zsh|bash|fish>` prints the `tm`
 // cd shim for a shell, so installing it is `eval "$(treeman shell-init zsh)"`.
 func ShellInitCmd() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(withArgs(&cli.Command{
 		Name:          "shell-init",
-		Usage:         "print the `tm` shell shim for zsh, bash or fish",
-		ArgsUsage:     "<shell>",
+		Usage:         "Print the tm shell shim for a shell",
 		ShellComplete: completeShellInit,
 		Description: `Prints a shell function that wraps treeman go, so the shell can cd to
 the directory it prints. Load it from the binary so it can never be older
@@ -50,23 +49,22 @@ tm main                cd to the main worktree
 tm rm                  delete the current worktree, then cd to the main worktree
 tm ls                  list worktrees`,
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if c.NArg() < 1 {
-				return clierr.Usagef("%s is required (one of %s)", c.ArgsUsage, strings.Join(shellNames(), ", "))
-			}
-			if c.NArg() > 1 {
-				return clierr.Usagef("unexpected argument %q: %s takes one %s", c.Args().Get(1), c.FullName(), c.ArgsUsage)
-			}
-			shim, err := shellShim(c.Args().First())
+			shim, err := shellShim(shellInitSpec.first(c))
 			if err != nil {
 				return err
 			}
 			if _, err := io.WriteString(c.Writer, shim); err != nil {
-				return fmt.Errorf("print the %s shell shim: %w", c.Args().First(), err)
+				return fmt.Errorf("print the %s shell shim: %w", shellInitSpec.first(c), err)
 			}
 			return nil
 		},
-	}
+	}, shellInitSpec),
+		`eval "$(treeman shell-init zsh)"`,
+		`treeman shell-init fish | source`,
+	), "treeman go")
 }
+
+var shellInitSpec = argsSpec{usage: "<shell>", min: 1, max: 1}
 
 func shellShim(name string) (string, error) {
 	for _, s := range shellShimFiles {

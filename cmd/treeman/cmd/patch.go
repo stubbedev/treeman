@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,24 +39,22 @@ import (
 // Failures fall through with stdin → stdout so a misconfigured
 // filter degrades to a no-op rather than corrupting working trees.
 func PatchFilterCmd() *cli.Command {
-	return &cli.Command{
-		Name:      "patch-filter",
-		Hidden:    true,
-		Usage:     "git clean/smudge filter for files: set — invoked by git, not by users",
-		ArgsUsage: "<clean|smudge> <relative-path>",
+	return withArgs(&cli.Command{
+		Name:   "patch-filter",
+		Hidden: true,
+		Usage:  "Apply files: set rules as a git filter",
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if c.NArg() < 2 {
-				return errors.New("patch-filter: usage: treeman patch-filter <clean|smudge> <relative-path>")
-			}
-			mode := c.Args().Get(0)
-			relPath := c.Args().Get(1)
+			mode := patchFilterSpec.at(c, 0)
+			relPath := patchFilterSpec.at(c, 1)
 			if mode != "clean" && mode != "smudge" {
 				return clierr.Usagef("patch-filter: mode must be clean or smudge (got %q)", mode)
 			}
 			return runPatchFilter(ctx, mode, relPath, os.Stdin, os.Stdout)
 		},
-	}
+	}, patchFilterSpec)
 }
+
+var patchFilterSpec = argsSpec{usage: "<clean|smudge> <relative-path>", min: 2, max: 2}
 
 // runPatchFilter is the testable core. Reads input from `in`, writes
 // to `out`. Resolves the worktree from cwd, finds the matching

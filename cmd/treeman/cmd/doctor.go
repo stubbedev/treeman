@@ -29,9 +29,9 @@ import (
 //
 // Non-zero exit when any blocking probe fails so CI can gate.
 func DoctorCmd() *cli.Command {
-	return withResult[cliout.Doctor](&cli.Command{
+	return withSeeAlso(withExamples(withResult[cliout.Doctor](&cli.Command{
 		Name:  "doctor",
-		Usage: "health-check the local treeman setup",
+		Usage: "Check the local treeman setup and report fixes",
 		Description: `Prints one line per check on stderr and a verdict; the checks,
 the framework diagnostic and the current worktree's slug are the result
 with --json. Exits non-zero when a check failed.`,
@@ -83,7 +83,7 @@ with --json. Exits non-zero when a check failed.`,
 			}
 			return nil
 		},
-	})
+	}), `treeman doctor`, `treeman doctor --fix`), "treeman daemon status", "treeman config validate")
 }
 
 // reportDoctor prints one line per check on stderr and a one-line

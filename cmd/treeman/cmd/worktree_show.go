@@ -24,19 +24,19 @@ import (
 const worktreeFieldLabelWidth = 10
 
 func wtShow() *cli.Command {
-	return withResult[cliout.Worktree](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[cliout.Worktree](&cli.Command{
 		Name:          "show",
-		Usage:         "show a worktree's identity, ports and stores (defaults to the worktree containing the current directory)",
-		ArgsUsage:     worktreeArgUsage,
+		Usage:         "Show a worktree's identity, ports and stores",
+		Description:   "Defaults to the worktree containing the current directory.",
 		ShellComplete: completeWorktrees,
 		Action: func(ctx context.Context, c *cli.Command) error {
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
-			return showWorktree(ctx, selector)
+			return showWorktree(ctx, worktreeSelector(c))
 		},
-	})
+	}), worktreeArgSpec),
+		`treeman worktree show`,
+		`treeman worktree show PROJ-1234`,
+		`treeman worktree show main`,
+	), "treeman worktree get", "treeman logs -w <worktree>", "treeman db status")
 }
 
 func showWorktree(ctx context.Context, target string) error {
@@ -388,17 +388,13 @@ func worktreeFieldNames(view wt.View) []string {
 
 func wtGet() *cli.Command {
 	description := "Fields:\n  " + strings.Join(worktreeFieldTemplates(), "\n  ")
-	return withResult[[]cliout.WorktreeField](&cli.Command{
+	return withSeeAlso(withExamples(withArgs(withResult[[]cliout.WorktreeField](&cli.Command{
 		Name:          "get",
-		Usage:         "print one or more facts about a worktree",
-		ArgsUsage:     "<field>... " + worktreeArgUsage,
+		Usage:         "Print one or more facts about a worktree",
 		Description:   description,
 		ShellComplete: completeWorktreeGet,
 		Action: func(ctx context.Context, c *cli.Command) error {
-			args := c.Args().Slice()
-			if len(args) == 0 {
-				return clierr.Usagef("<field> is required (fields: %s)", strings.Join(worktreeFieldTemplates(), ", "))
-			}
+			args := worktreeGetSpec.all(c)
 			fields, selector := splitGetArgs(args)
 			for _, field := range fields {
 				if !isWorktreeFieldSyntax(field) {
@@ -440,8 +436,14 @@ func wtGet() *cli.Command {
 				}
 			})
 		},
-	})
+	}), worktreeGetSpec),
+		`treeman worktree get path`,
+		`treeman worktree get port.web PROJ-1234`,
+		`treeman worktree get state`,
+	), "treeman worktree show", "treeman worktree env")
 }
+
+var worktreeGetSpec = argsSpec{usage: "<field>... " + worktreeArgUsage, min: 1, max: -1}
 
 func splitGetArgs(args []string) (fields []string, selector string) {
 	if len(args) >= 2 && !isWorktreeFieldSyntax(args[len(args)-1]) {
@@ -489,19 +491,15 @@ func completeWorktreeGet(ctx context.Context, c *cli.Command) {
 }
 
 func wtEnv() *cli.Command {
-	return withResult[map[string]string](&cli.Command{
+	cmd := withResult[map[string]string](&cli.Command{
 		Name:          "env",
-		Usage:         "print the TREEMAN_* environment variables hooks and services receive",
-		ArgsUsage:     worktreeArgUsage,
+		Usage:         "Print a worktree's TREEMAN_* variables",
 		ShellComplete: completeWorktrees,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "export", Usage: "prefix each line with `export ` for `eval \"$(treeman worktree env --export)\"`"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
+			selector := worktreeSelector(c)
 			st, closer, err := openLogStore(ctx)
 			if err != nil {
 				return err
@@ -522,6 +520,11 @@ func wtEnv() *cli.Command {
 			})
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, worktreeArgSpec),
+		`treeman worktree env`,
+		`eval "$(treeman worktree env --export)"`,
+		`treeman worktree env PROJ-1234`,
+	), "treeman worktree get", "treeman hook run")
 }
 
 func writeWorktreeEnv(w io.Writer, vars map[string]string, export bool) {
@@ -560,10 +563,9 @@ func shellQuoteEnvValue(value string) string {
 // the way to wait for work another process started. The exit code is
 // that of --wait: 0 on success, 1 on failure, 5 on --timeout.
 func wtWait() *cli.Command {
-	return withResult[cliout.Worktree](&cli.Command{
-		Name:      "wait",
-		Usage:     "block until the daemon's finalize for a worktree completes",
-		ArgsUsage: worktreeArgUsage,
+	cmd := withResult[cliout.Worktree](&cli.Command{
+		Name:  "wait",
+		Usage: "Wait for a worktree's finalize to finish",
 		Description: `Returns when the worktree's newest finalize ends, printing the
 worktree (with --json, its object). The finalize that follows a plain
 create leaves the worktree dormant (no setup hooks, no databases), so
@@ -577,10 +579,7 @@ the wait ends there. To block until its databases exist, run
 			if err != nil {
 				return err
 			}
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
+			selector := worktreeSelector(c)
 			st, closer, err := openLogStore(ctx)
 			if err != nil {
 				return err
@@ -605,6 +604,10 @@ the wait ends there. To block until its databases exist, run
 			return printWorktree(ctx, row.Path)
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, worktreeArgSpec),
+		`treeman worktree wait`,
+		`treeman worktree wait PROJ-1234 --timeout 60s`,
+	), "treeman worktree setup", "treeman worktree create")
 }
 
 // worktreeRow is the slim record loadWorktreeRow returns.

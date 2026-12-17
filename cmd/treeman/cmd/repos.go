@@ -14,10 +14,10 @@ import (
 // RegistryListCmd — `treeman registry list` lists every repo enrolled in
 // the SQLite registry.
 func RegistryListCmd() *cli.Command {
-	return withResult[[]cliout.Repo](&cli.Command{
+	return withSeeAlso(withExamples(withResult[[]cliout.Repo](&cli.Command{
 		Name:    "list",
 		Aliases: []string{"ls"},
-		Usage:   "list repos enrolled in the registry",
+		Usage:   "List repos enrolled in the registry",
 		Description: `Reads the SQLite registry directly (no daemon round-trip), so it
 works while the daemon is down. A repo is enrolled the first time
 treeman touches it (worktree create, db prepare, or daemon watch); drop one
@@ -38,7 +38,7 @@ with ` + "`treeman registry remove`" + `.`,
 			}
 			return out.Result(docs, func(io.Writer) { renderRepoTable(out, rows) })
 		},
-	})
+	}), `treeman registry list`), "treeman registry remove", "treeman registry repair")
 }
 
 // repoRow is one registered repo: its document, and the newest event

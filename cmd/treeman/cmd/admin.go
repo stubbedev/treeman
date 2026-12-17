@@ -17,7 +17,6 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/stubbedev/treeman/internal/atomicfile"
-	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/daemon"
 	"github.com/stubbedev/treeman/internal/gitcmd"
@@ -38,12 +37,12 @@ import (
 func RegistryCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "registry",
-		Usage: "SQLite worktree-registry maintenance",
+		Usage: "Maintain the worktree registry",
 		Commands: []*cli.Command{
 			RegistryListCmd(),
-			withResult[cliout.RegistryRepair](&cli.Command{
+			withSeeAlso(withExamples(withResult[cliout.RegistryRepair](&cli.Command{
 				Name:  "repair",
-				Usage: "reconcile the SQLite registry with `git worktree list` (register drift / mark missing)",
+				Usage: "Reconcile the registry with git worktrees",
 				Action: func(ctx context.Context, c *cli.Command) error {
 					repoRoot, err := resolveRepo()
 					if err != nil {
@@ -74,7 +73,7 @@ func RegistryCmd() *cli.Command {
 					}
 					return out.Result(res.JSON(), noText)
 				},
-			}),
+			}), `treeman registry repair`), "treeman registry list"),
 			registryRemove(),
 			registryRegister(),
 			registryUnregister(),
@@ -84,21 +83,20 @@ func RegistryCmd() *cli.Command {
 
 // registryRegister returns `treeman registry register [path]`.
 func registryRegister() *cli.Command {
-	return withResult[cliout.Worktree](&cli.Command{
-		Name:      "register",
-		Usage:     "register a worktree path (metadata only)",
-		ArgsUsage: "[path]",
+	cmd := withResult[cliout.Worktree](&cli.Command{
+		Name:  "register",
+		Usage: "Register an existing worktree checkout",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "branch", Aliases: []string{"b"}},
+			&cli.StringFlag{Name: "branch", Aliases: []string{"b"}, Usage: "branch to record for the worktree"},
 			&cli.StringFlag{
 				Name:  "slug",
 				Usage: "adopt this slug (and so the databases named after it), e.g. the old slug of a worktree registered anew after a move",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			path := "."
-			if c.NArg() >= 1 {
-				path = c.Args().First()
+			path := optionalPathSpec.first(c)
+			if path == "" {
+				path = "."
 			}
 			path, err := absPath(path)
 			if err != nil {
@@ -133,18 +131,21 @@ func registryRegister() *cli.Command {
 			return printWorktree(ctx, path)
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, optionalPathSpec),
+		`treeman registry register .`,
+		`treeman registry register /path/to/wt --branch feature/x`,
+	), "treeman registry unregister", "treeman worktree show")
 }
 
 // registryUnregister returns `treeman registry unregister [path]`.
 func registryUnregister() *cli.Command {
-	return withResult[cliout.Unregistration](&cli.Command{
-		Name:      "unregister",
-		Usage:     "mark a worktree deleted in SQLite without touching git",
-		ArgsUsage: "[path]",
+	cmd := withResult[cliout.Unregistration](&cli.Command{
+		Name:  "unregister",
+		Usage: "Mark a worktree deleted in the registry",
 		Action: func(ctx context.Context, c *cli.Command) error {
-			path := "."
-			if c.NArg() >= 1 {
-				path = c.Args().First()
+			path := optionalPathSpec.first(c)
+			if path == "" {
+				path = "."
 			}
 			path, err := absPath(path)
 			if err != nil {
@@ -160,6 +161,10 @@ func registryUnregister() *cli.Command {
 			return out.Result(r, func(w io.Writer) { printLines(w, []string{r.Path}) })
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, optionalPathSpec),
+		`treeman registry unregister .`,
+		`treeman registry unregister /path/to/wt`,
+	), "treeman registry register")
 }
 
 // registryRemove implements `treeman registry remove --repo R` —
@@ -172,19 +177,14 @@ func registryUnregister() *cli.Command {
 // direct SQLite manipulation and any stale watchers will be GC'd at
 // the next daemon restart.
 func registryRemove() *cli.Command {
-	return withResult[cliout.RegistryRemoval](&cli.Command{
+	cmd := withResult[cliout.RegistryRemoval](&cli.Command{
 		Name:  "remove",
-		Usage: "drop a repo from the SQLite registry (stops watchers, removes tracking rows; leaves external state alone)",
+		Usage: "Remove a repo from the registry",
 		Description: `Refuses by default when any worktree row under the repo is still
 active (deleted_at IS NULL) — that almost always means running
 services, on-disk checkouts, or per-worktree databases. Pass --force
 to remove anyway; this only deletes registry rows and never destroys
-external resources.
-
-Examples:
-  treeman -C /abs/path registry remove
-  treeman -C /abs/path registry remove --force
-  treeman -C /abs/path registry remove --yes`,
+external resources.`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "force", Usage: "remove even when active worktrees exist"},
 		},
@@ -224,6 +224,11 @@ Examples:
 			return printRegistryRemoval(ctx, repoRoot, "direct SQLite")
 		},
 	})
+	return withSeeAlso(withExamples(cmd,
+		`treeman -C /abs/path registry remove`,
+		`treeman -C /abs/path registry remove --force`,
+		`treeman -C /abs/path registry remove --yes`,
+	), "treeman registry list", "treeman registry repair")
 }
 
 func printRegistryRemoval(ctx context.Context, repoRoot, via string) error {
@@ -266,17 +271,17 @@ func rpcCall(ctx context.Context, repoPath string, force bool) (rpc.Response, er
 func SnapshotsCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "snapshots",
-		Usage: "snapshot cache visibility + purge",
+		Usage: "Inspect or purge cached templates",
 		Commands: []*cli.Command{
-			withResult[cliout.Snapshots](&cli.Command{
+			withSeeAlso(withExamples(withResult[cliout.Snapshots](&cli.Command{
 				Name:   "list",
-				Usage:  "list cached snapshots (template DBs) for this repo",
+				Usage:  "List cached snapshots for this repo",
 				Action: snapshotsListAction,
-			}),
+			}), `treeman snapshots list`), "treeman snapshots prune", "treeman snapshots purge"),
 			snapshotsPruneCmd(),
-			withResult[cliout.SnapshotsPurge](&cli.Command{
+			withSeeAlso(withExamples(withResult[cliout.SnapshotsPurge](&cli.Command{
 				Name:  "purge",
-				Usage: "drop every cached snapshot for this repo and force the next prepare to rebuild",
+				Usage: "Drop every cached snapshot for this repo",
 				Flags: waitFlags(),
 				Action: func(ctx context.Context, c *cli.Command) error {
 					wait, err := waitFrom(c)
@@ -293,7 +298,7 @@ func SnapshotsCmd() *cli.Command {
 					}
 					return runResultTask[cliout.SnapshotsPurge](ctx, task, wait, "snapshots purge")
 				},
-			}),
+			}), `treeman snapshots purge --wait`), "treeman snapshots list", "treeman snapshots prune"),
 		},
 	}
 }
@@ -419,9 +424,9 @@ func mysqlTemplateRows(ctx context.Context, st *store.Store, repoID int64) ([]my
 // snapshotsPruneCmd is registered as a subcommand of `treeman
 // snapshots`. Extracted so SnapshotsCmd stays readable.
 func snapshotsPruneCmd() *cli.Command {
-	return withResult[cliout.SnapshotsPrune](&cli.Command{
+	cmd := withResult[cliout.SnapshotsPrune](&cli.Command{
 		Name:  "prune",
-		Usage: "delete snapshot rows whose engine-side template no longer exists (orphans); live templates untouched",
+		Usage: "Delete snapshot rows for missing templates",
 		Flags: waitFlags(),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			wait, err := waitFrom(c)
@@ -439,26 +444,27 @@ func snapshotsPruneCmd() *cli.Command {
 			return runResultTask[cliout.SnapshotsPrune](ctx, task, wait, "snapshots prune")
 		},
 	})
+	return withSeeAlso(
+		withExamples(cmd, `treeman snapshots prune`, `treeman snapshots prune --wait`),
+		"treeman snapshots list",
+		"treeman snapshots purge",
+	)
 }
 
 // logsPurge is registered as a subcommand of `treeman logs`. Lives
 // here so the read-only logs file stays focused on query paths.
 func logsPurge() *cli.Command {
-	return withResult[cliout.LogsPurge](&cli.Command{
+	cmd := withResult[cliout.LogsPurge](&cli.Command{
 		Name:  "purge",
-		Usage: "delete event-log rows by filter (at least one filter required)",
+		Usage: "Delete event-log rows by filter",
 		Description: `At least one filter must be supplied so an unfiltered call can
-never wipe the whole table.
-
-  treeman logs purge --older-than 30d
-  treeman logs purge --worktree PROJ-1234
-  treeman logs purge --level debug --older-than 7d`,
+never wipe the whole table.`,
 		Flags: []cli.Flag{
 			repoFilterFlag("events"),
 			worktreeFilterFlag(),
 			&cli.StringFlag{Name: "older-than", Usage: "duration (24h, 7d) or RFC3339 cutoff"},
-			&cli.StringSliceFlag{Name: "level", Aliases: []string{"l"}},
-			&cli.StringSliceFlag{Name: "event-type", Aliases: []string{"t"}},
+			levelFilterFlag(),
+			eventTypeFilterFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			// Build the purge filter as task params; the daemon owns the
@@ -509,31 +515,27 @@ never wipe the whole table.
 			return out.Result(r, noText)
 		},
 	})
+	return withSeeAlso(withExamples(cmd,
+		`treeman logs purge --older-than 30d`,
+		`treeman logs purge --worktree PROJ-1234`,
+		`treeman logs purge --level debug --older-than 7d`,
+	), "treeman logs tail", "treeman logs hooks")
 }
 
 // configSet returns the `treeman config set` subcommand. Wired into
 // ConfigCmd by misc.go.
 func configSet() *cli.Command {
-	return withResult[cliout.ConfigChange](&cli.Command{
-		Name:      "set",
-		Usage:     "patch a single field of .treeman.yaml by dotted path (preserves comments + key order)",
-		ArgsUsage: "<path> <value>",
+	cmd := withResult[cliout.ConfigChange](&cli.Command{
+		Name:  "set",
+		Usage: "Set a config field by dotted path",
 		Description: `<value> is parsed as JSON when possible (so 30, true, "x", ["a","b"] all
-work) and falls back to a literal string otherwise.
-
-Examples:
-  treeman config set stores.app.engine mariadb
-  treeman config set files.vendor link
-  treeman config set --global snapshots.gc_interval_minutes 30`,
+work) and falls back to a literal string otherwise.`,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "global", Usage: "edit the user-global ~/.config/treeman/config.yaml instead of .treeman.yaml"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			if c.NArg() < 2 {
-				return clierr.Usagef("%s are required", c.ArgsUsage)
-			}
-			path := c.Args().Get(0)
-			rawValue := c.Args().Get(1)
+			path := configSetSpec.at(c, 0)
+			rawValue := configSetSpec.at(c, 1)
 			p, histRoot, layer, err := resolveConfigScope(c.Bool("global"))
 			if err != nil {
 				return err
@@ -556,7 +558,14 @@ Examples:
 			return ui.OutputFrom(ctx).Result(change, noText)
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, configSetSpec),
+		`treeman config set stores.app.engine mariadb`,
+		`treeman config set files.vendor link`,
+		`treeman config set --global snapshots.gc_interval_minutes 30`,
+	), "treeman config unset", "treeman config restore")
 }
+
+var configSetSpec = argsSpec{usage: "<path> <value>", min: 2, max: 2}
 
 // reportConfigChange says on stderr what a config set changed.
 func reportConfigChange(out *ui.Output, change cliout.ConfigChange) error {

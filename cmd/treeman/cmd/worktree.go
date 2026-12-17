@@ -35,10 +35,10 @@ import (
 
 // WorktreeCmd — `treeman worktree {create,delete,list,show,get,env,wait,setup,sync,gc,branches}`.
 func WorktreeCmd() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:    "worktree",
 		Aliases: []string{"wt"},
-		Usage:   "worktree lifecycle",
+		Usage:   "Manage worktrees and their lifecycle",
 		Action:  worktreeRootAction,
 		Commands: []*cli.Command{
 			wtCreate(),
@@ -53,7 +53,7 @@ func WorktreeCmd() *cli.Command {
 			WtGcCmd(),
 			BranchesCmd(),
 		},
-	}
+	}, `treeman worktree`, `treeman worktree list`), "treeman go", "treeman worktree create")
 }
 
 // worktreeRootAction runs when `treeman worktree` gets no subcommand.
@@ -167,10 +167,9 @@ func createWorktree(ctx context.Context, task rpc.Task) (wt.CreateResult, error)
 }
 
 func wtCreate() *cli.Command {
-	return withResult[cliout.Worktree](&cli.Command{
-		Name:      "create",
-		Usage:     "create a worktree end-to-end",
-		ArgsUsage: "<branch>",
+	cmd := withResult[cliout.Worktree](&cli.Command{
+		Name:  "create",
+		Usage: "Create a worktree end-to-end",
 		Description: `Creates a linked worktree, patches the env files, registers it
 in SQLite, then hands the rest to the daemon: links, copies and ports.
 The worktree stays dormant (no setup hooks, no databases) until it is
@@ -182,13 +181,7 @@ completes (its live progress lines are plain text on stderr,
 machine-parseable when piped).
 
 Prints the new worktree's path (with --json, the worktree object); its
-progress goes to stderr.
-
-Examples:
-  treeman worktree create PROJ-1234
-  treeman worktree create feature/x --from origin/develop
-  treeman worktree create feature/x --setup --wait   # block until its databases exist
-  cd "$(treeman worktree create feat)"`,
+progress goes to stderr.`,
 		Flags: append([]cli.Flag{
 			&cli.StringFlag{Name: "from", Usage: "base branch"},
 			&cli.StringFlag{Name: "path", Usage: "explicit worktree path"},
@@ -214,10 +207,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			if c.NArg() < 1 {
-				return clierr.Usagef("%s is required", c.ArgsUsage)
-			}
-			branch := c.Args().First()
+			branch := wtCreateSpec.first(c)
 			repoRoot, err := resolveRepo()
 			if err != nil {
 				return err
@@ -238,7 +228,15 @@ Examples:
 			return printWorktree(ctx, path)
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, wtCreateSpec),
+		`treeman worktree create PROJ-1234`,
+		`treeman worktree create feature/x --from origin/develop`,
+		`treeman worktree create feature/x --setup --wait`,
+		`cd "$(treeman worktree create feat)"`,
+	), "treeman worktree delete", "treeman worktree setup", "treeman go")
 }
+
+var wtCreateSpec = argsSpec{usage: "<branch>", min: 1, max: 1}
 
 // printWorktree prints the registered worktree at path as a command's
 // result: its object with --json, else its path.
@@ -347,10 +345,9 @@ func printCreateResult(out *ui.Output, res wt.CreateResult) {
 }
 
 func wtDelete() *cli.Command {
-	return withResult[cliout.Deletion](&cli.Command{
-		Name:      "delete",
-		Usage:     "delete a worktree end-to-end",
-		ArgsUsage: worktreesArgUsage,
+	cmd := withResult[cliout.Deletion](&cli.Command{
+		Name:  "delete",
+		Usage: "Delete a worktree and its databases",
 		Description: `Runs teardown hooks + DB teardown + git worktree remove, then
 removes the registry row. The teardown is dispatched to the daemon
 over the RPC socket — the CLI returns immediately. --wait instead
@@ -373,14 +370,7 @@ Each target is resolved before anything is deleted; one that matches
 no worktree fails the whole command. A target that fails, or whose
 destroy confirmation is declined, is skipped: the others are still
 deleted, the result lists the skipped ones with why, and the command
-exits non-zero.
-
-Examples:
-  treeman worktree delete PROJ-1234
-  treeman worktree delete PROJ-1234 --wait         # block until dropped
-  treeman worktree delete PROJ-1234 PROJ-5678       # several at once
-  treeman worktree delete '#12'                     # by registry id
-  treeman worktree delete /path/to/wt --force      # remove stale registry entry`,
+exits non-zero.`,
 		Flags: append([]cli.Flag{
 			&cli.BoolFlag{
 				Name:  "force",
@@ -395,7 +385,7 @@ Examples:
 			// instead of dispatching it to the daemon over the socket.
 			// Kept as a manual escape hatch (debugging / daemon-less
 			// teardown); nothing sets it automatically. Not in help.
-			&cli.BoolFlag{Name: "detached", Hidden: true},
+			&cli.BoolFlag{Name: "detached", Hidden: true, Usage: "run the teardown inline instead of dispatching it to the daemon"},
 		}, waitFlags()...),
 		ShellComplete: completeWorktrees,
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -403,7 +393,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			selectors := c.Args().Slice()
+			selectors := worktreesArgSpec.all(c)
 
 			// No target → interactive multi-select over the repo's
 			// worktrees (Tab marks, Enter deletes the marked set).
@@ -444,6 +434,13 @@ Examples:
 			}, targets)
 		},
 	}, variant[[]cliout.StorePlan]("dry-run"))
+	return withSeeAlso(withExamples(withArgs(cmd, worktreesArgSpec),
+		`treeman worktree delete PROJ-1234`,
+		`treeman worktree delete PROJ-1234 --wait`,
+		`treeman worktree delete PROJ-1234 PROJ-5678`,
+		`treeman worktree delete '#12'`,
+		`treeman worktree delete /path/to/wt --force`,
+	), "treeman worktree setup", "treeman worktree gc")
 }
 
 // deleteOptions are the flags a delete runs with.
@@ -912,9 +909,9 @@ const (
 )
 
 func wtList() *cli.Command {
-	return withResult[[]cliout.Worktree](&cli.Command{
+	return withSeeAlso(withExamples(withResult[[]cliout.Worktree](&cli.Command{
 		Name:  "list",
-		Usage: "list active worktrees",
+		Usage: "List active worktrees",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:  "columns",
@@ -970,7 +967,7 @@ func wtList() *cli.Command {
 			}
 			return out.Result(objs, func(io.Writer) { renderWtList(out, rows, cols) })
 		},
-	})
+	}), `treeman worktree list`, `treeman worktree list --columns branch,path`, `treeman worktree list --all`), "treeman worktree show", "treeman worktree branches")
 }
 
 type wtListNeeds uint8
@@ -1521,10 +1518,9 @@ func lastLabel(headTs, visitedTs int64) string {
 }
 
 func wtSetup() *cli.Command {
-	return withResult[cliout.Worktree](&cli.Command{
+	cmd := withResult[cliout.Worktree](&cli.Command{
 		Name:          "setup",
-		Usage:         "set a worktree up now: setup steps and prepare, also for a dormant one",
-		ArgsUsage:     worktreeArgUsage,
+		Usage:         "Set up a worktree's steps and databases",
 		ShellComplete: completeWorktrees,
 		Flags: append([]cli.Flag{
 			&cli.BoolFlag{Name: "local", Usage: "run setup + prepare in this process instead of dispatching to the daemon"},
@@ -1535,10 +1531,7 @@ func wtSetup() *cli.Command {
 			if err != nil {
 				return err
 			}
-			selector, err := worktreeArg(c, 0)
-			if err != nil {
-				return err
-			}
+			selector := worktreeSelector(c)
 			target, err := targetCheckout(ctx, selector)
 			if err != nil {
 				return err
@@ -1563,6 +1556,11 @@ func wtSetup() *cli.Command {
 			return printWorktreeObject(ctx, obj)
 		},
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, worktreeArgSpec),
+		`treeman worktree setup`,
+		`treeman worktree setup PROJ-1234 --wait`,
+		`treeman worktree setup --local`,
+	), "treeman worktree create", "treeman worktree wait", "treeman db prepare")
 }
 
 // runLocalFinalizeFlow runs setup + prepare inline (used by `wt

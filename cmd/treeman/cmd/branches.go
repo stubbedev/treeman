@@ -21,9 +21,9 @@ import (
 // from one JSON call instead of forking `git for-each-ref` plus a
 // per-branch `git worktree list` filter.
 func BranchesCmd() *cli.Command {
-	return withResult[[]cliout.Branch](&cli.Command{
+	return withSeeAlso(withExamples(withResult[[]cliout.Branch](&cli.Command{
 		Name:  "branches",
-		Usage: "list local + remote-only branches with worktree occupancy",
+		Usage: "List branches and their worktree occupancy",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "local-only", Usage: "only branches with a local ref"},
 			&cli.BoolFlag{Name: "remote-only", Usage: "only branches that exist on origin but not locally"},
@@ -62,7 +62,7 @@ func BranchesCmd() *cli.Command {
 			}
 			return out.Result(rows, func(io.Writer) { renderBranchTable(out, rows) })
 		},
-	})
+	}), `treeman worktree branches`, `treeman worktree branches --available`), "treeman worktree list", "treeman go")
 }
 
 // branchFilter captures the CLI include/exclude flags for branches.

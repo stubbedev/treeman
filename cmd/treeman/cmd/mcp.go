@@ -44,9 +44,13 @@ import (
 //	  }
 //	}
 func MCPCmd() *cli.Command {
-	return &cli.Command{
+	return withExamples(&cli.Command{
 		Name:  "mcp",
-		Usage: "run the Model Context Protocol server (stdio, or --http for a shared HTTP daemon)",
+		Usage: "Run the MCP server for agents (stdio or HTTP)",
+		Description: `Serves every treeman tool over the Model Context Protocol.
+The default transport is stdio (one server per client); pass --http to
+serve one shared HTTP daemon at a loopback address, or --http=<addr>
+to choose the bind address.`,
 		// MCP clients (Claude Desktop, Claude Code, agent runtimes)
 		// sometimes wire `treeman mcp` with extra flags they
 		// invented for other servers — e.g. --allow-mutations,
@@ -69,5 +73,5 @@ func MCPCmd() *cli.Command {
 			}
 			return mcpsrv.Serve(ctx)
 		},
-	}
+	}, `treeman mcp`, `treeman mcp --http`)
 }

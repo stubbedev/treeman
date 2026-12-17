@@ -20,7 +20,7 @@ import (
 func NotifyCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "notify",
-		Usage: "desktop notification helpers",
+		Usage: "Send and test desktop notifications",
 		Commands: []*cli.Command{
 			notifyTestCmd(),
 		},
@@ -33,9 +33,9 @@ func NotifyCmd() *cli.Command {
 // Deliberately does NOT gate on `notifications.enabled` — the whole
 // point is to verify the backend before turning the feature on.
 func notifyTestCmd() *cli.Command {
-	return withResult[cliout.Notification](&cli.Command{
+	return withExamples(withResult[cliout.Notification](&cli.Command{
 		Name:  "test",
-		Usage: "send a sample desktop notification to verify the backend",
+		Usage: "Send a sample desktop notification",
 		Description: `Fires a single test banner through the configured (or
 auto-detected) notification backend, so you can confirm notify-send
 (Linux) / osascript (macOS) actually shows a notification before
@@ -87,7 +87,7 @@ the opt-in. Use --backend to probe a specific sender.`,
 			out.Success("sent a test notification via %s", displayBackend(backend))
 			return out.Result(cliout.Notification{Backend: displayBackend(backend)}, noText)
 		},
-	})
+	}), `treeman notify test`, `treeman notify test --backend notify-send`)
 }
 
 // displayBackend renders the backend selector for user output, naming

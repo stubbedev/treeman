@@ -24,16 +24,15 @@ import (
 const syncStatusFlagName = "status"
 
 func SyncCmd() *cli.Command {
-	return withResult[cliout.Sync](&cli.Command{
-		Name:      "sync",
-		Usage:     "fetch + advance worktrees to upstream (manual override of auto-fetch)",
-		ArgsUsage: "[path]",
+	cmd := withResult[cliout.Sync](&cli.Command{
+		Name:  "sync",
+		Usage: "Fetch and advance worktrees to upstream",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "all", Usage: "sync every registered repo"},
 			&cli.BoolFlag{Name: syncStatusFlagName, Usage: "print sync status only; do not fetch"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			target, err := resolveSyncTarget(c.Args().First(), c.Bool("all"))
+			target, err := resolveSyncTarget(optionalPathSpec.first(c), c.Bool("all"))
 			if err != nil {
 				return err
 			}
@@ -60,6 +59,11 @@ func SyncCmd() *cli.Command {
 			return out.Result(doc, func(w io.Writer) { renderSyncStatuses(out, w, resp.SyncedRepos) })
 		},
 	}, variant[[]cliout.SyncRepo](syncStatusFlagName))
+	return withSeeAlso(withExamples(withArgs(cmd, optionalPathSpec),
+		`treeman worktree sync`,
+		`treeman worktree sync --all`,
+		`treeman worktree sync --status`,
+	), "treeman worktree list", "treeman logs tail")
 }
 
 // resolveSyncTarget maps the command line onto SyncNowArgs.Path: a

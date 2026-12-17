@@ -29,9 +29,10 @@ func TuiCmd() *cli.Command {
 // rpc.SubscribeEvents, NOT by polling SQLite), and a daemon-state
 // status line at the bottom.
 func tuiCmd() *cli.Command {
-	return &cli.Command{
-		Name:  "tui",
-		Usage: "full-screen dashboard: worktrees + live daemon events (needs a TTY)",
+	return withSeeAlso(withExamples(&cli.Command{
+		Name:        "tui",
+		Usage:       "Open the full-screen worktree dashboard",
+		Description: "Opens the worktree dashboard with the live daemon event stream. Needs a terminal.",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if err := tui.RequireTerminal(); err != nil {
 				ui.OutputFrom(ctx).Hint("%s", "when piping use `worktree list`, `logs tail --follow` and `daemon status --verbose` instead")
@@ -39,7 +40,7 @@ func tuiCmd() *cli.Command {
 			}
 			return runDashboard(ctx)
 		},
-	}
+	}, `treeman tui`), "treeman worktree list", "treeman logs tail --follow")
 }
 
 // runDashboard opens the store + subscription the model needs, then

@@ -9,7 +9,6 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/tui"
@@ -23,10 +22,9 @@ import (
 // into on stdout and nothing else, creating the worktree when nothing
 // matches and the argument is a valid branch name.
 func GoCmd() *cli.Command {
-	return withResult[cliout.Destination](&cli.Command{
+	cmd := withResult[cliout.Destination](&cli.Command{
 		Name:          "go",
-		Usage:         "print the directory of a worktree or branch, creating its worktree if needed",
-		ArgsUsage:     goArgUsage,
+		Usage:         "Print a worktree directory, creating it if needed",
 		ShellComplete: completeWorktrees,
 		Description: `Prints the directory to cd into on stdout and nothing else.
 The argument is a worktree selector: a branch, slug, directory basename,
@@ -34,19 +32,23 @@ path, #id, "-" for the previous worktree, or "main" for the main
 worktree. When nothing matches and the argument is a valid branch name,
 the branch's worktree is created and its path printed. treeman go never
 checks a branch out in the main worktree; use git switch there. --wait
-blocks until the worktree's setup has finished, failing when it failed.
-
-Examples:
-  cd "$(treeman go feature/x)"
-  cd "$(treeman go -)"
-  cd "$(treeman go main)"`,
+blocks until the worktree's setup has finished, failing when it failed.`,
 		Flags: append([]cli.Flag{
 			&cli.StringFlag{Name: "from", Usage: "base branch when creating a new worktree"},
 			&cli.BoolFlag{Name: "no-create", Usage: "fail instead of creating a worktree when nothing matches"},
 		}, waitFlags()...),
 		Action: runGo,
 	})
+	return withSeeAlso(withExamples(withArgs(cmd, goSpec),
+		`cd "$(treeman go feature/x)"`,
+		`cd "$(treeman go -)"`,
+		`cd "$(treeman go main)"`,
+	),
+		"treeman worktree show", "treeman shell-init",
+	)
 }
+
+var goSpec = argsSpec{usage: goArgUsage, max: 1}
 
 type goOptions struct {
 	from     string
@@ -64,14 +66,12 @@ func runGo(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	if c.NArg() > 1 {
-		return clierr.Usagef("unexpected argument %q: %s takes one %s", c.Args().Get(1), c.FullName(), goArgUsage)
-	}
 	opts := goOptions{from: c.String("from"), noCreate: c.Bool("no-create"), wait: wait}
-	if c.NArg() == 0 {
+	args := goSpec.all(c)
+	if len(args) == 0 {
 		return pickGoTarget(ctx, opts)
 	}
-	return goTo(ctx, c.Args().First(), opts)
+	return goTo(ctx, args[0], opts)
 }
 
 func pickGoTarget(ctx context.Context, opts goOptions) error {

@@ -38,6 +38,8 @@ func setupColoredHelp() {
 		"styleHeading": heading,
 		"styleCommand": command,
 		"styleCyan":    ui.Cyan,
+		"examplesOf":   ExamplesOf,
+		"seeAlsoOf":    SeeAlsoOf,
 	}
 
 	cli.HelpPrinter = func(out io.Writer, templ string, data any) {
@@ -173,7 +175,16 @@ const coloredCommandHelpTemplate = `{{styleHeading "NAME:"}}
 
 {{styleHeading "DESCRIPTION:"}}
 
-   {{template "descriptionTemplate" .}}{{end}}{{if .VisibleFlagCategories}}
+   {{template "descriptionTemplate" .}}{{end}}{{if examplesOf .}}
+
+{{styleHeading "EXAMPLES:"}}
+
+{{range examplesOf .}}   {{.}}
+{{end}}{{end}}{{if seeAlsoOf .}}
+
+{{styleHeading "SEE ALSO:"}}
+
+   {{join (seeAlsoOf .) ", "}}{{end}}{{if .VisibleFlagCategories}}
 
 {{styleHeading "OPTIONS:"}}
 {{template "visibleFlagCategoryTemplate" .}}{{else if .VisibleFlags}}
@@ -199,7 +210,16 @@ const coloredSubcommandHelpTemplate = `{{styleHeading "NAME:"}}
 
 {{styleHeading "DESCRIPTION:"}}
 
-   {{template "descriptionTemplate" .}}{{end}}{{if .VisibleCommands}}
+   {{template "descriptionTemplate" .}}{{end}}{{if examplesOf .}}
+
+{{styleHeading "EXAMPLES:"}}
+
+{{range examplesOf .}}   {{.}}
+{{end}}{{end}}{{if seeAlsoOf .}}
+
+{{styleHeading "SEE ALSO:"}}
+
+   {{join (seeAlsoOf .) ", "}}{{end}}{{if .VisibleCommands}}
 
 {{styleHeading "COMMANDS:"}}
 {{ $cv := offsetCommands .VisibleCommands 5}}{{range .VisibleCommands}}

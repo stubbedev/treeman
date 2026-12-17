@@ -33,7 +33,7 @@ import (
 func GitCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "git",
-		Usage: "git workflow helpers (commit, push, add, diff, log, stash)",
+		Usage: "Run common git workflow tasks",
 		Commands: []*cli.Command{
 			gitCommit(),
 			gitPush(),
@@ -89,11 +89,11 @@ func runGit(ctx context.Context, dir string, args ...string) error {
 // auto-prefixes the branch ticket key, and opens $EDITOR when the
 // message ends with a trailing backslash.
 func gitCommit() *cli.Command {
-	return &cli.Command{
-		Name:      "commit",
-		Usage:     "commit with auto ticket prefix (trailing \\ opens editor)",
-		ArgsUsage: "[initial message words...]",
+	cmd := &cli.Command{
+		Name:  "commit",
+		Usage: "Commit with a branch ticket prefix",
 		Action: func(ctx context.Context, c *cli.Command) error {
+			messageWords := gitCommitSpec.all(c)
 			dir, err := gitWorkdir()
 			if err != nil {
 				return err
@@ -106,8 +106,8 @@ func gitCommit() *cli.Command {
 
 			// No terminal (script / agent): the args ARE the message —
 			// commit directly, same ticket-prefix treatment, no TUI.
-			if !tui.Interactive() && c.NArg() > 0 {
-				return runGit(ctx, dir, "commit", "-m", gitx.ApplyTicketPrefix(strings.Join(c.Args().Slice(), " "), prefix))
+			if !tui.Interactive() && len(messageWords) > 0 {
+				return runGit(ctx, dir, "commit", "-m", gitx.ApplyTicketPrefix(strings.Join(messageWords, " "), prefix))
 			}
 
 			label := "commit message"
@@ -117,7 +117,7 @@ func gitCommit() *cli.Command {
 			msg, err := tui.Input(tui.InputOptions{
 				Argument: "<message>",
 				Prompt:   label,
-				Initial:  strings.Join(c.Args().Slice(), " "),
+				Initial:  strings.Join(messageWords, " "),
 			})
 			if errors.Is(err, tui.ErrCanceled) {
 				return nil
@@ -147,14 +147,20 @@ func gitCommit() *cli.Command {
 			return runGit(ctx, dir, args...)
 		},
 	}
+	return withSeeAlso(withExamples(withArgs(cmd, gitCommitSpec),
+		`treeman git commit PROJ-1234 fix the bug`,
+		`treeman git commit "fix the bug"`,
+	), "treeman git amend", "treeman git push")
 }
+
+var gitCommitSpec = argsSpec{usage: "[initial message words...]", max: -1}
 
 // gitPush — `treeman git push` (was gp). Warns before pushing a
 // protected branch or when upstream is ahead.
 func gitPush() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "push",
-		Usage: "push -u origin <branch> (guards protected branches + divergence)",
+		Usage: "Push the current branch to origin",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()
 			if err != nil {
@@ -183,7 +189,7 @@ func gitPush() *cli.Command {
 			}
 			return runGit(ctx, dir, "push", "-u", "origin", branch)
 		},
-	}
+	}, `treeman git push`), "treeman git pull", "treeman git sync-branch")
 }
 
 // gpProtectedGlobs reads repo-local `gp.protected` globs (repeatable
@@ -205,11 +211,11 @@ func gpProtectedGlobs(ctx context.Context, dir string) []string {
 // gitAdd — `treeman git add` (was ga). Interactive multi-select stage:
 // modified → `add -p`, deleted/untracked → `add`.
 func gitAdd() *cli.Command {
-	return &cli.Command{
-		Name:      "add",
-		Usage:     "interactively stage files (M→patch, D→removal, A→untracked)",
-		ArgsUsage: "[paths to pre-stage...]",
+	cmd := &cli.Command{
+		Name:  "add",
+		Usage: "Stage files interactively",
 		Action: func(ctx context.Context, c *cli.Command) error {
+			preStage := gitAddSpec.all(c)
 			base, err := gitWorkdir()
 			if err != nil {
 				return err
@@ -221,8 +227,8 @@ func gitAdd() *cli.Command {
 			if err != nil {
 				return err
 			}
-			if c.NArg() > 0 { // pre-stage explicit paths, like the zsh `ga <path>`
-				if err := runGit(ctx, dir, append([]string{"add"}, c.Args().Slice()...)...); err != nil {
+			if len(preStage) > 0 { // pre-stage explicit paths, like the zsh `ga <path>`
+				if err := runGit(ctx, dir, append([]string{"add"}, preStage...)...); err != nil {
 					return err
 				}
 			}
@@ -265,7 +271,13 @@ func gitAdd() *cli.Command {
 			return runGit(ctx, dir, "status", "--short")
 		},
 	}
+	return withSeeAlso(withExamples(withArgs(cmd, gitAddSpec),
+		`treeman git add`,
+		`treeman git add internal/ cmd/`,
+	), "treeman git commit", "treeman git discard")
 }
+
+var gitAddSpec = argsSpec{usage: "[paths to pre-stage...]", max: -1}
 
 // sortStageRows orders rows by kind marker then path — the stable
 // A/D/M grouping the zsh stager showed.
@@ -316,10 +328,9 @@ func expandStageRows(dir string, rows []gitx.StageRow) []gitx.StageRow {
 // diff. Branch arg (or --pick) → three-dot diff since fork point.
 // --patch writes the diff to `<cur>--<target>.diff` instead of paging.
 func gitDiff() *cli.Command {
-	return &cli.Command{
-		Name:      "diff",
-		Usage:     "working-tree diff, or three-dot diff vs a branch (--pick, --patch)",
-		ArgsUsage: "[branch]",
+	cmd := &cli.Command{
+		Name:  "diff",
+		Usage: "Diff the worktree or compare a branch",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "pick", Usage: "pick the comparison branch interactively"},
 			&cli.BoolFlag{Name: "patch", Usage: "write the diff to <cur>--<target>.diff instead of paging"},
@@ -330,7 +341,7 @@ func gitDiff() *cli.Command {
 			if err != nil {
 				return err
 			}
-			target := c.Args().First()
+			target := gitDiffSpec.first(c)
 			if target == "" && c.Bool("pick") {
 				target, err = pickBranch(dir, tui.Options{Argument: branchArgument, Prompt: "diff against"})
 				if err != nil {
@@ -377,13 +388,20 @@ func gitDiff() *cli.Command {
 			return runGit(ctx, dir, "diff", spec)
 		},
 	}
+	return withSeeAlso(withExamples(withArgs(cmd, gitDiffSpec),
+		`treeman git diff`,
+		`treeman git diff main`,
+		`treeman git diff main --patch`,
+	), "treeman git status", "treeman git log")
 }
+
+var gitDiffSpec = argsSpec{usage: "[branch]", max: 1}
 
 // gitStatus — `treeman git status` (was gst).
 func gitStatus() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "status",
-		Usage: "short status",
+		Usage: "Show a short git status",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()
 			if err != nil {
@@ -391,16 +409,16 @@ func gitStatus() *cli.Command {
 			}
 			return runGit(ctx, dir, "status", "--short")
 		},
-	}
+	}, `treeman git status`), "treeman git diff", "treeman worktree show")
 }
 
 // gitPull — `treeman git pull` (was gg / ggo). --all pulls all
 // branches; --pick pulls a selected origin branch; --base pulls the
 // origin branch the current branch was forked off.
 func gitPull() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "pull",
-		Usage: "pull current branch (--all, --pick an origin branch, or --base for the branch it was forked off)",
+		Usage: "Pull the current branch from origin",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "pull all branches"},
 			&cli.BoolFlag{Name: "pick", Usage: "pull a selected origin branch"},
@@ -443,7 +461,7 @@ func gitPull() *cli.Command {
 			}
 			return runGit(ctx, dir, "pull")
 		},
-	}
+	}, `treeman git pull`, `treeman git pull --all`, `treeman git pull --base`), "treeman git fetch", "treeman git push")
 }
 
 func currentBranchBase(ctx context.Context, dir string) (string, error) {
@@ -466,11 +484,11 @@ func currentBranchBase(ctx context.Context, dir string) (string, error) {
 
 // gitFetch — `treeman git fetch` (was gf).
 func gitFetch() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "fetch",
-		Usage: "fetch (--all for all remotes)",
+		Usage: "Fetch from origin or every remote",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}},
+			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "fetch from every remote"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()
@@ -482,19 +500,19 @@ func gitFetch() *cli.Command {
 			}
 			return runGit(ctx, dir, "fetch")
 		},
-	}
+	}, `treeman git fetch`, `treeman git fetch --all`), "treeman git pull", "treeman worktree sync")
 }
 
 // gitStash — `treeman git stash` (was gsa) with `pop` (gsp) and
 // `clear` (gcs) subcommands.
 func gitStash() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "stash",
-		Usage: "stash all local changes",
+		Usage: "Stash all local changes",
 		Commands: []*cli.Command{
-			{
+			withSeeAlso(withExamples(&cli.Command{
 				Name:  "pop",
-				Usage: "pop a selected stash",
+				Usage: "Pop a selected stash",
 				Action: func(ctx context.Context, c *cli.Command) error {
 					dir, err := gitWorkdir()
 					if err != nil {
@@ -519,10 +537,10 @@ func gitStash() *cli.Command {
 					ref, _, _ := strings.Cut(lines[res.Index], ":")
 					return runGit(ctx, dir, "stash", "pop", ref)
 				},
-			},
-			{
+			}, `treeman git stash pop`), "treeman git stash", "treeman git wipe"),
+			withSeeAlso(withExamples(&cli.Command{
 				Name:  "clear",
-				Usage: "drop the entire stash stack (with confirmation)",
+				Usage: "Drop the entire stash stack",
 				Action: func(ctx context.Context, c *cli.Command) error {
 					dir, err := gitWorkdir()
 					if err != nil {
@@ -539,7 +557,7 @@ func gitStash() *cli.Command {
 					}
 					return runGit(ctx, dir, "stash", "clear")
 				},
-			},
+			}, `treeman git stash clear`), "treeman git stash", "treeman git wipe"),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()
@@ -548,17 +566,17 @@ func gitStash() *cli.Command {
 			}
 			return runGit(ctx, dir, "stash")
 		},
-	}
+	}, `treeman git stash`), "treeman git stash pop", "treeman git wipe")
 }
 
 // gitWipe — `treeman git wipe` (was gw). Stash + drop local changes.
 // --all also clears the entire stash stack.
 func gitWipe() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "wipe",
-		Usage: "wipe local changes (stash + drop; --all also clears the stash stack)",
+		Usage: "Wipe local changes and drop them",
 		Flags: []cli.Flag{
-			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}},
+			&cli.BoolFlag{Name: "all", Aliases: []string{"a"}, Usage: "also clear the entire stash stack"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()
@@ -593,7 +611,7 @@ func gitWipe() *cli.Command {
 			}
 			return nil
 		},
-	}
+	}, `treeman git wipe`, `treeman git wipe --all`), "treeman git stash", "treeman git discard")
 }
 
 func wipeChanges(ctx context.Context, dir string) (bool, error) {
@@ -629,10 +647,9 @@ func stashTip(ctx context.Context, dir string) (string, error) {
 // Enter shows a commit, Ctrl+X cherry-picks the marked set, Ctrl+R
 // reverts them, Ctrl+Y copies the highlighted hash.
 func gitLog() *cli.Command {
-	return &cli.Command{
-		Name:      "log",
-		Usage:     "interactive log (Enter: show, Ctrl+X: cherry-pick, Ctrl+R: revert, Ctrl+Y: copy hash)",
-		ArgsUsage: "[filter words...]",
+	cmd := &cli.Command{
+		Name:  "log",
+		Usage: "Browse commits with cherry-pick and revert",
 		Flags: []cli.Flag{
 			// The picker holds the whole list in memory (fzf streamed;
 			// we don't) — cap it so huge histories stay instant.
@@ -655,7 +672,7 @@ func gitLog() *cli.Command {
 			lines := strings.Split(out, "\n")
 			res, err := tui.MultiSelect(lines, tui.Options{
 				Prompt: "show",
-				Query:  strings.Join(c.Args().Slice(), " "), // zsh gl prefilled the filter
+				Query:  strings.Join(gitLogSpec.all(c), " "), // zsh gl prefilled the filter
 				Actions: []tui.Action{
 					{Key: "ctrl+x", Name: "cherry-pick", Hint: "ctrl+x cherry-pick", NeedsSelection: true},
 					{Key: "ctrl+r", Name: "revert", Hint: "ctrl+r revert", NeedsSelection: true},
@@ -703,7 +720,13 @@ func gitLog() *cli.Command {
 			}
 		},
 	}
+	return withSeeAlso(withExamples(withArgs(cmd, gitLogSpec),
+		`treeman git log`,
+		`treeman git log PROJ-1234`,
+	), "treeman git amend", "treeman git undo")
 }
+
+var gitLogSpec = argsSpec{usage: "[filter words...]", max: -1}
 
 // copyClipboard writes s to the system clipboard via whichever tool is
 // on PATH (wl-copy / xclip / pbcopy). No clipboard dependency — the

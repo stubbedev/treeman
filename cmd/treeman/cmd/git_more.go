@@ -25,9 +25,9 @@ func runGitEnv(ctx context.Context, dir string, env []string, args ...string) er
 // gitAmend — `treeman git amend`. Amend the last commit; --no-edit
 // folds the staged changes in without reopening the message.
 func gitAmend() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "amend",
-		Usage: "amend the last commit (--no-edit keeps its message)",
+		Usage: "Amend the last commit",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "no-edit", Usage: "keep the existing message; just fold in staged changes"},
 		},
@@ -42,15 +42,15 @@ func gitAmend() *cli.Command {
 			}
 			return runGit(ctx, dir, args...)
 		},
-	}
+	}, `treeman git amend`, `treeman git amend --no-edit`), "treeman git undo", "treeman git fixup")
 }
 
 // gitUndo — `treeman git undo`. Uncommit the last commit, keeping its
 // changes staged (`reset --soft HEAD~1`).
 func gitUndo() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "undo",
-		Usage: "uncommit the last commit, keeping its changes staged (reset --soft HEAD~1)",
+		Usage: "Undo the last commit, keeping changes staged",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()
 			if err != nil {
@@ -65,16 +65,16 @@ func gitUndo() *cli.Command {
 			}
 			return nil
 		},
-	}
+	}, `treeman git undo`), "treeman git amend", "treeman git fixup")
 }
 
 // gitDiscard — `treeman git discard`. Interactive picker to throw away
 // working-tree changes on selected files (per-file complement to
 // `git wipe`). Modified/deleted → `git restore`; untracked → delete.
 func gitDiscard() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "discard",
-		Usage: "discard working-tree changes on selected files (irreversible)",
+		Usage: "Discard changes on selected files",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			base, err := gitWorkdir()
 			if err != nil {
@@ -131,16 +131,16 @@ func gitDiscard() *cli.Command {
 			}
 			return runGit(ctx, dir, "status", "--short")
 		},
-	}
+	}, `treeman git discard`), "treeman git wipe", "treeman git add")
 }
 
 // gitBranchDelete — `treeman git branch-delete`. Multi-select picker to
 // delete local branches; branches already merged into HEAD are marked
 // so it's obvious which are safe.
 func gitBranchDelete() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "branch-delete",
-		Usage: "delete local branches (picker; merged branches marked)",
+		Usage: "Delete local branches from a picker",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()
 			if err != nil {
@@ -195,15 +195,15 @@ func gitBranchDelete() *cli.Command {
 			}
 			return nil
 		},
-	}
+	}, `treeman git branch-delete`), "treeman git push", "treeman go")
 }
 
 // gitSyncBranch — `treeman git sync-branch`. Bring the current branch
 // up to date with its base: fetch, then merge (or --rebase) the base in.
 func gitSyncBranch() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "sync-branch",
-		Usage: "update the current branch from its base (fetch + merge/rebase base in)",
+		Usage: "Update the branch from its base",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "base", Usage: "base branch (default: repo default branch)"},
 			&cli.BoolFlag{Name: "rebase", Usage: "rebase onto the base instead of merging"},
@@ -228,16 +228,16 @@ func gitSyncBranch() *cli.Command {
 			}
 			return runGit(ctx, dir, "merge", "origin/"+base)
 		},
-	}
+	}, `treeman git sync-branch`, `treeman git sync-branch --rebase`), "treeman git pull", "treeman git push")
 }
 
 // gitFixup — `treeman git fixup`. Commit the staged changes as a
 // `fixup!` of a picked commit, then autosquash-rebase so it folds in
 // (unless --no-rebase).
 func gitFixup() *cli.Command {
-	return &cli.Command{
+	return withSeeAlso(withExamples(&cli.Command{
 		Name:  "fixup",
-		Usage: "commit staged changes as a fixup! of a picked commit, then autosquash",
+		Usage: "Fold staged changes into a picked commit",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "no-rebase", Usage: "create the fixup! commit but skip the autosquash rebase"},
 		},
@@ -276,7 +276,7 @@ func gitFixup() *cli.Command {
 				[]string{"GIT_SEQUENCE_EDITOR=true", "GIT_EDITOR=true"},
 				"rebase", "-i", "--autosquash", hash+"^")
 		},
-	}
+	}, `treeman git fixup`, `treeman git fixup --no-rebase`), "treeman git commit", "treeman git amend")
 }
 
 // mergedBranches returns the set of local branches already merged into

@@ -52,9 +52,9 @@ type gcCandidate struct {
 // worktrees: full teardown for branches already contained in the
 // default branch, cache-dir removal for stale-but-live ones.
 func WtGcCmd() *cli.Command {
-	return withResult[cliout.Reclaim](&cli.Command{
+	return withSeeAlso(withExamples(withResult[cliout.Reclaim](&cli.Command{
 		Name:  "gc",
-		Usage: "reclaim disk from merged/stale worktrees (delete merged, drop caches of stale)",
+		Usage: "Reclaim disk from merged or stale worktrees",
 		Description: `Plans and executes a reclaim across every registered repo
 (or one repo with --repo):
 
@@ -80,7 +80,7 @@ prints the plan and reclaimable bytes without touching anything.`,
 			&cli.BoolFlag{Name: "dry-run", Aliases: []string{"n"}, Usage: "print the plan + reclaimable bytes; change nothing"},
 		}, waitFlags()...),
 		Action: runWorktreeGc,
-	})
+	}), `treeman worktree gc --dry-run`, `treeman worktree gc --merged`, `treeman worktree gc --stale 30d`), "treeman worktree delete", "treeman worktree list")
 }
 
 func runWorktreeGc(ctx context.Context, c *cli.Command) error {

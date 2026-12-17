@@ -26,17 +26,17 @@ import (
 func MainCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "main",
-		Usage: "manage main-worktree enrollment (per-branch DBs at repo root)",
+		Usage: "Manage main-worktree enrollment",
 		Commands: []*cli.Command{
-			withResult[cliout.MainWorktree](&cli.Command{
+			withSeeAlso(withExamples(withResult[cliout.MainWorktree](&cli.Command{
 				Name:   "enable",
-				Usage:  "opt the repo root into the watcher lifecycle",
+				Usage:  "Enroll the repo root as a worktree",
 				Flags:  waitFlags(),
 				Action: mainEnableAction,
-			}),
-			withResult[cliout.MainWorktree](&cli.Command{
+			}), `treeman main enable`, `treeman main enable --wait`), "treeman main disable", "treeman worktree show main"),
+			withSeeAlso(withExamples(withResult[cliout.MainWorktree](&cli.Command{
 				Name:  "disable",
-				Usage: "remove the repo root from the watcher lifecycle",
+				Usage: "Disable the repo root worktree",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
 						Name:  "purge",
@@ -44,7 +44,7 @@ func MainCmd() *cli.Command {
 					},
 				},
 				Action: mainDisableAction,
-			}),
+			}), `treeman main disable`, `treeman main disable --purge`), "treeman main enable"),
 		},
 	}
 }

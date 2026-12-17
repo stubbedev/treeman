@@ -9,7 +9,6 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/stubbedev/treeman/internal/clierr"
 	"github.com/stubbedev/treeman/internal/store"
 	"github.com/stubbedev/treeman/internal/wt"
 )
@@ -21,6 +20,11 @@ const (
 	worktreeArgUsage  = "[worktree]"
 	worktreesArgUsage = "[worktree...]"
 	goArgUsage        = "<worktree|branch>"
+)
+
+var (
+	worktreeArgSpec  = argsSpec{usage: worktreeArgUsage, max: 1}
+	worktreesArgSpec = argsSpec{usage: worktreesArgUsage, max: -1}
 )
 
 // TakesWorktree reports whether c names a worktree as an argument, so
@@ -56,13 +60,8 @@ func worktreeFilterFlag() cli.Flag {
 	}
 }
 
-// worktreeArg returns the optional [worktree] argument at position
-// index, the command's last, failing on any argument after it.
-func worktreeArg(c *cli.Command, index int) (string, error) {
-	if c.NArg() > index+1 {
-		return "", clierr.Usagef("unexpected argument %q: %s takes one %s", c.Args().Get(index+1), c.FullName(), worktreeArgUsage)
-	}
-	return c.Args().Get(index), nil
+func worktreeSelector(c *cli.Command) string {
+	return worktreeArgSpec.first(c)
 }
 
 // cwdScope is the selector scope of the working directory, which the
