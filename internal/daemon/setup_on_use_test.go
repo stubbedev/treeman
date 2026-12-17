@@ -83,7 +83,7 @@ func TestPrepareOfASetUpWorktreeRunsNoSetup(t *testing.T) {
 		t.Fatalf("prepare of a set-up worktree returned %s, want one outcome and no setup", out)
 	}
 	if _, err := os.Stat(filepath.Join(wtPath, dormantHookWitness)); err == nil {
-		t.Fatal("prepare of a set-up worktree ran its create-before-engines hooks again")
+		t.Fatal("prepare of a set-up worktree ran its setup hooks again")
 	}
 }
 

@@ -308,8 +308,8 @@ func frontloadPatches(
 
 // createNeedsWork reports whether a finalize tail has anything to do.
 func createNeedsWork(cfg *config.Config, req CreateRequest) bool {
-	return len(cfg.Hooks.OnCreateBeforeEngines) > 0 ||
-		len(cfg.Hooks.OnCreateAfterEngines) > 0 ||
+	return len(cfg.Setup) > 0 ||
+		len(cfg.Hooks.OnReady) > 0 ||
 		len(cfg.LinkPaths()) > 0 ||
 		len(cfg.CopyPaths()) > 0 ||
 		len(cfg.PatchRules()) > 0 ||

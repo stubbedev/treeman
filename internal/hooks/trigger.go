@@ -2,64 +2,74 @@ package hooks
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/stubbedev/treeman/internal/config"
 )
 
-// Trigger is one `hooks:` section of .treeman.yaml: the event that fires
-// its actions and the phase its runs, events and logs are recorded under.
+// Trigger is one event of the config: a section under `hooks:`, or
+// `setup:` for its named steps. The trigger is the phase its runs,
+// events and logs are recorded under.
 type Trigger uint8
 
-// The triggers, in the order their sections appear in config.HooksConfig.
+// The triggers, in the order their sections appear in config.Config.
 const (
-	CreateBeforeEngines Trigger = iota
-	CreateAfterEngines
-	DeleteBeforeEngines
-	DeleteAfterEngines
+	Setup Trigger = iota
+	Ready
 	Checkout
-	ResetAfterEngines
-	FileChange
+	Delete
+	Deleted
+	Reset
+	Change
 )
+
+// Entry is one action of a trigger run, with its name: the setup step
+// name for Setup, otherwise the action's group index.
+type Entry struct {
+	Name   string
+	Action config.Action
+}
 
 // Triggers returns every trigger in declaration order.
 func Triggers() []Trigger {
 	return []Trigger{
-		CreateBeforeEngines,
-		CreateAfterEngines,
-		DeleteBeforeEngines,
-		DeleteAfterEngines,
+		Setup,
+		Ready,
 		Checkout,
-		ResetAfterEngines,
-		FileChange,
+		Delete,
+		Deleted,
+		Reset,
+		Change,
 	}
 }
 
 // ManualTriggers returns the triggers an operator can run on demand.
-// FileChange is not one of them: its actions run per watched-path event.
+// Change is not one of them: its actions run per watched-path event.
 func ManualTriggers() []Trigger {
-	return slices.DeleteFunc(Triggers(), func(t Trigger) bool { return t == FileChange })
+	return slices.DeleteFunc(Triggers(), func(t Trigger) bool { return t == Change })
 }
 
-// String is the trigger's YAML key under `hooks:` and its recorded phase.
+// String is the trigger's YAML/event name and its recorded phase.
 func (t Trigger) String() string {
 	switch t {
-	case CreateBeforeEngines:
-		return "create-before-engines"
-	case CreateAfterEngines:
-		return "create-after-engines"
-	case DeleteBeforeEngines:
-		return "delete-before-engines"
-	case DeleteAfterEngines:
-		return "delete-after-engines"
+	case Setup:
+		return "setup"
+	case Ready:
+		return "ready"
 	case Checkout:
 		return "checkout"
-	case ResetAfterEngines:
-		return "reset-after-engines"
-	case FileChange:
-		return "file-change"
+	case Delete:
+		return "delete"
+	case Deleted:
+		return "deleted"
+	case Reset:
+		return "reset"
+	case Change:
+		return "change"
 	default:
 		return fmt.Sprintf("Trigger(%d)", uint8(t))
 	}
@@ -80,36 +90,67 @@ func (t *Trigger) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// Actions returns the actions configured for the trigger. For FileChange
-// that is every file-change action regardless of its `match:` labels.
-func (t Trigger) Actions(h *config.HooksConfig) []config.Action {
+// Entries returns the trigger's actions with their names. Setup's
+// entries are its steps sorted by name; for Change that is every
+// change action regardless of its `match:` labels.
+func (t Trigger) Entries(cfg *config.Config) []Entry {
 	switch t {
-	case CreateBeforeEngines:
-		return h.OnCreateBeforeEngines
-	case CreateAfterEngines:
-		return h.OnCreateAfterEngines
-	case DeleteBeforeEngines:
-		return h.OnDeleteBeforeEngines
-	case DeleteAfterEngines:
-		return h.OnDeleteAfterEngines
+	case Setup:
+		names := slices.Sorted(maps.Keys(cfg.Setup))
+		out := make([]Entry, len(names))
+		for i, name := range names {
+			out[i] = Entry{Name: name, Action: cfg.Setup[name].Action}
+		}
+		return out
+	case Ready:
+		return namedEntries(cfg.Hooks.OnReady)
 	case Checkout:
-		return h.OnCheckout
-	case ResetAfterEngines:
-		return h.OnResetAfterEngines
-	case FileChange:
-		out := make([]config.Action, len(h.OnFileChange))
-		for i, fa := range h.OnFileChange {
-			out[i] = fa.Action
+		return namedEntries(cfg.Hooks.OnCheckout)
+	case Delete:
+		return namedEntries(cfg.Hooks.OnDelete)
+	case Deleted:
+		return namedEntries(cfg.Hooks.OnDeleted)
+	case Reset:
+		return namedEntries(cfg.Hooks.OnReset)
+	case Change:
+		out := make([]Entry, len(cfg.Hooks.OnChange))
+		for i, fa := range cfg.Hooks.OnChange {
+			out[i] = Entry{Name: strconv.Itoa(i), Action: fa.Action}
 		}
 		return out
 	default:
-		panic(fmt.Sprintf("hooks: actions of unknown %s", t))
+		panic(fmt.Sprintf("hooks: entries of unknown %s", t))
 	}
+}
+
+func namedEntries(actions []config.Action) []Entry {
+	out := make([]Entry, len(actions))
+	for i, a := range actions {
+		out[i] = Entry{Name: strconv.Itoa(i), Action: a}
+	}
+	return out
+}
+
+// Actions returns the actions configured for the trigger. For Setup
+// that is the steps sorted by name; for Change it is every change
+// action regardless of its `match:` labels.
+func (t Trigger) Actions(cfg *config.Config) []config.Action {
+	entries := t.Entries(cfg)
+	out := make([]config.Action, len(entries))
+	for i, e := range entries {
+		out[i] = e.Action
+	}
+	return out
 }
 
 // LogPath is where group i of a run of t logs inside logDir.
 func (t Trigger) LogPath(logDir string, i int) string {
-	return filepath.Join(logDir, fmt.Sprintf("%s-%d.log", t, i))
+	return t.LogPathFor(logDir, strconv.Itoa(i))
+}
+
+// LogPathFor is where the named group of a run of t logs inside logDir.
+func (t Trigger) LogPathFor(logDir, name string) string {
+	return filepath.Join(logDir, fmt.Sprintf("%s-%s.log", t, name))
 }
 
 // ParseTrigger resolves a trigger name, rejecting anything that is not one.

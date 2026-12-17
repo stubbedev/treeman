@@ -146,9 +146,9 @@ func TestDaemonStatus(t *testing.T) {
 
 const hookConfig = `worktrees:
   root: .worktrees
-hooks:
-  create-before-engines:
-    - run: echo "hello from hook"
+setup:
+  hello:
+    run: echo "hello from hook"
 `
 
 func TestHookRun(t *testing.T) {
@@ -177,12 +177,12 @@ func TestHookRun(t *testing.T) {
 	})
 
 	t.Run("runs the configured phase", func(t *testing.T) {
-		res := e.run(t, wtPath, "hook", "run", "create-before-engines")
+		res := e.run(t, wtPath, "hook", "run", "setup")
 		if res.err != nil {
 			t.Fatalf("hook run: %v\nstderr:\n%s\nstdout:\n%s",
 				res.err, res.stderr, res.stdout)
 		}
-		if !strings.Contains(res.stderr, "create-before-engines") &&
+		if !strings.Contains(res.stderr, "setup") &&
 			!strings.Contains(res.stderr, "action") {
 			t.Errorf("expected hook run summary line on stderr, got:\n%s", res.stderr)
 		}
@@ -193,13 +193,13 @@ func TestHookRun(t *testing.T) {
 		if res.err == nil {
 			t.Errorf("expected unknown phase to error")
 		}
-		if !strings.Contains(res.stderr, `unknown hook trigger "not-a-phase"`) || !strings.Contains(res.stderr, "create-before-engines") {
+		if !strings.Contains(res.stderr, `unknown hook trigger "not-a-phase"`) || !strings.Contains(res.stderr, "setup") {
 			t.Errorf("expected the unknown trigger named with the valid ones listed:\n%s", res.stderr)
 		}
 	})
 
 	t.Run("--json reports phase + outcome", func(t *testing.T) {
-		res := e.run(t, wtPath, "hook", "run", "create-before-engines", "--json")
+		res := e.run(t, wtPath, "hook", "run", "setup", "--json")
 		if res.err != nil {
 			t.Fatalf("hook run --json: %v\nstderr:\n%s\nstdout:\n%s",
 				res.err, res.stderr, res.stdout)
@@ -208,15 +208,15 @@ func TestHookRun(t *testing.T) {
 		if err := json.Unmarshal([]byte(strings.TrimSpace(res.stdout)), &got); err != nil {
 			t.Fatalf("decode hook JSON %q: %v", res.stdout, err)
 		}
-		if got["phase"] != "create-before-engines" {
-			t.Errorf("expected phase=create-before-engines, got %v", got["phase"])
+		if got["phase"] != "setup" {
+			t.Errorf("expected phase=setup, got %v", got["phase"])
 		}
 	})
 
 	t.Run("captured stdout survives in DB and renders via --show", func(t *testing.T) {
 		// Re-run so we get a fresh hook_runs row; the row id varies by
 		// run order so we discover it via `logs hooks --json`.
-		_ = e.run(t, wtPath, "hook", "run", "create-before-engines")
+		_ = e.run(t, wtPath, "hook", "run", "setup")
 
 		listing := e.run(t, wtPath, "logs", "hooks", "--all", "--json")
 		if listing.err != nil {

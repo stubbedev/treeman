@@ -67,7 +67,7 @@ func TestHookRunOutputMatchesSchema(t *testing.T) {
 			ID:           1,
 			WorktreeID:   3,
 			WorktreeSlug: "wt_deadbeef",
-			Phase:        "create-before-engines",
+			Phase:        "setup",
 			GroupIdx:     0,
 			Command:      "npm ci",
 			StartedAt:    1700000000000,
@@ -79,7 +79,7 @@ func TestHookRunOutputMatchesSchema(t *testing.T) {
 		{
 			ID:         2,
 			WorktreeID: 3,
-			Phase:      "create-before-engines",
+			Phase:      "setup",
 			GroupIdx:   1,
 			StartedAt:  1700000006000,
 			// FinishedAt / ExitCode invalid → still running, must be absent

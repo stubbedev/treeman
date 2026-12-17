@@ -30,10 +30,10 @@ func TestStateDetailNamesTheFailingPhase(t *testing.T) {
 	last := store.Event{
 		EventType: store.EvtWorktreeCreateError,
 		Level:     store.LevelError,
-		Phase:     store.PhaseBeforeEngines,
+		Phase:     store.PhaseSetup,
 		Message:   "hook exited 4",
 	}
-	if got := wt.StateDetail(last); got != "before-engines: hook exited 4" {
+	if got := wt.StateDetail(last); got != "setup: hook exited 4" {
 		t.Fatalf("detail = %q, want the phase and the error", got)
 	}
 	last.Phase = ""

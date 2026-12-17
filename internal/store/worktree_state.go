@@ -25,7 +25,10 @@ const (
 	StateTeardown  = "teardown"
 )
 
-const PhaseBeforeEngines = "before-engines"
+const (
+	PhaseSetup               = "setup"
+	legacyPhaseBeforeEngines = "before-engines"
+)
 
 // WorktreeOpEventTypes are the lifecycle-operation events: a full
 // finalize, a watch re-prepare, a teardown or a reap. Its start event
@@ -108,15 +111,15 @@ type FinalizePhase int
 
 const (
 	// FinalizeSetup is everything before engine prepare: the copy/link
-	// passes, ports, patches and the create-before-engines hooks. A
-	// failure here leaves the worktree's setup incomplete (SetupFailure).
+	// passes, ports, patches and the setup steps. A failure here leaves
+	// the worktree's setup incomplete (SetupFailure).
 	FinalizeSetup FinalizePhase = iota + 1
 	// FinalizeEngines is engine prepare and the hooks after it.
 	FinalizeEngines
 )
 
 // FinalizePhaseOf is the phase a finalize was in: engines once its
-// setup (through the create-before-engines hooks) finished, setup before.
+// setup (through the setup steps) finished, setup before.
 func FinalizePhaseOf(setupFinished bool) FinalizePhase {
 	if setupFinished {
 		return FinalizeEngines
@@ -127,7 +130,7 @@ func FinalizePhaseOf(setupFinished bool) FinalizePhase {
 // EventPhase is the phase column a worktree:create:error carries for p.
 func (p FinalizePhase) EventPhase() string {
 	if p == FinalizeSetup {
-		return PhaseBeforeEngines
+		return PhaseSetup
 	}
 	return ""
 }
@@ -138,7 +141,8 @@ func (p FinalizePhase) EventPhase() string {
 var FinalizeProgressEventTypes = []string{EvtHooksStart, EvtPrepareStart}
 
 func FailedBeforeEngines(last Event) bool {
-	return last.EventType == EvtWorktreeCreateError && last.Level == LevelError && last.Phase == PhaseBeforeEngines
+	return last.EventType == EvtWorktreeCreateError && last.Level == LevelError &&
+		(last.Phase == PhaseSetup || last.Phase == legacyPhaseBeforeEngines)
 }
 
 // LatestWorktreeStates returns the state-defining event of every listed

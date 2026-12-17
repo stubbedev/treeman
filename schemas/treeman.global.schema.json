@@ -612,63 +612,56 @@
       "required": [
         "run"
       ],
-      "description": "On-file-change action with optional label filter. Same shape as a hook Action plus a `match:` field (string or list)."
+      "description": "On-change action with optional label filter. Same shape as a hook Action plus a `match:` field (string or list)."
     },
     "HooksConfig": {
       "properties": {
-        "create-before-engines": {
+        "ready": {
           "items": {
             "$ref": "#/$defs/Action"
           },
           "type": "array",
-          "description": "OnCreateBeforeEngines — actions fire after worktree create +\npatches + bring-in, before engine prepare. The engine databases\ndo not exist yet: a hook that boots the app and touches the DB\nhere fails with \"Unknown database\" — put DB-touching work in\ncreate-after-engines."
-        },
-        "create-after-engines": {
-          "items": {
-            "$ref": "#/$defs/Action"
-          },
-          "type": "array",
-          "description": "OnCreateAfterEngines — actions fire after engine prepare completes."
-        },
-        "delete-before-engines": {
-          "items": {
-            "$ref": "#/$defs/Action"
-          },
-          "type": "array",
-          "description": "OnDeleteBeforeEngines — actions fire in the checkout on delete,\nbefore it is removed and before any DB drop."
-        },
-        "delete-after-engines": {
-          "items": {
-            "$ref": "#/$defs/Action"
-          },
-          "type": "array",
-          "description": "OnDeleteAfterEngines — actions fire on delete once the checkout\nis removed and the background engine cleanup has dropped the\nDBs, with the repo root as cwd."
+          "description": "OnReady — actions fire after setup steps and engine prepare complete."
         },
         "checkout": {
           "items": {
             "$ref": "#/$defs/Action"
           },
           "type": "array",
-          "description": "OnCheckout — actions fire when the HEAD watcher detects a\nbranch switch inside an existing worktree, once the finalize\nthat switch re-runs has completed: the per-branch\ncapture/restore is finished and create-after-engines has run."
+          "description": "OnCheckout — actions fire when the HEAD watcher detects a branch\nswitch inside an existing worktree, once the finalize that switch\nre-runs has completed: the per-branch capture/restore is finished\nand ready has run."
         },
-        "reset-after-engines": {
+        "delete": {
           "items": {
             "$ref": "#/$defs/Action"
           },
           "type": "array",
-          "description": "OnResetAfterEngines — actions fire after `treeman db reset`\nhas re-seeded every reset per-branch namespace and\ncreate-after-engines has run."
+          "description": "OnDelete — actions fire in the checkout on delete, before it is\nremoved and before any DB drop."
         },
-        "file-change": {
+        "deleted": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "type": "array",
+          "description": "OnDeleted — actions fire on delete once the checkout is removed\nand the background engine cleanup has dropped the DBs, with the\nrepo root as cwd."
+        },
+        "reset": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "type": "array",
+          "description": "OnReset — actions fire after `treeman db reset` has re-seeded\nevery reset per-branch namespace and ready has run."
+        },
+        "change": {
           "items": {
             "$ref": "#/$defs/FilteredAction"
           },
           "type": "array",
-          "description": "OnFileChange — actions fire when any `stores.\u003cid\u003e.inputs[]`\nglob matches a filesystem event. Each action can optionally\n`match: \u003clabel\u003e` to fire only when the matched input entry\ncarries that label; actions without `match:` fire for every\ninput event (any engine, any label).\n\nThe subprocess receives extra env vars naming the trigger:\n  TREEMAN_WATCH_PATH   — absolute path that fired\n  TREEMAN_WATCH_LABEL  — the label on the matched watch entry (or \"\")\n  TREEMAN_WATCH_ENGINE — engine of the owning store (mysql, postgres, …)\n  TREEMAN_WATCH_DB_NAME — rendered name of the owning store"
+          "description": "OnChange — actions fire when any `stores.\u003cid\u003e.inputs[]` glob\nmatches a filesystem event. Each action can optionally\n`match: \u003clabel\u003e` to fire only when the matched input entry\ncarries that label; actions without `match:` fire for every\ninput event (any engine, any label).\n\nThe subprocess receives extra env vars naming the trigger:\n  TREEMAN_WATCH_PATH   — absolute path that fired\n  TREEMAN_WATCH_LABEL  — the label on the matched watch entry (or \"\")\n  TREEMAN_WATCH_ENGINE — engine of the owning store (mysql, postgres, …)\n  TREEMAN_WATCH_DB_NAME — rendered name of the owning store"
         }
       },
       "additionalProperties": false,
       "type": "object",
-      "description": "HooksConfig — `hooks:` block. A flat set of trigger-keyed action\nlists. Each key's value is a list of Actions that fire when that\ntrigger happens. Actions in the same list run in parallel; the\ntrigger key itself encodes BOTH the lifecycle phase AND the timing\npoint, so there's no separate `when:` field anywhere.\n\nTriggers (all optional — omit any you don't need):\n\n  - create-before-engines — during `worktree create`, after patches +\n    bring-in (copies/links), BEFORE engine prepare. Standard\n    home of dependency installs (composer/yarn/pip) so migrate\n    can find vendor/. The engine databases do NOT exist yet in\n    this phase, so a hook that BOOTS THE APP and queries the DB\n    (e.g. a Laravel `composer install` whose post-autoload-dump\n    runs a framework command) fails with \"Unknown database\". Keep\n    DB-touching work in create-after-engines.\n  - create-after-engines — during `worktree create`, after engine\n    prepare. Use when actions need a populated database\n    (cache warming, seed verification).\n  - delete-before-engines — during `worktree delete`, in the\n    checkout, before it is removed and before any DB drop.\n    Graceful shutdown: drain queues, docker compose stop.\n  - delete-after-engines — after `worktree delete` has removed the\n    checkout, once the background engine cleanup has dropped the\n    DBs. The checkout is gone, so actions run with the repo root\n    as cwd; TREEMAN_WORKTREE and TREEMAN_SLUG still name the\n    deleted worktree. External notifications (Slack, CDN purge)\n    that should announce only once the data is gone.\n    Both delete triggers undo setup, so the delete of a dormant\n    worktree (never set up) runs neither.\n  - checkout — fires when the HEAD watcher sees a branch\n    switch inside an existing worktree, as the last step of the\n    finalize that switch re-runs: after engine prepare has\n    finished the per-branch capture/restore and after\n    create-after-engines, so its actions see the new branch's\n    restored data. A switch made while a finalize runs fires it\n    once the queued re-run completes; a re-run that fails or is\n    deferred by a merge/rebase in progress does not fire it. A\n    failing checkout action is recorded but does not fail the\n    finalize.\n  - reset-after-engines — during `treeman db reset` (CLI and the\n    MCP db_reset tool), after every reset per-branch namespace\n    has been re-seeded and after create-after-engines. The\n    active namespace keeps its name across a reset, so this is\n    where caches keyed on the database name are flushed.\n  - file-change — fires when any `stores.\u003cid\u003e.inputs[]` glob\n    matches a filesystem event. Each action can optionally\n    `match: \u003clabel\u003e` to filter by the input entry's label.\n\nDaemon execution is always non-blocking from the CLI's\nperspective — each list of actions dispatches in parallel."
+      "description": "HooksConfig — `hooks:` block. A flat set of event-keyed action\nlists. Each key's value is a list of Actions that fire when that\nevent happens. Actions in the same list run in parallel; the key\nitself names the event, so there's no separate `when:` field\nanywhere.\n\nEvents (all optional — omit any you don't need):\n\n  - ready — during `worktree create`, after engine prepare. Use\n    when actions need a populated database (cache warming, seed\n    verification). Setup steps (the `setup:` map) run before the\n    engine databases exist, so dependency installs belong there.\n  - checkout — fires when the HEAD watcher sees a branch switch\n    inside an existing worktree, as the last step of the finalize\n    that switch re-runs: after engine prepare has finished the\n    per-branch capture/restore and after ready, so its actions see\n    the new branch's restored data. A switch made while a finalize\n    runs fires it once the queued re-run completes; a re-run that\n    fails or is deferred by a merge/rebase in progress does not\n    fire it. A failing checkout action is recorded but does not\n    fail the finalize.\n  - delete — during `worktree delete`, in the checkout, before it\n    is removed and before any DB drop. Graceful shutdown: drain\n    queues, docker compose stop.\n  - deleted — after `worktree delete` has removed the checkout, once\n    the background engine cleanup has dropped the DBs. The checkout\n    is gone, so actions run with the repo root as cwd;\n    TREEMAN_WORKTREE and TREEMAN_SLUG still name the deleted\n    worktree. External notifications (Slack, CDN purge) that should\n    announce only once the data is gone. Both delete events undo\n    setup, so the delete of a dormant worktree (never set up) runs\n    neither.\n  - reset — during `treeman db reset` (CLI and the MCP db_reset\n    tool), after every reset per-branch namespace has been re-seeded\n    and after ready. The active namespace keeps its name across a\n    reset, so this is where caches keyed on the database name are\n    flushed.\n  - change — fires when any `stores.\u003cid\u003e.inputs[]` glob matches a\n    filesystem event. Each action can optionally `match: \u003clabel\u003e` to\n    filter by the input entry's label.\n\nDaemon execution is always non-blocking from the CLI's\nperspective — each list of actions dispatches in parallel."
     },
     "IdleSetting": {
       "oneOf": [
@@ -701,7 +694,7 @@
             },
             "label": {
               "type": "string",
-              "description": "Optional label for `hooks.file-change` matchers."
+              "description": "Optional label for `hooks.change` matchers."
             },
             "kind": {
               "type": "string",
@@ -1111,6 +1104,61 @@
       ],
       "description": "ServiceConfig — one entry in the top-level `services:` block: a\nlong-running command treeman runs per worktree on demand, keyed by\nservice id (^[a-z][a-z0-9_-]*$).\n\nYAML shape:\n\n\tservices:\n\t  web:\n\t    run: php artisan serve --port=$PORT\n\t    port: web\n\t    idle: 10m\n\t    ready: 60s\n\t    stop: 10s\n\t    cwd: .\n\t    env:\n\t      APP_URL: \"http://localhost:{port.web}\"\n\t  queue:\n\t    run: php artisan queue:work\n\t    with: web\n\nA service needs `port:`, `with:`, or both. With `port:` treeman\nlistens on the worktree's port in that slot and starts the process\non a free loopback port passed as `$PORT` when a connection arrives.\nThe process must bind `$PORT`, never the public port. With `with:`\nit starts and stops alongside the named service, which must have a\nport directly or through its own `with:` chain's root. A port slot is\nused by at most one service.\n\nEnvironment values accept the slug family, `{port.\u003cslot\u003e}` and\n`{store.\u003cid\u003e.*}`. On the main worktree a service with a port needs\nits slot to declare `main:`."
     },
+    "SetupStep": {
+      "properties": {
+        "run": {
+          "oneOf": [
+            {
+              "type": "string",
+              "description": "Single shell command executed via `sh -c`."
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "description": "Ordered list of shell commands chained with `\u0026\u0026`."
+            }
+          ],
+          "description": "Shell work for this action. String = single step; list = sequenced steps chained with `\u0026\u0026`. Required."
+        },
+        "continue_on_error": {
+          "type": "boolean",
+          "description": "Allow a non-zero command exit without aborting later lifecycle phases. Still waits for completion and records the failure. Rendering and launch errors remain fatal.",
+          "default": false
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory for every step in this action. Relative paths resolve against the worktree root (host) or container WORKDIR (when wrapped)."
+        },
+        "container": {
+          "type": "string",
+          "description": "Container name or ID. When set, every step is wrapped in `\u003cengine\u003e exec`. Mutually exclusive with `compose_service`."
+        },
+        "compose_service": {
+          "type": "string",
+          "description": "Docker Compose service name. Resolves the container via compose labels and wraps every step in `\u003cengine\u003e exec`. Mutually exclusive with `container`."
+        },
+        "compose_project": {
+          "type": "string",
+          "description": "Docker Compose project name (`-p` flag). Defaults to $COMPOSE_PROJECT_NAME or parent dir name. Only meaningful with `compose_service`."
+        },
+        "container_engine": {
+          "type": "string",
+          "description": "Container engine binary used for the exec wrap: `docker` (default), `podman`, `nerdctl`, `finch`."
+        },
+        "container_network": {
+          "type": "string",
+          "description": "Docker network to prefer when the container is attached to several. Part of the container lookup key shared with connection blocks."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "run"
+      ],
+      "description": "One named setup step: a `run` (string or list of strings) plus optional cwd + container wrapping. Steps run in parallel; commands inside a step run in sequence."
+    },
     "SnapshotsConfig": {
       "properties": {
         "cap_per_repo": {
@@ -1298,7 +1346,7 @@
             "$ref": "#/$defs/Input"
           },
           "type": "array",
-          "description": "Inputs declare every file that determines this database's\ntemplate state. Each entry:\n  1. Contributes a hash to the snapshot fingerprint (so any\n     change auto-invalidates the cached template).\n  2. Subscribes fsnotify in a set-up worktree so changes trigger\n     a re-prep; a dormant worktree does not watch its inputs.\n  3. Carries an optional `label:` that `hooks.file-change`\n     actions can match against.\n\nGlob patterns are repo-root-relative. Every matched file is\ncontent-hashed (BLAKE3); a content, add, or remove moves the\nfingerprint.\n\nCache-hit vs cold-build is derived purely from the input\nhashes — there's no separate `on: rebuild` knob. If you want\nto force a rebuild, change an input."
+          "description": "Inputs declare every file that determines this database's\ntemplate state. Each entry:\n  1. Contributes a hash to the snapshot fingerprint (so any\n     change auto-invalidates the cached template).\n  2. Subscribes fsnotify in a set-up worktree so changes trigger\n     a re-prep; a dormant worktree does not watch its inputs.\n  3. Carries an optional `label:` that `hooks.change`\n     actions can match against.\n\nGlob patterns are repo-root-relative. Every matched file is\ncontent-hashed (BLAKE3); a content, add, or remove moves the\nfingerprint.\n\nCache-hit vs cold-build is derived purely from the input\nhashes — there's no separate `on: rebuild` knob. If you want\nto force a rebuild, change an input."
         },
         "workers": {
           "$ref": "#/$defs/WorkersSpec",
@@ -1418,7 +1466,7 @@
             "on-use",
             "on-create"
           ],
-          "description": "When a new worktree runs its setup (create-before-engines hooks,\nengine prepare, create-after-engines hooks). `on-use` (the\ndefault) leaves a new worktree dormant, with only its checkout,\nfiles, ports and patches, until its setup is asked for.\n`on-create` runs setup as soon as the worktree is created.",
+          "description": "When a new worktree runs its setup (setup steps, engine prepare,\nready hooks). `on-use` (the default) leaves a new worktree\ndormant, with only its checkout, files, ports and patches, until\nits setup is asked for.\n`on-create` runs setup as soon as the worktree is created.",
           "default": "on-use"
         }
       },

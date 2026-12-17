@@ -46,12 +46,12 @@ func TestPipelineContinueOnError(t *testing.T) {
 			}
 			cfg := config.Config{
 				Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "db_{slug}"}},
+				Setup: map[string]config.SetupStep{
+					"optional": {Action: config.Action{Run: []string{"echo invalid-lockfile >&2; exit 7"}, ContinueOnError: tc.optional}},
+					"required": {Action: config.Action{Run: []string{required}}},
+				},
 				Hooks: config.HooksConfig{
-					OnCreateBeforeEngines: []config.Action{
-						{Run: []string{"echo invalid-lockfile >&2; exit 7"}, ContinueOnError: tc.optional},
-						{Run: []string{required}},
-					},
-					OnCreateAfterEngines: []config.Action{{Run: []string{"test -f deps-ready && touch post-ran"}}},
+					OnReady: []config.Action{{Run: []string{"test -f deps-ready && touch post-ran"}}},
 				},
 			}
 			var progress finalizeProgress
@@ -145,7 +145,7 @@ func TestHookSummaryCleanRetry(t *testing.T) {
 	repoID, _ := st.Store.EnsureRepo(ctx, t.TempDir(), "repo")
 	wtID, _ := st.Store.EnsureWorktree(ctx, repoID, t.TempDir(), "slug", "feature")
 	failed := &hooks.Summary{}
-	failed.Record(hooks.CreateBeforeEngines,
+	failed.Record(hooks.Setup,
 		hooks.RunOutcome{Groups: []hooks.GroupOutcome{{ExitCode: 1, ContinueOnError: true}}}, nil)
 	failed.Emit(
 		ctx,

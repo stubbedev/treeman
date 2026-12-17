@@ -84,7 +84,7 @@ its socket.
 A create that was still running when treemand stopped and did not
 record itself in time is failed at the next start with the phase it
 was in: before engine prepare (the
-copy/link passes, the `create-before-engines` hooks) it counts as a
+copy/link passes, the `setup:` steps) it counts as a
 failed setup, so prepare refuses to run until a finalize succeeds, and
 the databases are left alone; from engine prepare on, the databases
 it touched are reset like after a failed prepare. Either way it is

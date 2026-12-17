@@ -22,8 +22,8 @@ const (
 func dormantTestConfig(setup string) string {
 	return "auto_fetch:\n  enabled: false\n" +
 		"worktrees:\n  setup: " + setup + "\n" +
-		"hooks:\n  create-before-engines:\n    - run: touch " + dormantHookWitness + "\n" +
-		"  checkout:\n    - run: touch " + dormantHookWitness + "\n" +
+		"setup:\n  deps:\n    run: touch " + dormantHookWitness + "\n" +
+		"hooks:\n  checkout:\n    - run: touch " + dormantHookWitness + "\n" +
 		"stores:\n  app:\n    engine: sqlite\n    name: data/{slug}.db\n" +
 		"    migrate:\n      run: 'test -f " + dormantHookWitness + " && mkdir -p data && touch \"$TREEMAN_TARGET_DB\"'\n"
 }
@@ -200,7 +200,7 @@ func TestWaitedCreateReportsHowItsTailEnded(t *testing.T) {
 			}
 			_, err = os.Stat(filepath.Join(res.WtPath, dormantHookWitness))
 			if ranHooks := err == nil; ranHooks != (tc.want == wt.CreatedReady) {
-				t.Fatalf("create-before-engines ran = %v for a %q create (stat err %v)", ranHooks, tc.want, err)
+				t.Fatalf("setup ran = %v for a %q create (stat err %v)", ranHooks, tc.want, err)
 			}
 		})
 	}

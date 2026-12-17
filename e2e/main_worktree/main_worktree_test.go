@@ -2,7 +2,7 @@
 
 // Package mainworktree_e2e drives the main-worktree feature
 // end-to-end: opt the repo root into the branch-aware lifecycle, fire
-// real HEAD + FS events, and assert the checkout / file-change
+// real HEAD + FS events, and assert the checkout / change
 // hooks fire with the right env vars with and without a store's
 // `main` name. Catches the dispatcher-slug + missing-main-name-in-
 // rendering bugs that the pre-existing unit tests for the feature
@@ -92,7 +92,7 @@ hooks:
 	assertMainRow(t, st, repoRoot, wantSlug, "feature/x")
 }
 
-// TestMainWorktreeOnFileChange runs the file-change variant matrix
+// TestMainWorktreeOnFileChange runs the change variant matrix
 // (no `main` / `main` set) and asserts the hook fires with
 // TREEMAN_WATCH_DB_NAME rendered from the right name. The pre-fix
 // fireOnFileChange read the store's name without applying the main
@@ -153,7 +153,7 @@ stores:
     inputs:
       - { glob: "db/migrations/*.sql", label: migrations }
 hooks:
-  file-change:
+  change:
     - match: migrations
       run: 'echo "$TREEMAN_SLUG|$TREEMAN_WATCH_DB_NAME|$TREEMAN_WATCH_LABEL|$TREEMAN_WATCH_ENGINE|$TREEMAN_IS_MAIN" > ` + witnessDir + `/event'
 `
@@ -195,7 +195,7 @@ hooks:
 				t.Errorf("TREEMAN_WATCH_ENGINE = %q, want mysql", gotEngine)
 			}
 			if gotIsMain != "1" {
-				t.Errorf("TREEMAN_IS_MAIN = %q, want 1 for main-wt-driven file-change", gotIsMain)
+				t.Errorf("TREEMAN_IS_MAIN = %q, want 1 for main-wt-driven change", gotIsMain)
 			}
 
 			assertMainRow(t, st, repoRoot, slug.ForMain(repoRoot, tc.branch).Value, tc.branch)
@@ -205,7 +205,7 @@ hooks:
 
 // TestMainWorktreeKeyPrefixOverlay covers a prefix-scoped store: a
 // redis store whose `main` replaces its name in the main worktree.
-// Asserts the file-change hook receives TREEMAN_WATCH_DB_NAME rendered
+// Asserts the change hook receives TREEMAN_WATCH_DB_NAME rendered
 // from `main` (not `name`) — which also pins the fix for prefix engines
 // reporting an empty TREEMAN_WATCH_DB_NAME. No docker: the hook fires off the file
 // watcher independent of any redis connection.
@@ -237,7 +237,7 @@ stores:
       - { glob: "db/migrations/*.sql", label: migrations }
     main: "mainpfx_{slug}_"
 hooks:
-  file-change:
+  change:
     - match: migrations
       run: 'echo "$TREEMAN_WATCH_DB_NAME|$TREEMAN_WATCH_ENGINE" > ` + witnessDir + `/event'
 `
@@ -281,7 +281,7 @@ hooks:
 // TestMainWorktreeEnableFiresOnCreateHooks mimics what
 // `treeman main enable` does end-to-end: enroll the main row, then
 // dispatch FinalizeWorktree against the repo root. Both create-
-// before-engines and create-after-engines must fire with
+// before-engines and ready must fire with
 // $TREEMAN_IS_MAIN=1 — pre-change, neither fired because EnrollMain
 // Worktree only wrote a row and the user had to manually run
 // `treeman wt finalize .` to get setup hooks.
@@ -305,10 +305,11 @@ func TestMainWorktreeEnableFiresOnCreateHooks(t *testing.T) {
 	yaml := `
 main_worktree:
   enabled: true
+setup:
+  before:
+    run: 'echo "$TREEMAN_SLUG|$TREEMAN_IS_MAIN" > ` + witnessDir + `/before'
 hooks:
-  create-before-engines:
-    - run: 'echo "$TREEMAN_SLUG|$TREEMAN_IS_MAIN" > ` + witnessDir + `/before'
-  create-after-engines:
+  ready:
     - run: 'echo "$TREEMAN_SLUG|$TREEMAN_IS_MAIN" > ` + witnessDir + `/after'
 `
 	writeFile(t, repoRoot, ".treeman.yaml", yaml)

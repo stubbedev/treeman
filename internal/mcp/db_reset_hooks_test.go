@@ -23,8 +23,8 @@ func TestDbResetFiresResetAfterEnginesAfterCreateAfterEngines(t *testing.T) {
 	t.Setenv("TREEMAN_DB_PATH", dbPath)
 	repo := newTempRepo(t)
 	cfg := "auto_fetch:\n  enabled: false\nhooks:\n" +
-		"  create-after-engines:\n    - run: touch after-ran\n" +
-		"  reset-after-engines:\n    - run: test -f after-ran && echo fired >> reset-fired\n"
+		"  ready:\n    - run: touch after-ran\n" +
+		"  reset:\n    - run: test -f after-ran && echo fired >> reset-fired\n"
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +47,10 @@ func TestDbResetFiresResetAfterEnginesAfterCreateAfterEngines(t *testing.T) {
 	}
 	body, err := os.ReadFile(filepath.Join(wt, "reset-fired"))
 	if err != nil {
-		t.Fatalf("db_reset did not fire reset-after-engines after create-after-engines: %v", err)
+		t.Fatalf("db_reset did not fire reset after ready: %v", err)
 	}
 	if string(body) != "fired\n" {
-		t.Fatalf("reset-after-engines ran %q, want exactly once", body)
+		t.Fatalf("reset ran %q, want exactly once", body)
 	}
 
 	st, err := store.Open(ctx, dbPath)
@@ -66,7 +66,7 @@ func TestDbResetFiresResetAfterEnginesAfterCreateAfterEngines(t *testing.T) {
 	for i, r := range runs {
 		got[len(runs)-1-i] = r.Phase
 	}
-	want := []string{hooks.CreateAfterEngines.String(), hooks.ResetAfterEngines.String()}
+	want := []string{hooks.Ready.String(), hooks.Reset.String()}
 	if !slices.Equal(got, want) {
 		t.Fatalf("recorded hook runs %v, want %v", got, want)
 	}

@@ -9,7 +9,7 @@ import (
 
 // EngineCleanupPending is the teardown_error of a deleted worktree whose
 // engine cleanup has not run yet: its namespaces may still exist and its
-// delete-after-engines hooks have not run. A teardown records it before
+// deleted hooks have not run. A teardown records it before
 // the checkout goes, so a cleanup cut off by a crash or a shutdown stays
 // in the retry queue.
 const EngineCleanupPending = "engine cleanup pending"
@@ -26,7 +26,7 @@ type PendingTeardown struct {
 	Error      string
 }
 
-// HooksOwed reports whether the worktree's delete-after-engines hooks
+// HooksOwed reports whether the worktree's deleted hooks
 // have yet to run: no cleanup attempt has finished since its checkout
 // was removed.
 func (p PendingTeardown) HooksOwed() bool {

@@ -106,7 +106,19 @@ func OrphanLogDir(repoPath, slug string) string {
 func RunHooksOrphan(
 	ctx context.Context,
 	trigger Trigger,
-	entries []config.Action,
+	actions []config.Action,
+	wt Worktree,
+	logDir string,
+	inheritedEnv map[string]string,
+	wait bool,
+) (RunOutcome, error) {
+	return RunHooksOrphanEntries(ctx, trigger, namedEntries(actions), wt, logDir, inheritedEnv, wait)
+}
+
+func RunHooksOrphanEntries(
+	ctx context.Context,
+	trigger Trigger,
+	entries []Entry,
 	wt Worktree,
 	logDir string,
 	inheritedEnv map[string]string,
@@ -140,7 +152,18 @@ func RunHooksOrphan(
 func RunHooks(
 	ctx context.Context,
 	trigger Trigger,
-	entries []config.Action,
+	actions []config.Action,
+	wt Worktree,
+	inheritedEnv map[string]string,
+	wait bool,
+) (RunOutcome, error) {
+	return RunHooksEntries(ctx, trigger, namedEntries(actions), wt, inheritedEnv, wait)
+}
+
+func RunHooksEntries(
+	ctx context.Context,
+	trigger Trigger,
+	entries []Entry,
 	wt Worktree,
 	inheritedEnv map[string]string,
 	wait bool,
@@ -156,7 +179,7 @@ func RunHooks(
 
 type launch struct {
 	trigger      Trigger
-	entries      []config.Action
+	entries      []Entry
 	cwd, logDir  string
 	wt           Worktree
 	inheritedEnv map[string]string
@@ -198,12 +221,12 @@ func (l launch) spawnAndWait(ctx context.Context) (RunOutcome, error) {
 
 func (l launch) spawnAll(ctx context.Context, env []string, out *RunOutcome) ([]*procgroup.Group, error) {
 	procs := make([]*procgroup.Group, 0, len(l.entries))
-	for i, entry := range l.entries {
-		if len(entry.Run) == 0 {
+	for _, entry := range l.entries {
+		if len(entry.Action.Run) == 0 {
 			continue
 		}
-		logPath := l.trigger.LogPath(l.logDir, i)
-		cmdStr, err := renderAction(ctx, entry, l.cwd)
+		logPath := l.trigger.LogPathFor(l.logDir, entry.Name)
+		cmdStr, err := renderAction(ctx, entry.Action, l.cwd)
 		if err != nil {
 			return procs, err
 		}
@@ -216,7 +239,7 @@ func (l launch) spawnAll(ctx context.Context, env []string, out *RunOutcome) ([]
 			Command:         cmdStr,
 			PID:             g.PID(),
 			LogPath:         logPath,
-			ContinueOnError: entry.ContinueOnError,
+			ContinueOnError: entry.Action.ContinueOnError,
 		})
 	}
 	return procs, nil

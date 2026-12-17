@@ -26,7 +26,7 @@ func writeTaggedFailure(t *testing.T, s *Store, repoID, wtID int64, r CreateRetr
 	payload := map[string]any{}
 	r.AddTo(payload)
 	if err := s.WriteEvent(context.Background(), LevelError, EvtWorktreeCreateError, "failed",
-		repoID, wtID, PhaseBeforeEngines, 0, payload); err != nil {
+		repoID, wtID, PhaseSetup, 0, payload); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -71,6 +71,22 @@ func TestCreateRetryOfRejectsUnknownCause(t *testing.T) {
 	}
 }
 
+func TestPreUpgradeBeforeEnginesFailureGatesSetup(t *testing.T) {
+	ctx := context.Background()
+	s, repoID := openRetryStore(t)
+	wtID, _ := s.EnsureWorktree(ctx, repoID, "/r/legacy", "legacy", "a")
+	if err := s.WriteEvent(ctx, LevelError, EvtWorktreeCreateError, "old failure", repoID, wtID, "before-engines", 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	e, failed, err := s.SetupFailure(ctx, wtID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !failed || !FailedBeforeEngines(e) {
+		t.Fatalf("a pre-upgrade before-engines failure must gate setup, got failed=%v %+v", failed, e)
+	}
+}
+
 // Regression for #198: a standalone prepare after a failed setup ran
 // migrate without vendor/. SetupFailure reads the newest lifecycle op,
 // which a standalone prepare:end does not replace.
@@ -79,7 +95,7 @@ func TestSetupFailureSurvivesStandalonePrepare(t *testing.T) {
 	s, repoID := openRetryStore(t)
 	wtID, _ := s.EnsureWorktree(ctx, repoID, "/r/wt", "wt", "a")
 	_ = s.WriteEvent(ctx, LevelInfo, EvtWorktreeCreateStart, "create", repoID, wtID, "", 0, nil)
-	_ = s.WriteEvent(ctx, LevelError, EvtWorktreeCreateError, "hook environment: timed out", repoID, wtID, PhaseBeforeEngines, 0, nil)
+	_ = s.WriteEvent(ctx, LevelError, EvtWorktreeCreateError, "hook environment: timed out", repoID, wtID, PhaseSetup, 0, nil)
 	_ = s.WriteEvent(ctx, LevelInfo, EvtPrepareEnd, "prepare", repoID, wtID, "", 0, nil)
 
 	e, failed, err := s.SetupFailure(ctx, wtID)

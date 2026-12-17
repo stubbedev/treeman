@@ -12,8 +12,8 @@ import (
 	"github.com/stubbedev/treeman/internal/resolve"
 )
 
-// checkHooks probes one thing: a `create-before-engines` hook that
-// installs dependencies with the framework's boot scripts still armed.
+// checkHooks probes one thing: a `setup:` step that installs
+// dependencies with the framework's boot scripts still armed.
 //
 // That phase runs before the engine databases exist, so a package
 // manager whose post-install script boots the app (Laravel's
@@ -33,9 +33,9 @@ func checkHooks(repoRoot string) Result {
 	if err != nil {
 		return Result{Name: hooksCheck, Status: StatusSkip, Detail: "config not loadable: " + err.Error()}
 	}
-	before := hooks.CreateBeforeEngines.Actions(&cfg.Hooks)
-	if len(before) == 0 {
-		return Result{Name: hooksCheck, Status: StatusSkip, Detail: fmt.Sprintf("no %s hooks", hooks.CreateBeforeEngines)}
+	steps := hooks.Setup.Actions(&cfg)
+	if len(steps) == 0 {
+		return Result{Name: hooksCheck, Status: StatusSkip, Detail: fmt.Sprintf("no %s steps", hooks.Setup)}
 	}
 	bootScripts := repoBootScripts(repoRoot)
 	if len(bootScripts) == 0 {
@@ -43,15 +43,15 @@ func checkHooks(repoRoot string) Result {
 			Name:   hooksCheck,
 			Status: StatusOK,
 			Detail: fmt.Sprintf(
-				"%d %s action(s); no framework boot scripts in the repo's manifests",
-				len(before),
-				hooks.CreateBeforeEngines,
+				"%d %s step(s); no framework boot scripts in the repo's manifests",
+				len(steps),
+				hooks.Setup,
 			),
 		}
 	}
 
 	var risky []string
-	for _, a := range before {
+	for _, a := range steps {
 		for _, step := range a.Run {
 			if mgr := bootingPackageManager(step); mgr != "" && bootScripts[mgr] != "" && !scriptsDisarmed(step, mgr) {
 				risky = append(risky, fmt.Sprintf("%q (%s runs %s)", step, mgr, bootScripts[mgr]))
@@ -62,7 +62,7 @@ func checkHooks(repoRoot string) Result {
 		return Result{
 			Name:   hooksCheck,
 			Status: StatusOK,
-			Detail: fmt.Sprintf("%d %s action(s); no unguarded dependency install", len(before), hooks.CreateBeforeEngines),
+			Detail: fmt.Sprintf("%d %s step(s); no unguarded dependency install", len(steps), hooks.Setup),
 		}
 	}
 	return Result{
@@ -70,13 +70,13 @@ func checkHooks(repoRoot string) Result {
 		Status: StatusWarn,
 		Detail: fmt.Sprintf(
 			"%s installs dependencies with framework boot scripts armed, but the engine databases do not exist in that phase: %s",
-			hooks.CreateBeforeEngines,
+			hooks.Setup,
 			strings.Join(risky, "; "),
 		),
 		Hint: fmt.Sprintf(
 			"disarm the scripts in this phase (`composer install --no-scripts` / `npm install --ignore-scripts`) and re-run them from "+
 				"%s, or move the whole install there — see the Laravel recipe in docs/configuration.md#hooks",
-			hooks.CreateAfterEngines,
+			hooks.Ready,
 		),
 	}
 }

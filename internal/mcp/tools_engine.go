@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -1217,7 +1218,24 @@ func hookLogReadTool(_ context.Context, _ *mcpsdk.CallToolRequest, in hookLogRea
 	if err != nil {
 		return nil, hookLogReadOut{}, err
 	}
-	p := trigger.LogPath(hooks.WorktreeLogDir(in.WorktreePath), in.GroupIdx)
+	logDir := hooks.WorktreeLogDir(in.WorktreePath)
+	p := trigger.LogPath(logDir, in.GroupIdx)
+	if trigger == hooks.Setup {
+		cfg, err := config.LoadLayered(in.WorktreePath)
+		if err != nil {
+			return nil, hookLogReadOut{}, fmt.Errorf(
+				"load the config of %s to resolve setup step %d: %w",
+				in.WorktreePath,
+				in.GroupIdx,
+				err,
+			)
+		}
+		names := slices.Sorted(maps.Keys(cfg.Setup))
+		if in.GroupIdx < 0 || in.GroupIdx >= len(names) {
+			return nil, hookLogReadOut{}, fmt.Errorf("setup step index %d out of range (%d steps)", in.GroupIdx, len(names))
+		}
+		p = trigger.LogPathFor(logDir, names[in.GroupIdx])
+	}
 	info, err := os.Stat(p)
 	if err != nil {
 		return nil, hookLogReadOut{}, fmt.Errorf("stat %s: %w", p, err)

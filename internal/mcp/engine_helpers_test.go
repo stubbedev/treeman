@@ -78,7 +78,7 @@ func TestHookLogReadTool_TruncatesWhenMaxBytesSet(t *testing.T) {
 	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := hooks.CreateBeforeEngines.LogPath(hooksDir, 0)
+	path := hooks.Ready.LogPath(hooksDir, 0)
 	body := fmt.Appendf(nil, "HEAD-PADDING-%s\nTAIL", string(make([]byte, 1000)))
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestHookLogReadTool_TruncatesWhenMaxBytesSet(t *testing.T) {
 
 	_, out, err := hookLogReadTool(context.Background(), nil, hookLogReadIn{
 		WorktreePath: dir,
-		Phase:        hooks.CreateBeforeEngines.String(),
+		Phase:        hooks.Ready.String(),
 		GroupIdx:     0,
 		MaxBytes:     32,
 	})
@@ -108,13 +108,13 @@ func TestHookLogReadTool_FullReadWhenMaxBytesZero(t *testing.T) {
 	dir := t.TempDir()
 	hooksDir := hooks.WorktreeLogDir(dir)
 	_ = os.MkdirAll(hooksDir, 0o755)
-	path := hooks.DeleteBeforeEngines.LogPath(hooksDir, 2)
+	path := hooks.Delete.LogPath(hooksDir, 2)
 	body := []byte("complete file body")
 	_ = os.WriteFile(path, body, 0o644)
 
 	_, out, err := hookLogReadTool(context.Background(), nil, hookLogReadIn{
 		WorktreePath: dir,
-		Phase:        hooks.DeleteBeforeEngines.String(),
+		Phase:        hooks.Delete.String(),
 		GroupIdx:     2,
 	})
 	if err != nil {
@@ -150,7 +150,7 @@ func TestHookLogReadTool_RejectsUnknownPhase(t *testing.T) {
 func TestHookLogReadTool_MissingFileSurfacesStatError(t *testing.T) {
 	_, _, err := hookLogReadTool(context.Background(), nil, hookLogReadIn{
 		WorktreePath: t.TempDir(),
-		Phase:        hooks.CreateBeforeEngines.String(),
+		Phase:        hooks.Ready.String(),
 	})
 	if err == nil {
 		t.Errorf("missing file should error")

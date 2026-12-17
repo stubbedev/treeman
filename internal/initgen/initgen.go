@@ -479,31 +479,32 @@ func RenderTemplate(cwd string, detected []framework.Spec) string {
 		mapSet(root, "stores", storesNode(cwd, name, detected))
 	}
 
-	// hooks: create-before-engines:
-	actions := seqNode()
+	setup := mapNode()
 	if hasComposer {
-		actions.Content = append(actions.Content, hookGroup("composer install --no-interaction --prefer-dist"))
+		mapSet(setup, "composer", setupStep("composer install --no-interaction --prefer-dist", ""))
 	}
 	if jsPkgMgr != "" {
-		actions.Content = append(actions.Content, hookGroup(jsInstallCmd(jsPkgMgr)))
+		mapSet(setup, "node", setupStep(jsInstallCmd(jsPkgMgr), ""))
 	}
 	if frontendDir != "" && jsPkgMgr != "" {
-		actions.Content = append(actions.Content, hookGroup("cd "+frontendDir+" && "+jsInstallCmd(jsPkgMgr)))
+		mapSet(setup, "node_frontend", setupStep(jsInstallCmd(jsPkgMgr), frontendDir))
 	}
 	if hasGoMod {
-		actions.Content = append(actions.Content, hookGroup("go mod download"))
+		mapSet(setup, "go", setupStep("go mod download", ""))
 	}
-	if len(actions.Content) == 0 {
-		actions.Style = yaml.FlowStyle
-		actions.HeadComment = "add install commands here — each action is one parallel group;\nuse run: [step1, step2] for sequenced commands inside one group."
+	if len(setup.Content) == 0 {
+		setup.Style = yaml.FlowStyle
+		setup.HeadComment = "add install steps here — steps run in parallel;\nuse run: [step1, step2] for commands that run in sequence inside one step."
 	}
-	mapSet(root, "hooks", mapNode(hooks.CreateBeforeEngines.String(), actions))
+	mapSet(root, hooks.Setup.String(), setup)
 	if len(detected) == 0 {
-		// Attach the "no stores yet" hint as a HeadComment on the
-		// hooks key so it lands above the hooks: section, taking the
-		// slot the missing stores: block would have occupied.
-		mapKeyNode(root, "hooks").HeadComment = "stores: {} — add a store above when DB scaffolding is needed."
+		mapKeyNode(root, hooks.Setup.String()).HeadComment = "stores: {} — add a store above when DB scaffolding is needed."
 	}
+	ready := seqNode()
+	ready.Style = yaml.FlowStyle
+	hooksNode := mapNode(hooks.Ready.String(), ready)
+	mapKeyNode(hooksNode, hooks.Ready.String()).LineComment = "commands that need the prepared databases run here"
+	mapSet(root, "hooks", hooksNode)
 	if dev := devServerFor(detected); dev != "" {
 		mapKeyNode(root, "hooks").FootComment = "services:\n  web:\n    run: " + dev + "\n    port: web"
 	}
@@ -622,10 +623,14 @@ func seqNode(items ...*yaml.Node) *yaml.Node {
 	return n
 }
 
-// hookGroup wraps a shell command in the `{run: "<cmd>"}` Action
-// shape the hooks runner expects.
-func hookGroup(cmd string) *yaml.Node {
-	return mapNode("run", scalar(cmd))
+// setupStep wraps a shell command and optional cwd in the `{run, cwd}`
+// shape the setup runner expects.
+func setupStep(cmd, cwd string) *yaml.Node {
+	n := mapNode("run", scalar(cmd))
+	if cwd != "" {
+		mapSet(n, "cwd", scalar(cwd))
+	}
+	return n
 }
 
 // mapKeyNode returns the key scalar node matching `name` inside a

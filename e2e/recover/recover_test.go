@@ -10,7 +10,7 @@
 // source DB would survive a failed finalize and a retry would have to
 // reconcile against it. The two assertions below pin the guarantee:
 //
-//  1. After a finalize whose create-after-engines hook fails, the
+//  1. After a finalize whose ready hook fails, the
 //     source DB is GONE (recovery dropped it) and the row derives a
 //     `worktree:create:error` plus a `worktree:recover:drop` event.
 //  2. With the failing hook removed, a second finalize succeeds and the
@@ -72,13 +72,13 @@ stores:
     name: tm_rec_{slug}
     dump: seed.sql
 `
-	// Phase 1: a create-after-engines hook that always fails. Prepare
+	// Phase 1: a ready hook that always fails. Prepare
 	// has already built the source DB by the time it fires, so its
 	// failure exercises exactly the "DB exists, then finalize errors"
 	// path that recovery must clean up.
 	writeFile(t, filepath.Join(repoRoot, ".treeman.yaml"), base+`
 hooks:
-  create-after-engines:
+  ready:
     - run: "false"
 `)
 
@@ -95,7 +95,7 @@ hooks:
 	// FinalizeWorktree records the failure as a terminal event AND
 	// returns it, so a caller waiting on the run fails with it (#129).
 	if err := daemon.FinalizeWorktree(ctx, state, repoRoot, repoRoot, env, false); err == nil ||
-		!strings.Contains(err.Error(), "create-after-engines") {
+		!strings.Contains(err.Error(), "ready") {
 		t.Fatalf("finalize must return the after-engines hook failure, got %v", err)
 	}
 

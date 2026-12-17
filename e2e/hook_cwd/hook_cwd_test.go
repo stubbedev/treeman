@@ -42,10 +42,10 @@ func TestHookActionCwd(t *testing.T) {
 	yaml := `
 main_worktree:
   enabled: true
-hooks:
-  create-before-engines:
-    - cwd: backend/app
-      run: pwd > ` + filepath.Join(witnessDir, "pwd") + `
+setup:
+  cwd:
+    run: pwd > ` + filepath.Join(witnessDir, "pwd") + `
+    cwd: backend/app
 `
 	writeFile(t, repoRoot, ".treeman.yaml", yaml)
 	mustGit(t, repoRoot, "add", "-A")

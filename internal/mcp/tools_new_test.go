@@ -173,7 +173,7 @@ func TestRepoRemove_DryRunCountsRows(t *testing.T) {
 	repoID, _ := s.EnsureRepo(ctx, repo, filepath.Base(repo))
 	wtID, _ := s.EnsureWorktree(ctx, repoID, filepath.Join(repo, ".wt", "x"), "x", "main")
 	_ = s.WriteEvent(ctx, store.LevelInfo, "demo", "msg", repoID, 0, "", 0, nil)
-	if _, err := s.WriteHookRun(ctx, wtID, "create-before-engines", 0, "true", 1, 2, 0, "", ""); err != nil {
+	if _, err := s.WriteHookRun(ctx, wtID, "setup", 0, "true", 1, 2, 0, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()

@@ -11,7 +11,7 @@ import (
 )
 
 // Regression for #211: the restart sweep records which phase of the
-// finalize it interrupted, so a restart during the create-before-engines
+// finalize it interrupted, so a restart during the setup
 // hooks counts as a setup failure for the setup gate, leaves the
 // engines alone, and is re-run by the create-retry sweep.
 func TestSweepStalePreparingRecordsTheInterruptedPhase(t *testing.T) {
@@ -29,26 +29,26 @@ func TestSweepStalePreparingRecordsTheInterruptedPhase(t *testing.T) {
 			wantPhase: store.FinalizeSetup, wantRetry: true,
 		},
 		{
-			name:      "during create-before-engines hooks",
+			name:      "during setup hooks",
 			trigger:   trigger{Source: triggerRPC},
-			progress:  []store.Event{{EventType: store.EvtHooksStart, Phase: hooks.CreateBeforeEngines.String()}},
+			progress:  []store.Event{{EventType: store.EvtHooksStart, Phase: hooks.Setup.String()}},
 			wantPhase: store.FinalizeSetup, wantRetry: true,
 		},
 		{
 			name:    "during engine prepare",
 			trigger: trigger{Source: triggerRPC},
 			progress: []store.Event{
-				{EventType: store.EvtHooksStart, Phase: hooks.CreateBeforeEngines.String()},
+				{EventType: store.EvtHooksStart, Phase: hooks.Setup.String()},
 				{EventType: store.EvtPrepareStart},
 			},
 			wantPhase: store.FinalizeEngines, wantRetry: true, wantRecovery: true,
 		},
 		{
-			name:    "during create-after-engines hooks",
+			name:    "during ready hooks",
 			trigger: trigger{Source: triggerRPC},
 			progress: []store.Event{
 				{EventType: store.EvtPrepareStart},
-				{EventType: store.EvtHooksStart, Phase: hooks.CreateAfterEngines.String()},
+				{EventType: store.EvtHooksStart, Phase: hooks.Ready.String()},
 			},
 			wantPhase: store.FinalizeEngines, wantRetry: true, wantRecovery: true,
 		},
@@ -60,7 +60,7 @@ func TestSweepStalePreparingRecordsTheInterruptedPhase(t *testing.T) {
 		{
 			name:      "last automatic re-run",
 			trigger:   trigger{Source: triggerCreateRetry, Attempt: createRetryAttempts},
-			progress:  []store.Event{{EventType: store.EvtHooksStart, Phase: hooks.CreateBeforeEngines.String()}},
+			progress:  []store.Event{{EventType: store.EvtHooksStart, Phase: hooks.Setup.String()}},
 			wantPhase: store.FinalizeSetup, wantRetry: false,
 		},
 	}

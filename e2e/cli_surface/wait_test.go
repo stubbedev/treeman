@@ -41,7 +41,7 @@ func TestWaitFlag(t *testing.T) {
 		e := newEnv(t)
 		repo, wtA, _ := makeWorktreeFixture(t, e)
 		marker := filepath.Join(t.TempDir(), "after-engines-ran")
-		writeConfig(t, repo, "worktrees:\n  root: .worktrees\nhooks:\n  delete-after-engines:\n    - run: 'sleep 1; touch "+marker+"'\n")
+		writeConfig(t, repo, "worktrees:\n  root: .worktrees\nhooks:\n  deleted:\n    - run: 'sleep 1; touch "+marker+"'\n")
 		st := openStore(t, e)
 		row, err := st.LookupActiveWorktreeByPath(context.Background(), wtA)
 		if err != nil {
@@ -55,7 +55,7 @@ func TestWaitFlag(t *testing.T) {
 			t.Fatalf("delete --wait: %v\nstdout:\n%s\nstderr:\n%s", res.err, res.stdout, res.stderr)
 		}
 		if _, err := os.Stat(marker); err != nil {
-			t.Fatalf("delete --wait returned before the background engine cleanup ran its delete-after-engines hook: %v", err)
+			t.Fatalf("delete --wait returned before the background engine cleanup ran its deleted hook: %v", err)
 		}
 	})
 

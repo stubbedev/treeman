@@ -44,7 +44,7 @@ func runCancelled(t *testing.T, script string, wantWithin time.Duration) (RunOut
 	}
 	res := make(chan result, 1)
 	go func() {
-		out, err := RunHooks(ctx, CreateBeforeEngines,
+		out, err := RunHooks(ctx, Setup,
 			[]config.Action{{Run: []string{"echo $$ > " + pidFile + "; " + script}}},
 			linked(wt), emptyEnv(), true)
 		res <- result{out, err}
@@ -62,7 +62,7 @@ func runCancelled(t *testing.T, script string, wantWithin time.Duration) (RunOut
 
 func assertStopped(t *testing.T, out RunOutcome, err error, pgid int) {
 	t.Helper()
-	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), CreateBeforeEngines.String()) {
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), Setup.String()) {
 		t.Fatalf("err = %v, want the cancellation wrapped with the trigger", err)
 	}
 	if len(out.Groups) != 1 || !out.Groups[0].Cancelled || out.Groups[0].ExitCode == 0 {
@@ -89,7 +89,7 @@ func TestRunHooksKillsAGroupThatIgnoresTerm(t *testing.T) {
 
 func TestRunHooksFinishingNormallyIsNotCancelled(t *testing.T) {
 	wt := t.TempDir()
-	out, err := RunHooks(context.Background(), CreateBeforeEngines,
+	out, err := RunHooks(context.Background(), Setup,
 		[]config.Action{{Run: []string{"true"}}, {Run: []string{"exit 4"}, ContinueOnError: true}},
 		linked(wt), emptyEnv(), true)
 	if err != nil {
@@ -100,7 +100,7 @@ func TestRunHooksFinishingNormallyIsNotCancelled(t *testing.T) {
 			t.Errorf("group %d finished by itself but is marked cancelled", i)
 		}
 	}
-	if out.Groups[1].ExitCode != 4 || FirstFailureError(CreateBeforeEngines, out, nil) != nil {
+	if out.Groups[1].ExitCode != 4 || FirstFailureError(Setup, out, nil) != nil {
 		t.Fatalf("continue_on_error semantics changed: %+v", out.Groups)
 	}
 }

@@ -31,6 +31,7 @@ var handDecodedKeys = map[reflect.Type]reflect.Type{
 	reflect.TypeFor[WorkersSpec]():       reflect.TypeFor[plainWorkersSpec](),
 	reflect.TypeFor[Step]():              reflect.TypeFor[plainStep](),
 	reflect.TypeFor[Action]():            reflect.TypeFor[plainAction](),
+	reflect.TypeFor[SetupStep]():         reflect.TypeFor[plainAction](),
 	reflect.TypeFor[FilteredAction]():    reflect.TypeFor[filteredActionKeys](),
 	reflect.TypeFor[ConnectionsConfig](): reflect.TypeFor[ConnectionsConfig](),
 	reflect.TypeFor[FileRule]():          reflect.TypeFor[plainFileRule](),
@@ -201,12 +202,12 @@ func TestUnknownKeyErrorText(t *testing.T) {
 		{
 			name: "misspelt top-level key",
 			doc:  "storse:\n  app:\n    engine: mysql\n",
-			want: `c.yaml:1: unknown key "storse" at top level; valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, services, status, notifications`,
+			want: `c.yaml:1: unknown key "storse" at top level; valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, setup, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, services, status, notifications`,
 		},
 		{
 			name: "stale hook trigger",
 			doc:  "hooks:\n  on-create-before-engines:\n    - run: x\n",
-			want: `c.yaml:2: unknown key "on-create-before-engines" in hooks (renamed to hooks.create-before-engines); valid keys: create-before-engines, create-after-engines, delete-before-engines, delete-after-engines, checkout, reset-after-engines, file-change`,
+			want: `c.yaml:2: unknown key "on-create-before-engines" in hooks (replaced by setup: {<step>: ...}; run ` + "`treeman config migrate --write`" + ` to convert); valid keys: ready, checkout, delete, deleted, reset, change`,
 		},
 		{
 			name: "named connection block",
@@ -226,12 +227,12 @@ func TestUnknownKeyErrorText(t *testing.T) {
 		{
 			name: "old databases list",
 			doc:  "databases:\n  - engine: mysql\n    name_template: app_{slug}\n",
-			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, services, status, notifications`,
+			want: `c.yaml:1: unknown key "databases" at top level (replaced by stores, a map keyed by store id); valid keys: include, daemon, connections, snapshots, durables, worktrees, env_sources, files, stores, setup, hooks, debounce_ms, frameworks, logs, auto_fetch, main_worktree, ports, services, status, notifications`,
 		},
 		{
-			name: "file-change action keeps match",
-			doc:  "hooks:\n  file-change:\n    - match: [a]\n      run: x\n      cwdir: y\n",
-			want: `c.yaml:5: unknown key "cwdir" in hooks.file-change[0]; valid keys: match, run, continue_on_error, cwd, container, compose_service, compose_project, container_engine, container_network`,
+			name: "change action keeps match",
+			doc:  "hooks:\n  change:\n    - match: [a]\n      run: x\n      cwdir: y\n",
+			want: `c.yaml:5: unknown key "cwdir" in hooks.change[0]; valid keys: match, run, continue_on_error, cwd, container, compose_service, compose_project, container_engine, container_network`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +249,12 @@ func TestUnknownKeyErrorText(t *testing.T) {
 func TestRemovedKeysGiveTheirHint(t *testing.T) {
 	docs := map[string]string{
 		"hooks.on-create-before-engines": "hooks:\n  on-create-before-engines: []\n",
+		"hooks.create-before-engines":    "hooks:\n  create-before-engines: []\n",
+		"hooks.create-after-engines":     "hooks:\n  create-after-engines: []\n",
+		"hooks.delete-before-engines":    "hooks:\n  delete-before-engines: []\n",
+		"hooks.delete-after-engines":     "hooks:\n  delete-after-engines: []\n",
+		"hooks.reset-after-engines":      "hooks:\n  reset-after-engines: []\n",
+		"hooks.file-change":              "hooks:\n  file-change: []\n",
 		"paratest":                       "paratest: {}\n",
 		"env_scoping":                    "env_scoping: {}\n",
 		"migrations":                     "migrations: {}\n",
@@ -262,9 +269,9 @@ func TestRemovedKeysGiveTheirHint(t *testing.T) {
 		"stores.*.workers.clones":        "stores:\n  app:\n    workers: {count: 2, clones: 2}\n",
 		"stores.*.workers.name_template": "stores:\n  app:\n    workers: {count: 2, name_template: \"x_{n}\"}\n",
 		"hooks.*[].background":           "hooks:\n  checkout:\n    - run: x\n      background: true\n",
-		"hooks.*[].steps":                "hooks:\n  file-change:\n    - steps: [x]\n",
-		"hooks.*[].in_container":         "hooks:\n  delete-after-engines:\n    - run: x\n      in_container: app\n",
-		"hooks.*[].engine":               "hooks:\n  create-after-engines:\n    - run: x\n      engine: podman\n",
+		"hooks.*[].steps":                "hooks:\n  change:\n    - steps: [x]\n",
+		"hooks.*[].in_container":         "hooks:\n  deleted:\n    - run: x\n      in_container: app\n",
+		"hooks.*[].engine":               "hooks:\n  ready:\n    - run: x\n      engine: podman\n",
 		"worktrees.links":                "worktrees:\n  links: [vendor]\n",
 		"worktrees.copies":               "worktrees:\n  copies: [.env]\n",
 		"patches":                        "patches:\n  - file: .env\n    set: {DB: x}\n",

@@ -229,7 +229,7 @@ func TestReflectScopedGlobalDropsRepoOnlyKeys(t *testing.T) {
 		}
 	}
 	// Repo-only keys dropped.
-	for _, k := range []string{"stores", "files", "hooks", "services", "main_worktree", "env_sources"} {
+	for _, k := range []string{"stores", "files", "setup", "hooks", "services", "main_worktree", "env_sources"} {
 		if g[k] {
 			t.Errorf("global schema should not contain repo-only key %q", k)
 		}
@@ -239,7 +239,7 @@ func TestReflectScopedGlobalDropsRepoOnlyKeys(t *testing.T) {
 func TestReflectScopedRepoDropsGlobalOnlyKeys(t *testing.T) {
 	r := scopedKeys(t, ScopeRepo)
 	// Repo-only + both keys present.
-	for _, k := range []string{"stores", "files", "hooks", "services", "main_worktree", "env_sources", "connections", "worktrees"} {
+	for _, k := range []string{"stores", "files", "setup", "hooks", "services", "main_worktree", "env_sources", "connections", "worktrees"} {
 		if !r[k] {
 			t.Errorf("repo schema missing expected key %q", k)
 		}

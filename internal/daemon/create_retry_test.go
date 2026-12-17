@@ -21,18 +21,18 @@ func envLoadFailure(failure shellenv.DirenvFailure) error {
 		Dir: "/wt", Bin: "/bin/direnv", Failure: failure,
 		Elapsed: 10 * time.Minute, Limit: 10 * time.Minute, Err: errors.New("signal: killed"),
 	}
-	return fmt.Errorf("create-before-engines: %w", fmt.Errorf("hook environment: %w", de))
+	return fmt.Errorf("setup: %w", fmt.Errorf("hook environment: %w", de))
 }
 
 // Regression for #198: a direnv load that died before any hook ran got
-// the hint about moving DB-touching hooks to create-after-engines.
+// the hint about moving DB-touching hooks to ready.
 func TestBeforeEnginesFailureHintMatchesTheFailure(t *testing.T) {
-	envErr := beforeEnginesFailure(envLoadFailure(shellenv.DirenvTimedOut)).Error()
-	if strings.Contains(envErr, "create-after-engines") || !strings.Contains(envErr, "before any create-before-engines hook ran") {
+	envErr := setupFailure(envLoadFailure(shellenv.DirenvTimedOut)).Error()
+	if strings.Contains(envErr, "ready") || !strings.Contains(envErr, "before any setup step ran") {
 		t.Errorf("an env-load failure must say no hook ran, got %q", envErr)
 	}
-	hookErr := beforeEnginesFailure(errors.New("create-before-engines: exit 1")).Error()
-	if !strings.Contains(hookErr, "move any app-boot / DB-touching step to create-after-engines") {
+	hookErr := setupFailure(errors.New("setup: exit 1")).Error()
+	if !strings.Contains(hookErr, "move any app-boot / DB-touching step to ready") {
 		t.Errorf("a failed hook keeps the before-engines contract hint, got %q", hookErr)
 	}
 }
@@ -80,7 +80,7 @@ func TestRecordFinalizeFailureTagsTransientFailures(t *testing.T) {
 
 	recordFinalizeFailure(ctx, st, &config.Config{}, finalizeFailure{
 		repoRoot: "/repo", wtRoot: "/repo/wt", repoID: repoID, wtID: wtID,
-		phase: store.FinalizeSetup, err: beforeEnginesFailure(envLoadFailure(shellenv.DirenvTimedOut)),
+		phase: store.FinalizeSetup, err: setupFailure(envLoadFailure(shellenv.DirenvTimedOut)),
 	})
 
 	pending, err := st.Store.PendingCreateRetries(ctx)

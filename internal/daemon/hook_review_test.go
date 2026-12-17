@@ -49,11 +49,11 @@ func TestTeardownStopsARunningCheckoutHookWithoutEndingTheFinalize(t *testing.T)
 
 func TestHookRunTaskFailsOnAFailingHook(t *testing.T) {
 	st, repo, wt := newWatchWorktreeWithConfig(t, "auto_fetch:\n  enabled: false\n"+
-		"hooks:\n  create-after-engines:\n    - run: 'exit 6'\n")
+		"hooks:\n  ready:\n    - run: 'exit 6'\n")
 	_, err := runTaskHookRun(t.Context(), st, rpc.Task{
 		RepoPath:     repo,
 		WorktreePath: wt,
-		Params:       map[string]string{rpc.ParamPhase: hooks.CreateAfterEngines.String()},
+		Params:       map[string]string{rpc.ParamPhase: hooks.Ready.String()},
 	})
 	if err == nil || !strings.Contains(err.Error(), "hook exited 6") {
 		t.Fatalf("err = %v, want the failing hook", err)

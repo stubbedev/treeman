@@ -193,7 +193,7 @@ func TestConfigKeysReportsEveryLayerAtOnce(t *testing.T) {
 	for _, want := range []string{
 		global + `:2: unknown key "log_levl" in daemon`,
 		filepath.Join(repo, ".treeman.yaml") + `:1: unknown key "databses" at top level`,
-		filepath.Join(repo, ".treeman.local.yaml") + `:2: unknown key "on-create-before-engines" in hooks (renamed to hooks.create-before-engines)`,
+		filepath.Join(repo, ".treeman.local.yaml") + `:2: unknown key "on-create-before-engines" in hooks (replaced by setup: {<step>: ...}; run ` + "`treeman config migrate --write`" + ` to convert)`,
 	} {
 		if !strings.Contains(r.Detail, want) {
 			t.Errorf("detail lacks %q:\n%s", want, r.Detail)

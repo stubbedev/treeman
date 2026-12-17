@@ -7,9 +7,9 @@ import (
 )
 
 // TestCheckHooksBootScriptGuard covers the three verdicts issue #27 asks
-// for: an unguarded install in create-before-engines warns, the same
-// install with the scripts disarmed (flag or env guard) is ok, and a repo
-// whose manifests boot nothing is ok regardless of the hook.
+// for: an unguarded install in setup warns, the same install with the
+// scripts disarmed (flag or env guard) is ok, and a repo whose manifests
+// boot nothing is ok regardless of the setup step.
 func TestCheckHooksBootScriptGuard(t *testing.T) {
 	const composerBoots = `{"scripts":{"post-autoload-dump":["@php artisan package:discover --ansi"]}}`
 	const composerInert = `{"scripts":{"post-autoload-dump":["echo hi"]}}`
@@ -35,7 +35,7 @@ func TestCheckHooksBootScriptGuard(t *testing.T) {
 				}
 			}
 			write("composer.json", c.composer)
-			write(".treeman.yaml", "hooks:\n  create-before-engines:\n    - run: \""+c.hook+"\"\n")
+			write(".treeman.yaml", "setup:\n  deps:\n    run: \""+c.hook+"\"\n")
 			if got := checkHooks(repo); got.Status != c.want {
 				t.Errorf("status = %q, want %q (detail: %s)", got.Status, c.want, got.Detail)
 			}
@@ -43,7 +43,7 @@ func TestCheckHooksBootScriptGuard(t *testing.T) {
 	}
 }
 
-// A repo with no create-before-engines hooks has nothing to check.
+// A repo with no setup steps has nothing to check.
 func TestCheckHooksNoBeforeEnginesSkips(t *testing.T) {
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte("stores: {}\n"), 0o644); err != nil {

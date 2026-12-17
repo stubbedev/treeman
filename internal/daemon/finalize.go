@@ -37,7 +37,7 @@ const watchRePrepareStartMessage = "watch re-prepare beginning"
 // `failed` worktree isn't a dead end (#18): RecoverStaleWorktree already
 // reset the namespaces, so `treeman worktree finalize` cold-rebuilds
 // clean. Skips the append when the wrapped error already spells it out
-// (the create-before-engines path names both the contract and the retry).
+// (the setup path names both the contract and the retry).
 func withRetryHint(msg string) string {
 	if strings.Contains(msg, "treeman worktree finalize") {
 		return msg
@@ -73,7 +73,7 @@ type finalizeProgress struct {
 // `treeman worktree finalize` retry cold-rebuilds end-to-end instead of
 // tripping on the half-applied migrations a mid-prepare failure leaves
 // behind (duplicate-column / table-exists). It is gated on
-// f.enginesTouched: a failure BEFORE prepare — a create-before-engines
+// f.enginesTouched: a failure BEFORE prepare — a setup
 // hook, bring-in, the checkout wait — left engine state untouched, so
 // dropping the databases destroys healthy state and turns the retry
 // into a rebuild-from-nothing (#21).
@@ -205,7 +205,7 @@ func SetUpWorktree(
 // is queued and replayed after it instead of being dropped, since the
 // running finalize may have read the tree the change replaced. The
 // checkout actions run last, once engine prepare has finished the
-// branch_scoped capture/restore and create-after-engines has run; a
+// branch_scoped capture/restore and ready has run; a
 // failing checkout action is recorded but does not fail the finalize,
 // so it never sends the worktree's databases through recovery. In a
 // dormant worktree a branch switch only re-applies links, copies, ports
@@ -366,7 +366,7 @@ func finalizeWorktree(
 	// before firing hooks. Watcher-triggered finalize can race: the
 	// new worktree dir + .git file land first, the daemon's filesystem
 	// watcher sees them and dispatches finalize, but git is still
-	// writing subdirs. A user `create-before-engines` hook with a
+	// writing subdirs. A user `setup` hook with a
 	// `cwd: frontend` then fails with `cd: can't cd to frontend`. CLI-
 	// triggered finalize is already past the git wait so this is a
 	// near-zero-cost no-op there. Bounded so a wedged checkout still
@@ -438,9 +438,8 @@ func finalizeWorktree(
 		return finishDormant(ctx, st, repoID, wtID)
 	}
 
-	// Three-step setup pipeline: create-before-engines actions →
-	// engine prepare → create-after-engines actions, then the
-	// best-effort afterSetup actions. Each step waits
+	// Three-step setup pipeline: setup steps → engine prepare →
+	// ready actions, then the best-effort afterSetup actions. Each step waits
 	// for the previous on the daemon side; the CLI never sees this
 	// (it already returned).
 	//
@@ -666,8 +665,8 @@ func applyFinalizePatches(
 
 // runFinalizeSetupPipeline records that the worktree's setup began,
 // then runs the three-step setup pipeline:
-// create-before-engines actions → engine prepare →
-// create-after-engines actions → the afterSetup triggers' actions,
+// setup actions → engine prepare →
+// ready actions → the afterSetup triggers' actions,
 // each on the lease's current work context. An afterSetup failure is
 // logged and recorded with its runs, never returned, unless the work was
 // cancelled while it ran. Each phase boundary is a cancellation checkpoint: when a
@@ -680,7 +679,7 @@ func applyFinalizePatches(
 // from FinalizeWorktree to keep that function under the
 // cyclomatic-complexity gate.
 //
-// progress.setupFinished is set once the create-before-engines hooks
+// progress.setupFinished is set once the setup hooks
 // finish, so the caller's terminal defer records the failure phase;
 // progress.enginesTouched the moment prepare.Run is entered, so it knows
 // whether engine state could be half-applied and thus whether recovery
@@ -710,9 +709,9 @@ func runFinalizeSetupPipeline(
 		cfg: cfg, repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID,
 		id: wt.Identity{Slug: sl, WtID: wtID, IsMain: isMain},
 	}
-	if err := runTriggerActions(ctx, st, hooks.CreateBeforeEngines, &cfg.Hooks, target, inheritedEnv); err != nil {
+	if err := runTriggerActions(ctx, st, hooks.Setup, cfg, target, inheritedEnv); err != nil {
 		if ctx.Err() == nil {
-			return false, beforeEnginesFailure(err)
+			return false, setupFailure(err)
 		}
 		return haltedDuringHooks(ctx, st, "prepare", repoID, wtID, err)
 	}
@@ -736,14 +735,14 @@ func runFinalizeSetupPipeline(
 	if stop, err := stopBefore(ctx, st, "post-hooks", repoID, wtID, prepErr); stop {
 		return err == nil, err
 	}
-	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines, &cfg.Hooks, target, inheritedEnv); err != nil {
+	if err := runTriggerActions(ctx, st, hooks.Ready, cfg, target, inheritedEnv); err != nil {
 		return haltedDuringHooks(ctx, st, "after-setup", repoID, wtID, err)
 	}
 	for _, trigger := range afterSetup {
 		if stop, err := stopBefore(ctx, st, trigger.String()+" hooks", repoID, wtID, nil); stop {
 			return err == nil, err
 		}
-		err := runTriggerActions(ctx, st, trigger, &cfg.Hooks, target, inheritedEnv)
+		err := runTriggerActions(ctx, st, trigger, cfg, target, inheritedEnv)
 		if err == nil {
 			continue
 		}
@@ -1207,7 +1206,7 @@ func rePrepareForWatch(
 		return err
 	}
 	target := hookTarget{cfg: &cfg, repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID, id: id}
-	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines, &cfg.Hooks, target, inheritedEnv); err != nil {
+	if err := runTriggerActions(ctx, st, hooks.Ready, &cfg, target, inheritedEnv); err != nil {
 		if _, err := haltedDuringHooks(ctx, st, "completion", repoID, wtID, err); err != nil {
 			return fmt.Errorf("post-hooks (watch-trigger): %w", err)
 		}
@@ -1218,9 +1217,9 @@ func rePrepareForWatch(
 }
 
 // TeardownWorktree mirrors FinalizeWorktree for `treeman worktree delete`.
-// A worktree that was set up runs its delete-before-engines hooks, then
+// A worktree that was set up runs its delete hooks, then
 // its checkout is removed and the delete ends; its engine cleanup (the
-// namespace drops and the delete-after-engines hooks) follows in the
+// namespace drops and the deleted hooks) follows in the
 // background under a lifecycle slot. A dormant one ran no setup hook
 // and holds no engine state, so its teardown is the checkout removal
 // alone. Neither takes a slot before the checkout is gone. All in the
@@ -1357,7 +1356,7 @@ func teardownDormantWorktree(ctx context.Context, st *State, req teardownRequest
 	return st.removeCheckout(ctx, req, worktreesRootOf(cfg.Worktrees.Root, req.repoRoot))
 }
 
-// teardownSetUpWorktree runs the delete-before-engines hooks in the
+// teardownSetUpWorktree runs the delete hooks in the
 // checkout, removes it and leaves the engines to a background cleanup
 // under a lifecycle slot: the path and the ports are free as soon as
 // the hooks have run.
@@ -1372,8 +1371,8 @@ func teardownSetUpWorktree(ctx context.Context, st *State, req teardownRequest, 
 		cfg: &cfg, repoRoot: req.repoRoot, wtRoot: req.wtRoot, repoID: req.repoID,
 		id: wt.Identity{Slug: slug.Slug{Value: row.Slug}, WtID: row.ID, Branch: row.Branch, IsMain: row.IsMain},
 	}
-	if err := runTriggerActions(ctx, st, hooks.DeleteBeforeEngines, &cfg.Hooks, target, inheritedEnv); err != nil {
-		slog.Warn("teardown hooks failed; teardown continues", "trigger", hooks.DeleteBeforeEngines, "wt", req.wtRoot, "err", err)
+	if err := runTriggerActions(ctx, st, hooks.Delete, &cfg, target, inheritedEnv); err != nil {
+		slog.Warn("teardown hooks failed; teardown continues", "trigger", hooks.Delete, "wt", req.wtRoot, "err", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1533,7 +1532,7 @@ func runTriggersActions(
 	inheritedEnv map[string]string,
 ) error {
 	for _, trigger := range triggers {
-		if err := runTriggerActions(ctx, st, trigger, &target.cfg.Hooks, target, inheritedEnv); err != nil {
+		if err := runTriggerActions(ctx, st, trigger, target.cfg, target, inheritedEnv); err != nil {
 			return err
 		}
 	}
@@ -1544,12 +1543,12 @@ func runTriggerActions(
 	ctx context.Context,
 	st *State,
 	trigger hooks.Trigger,
-	h *config.HooksConfig,
+	cfg *config.Config,
 	target hookTarget,
 	inheritedEnv map[string]string,
 ) error {
-	actions := trigger.Actions(h)
-	if len(actions) == 0 {
+	entries := trigger.Entries(cfg)
+	if len(entries) == 0 {
 		return nil
 	}
 	hw, err := target.worktree(ctx, st)
@@ -1557,7 +1556,7 @@ func runTriggerActions(
 		return fmt.Errorf("%s: %w", trigger, err)
 	}
 	progress.Report(ctx)
-	out, runIDs, err := hooks.RunTrigger(ctx, st.Store, target.repoID, target.id.WtID, trigger, actions, hw, inheritedEnv)
+	out, runIDs, err := hooks.RunTriggerEntries(ctx, st.Store, target.repoID, target.id.WtID, trigger, entries, hw, inheritedEnv)
 	progress.Report(ctx)
 	if summary, ok := ctx.Value(hookSummaryKey{}).(*hooks.Summary); ok {
 		summary.Record(trigger, out, runIDs)

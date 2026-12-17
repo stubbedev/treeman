@@ -3,7 +3,7 @@
 // Package onfilechange_redis_e2e is the prefix-engine twin of the
 // (relational) onfilechange suite: it proves the daemon-managed
 // `inputs` watcher fires for a NON-SQL engine too, and — critically —
-// that file-change hooks for a prefix-scoped store receive a
+// that change hooks for a prefix-scoped store receive a
 // populated TREEMAN_WATCH_DB_NAME rendered from the store's name; this
 // test is the regression guard for prefix engines reporting it empty.
 package onfilechange_redis_e2e
@@ -62,7 +62,7 @@ stores:
     inputs:
       - { glob: "seeds/*.txt", label: seeds }
 hooks:
-  file-change:
+  change:
     - match: seeds
       run: 'echo "$TREEMAN_WATCH_PATH|$TREEMAN_WATCH_LABEL|$TREEMAN_WATCH_ENGINE|$TREEMAN_WATCH_DB_NAME" > ` + touch + `/event'
 `
@@ -113,7 +113,7 @@ hooks:
 		time.Sleep(200 * time.Millisecond)
 	}
 	if body == "" {
-		t.Fatal("redis file-change hook never wrote touch/event")
+		t.Fatal("redis change hook never wrote touch/event")
 	}
 	t.Logf("event body: %s", strings.TrimSpace(body))
 	// engine=redis proves the watcher fired for a prefix engine;

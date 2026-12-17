@@ -52,6 +52,11 @@ func hookRunPhases(ctx context.Context, t *testing.T, st *store.Store, wtID int6
 
 func newHookRepo(t *testing.T, hooksYAML string) (repo, wt string) {
 	t.Helper()
+	return newHookRepoWithConfig(t, "hooks:\n"+hooksYAML)
+}
+
+func newHookRepoWithConfig(t *testing.T, configTail string) (repo, wt string) {
+	t.Helper()
 	requireGitAutofetch(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -59,7 +64,7 @@ func newHookRepo(t *testing.T, hooksYAML string) (repo, wt string) {
 	repo = filepath.Join(t.TempDir(), "repo")
 	gitRun(t, "", "init", "-q", "-b", "main", repo)
 	gitRun(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
-	cfg := "auto_fetch:\n  enabled: false\nworktrees:\n  setup: on-create\nhooks:\n" + hooksYAML
+	cfg := "auto_fetch:\n  enabled: false\nworktrees:\n  setup: on-create\n" + configTail
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -83,10 +88,12 @@ func TestCheckoutActionsRunOnlyAfterPrepareCompletes(t *testing.T) {
 	}
 	cfg := config.Config{
 		Stores: map[string]config.StoreConfig{"mysql": {Engine: "mysql", Name: "db_{slug}"}},
+		Setup: map[string]config.SetupStep{
+			"deps": {Action: config.Action{Run: []string{"touch before-ran"}}},
+		},
 		Hooks: config.HooksConfig{
-			OnCreateBeforeEngines: []config.Action{{Run: []string{"touch before-ran"}}},
-			OnCreateAfterEngines:  []config.Action{{Run: []string{"touch after-ran"}}},
-			OnCheckout:            []config.Action{{Run: []string{"test -f after-ran && touch checkout-ran"}}},
+			OnReady:    []config.Action{{Run: []string{"touch after-ran"}}},
+			OnCheckout: []config.Action{{Run: []string{"test -f after-ran && touch checkout-ran"}}},
 		},
 	}
 	release := holdWorktreePrepare(t, st, root)
@@ -105,9 +112,9 @@ func TestCheckoutActionsRunOnlyAfterPrepareCompletes(t *testing.T) {
 		t.Fatalf("pipeline: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "checkout-ran")); err != nil {
-		t.Fatalf("checkout actions did not run after prepare and create-after-engines: %v", err)
+		t.Fatalf("checkout actions did not run after prepare and ready: %v", err)
 	}
-	want := []string{hooks.CreateBeforeEngines.String(), hooks.CreateAfterEngines.String(), hooks.Checkout.String()}
+	want := []string{hooks.Setup.String(), hooks.Ready.String(), hooks.Checkout.String()}
 	if got := hookRunPhases(ctx, t, st.Store, wtID); !slices.Equal(got, want) {
 		t.Fatalf("hook runs %v, want %v", got, want)
 	}
@@ -143,8 +150,8 @@ func TestOnlyHeadTriggeredFinalizeFiresCheckout(t *testing.T) {
 
 func TestDBResetFiresResetAfterEnginesOnceReseeded(t *testing.T) {
 	repo, wt := newHookRepo(t,
-		"  create-after-engines:\n    - run: touch after-ran\n"+
-			"  reset-after-engines:\n    - run: test -f after-ran && echo fired >> reset-fired\n")
+		"  ready:\n    - run: touch after-ran\n"+
+			"  reset:\n    - run: test -f after-ran && echo fired >> reset-fired\n")
 	st := newTestState(t)
 	ctx := t.Context()
 	witness := filepath.Join(wt, "reset-fired")
@@ -165,16 +172,16 @@ func TestDBResetFiresResetAfterEnginesOnceReseeded(t *testing.T) {
 	}
 	body, err := os.ReadFile(witness)
 	if err != nil {
-		t.Fatalf("db reset did not fire reset-after-engines after create-after-engines: %v", err)
+		t.Fatalf("db reset did not fire reset after ready: %v", err)
 	}
 	if string(body) != "fired\n" {
-		t.Fatalf("reset-after-engines ran %q, want exactly once", body)
+		t.Fatalf("reset ran %q, want exactly once", body)
 	}
 	row, err := st.Store.LookupActiveWorktreeByPath(ctx, wt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{hooks.CreateAfterEngines.String(), hooks.ResetAfterEngines.String()}
+	want := []string{hooks.Ready.String(), hooks.Reset.String()}
 	if got := hookRunPhases(ctx, t, st.Store, row.ID); !slices.Equal(got, want) {
 		t.Fatalf("hook runs %v, want %v", got, want)
 	}
@@ -211,12 +218,12 @@ func TestAFailingCheckoutActionDoesNotFailTheFinalize(t *testing.T) {
 }
 
 func TestFinalizeRecordsAfterEnginesFailureWithoutPrepare(t *testing.T) {
-	repo, wt := newHookRepo(t, "  create-before-engines:\n    - run: \"true\"\n  create-after-engines:\n    - run: exit 4\n")
+	repo, wt := newHookRepoWithConfig(t, "setup:\n  deps:\n    run: \"true\"\nhooks:\n  ready:\n    - run: exit 4\n")
 	st := newTestState(t)
 	ctx := t.Context()
 
 	if err := FinalizeWorktree(ctx, st, repo, wt, nil, true); err == nil {
-		t.Fatal("a failing create-after-engines hook must fail the finalize")
+		t.Fatal("a failing ready hook must fail the finalize")
 	}
 	row, err := st.Store.LookupActiveWorktreeByPath(ctx, wt)
 	if err != nil {

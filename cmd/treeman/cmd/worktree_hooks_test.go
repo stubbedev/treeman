@@ -21,11 +21,11 @@ func TestWorktreeShowNonFatalHookFailure(t *testing.T) {
 	defer func() { _ = st.Close() }()
 	repoID, _ := st.EnsureRepo(ctx, "/tmp/repo", "repo")
 	wtID, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/wt", "slug", "feature")
-	_, err = st.WriteHookRun(ctx, wtID, "create-before-engines", 0, "npm ci", 1000, 1500, 7, "", "lockfile invalid")
+	_, err = st.WriteHookRun(ctx, wtID, "setup", 0, "npm ci", 1000, 1500, 7, "", "lockfile invalid")
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := "setup + prepare complete with 1 non-fatal hook failure(s): create-before-engines: hook exited 7: npm ci"
+	message := "setup + prepare complete with 1 non-fatal hook failure(s): setup: hook exited 7: npm ci"
 	if err := st.WriteEvent(ctx, store.LevelWarn, store.EvtWorktreeCreateEnd, message, repoID, wtID, "", 0, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestWorktreeShowFailedFinalizeNamesTheLogCommand(t *testing.T) {
 	repoID, _ := st.EnsureRepo(ctx, "/tmp/repo", "repo")
 	wtID, _ := st.EnsureWorktree(ctx, repoID, "/tmp/repo/wt", "slug", "feature")
 	if err := st.WriteEvent(ctx, store.LevelError, store.EvtWorktreeCreateError,
-		"hook exited 4", repoID, wtID, store.PhaseBeforeEngines, 0, nil); err != nil {
+		"setup: hook exited 4", repoID, wtID, store.PhaseSetup, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	view, err := wt.ViewOf(ctx, st, wtID)
@@ -65,7 +65,7 @@ func TestWorktreeShowFailedFinalizeNamesTheLogCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	card := renderWorktreeCard(view, "feature", ui.ModePlain, time.UnixMilli(view.CreatedAtMs+1000))
-	for _, want := range []string{"error", "before-engines", "hook exited 4", "treeman logs -w feature --level error"} {
+	for _, want := range []string{"error", "setup", "hook exited 4", "treeman logs -w feature --level error"} {
 		if !strings.Contains(card, want) {
 			t.Fatalf("missing %q in:\n%s", want, card)
 		}

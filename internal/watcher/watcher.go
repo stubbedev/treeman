@@ -50,7 +50,7 @@ type Match struct {
 	// Store is the id of the store.
 	Store string
 	// Label is the optional label on the store's first matching
-	// Input, referenced by `hooks.file-change[].match:`.
+	// Input, referenced by `hooks.change[].match:`.
 	Label string
 }
 

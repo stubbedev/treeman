@@ -18,7 +18,7 @@ func newSetupHookWorktree(t *testing.T) (st *State, repo, wt, pidFile string, wt
 	t.Helper()
 	pidFile = filepath.Join(t.TempDir(), "hook.pid")
 	st, repo, wt = newWatchWorktreeWithConfig(t, "auto_fetch:\n  enabled: false\n"+
-		"hooks:\n  create-before-engines:\n    - run: 'echo $$ > "+pidFile+"; sleep 300'\n")
+		"setup:\n  deps:\n    run: 'echo $$ > "+pidFile+"; sleep 300'\n")
 	repoID, err := st.Store.EnsureRepo(t.Context(), repo, filepath.Base(repo))
 	if err != nil {
 		t.Fatal(err)

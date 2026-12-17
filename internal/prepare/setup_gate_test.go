@@ -26,7 +26,7 @@ func TestRunRefusesWorktreeWhoseSetupFailed(t *testing.T) {
 	repoID, _ := st.EnsureRepo(ctx, wt, "repo")
 	wtID, _ := st.EnsureWorktree(ctx, repoID, wt, "wtslug", "develop")
 	_ = st.WriteEvent(ctx, store.LevelError, store.EvtWorktreeCreateError,
-		"create-before-engines: hook environment: timed out", repoID, wtID, store.PhaseBeforeEngines, 0, nil)
+		"setup: hook environment: timed out", repoID, wtID, store.PhaseSetup, 0, nil)
 
 	cfg := &config.Config{}
 	sl := slug.Slug{Value: "wtslug", Source: slug.SourceTicket}
@@ -41,6 +41,26 @@ func TestRunRefusesWorktreeWhoseSetupFailed(t *testing.T) {
 	_ = st.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateStart, "finalize", repoID, wtID, "", 0, nil)
 	if _, err := Run(ctx, cfg, wt, sl, st, repoID, wtID, nil); err != nil {
 		t.Errorf("a finalize that re-runs setup must prepare: %v", err)
+	}
+}
+
+func TestRunRefusesWorktreeWhoseSetupFailedBeforeUpgrade(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "treeman.db"))
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "tm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	wt := t.TempDir()
+	repoID, _ := st.EnsureRepo(ctx, wt, "repo")
+	wtID, _ := st.EnsureWorktree(ctx, repoID, wt, "wtslug", "develop")
+	_ = st.WriteEvent(ctx, store.LevelError, store.EvtWorktreeCreateError,
+		"hook environment: timed out", repoID, wtID, "before-engines", 0, nil)
+
+	_, err = Run(ctx, &config.Config{}, wt, slug.Slug{Value: "wtslug", Source: slug.SourceTicket}, st, repoID, wtID, nil)
+	if _, ok := errors.AsType[*SetupIncompleteError](err); !ok {
+		t.Fatalf("a pre-upgrade before-engines failure must gate prepare, got %v", err)
 	}
 }
 

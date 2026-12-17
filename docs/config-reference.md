@@ -29,6 +29,7 @@ Later layers override earlier ones. Each top-level key has a **scope** that dete
 | `env_sources` | repo |
 | `files` | repo |
 | `stores` | repo |
+| `setup` | repo |
 | `hooks` | repo |
 | `debounce_ms` | both |
 | `frameworks` | both |
@@ -215,36 +216,20 @@ stores:
         port: '...'
         idle: '...'
         capture: always
+# Setup is the worktree's dependency setup, keyed by step name
+setup:
+    <name>:
+        run: '...'
+        continue_on_error: false
+        cwd: '...'
+        container: '...'
+        compose_service: '...'
+        compose_project: '...'
+        container_engine: '...'
+        container_network: '...'
 # Lifecycle hooks fired around worktree create/delete/checkout,
 hooks:
-    create-before-engines:
-        - run: '...'
-          continue_on_error: false
-          cwd: '...'
-          container: '...'
-          compose_service: '...'
-          compose_project: '...'
-          container_engine: '...'
-          container_network: '...'
-    create-after-engines:
-        - run: '...'
-          continue_on_error: false
-          cwd: '...'
-          container: '...'
-          compose_service: '...'
-          compose_project: '...'
-          container_engine: '...'
-          container_network: '...'
-    delete-before-engines:
-        - run: '...'
-          continue_on_error: false
-          cwd: '...'
-          container: '...'
-          compose_service: '...'
-          compose_project: '...'
-          container_engine: '...'
-          container_network: '...'
-    delete-after-engines:
+    ready:
         - run: '...'
           continue_on_error: false
           cwd: '...'
@@ -262,7 +247,7 @@ hooks:
           compose_project: '...'
           container_engine: '...'
           container_network: '...'
-    reset-after-engines:
+    delete:
         - run: '...'
           continue_on_error: false
           cwd: '...'
@@ -271,7 +256,25 @@ hooks:
           compose_project: '...'
           container_engine: '...'
           container_network: '...'
-    file-change:
+    deleted:
+        - run: '...'
+          continue_on_error: false
+          cwd: '...'
+          container: '...'
+          compose_service: '...'
+          compose_project: '...'
+          container_engine: '...'
+          container_network: '...'
+    reset:
+        - run: '...'
+          continue_on_error: false
+          cwd: '...'
+          container: '...'
+          compose_service: '...'
+          compose_project: '...'
+          container_engine: '...'
+          container_network: '...'
+    change:
         - run: '...'
           continue_on_error: false
           cwd: '...'
@@ -403,15 +406,22 @@ and logs. Each store pairs an engine with its per-worktree name,
 dump, migration source and test workers. Code that walks the
 stores does so in StoreIDs order.
 
+### `setup` *(map of name → [SetupStep](#setupstep))* _[repo]_
+
+Setup is the worktree's dependency setup, keyed by step name
+(matching `^[a-z][a-z0-9_]*$`). Steps run in parallel after the
+worktree's files are brought in and before engine prepare; the
+commands inside one step run in sequence. A step has `run`
+(string or list), `cwd`, `continue_on_error` and the container
+keys of Action.
+
 ### `hooks` *([HooksConfig](#hooksconfig))* _[repo]_
 
 Lifecycle hooks fired around worktree create/delete/checkout,
 after `treeman db reset`, and on watched-file changes. A flat
-block of trigger-keyed action lists (create-before-engines,
-create-after-engines, delete-before-engines,
-delete-after-engines, checkout, reset-after-engines,
-file-change); see HooksConfig. Dispatched non-blocking via the
-daemon; when the daemon is unreachable they run inline
+block of event-keyed action lists (ready, checkout, delete,
+deleted, reset, change); see HooksConfig. Dispatched non-blocking
+via the daemon; when the daemon is unreachable they run inline
 (blocking) in the CLI.
 
 ### `debounce_ms` *(integer)* _[both]_
@@ -736,7 +746,7 @@ What treeman does to this path in a new worktree: `link`, `copy`, or a mapping w
 
 ### FilteredAction
 
-On-file-change action with optional label filter. Same shape as a hook Action plus a `match:` field (string or list).
+On-change action with optional label filter. Same shape as a hook Action plus a `match:` field (string or list).
 
 #### `run` *(one of: string, array of string)* — **required**
 
@@ -776,98 +786,81 @@ Restrict this action to watch events carrying one of the named labels. Omit to f
 
 ### HooksConfig
 
-HooksConfig — `hooks:` block. A flat set of trigger-keyed action
+HooksConfig — `hooks:` block. A flat set of event-keyed action
 lists. Each key's value is a list of Actions that fire when that
-trigger happens. Actions in the same list run in parallel; the
-trigger key itself encodes BOTH the lifecycle phase AND the timing
-point, so there's no separate `when:` field anywhere.
+event happens. Actions in the same list run in parallel; the key
+itself names the event, so there's no separate `when:` field
+anywhere.
 
-Triggers (all optional — omit any you don't need):
+Events (all optional — omit any you don't need):
 
-  - create-before-engines — during `worktree create`, after patches +
-    bring-in (copies/links), BEFORE engine prepare. Standard
-    home of dependency installs (composer/yarn/pip) so migrate
-    can find vendor/. The engine databases do NOT exist yet in
-    this phase, so a hook that BOOTS THE APP and queries the DB
-    (e.g. a Laravel `composer install` whose post-autoload-dump
-    runs a framework command) fails with "Unknown database". Keep
-    DB-touching work in create-after-engines.
-  - create-after-engines — during `worktree create`, after engine
-    prepare. Use when actions need a populated database
-    (cache warming, seed verification).
-  - delete-before-engines — during `worktree delete`, in the
-    checkout, before it is removed and before any DB drop.
-    Graceful shutdown: drain queues, docker compose stop.
-  - delete-after-engines — after `worktree delete` has removed the
-    checkout, once the background engine cleanup has dropped the
-    DBs. The checkout is gone, so actions run with the repo root
-    as cwd; TREEMAN_WORKTREE and TREEMAN_SLUG still name the
-    deleted worktree. External notifications (Slack, CDN purge)
-    that should announce only once the data is gone.
-    Both delete triggers undo setup, so the delete of a dormant
-    worktree (never set up) runs neither.
-  - checkout — fires when the HEAD watcher sees a branch
-    switch inside an existing worktree, as the last step of the
-    finalize that switch re-runs: after engine prepare has
-    finished the per-branch capture/restore and after
-    create-after-engines, so its actions see the new branch's
-    restored data. A switch made while a finalize runs fires it
-    once the queued re-run completes; a re-run that fails or is
-    deferred by a merge/rebase in progress does not fire it. A
-    failing checkout action is recorded but does not fail the
-    finalize.
-  - reset-after-engines — during `treeman db reset` (CLI and the
-    MCP db_reset tool), after every reset per-branch namespace
-    has been re-seeded and after create-after-engines. The
-    active namespace keeps its name across a reset, so this is
-    where caches keyed on the database name are flushed.
-  - file-change — fires when any `stores.<id>.inputs[]` glob
-    matches a filesystem event. Each action can optionally
-    `match: <label>` to filter by the input entry's label.
+  - ready — during `worktree create`, after engine prepare. Use
+    when actions need a populated database (cache warming, seed
+    verification). Setup steps (the `setup:` map) run before the
+    engine databases exist, so dependency installs belong there.
+  - checkout — fires when the HEAD watcher sees a branch switch
+    inside an existing worktree, as the last step of the finalize
+    that switch re-runs: after engine prepare has finished the
+    per-branch capture/restore and after ready, so its actions see
+    the new branch's restored data. A switch made while a finalize
+    runs fires it once the queued re-run completes; a re-run that
+    fails or is deferred by a merge/rebase in progress does not
+    fire it. A failing checkout action is recorded but does not
+    fail the finalize.
+  - delete — during `worktree delete`, in the checkout, before it
+    is removed and before any DB drop. Graceful shutdown: drain
+    queues, docker compose stop.
+  - deleted — after `worktree delete` has removed the checkout, once
+    the background engine cleanup has dropped the DBs. The checkout
+    is gone, so actions run with the repo root as cwd;
+    TREEMAN_WORKTREE and TREEMAN_SLUG still name the deleted
+    worktree. External notifications (Slack, CDN purge) that should
+    announce only once the data is gone. Both delete events undo
+    setup, so the delete of a dormant worktree (never set up) runs
+    neither.
+  - reset — during `treeman db reset` (CLI and the MCP db_reset
+    tool), after every reset per-branch namespace has been re-seeded
+    and after ready. The active namespace keeps its name across a
+    reset, so this is where caches keyed on the database name are
+    flushed.
+  - change — fires when any `stores.<id>.inputs[]` glob matches a
+    filesystem event. Each action can optionally `match: <label>` to
+    filter by the input entry's label.
 
 Daemon execution is always non-blocking from the CLI's
 perspective — each list of actions dispatches in parallel.
 
-#### `create-before-engines` *(array of [Action](#action))*
+#### `ready` *(array of [Action](#action))*
 
-OnCreateBeforeEngines — actions fire after worktree create +
-patches + bring-in, before engine prepare. The engine databases
-do not exist yet: a hook that boots the app and touches the DB
-here fails with "Unknown database" — put DB-touching work in
-create-after-engines.
-
-#### `create-after-engines` *(array of [Action](#action))*
-
-OnCreateAfterEngines — actions fire after engine prepare completes.
-
-#### `delete-before-engines` *(array of [Action](#action))*
-
-OnDeleteBeforeEngines — actions fire in the checkout on delete,
-before it is removed and before any DB drop.
-
-#### `delete-after-engines` *(array of [Action](#action))*
-
-OnDeleteAfterEngines — actions fire on delete once the checkout
-is removed and the background engine cleanup has dropped the
-DBs, with the repo root as cwd.
+OnReady — actions fire after setup steps and engine prepare complete.
 
 #### `checkout` *(array of [Action](#action))*
 
-OnCheckout — actions fire when the HEAD watcher detects a
-branch switch inside an existing worktree, once the finalize
-that switch re-runs has completed: the per-branch
-capture/restore is finished and create-after-engines has run.
+OnCheckout — actions fire when the HEAD watcher detects a branch
+switch inside an existing worktree, once the finalize that switch
+re-runs has completed: the per-branch capture/restore is finished
+and ready has run.
 
-#### `reset-after-engines` *(array of [Action](#action))*
+#### `delete` *(array of [Action](#action))*
 
-OnResetAfterEngines — actions fire after `treeman db reset`
-has re-seeded every reset per-branch namespace and
-create-after-engines has run.
+OnDelete — actions fire in the checkout on delete, before it is
+removed and before any DB drop.
 
-#### `file-change` *(array of [FilteredAction](#filteredaction))*
+#### `deleted` *(array of [Action](#action))*
 
-OnFileChange — actions fire when any `stores.<id>.inputs[]`
-glob matches a filesystem event. Each action can optionally
+OnDeleted — actions fire on delete once the checkout is removed
+and the background engine cleanup has dropped the DBs, with the
+repo root as cwd.
+
+#### `reset` *(array of [Action](#action))*
+
+OnReset — actions fire after `treeman db reset` has re-seeded
+every reset per-branch namespace and ready has run.
+
+#### `change` *(array of [FilteredAction](#filteredaction))*
+
+OnChange — actions fire when any `stores.<id>.inputs[]` glob
+matches a filesystem event. Each action can optionally
 `match: <label>` to fire only when the matched input entry
 carries that label; actions without `match:` fire for every
 input event (any engine, any label).
@@ -1093,6 +1086,42 @@ staying inside it. Default `.`.
 Env holds extra environment variables for the process. Values are
 templates using the slug family, `{port.<slot>}` and
 `{store.<id>.*}`.
+
+### SetupStep
+
+One named setup step: a `run` (string or list of strings) plus optional cwd + container wrapping. Steps run in parallel; commands inside a step run in sequence.
+
+#### `run` *(one of: string, array of string)* — **required**
+
+Shell work for this action. String = single step; list = sequenced steps chained with `&&`. Required.
+
+#### `continue_on_error` *(boolean)*
+
+Allow a non-zero command exit without aborting later lifecycle phases. Still waits for completion and records the failure. Rendering and launch errors remain fatal.
+
+#### `cwd` *(string)*
+
+Working directory for every step in this action. Relative paths resolve against the worktree root (host) or container WORKDIR (when wrapped).
+
+#### `container` *(string)*
+
+Container name or ID. When set, every step is wrapped in `<engine> exec`. Mutually exclusive with `compose_service`.
+
+#### `compose_service` *(string)*
+
+Docker Compose service name. Resolves the container via compose labels and wraps every step in `<engine> exec`. Mutually exclusive with `container`.
+
+#### `compose_project` *(string)*
+
+Docker Compose project name (`-p` flag). Defaults to $COMPOSE_PROJECT_NAME or parent dir name. Only meaningful with `compose_service`.
+
+#### `container_engine` *(string)*
+
+Container engine binary used for the exec wrap: `docker` (default), `podman`, `nerdctl`, `finch`.
+
+#### `container_network` *(string)*
+
+Docker network to prefer when the container is attached to several. Part of the container lookup key shared with connection blocks.
 
 ### SnapshotsConfig
 
@@ -1477,7 +1506,7 @@ template state. Each entry:
      change auto-invalidates the cached template).
   2. Subscribes fsnotify in a set-up worktree so changes trigger
      a re-prep; a dormant worktree does not watch its inputs.
-  3. Carries an optional `label:` that `hooks.file-change`
+  3. Carries an optional `label:` that `hooks.change`
      actions can match against.
 
 Glob patterns are repo-root-relative. Every matched file is
@@ -1601,10 +1630,10 @@ created. Defaults to `.worktrees`. Override with e.g.
 
 #### `setup` *(string)*
 
-When a new worktree runs its setup (create-before-engines hooks,
-engine prepare, create-after-engines hooks). `on-use` (the
-default) leaves a new worktree dormant, with only its checkout,
-files, ports and patches, until its setup is asked for.
+When a new worktree runs its setup (setup steps, engine prepare,
+ready hooks). `on-use` (the default) leaves a new worktree
+dormant, with only its checkout, files, ports and patches, until
+its setup is asked for.
 `on-create` runs setup as soon as the worktree is created.
 
 _Allowed: `on-use`, `on-create`_

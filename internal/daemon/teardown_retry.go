@@ -23,7 +23,7 @@ func RetryPendingTeardowns(ctx context.Context, st *State) {
 // connection limit, an engine that was down). Teardown is idempotent,
 // so namespaces an earlier attempt did drop are no-ops. A success
 // clears the worktree's teardown_error; a failure keeps it for the next
-// sweep. The delete-after-engines hooks run only when no earlier
+// sweep. The deleted hooks run only when no earlier
 // attempt finished; the checkout is gone either way.
 func retryPendingTeardowns(ctx context.Context, st *State, repo registeredRepo) {
 	pending, err := st.Store.ListPendingTeardowns(ctx, repo.id)

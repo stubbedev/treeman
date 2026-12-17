@@ -166,6 +166,32 @@ func TestRenderTemplateEmitsNpmGroup(t *testing.T) {
 	}
 }
 
+func TestRenderTemplateEmitsSetupAndReady(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "package.json"), "{}\n")
+	writeFile(t, filepath.Join(dir, "package-lock.json"), "{}\n")
+	writeFile(t, filepath.Join(dir, "frontend", "package.json"), "{}\n")
+	body := renderDetected(dir)
+	for _, want := range []string{"setup:", "hooks:", "ready:", "node:", "node_frontend:"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rendered template missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "create-before-engines") || strings.Contains(body, "create-after-engines") {
+		t.Errorf("rendered template still uses removed hooks:\n%s", body)
+	}
+	var cfg config.Config
+	if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
+		t.Fatalf("rendered template does not decode as config.Config: %v\n%s", err, body)
+	}
+	if len(cfg.Setup["node"].Run) != 1 || cfg.Setup["node"].Run[0] != "npm ci" {
+		t.Errorf("setup.node = %+v", cfg.Setup["node"])
+	}
+	if cfg.Setup["node_frontend"].Cwd != "frontend" || len(cfg.Setup["node_frontend"].Run) != 1 {
+		t.Errorf("setup.node_frontend = %+v", cfg.Setup["node_frontend"])
+	}
+}
+
 func TestRenderTemplateParsesAsYAML(t *testing.T) {
 	dir := t.TempDir()
 	body := renderDetected(dir)

@@ -964,7 +964,7 @@ func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string)
 		if !ok {
 			return nil
 		}
-		// Fire the file-change actions in parallel with the
+		// Fire the change actions in parallel with the
 		// re-prep — both react to the same event independently.
 		safeGo(lblWatchActions, wtPath, func() {
 			fireOnFileChange(runid.With(st.BgCtx, rid), st, repoPath, wtPath, first.Store, ev.Path, first.Label, env)
@@ -980,7 +980,7 @@ func makeWtFSDispatcher(st *State, repoPath string, repoID int64, wtPath string)
 	}
 }
 
-// fireOnFileChange runs the global `hooks.file-change` actions,
+// fireOnFileChange runs the global `hooks.change` actions,
 // filtered by the watch event's label. Actions with an empty
 // `match:` fire for any watch event (any engine, any label);
 // actions with `match: <label>` only fire when the event's label
@@ -1006,26 +1006,27 @@ func fireOnFileChange(
 ) {
 	cfg, err := resolve.LoadResolvedForWorktree(repoPath, wtPath)
 	if err != nil {
-		slog.Warn("file-change: load config", "wt", wtPath, "err", err)
+		slog.Warn("change: load config", "wt", wtPath, "err", err)
 		return
 	}
-	matched := config.HooksConfig{OnFileChange: make([]config.FilteredAction, 0, len(cfg.Hooks.OnFileChange))}
-	for _, fa := range cfg.Hooks.OnFileChange {
+	matched := cfg
+	matched.Hooks.OnChange = make([]config.FilteredAction, 0, len(cfg.Hooks.OnChange))
+	for _, fa := range cfg.Hooks.OnChange {
 		if fa.Matches(label) {
-			matched.OnFileChange = append(matched.OnFileChange, fa)
+			matched.Hooks.OnChange = append(matched.Hooks.OnChange, fa)
 		}
 	}
-	if len(matched.OnFileChange) == 0 {
+	if len(matched.Hooks.OnChange) == 0 {
 		return
 	}
 	repoID, err := st.Store.EnsureRepo(ctx, repoPath, filepath.Base(repoPath))
 	if err != nil {
-		slog.Warn("file-change: ensure repo", "wt", wtPath, "repo", repoPath, "err", err)
+		slog.Warn("change: ensure repo", "wt", wtPath, "repo", repoPath, "err", err)
 		return
 	}
 	id, err := wt.ResolveIdentity(ctx, st.Store, &cfg, repoPath, wtPath, detectBranch(wtPath), repoID)
 	if err != nil {
-		slog.Warn("file-change: resolve identity", "wt", wtPath, "err", err)
+		slog.Warn("change: resolve identity", "wt", wtPath, "err", err)
 		return
 	}
 	sl := id.Slug
@@ -1034,12 +1035,12 @@ func fireOnFileChange(
 	// already applied Config.ForMain for the main worktree.
 	d, ok := cfg.Stores[storeID]
 	if !ok {
-		slog.Warn("file-change: the reloaded config no longer declares the store", "wt", wtPath, "store", storeID)
+		slog.Warn("change: the reloaded config no longer declares the store", "wt", wtPath, "store", storeID)
 		return
 	}
 	dbName, err := template.Render(d.Name, template.FromSlug(sl, cfg.RedisDBRange()))
 	if err != nil {
-		slog.Warn("file-change: render the store name for TREEMAN_WATCH_DB_NAME",
+		slog.Warn("change: render the store name for TREEMAN_WATCH_DB_NAME",
 			"wt", wtPath, "store", storeID, "template", d.Name, "err", err)
 		return
 	}
@@ -1051,9 +1052,9 @@ func fireOnFileChange(
 	env["TREEMAN_WATCH_LABEL"] = label
 	env["TREEMAN_WATCH_ENGINE"] = engine
 	env["TREEMAN_WATCH_DB_NAME"] = dbName
-	target := hookTarget{cfg: &cfg, repoRoot: repoPath, wtRoot: wtPath, repoID: repoID, id: id}
-	if err := runTriggerActions(ctx, st, hooks.FileChange, &matched, target, env); err != nil {
-		slog.Warn("file-change: run actions", "wt", wtPath, "err", err)
+	target := hookTarget{cfg: &matched, repoRoot: repoPath, wtRoot: wtPath, repoID: repoID, id: id}
+	if err := runTriggerActions(ctx, st, hooks.Change, &matched, target, env); err != nil {
+		slog.Warn("change: run actions", "wt", wtPath, "err", err)
 	}
 }
 

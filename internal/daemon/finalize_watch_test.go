@@ -99,7 +99,7 @@ func TestWatchRePrepareMarksWorktreePreparingThenReady(t *testing.T) {
 		t.Fatalf("watch re-prepare must be bracketed by create:start and create:end, got %+v", evs)
 	}
 	if !strings.Contains(evs[1].PayloadJSON, string(triggerFileChange)) {
-		t.Errorf("create:start must name the file-change trigger, got %s", evs[1].PayloadJSON)
+		t.Errorf("create:start must name the change trigger, got %s", evs[1].PayloadJSON)
 	}
 }
 
@@ -124,7 +124,7 @@ func TestWatchRunOptionsPrepareEveryEngineUnlessWorktreeIsReady(t *testing.T) {
 		{"failed in engines", store.Event{EventType: store.EvtWorktreeCreateError, Level: store.LevelError}},
 		{
 			"failed before engines",
-			store.Event{EventType: store.EvtWorktreeCreateError, Level: store.LevelError, Phase: store.PhaseBeforeEngines},
+			store.Event{EventType: store.EvtWorktreeCreateError, Level: store.LevelError, Phase: store.PhaseSetup},
 		},
 		{"failed prepare", store.Event{EventType: store.EvtPrepareError, Level: store.LevelError}},
 		{"preparing", store.Event{EventType: store.EvtWorktreeCreateStart, Level: store.LevelInfo}},
@@ -164,7 +164,7 @@ func TestWatchRunOptionsPrepareEveryEngineUnlessWorktreeIsReady(t *testing.T) {
 }
 
 const twoSQLiteDatabases = "auto_fetch:\n  enabled: false\n" +
-	"hooks:\n  create-before-engines:\n    - run: %s\n" +
+	"setup:\n  deps:\n    run: %s\n" +
 	"stores:\n" +
 	"  a:\n    engine: sqlite\n    name: data/a_{slug}.db\n    migrate:\n      run: 'mkdir -p data && touch \"$TREEMAN_TARGET_DB\" migrated_a'\n" +
 	"  b:\n    engine: sqlite\n    name: data/b_{slug}.db\n    migrate:\n      run: %s\n"
@@ -192,11 +192,11 @@ func TestWatchRePrepareAfterEngineFailurePreparesEveryDatabase(t *testing.T) {
 func TestWatchRePrepareAfterSetupFailureKeepsWorktreeFailed(t *testing.T) {
 	st, repo, wt := newWatchWorktreeWithConfig(t, fmt.Sprintf(twoSQLiteDatabases, "'exit 1'", migrateB))
 	if err := FinalizeWorktree(t.Context(), st, repo, wt, nil, false); err == nil {
-		t.Fatal("the failing create-before-engines hook must fail the finalize")
+		t.Fatal("the failing setup hook must fail the finalize")
 	}
 	before := watchLifecycleEvents(t, st, wt)
-	if before[0].EventType != store.EvtWorktreeCreateError || before[0].Phase != store.PhaseBeforeEngines {
-		t.Fatalf("a create-before-engines failure must be recorded as failing before the engines, got %+v", before[0])
+	if before[0].EventType != store.EvtWorktreeCreateError || before[0].Phase != store.PhaseSetup {
+		t.Fatalf("a setup failure must be recorded as failing before the engines, got %+v", before[0])
 	}
 
 	if err := FinalizeWorktreeForWatch(t.Context(), st, repo, wt, "a", nil); err != nil {
@@ -235,7 +235,7 @@ func TestFinalizeFailureIsRecordedBeforeQueuedWatchRunsReplay(t *testing.T) {
 		}
 	})
 	if err := FinalizeWorktree(t.Context(), st, repo, wt, nil, false); err == nil {
-		t.Fatal("the failing create-before-engines hook must fail the finalize")
+		t.Fatal("the failing setup hook must fail the finalize")
 	}
 	mu.Lock()
 	defer mu.Unlock()

@@ -8,7 +8,7 @@ import (
 )
 
 // SetupIncompleteError refuses a prepare of a worktree whose setup (its
-// create-before-engines step) failed and has not succeeded since. The
+// setup step) failed and has not succeeded since. The
 // databases' migrate and seed steps depend on what setup installs
 // (vendor/, node_modules/): run against a half-set-up worktree they all
 // fail, and a branch-scoped database is re-seeded on top of the failure

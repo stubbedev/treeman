@@ -16,10 +16,10 @@ import (
 
 func TestRunHooksStopsStartedGroupsWhenALaterSpawnFails(t *testing.T) {
 	wt := t.TempDir()
-	if err := os.MkdirAll(CreateBeforeEngines.LogPath(WorktreeLogDir(wt), 1), 0o755); err != nil {
+	if err := os.MkdirAll(Setup.LogPath(WorktreeLogDir(wt), 1), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out, err := RunHooks(context.Background(), CreateBeforeEngines, []config.Action{
+	out, err := RunHooks(context.Background(), Setup, []config.Action{
 		{Run: []string{"sleep 300"}},
 		{Run: []string{"true"}},
 	}, linked(wt), emptyEnv(), true)
@@ -36,7 +36,7 @@ func TestRunHooksStopsStartedGroupsWhenALaterSpawnFails(t *testing.T) {
 
 func TestRunOrphanTriggerFailsOnAFailingHook(t *testing.T) {
 	root := t.TempDir()
-	_, _, err := RunOrphanTrigger(context.Background(), nil, 0, 0, DeleteAfterEngines,
+	_, _, err := RunOrphanTrigger(context.Background(), nil, 0, 0, Deleted,
 		[]config.Action{{Run: []string{"exit 3"}}},
 		Worktree{RepoRoot: root, Path: filepath.Join(root, "gone"), Context: template.Context{Slug: "slug"}}, t.TempDir(), emptyEnv())
 	if err == nil || !strings.Contains(err.Error(), "hook exited 3") {

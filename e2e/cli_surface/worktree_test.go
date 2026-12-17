@@ -838,17 +838,18 @@ func TestSwitchSurfacesSetupFailure(t *testing.T) {
 	writeConfig(t, repo, `worktrees:
   root: .worktrees
   setup: on-create
-hooks:
-  create-before-engines:
-    - run: "test -e `+gate+` || { echo setup-broke >&2; exit 3; }"
-    - run: "touch setup-ran"
+setup:
+  a:
+    run: "test -e `+gate+` || { echo setup-broke >&2; exit 3; }"
+  b:
+    run: "touch setup-ran"
 `)
 
 	failed := e.run(t, repo, "worktree", "switch", "feature/x", "--wait")
 	if failed.err == nil {
 		t.Fatalf("switch --wait with a failing hook exited 0\nstdout:\n%s\nstderr:\n%s", failed.stdout, failed.stderr)
 	}
-	if !strings.Contains(failed.stderr, "create-before-engines") {
+	if !strings.Contains(failed.stderr, "setup") {
 		t.Errorf("failure does not name the hook:\n%s", failed.stderr)
 	}
 	if strings.TrimSpace(failed.stdout) != "" {
@@ -866,7 +867,7 @@ hooks:
 	if got := strings.TrimSpace(again.stdout); got != wtX {
 		t.Errorf("switch stdout = %q, want %q", got, wtX)
 	}
-	if !strings.Contains(again.stderr, "last setup of") || !strings.Contains(again.stderr, "create-before-engines") {
+	if !strings.Contains(again.stderr, "last setup of") || !strings.Contains(again.stderr, "setup") {
 		t.Errorf("switch into a failed worktree did not warn:\n%s", again.stderr)
 	}
 

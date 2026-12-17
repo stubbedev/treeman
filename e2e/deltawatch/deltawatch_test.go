@@ -166,7 +166,7 @@ func TestDeltaWatcherRePrepsAfterInputEdit(t *testing.T) {
 func TestDeltaWatcherReplaysEditDuringInFlightFinalize(t *testing.T) {
 	gate := filepath.Join(t.TempDir(), "release")
 	f := newFixture(t, fmt.Sprintf(`hooks:
-  create-after-engines:
+  ready:
     - run: "while [ ! -e %s ]; do sleep 0.1; done"
 `, gate))
 	ctx := context.Background()

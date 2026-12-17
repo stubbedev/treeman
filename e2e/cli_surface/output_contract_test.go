@@ -86,7 +86,7 @@ func contractFixture(t *testing.T, e *env) (repo string, hookRunID int64) {
 	started := time.Now().Add(-time.Minute).UnixMilli()
 	res, err := st.DB.ExecContext(ctx,
 		`INSERT INTO hook_runs(worktree_id, phase, group_idx, command, started_at, finished_at, exit_code, stdout_tail, stderr_tail)
-		 VALUES (?, 'create-before-engines', 0, 'echo hi', ?, ?, 0, 'hi', '')`,
+		 VALUES (?, 'setup', 0, 'echo hi', ?, ?, 0, 'hi', '')`,
 		ids[0], started, started+120)
 	if err != nil {
 		t.Fatalf("seed hook_run: %v", err)

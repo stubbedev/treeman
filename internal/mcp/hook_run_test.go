@@ -10,7 +10,7 @@ import (
 )
 
 func TestHookToolRejectsTriggersThatCannotRunOnDemand(t *testing.T) {
-	for _, phase := range []string{"create-befor-engines", "setup", hooks.FileChange.String(), ""} {
+	for _, phase := range []string{"create-befor-engines", hooks.Change.String(), ""} {
 		_, _, err := hookTool(context.Background(), nil, hookIn{Phase: phase, Worktree: t.TempDir()})
 		if err == nil || !strings.Contains(err.Error(), hooks.JoinTriggers(hooks.ManualTriggers())) {
 			t.Errorf("phase %q: got %v, want an error listing the on-demand triggers", phase, err)

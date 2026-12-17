@@ -214,7 +214,7 @@ func (st *State) runEngineCleanup(ctx context.Context, c *cleanupClaim, cfg *con
 }
 
 // cleanEnginesInTurn waits for c's turn and a lifecycle slot, then
-// drops t's namespaces and runs its delete-after-engines hooks, unless
+// drops t's namespaces and runs its deleted hooks, unless
 // a live worktree has taken the slug by then.
 func (st *State) cleanEnginesInTurn(ctx context.Context, c *cleanupClaim, cfg *config.Config, t enginecleanup.Target) error {
 	if err := c.awaitTurn(ctx); err != nil {

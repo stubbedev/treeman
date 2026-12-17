@@ -46,7 +46,7 @@ const watchdogInterval = 2 * time.Minute
 //
 // The synthetic `worktree:create:error` names the phase the restart
 // interrupted, derived from how far the finalize got (#211): a restart
-// before engine prepare (bring-in, create-before-engines hooks) left the
+// before engine prepare (bring-in, setup hooks) left the
 // worktree's setup incomplete, so the setup gate refuses prepares until
 // a finalize succeeds, and the engines are left alone; a restart during
 // or after engine prepare recovers the engines it touched, like a
@@ -221,7 +221,7 @@ func interruptedPhase(t trigger, start, reached store.Event) store.FinalizePhase
 	if reached.ID <= start.ID {
 		return store.FinalizeSetup
 	}
-	if reached.EventType == store.EvtHooksStart && reached.Phase == hooks.CreateBeforeEngines.String() {
+	if reached.EventType == store.EvtHooksStart && reached.Phase == hooks.Setup.String() {
 		return store.FinalizeSetup
 	}
 	return store.FinalizeEngines

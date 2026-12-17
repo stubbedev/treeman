@@ -88,9 +88,9 @@ worktree is then **dormant**: it does checkout-level work only, in
 about a second and without waiting for a lifecycle slot. Its setup runs
 on first use:
 
-1. `create-before-engines` hooks (dependency installs)
+1. `setup` steps (dependency installs; steps run in parallel)
 2. prepare
-3. `create-after-engines` hooks (anything that boots the app)
+3. `hooks.ready` actions (anything that boots the app)
 
 | Trigger | Why it counts as use |
 |---|---|
@@ -105,9 +105,9 @@ create` without `--setup`, or by a script that never visits it stays
 dormant. A branch switch re-runs setup only in a worktree that has been
 set up.
 
-Deletion mirrors it: `delete-before-engines` hooks in the checkout,
+Deletion mirrors it: `hooks.delete` actions in the checkout,
 then the checkout removal, which frees the path and the ports and ends
-the delete. The database drops and the `delete-after-engines` hooks
+the delete. The database drops and the `hooks.deleted` actions
 follow as a background engine cleanup under a lifecycle slot; the hooks
 run with the repo root as cwd, since the checkout is gone. Re-creating
 the same branch meanwhile is fine: its prepare waits for the cleanup to
@@ -118,8 +118,8 @@ when the daemon starts again. A dormant worktree has nothing to undo,
 so its delete is the checkout removal alone: no hook, no engine
 connection, no lifecycle slot. `checkout` hooks
 fire on a branch switch, once the finalize it re-runs has restored the
-new branch's per-branch data; `reset-after-engines` hooks fire after
-`treeman db reset` has re-seeded; `file-change` hooks fire when a
+new branch's per-branch data; `hooks.reset` actions fire after
+`treeman db reset` has re-seeded; `hooks.change` actions fire when a
 watched input changes. Actions in one hook list run in parallel.
 
 `treeman status`, `treeman worktree list` and the MCP status tool report

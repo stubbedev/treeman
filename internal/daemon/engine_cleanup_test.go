@@ -19,7 +19,7 @@ import (
 
 // engineCleanupFixture is a set-up worktree whose config has one
 // Elasticsearch store served by a test server that holds every drop
-// until release is closed, and a delete-after-engines hook that appends
+// until release is closed, and a deleted hook that appends
 // its cwd to hookLog.
 type engineCleanupFixture struct {
 	st                 *State
@@ -48,7 +48,7 @@ stores:
     engine: elasticsearch
     name: '{slug}_'
 hooks:
-  delete-after-engines:
+  deleted:
     - run: 'pwd >> %s'
 `, server.URL, hookLog)
 	st, repo, wt := newUnregisteredWorktreeWithConfig(t, cfg)
@@ -144,7 +144,7 @@ func TestSetUpTeardownFreesTheCheckoutBeforeItsEngineCleanup(t *testing.T) {
 	waitEngineDrop(t, f.entered)
 	f.assertPending(t, true)
 	if runs := f.hookRuns(t); len(runs) != 0 {
-		t.Fatalf("delete-after-engines ran before the engine drop finished: %v", runs)
+		t.Fatalf("deleted ran before the engine drop finished: %v", runs)
 	}
 	gitRun(t, f.repo, "worktree", "add", "-q", f.wt, "feat")
 	for _, e := range lifecycleEvents(t, f.st, f.wtID, store.EvtDBTeardownProgress, store.EvtDBDrop) {
@@ -159,14 +159,14 @@ func TestSetUpTeardownFreesTheCheckoutBeforeItsEngineCleanup(t *testing.T) {
 	f.assertPending(t, false)
 	runs := f.hookRuns(t)
 	if len(runs) != 1 {
-		t.Fatalf("delete-after-engines must run once after the drop, ran in %v", runs)
+		t.Fatalf("deleted must run once after the drop, ran in %v", runs)
 	}
 	repo, err := filepath.EvalSymlinks(f.repo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if runs[0] != repo {
-		t.Fatalf("delete-after-engines ran in %s, want the repo root %s", runs[0], repo)
+		t.Fatalf("deleted ran in %s, want the repo root %s", runs[0], repo)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestEngineCleanupDropsNothingOnceALiveWorktreeHasTheSlug(t *testing.T) {
 		t.Fatalf("the cleanup dropped %d namespace(s) of the live worktree that took its slug", n)
 	}
 	if runs := f.hookRuns(t); len(runs) != 0 {
-		t.Fatalf("a cleanup that dropped nothing ran delete-after-engines: %v", runs)
+		t.Fatalf("a cleanup that dropped nothing ran deleted: %v", runs)
 	}
 }
 
@@ -277,7 +277,7 @@ func TestEngineCleanupCutOffByShutdownResumesAtTheNextStart(t *testing.T) {
 		t.Fatalf("a cut-off cleanup must stay pending with its hooks owed, pending = %+v", pending)
 	}
 	if runs := f.hookRuns(t); len(runs) != 0 {
-		t.Fatalf("a cut-off cleanup ran delete-after-engines: %v", runs)
+		t.Fatalf("a cut-off cleanup ran deleted: %v", runs)
 	}
 
 	f.releaseDropsAtOnce()
@@ -290,7 +290,7 @@ func TestEngineCleanupCutOffByShutdownResumesAtTheNextStart(t *testing.T) {
 		t.Fatalf("the restarted daemon must drop the namespaces again, drops = %d", n)
 	}
 	if runs := f.hookRuns(t); len(runs) != 1 {
-		t.Fatalf("delete-after-engines must run exactly once across the restart, ran in %v", runs)
+		t.Fatalf("deleted must run exactly once across the restart, ran in %v", runs)
 	}
 }
 
@@ -324,7 +324,7 @@ func TestInProcessTeardownCleansEnginesBeforeReturning(t *testing.T) {
 	}
 	f.assertPending(t, false)
 	if runs := f.hookRuns(t); len(runs) != 1 {
-		t.Fatalf("delete-after-engines must have run once, ran in %v", runs)
+		t.Fatalf("deleted must have run once, ran in %v", runs)
 	}
 }
 
@@ -334,7 +334,7 @@ func TestEngineCleanupStaysPendingUntilItsAfterHooksFinish(t *testing.T) {
 	st, repo, wt := newUnregisteredWorktreeWithConfig(t, fmt.Sprintf(`auto_fetch:
   enabled: false
 hooks:
-  delete-after-engines:
+  deleted:
     - run: 'touch %s; while [ ! -e %s ]; do sleep 0.05; done'
 `, started, release))
 	wtID := registerSetUpWorktree(t, st, repo, wt)
@@ -344,7 +344,7 @@ hooks:
 	}
 	waitForFile(t, started)
 	if pending, err := st.Store.TeardownPending(t.Context(), wtID); err != nil || !pending {
-		t.Fatalf("while delete-after-engines runs: pending = %v err = %v, want pending", pending, err)
+		t.Fatalf("while deleted runs: pending = %v err = %v, want pending", pending, err)
 	}
 
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
@@ -356,6 +356,6 @@ hooks:
 		t.Fatalf("engine cleanup did not finish: %v", held)
 	}
 	if pending, err := st.Store.TeardownPending(t.Context(), wtID); err != nil || pending {
-		t.Fatalf("after delete-after-engines: pending = %v err = %v, want none", pending, err)
+		t.Fatalf("after deleted: pending = %v err = %v, want none", pending, err)
 	}
 }

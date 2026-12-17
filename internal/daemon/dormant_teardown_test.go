@@ -34,9 +34,9 @@ stores:
     engine: mysql
     name: tm_{slug}
 hooks:
-  delete-before-engines:
+  delete:
     - run: 'touch %s'
-  delete-after-engines:
+  deleted:
     - run: 'touch %s'
 `, mysqlPort, hookMarker, hookMarker)
 }
@@ -114,7 +114,7 @@ stores:
     engine: elasticsearch
     name: '{slug}_'
 hooks:
-  delete-before-engines:
+  delete:
     - run: 'touch %s'
 `, server.URL, hookMarker)
 	st, repo, wt := newWatchWorktreeWithConfig(t, cfg)

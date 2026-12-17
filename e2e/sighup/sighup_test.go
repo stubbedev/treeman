@@ -102,7 +102,7 @@ stores:
     inputs:
       - { glob: "globA/*", label: a }
 hooks:
-  file-change:
+  change:
     - run: echo "$TREEMAN_WATCH_LABEL" >> /tmp/treeman-e2e-sighup-events
 `
 	if err := os.WriteFile(filepath.Join(mainRepo, ".treeman.yaml"),
@@ -153,7 +153,7 @@ stores:
     inputs:
       - { glob: "globB/*", label: b }
 hooks:
-  file-change:
+  change:
     - run: echo "$TREEMAN_WATCH_LABEL" >> /tmp/treeman-e2e-sighup-events
 `
 	if err := os.WriteFile(filepath.Join(mainRepo, ".treeman.yaml"),

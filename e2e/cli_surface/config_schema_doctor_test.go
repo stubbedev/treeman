@@ -59,7 +59,7 @@ func TestConfigValidate(t *testing.T) {
 		writeConfig(t, repo, minimalConfig+"hooks:\n  "+removedTrigger+": []\n")
 		e := newEnv(t)
 		res := e.run(t, repo, "config", "validate")
-		want := `.treeman.yaml:13: unknown key "` + removedTrigger + `" in hooks (renamed to hooks.create-before-engines)`
+		want := `.treeman.yaml:13: unknown key "` + removedTrigger + `" in hooks (replaced by setup: {<step>: ...}; run ` + "`treeman config migrate --write`" + ` to convert)`
 		if res.err == nil || !strings.Contains(res.stderr, want) {
 			t.Errorf("validate should fail with %q\nstdout:\n%s\nstderr:\n%s", want, res.stdout, res.stderr)
 		}

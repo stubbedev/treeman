@@ -82,14 +82,15 @@ stores:
     engine: mysql
     name: tm_lc_{slug}
 
+setup:
+  before:
+    run: "touch %s/01_before_engines"
 hooks:
-  create-before-engines:
-    - run: "touch %s/01_before_engines"
-  create-after-engines:
+  ready:
     - run: "touch %s/02_after_engines"
-  delete-before-engines:
+  delete:
     - run: "touch %s/03_before_delete"
-  delete-after-engines:
+  deleted:
     - run: "touch %s/04_after_delete"
 `, touchstones, touchstones, touchstones, touchstones)
 	if err := os.WriteFile(filepath.Join(repoRoot, ".treeman.yaml"),
@@ -265,9 +266,9 @@ connections:
 // again because the worktree is now set up.
 func TestDormantWorktreeIsSetUpOnFirstUse(t *testing.T) {
 	f := newDormantFixture(t, dormantStores+`
-hooks:
-  create-before-engines:
-    - run: "echo before >> setup-ran"
+setup:
+  deps:
+    run: "echo before >> setup-ran"
 `)
 	ctx, st, daemonState, repoRoot, wtPath, wtID, env := f.ctx, f.st, f.state, f.repoRoot, f.wtPath, f.wtID, f.env
 	git := f.git
@@ -288,7 +289,7 @@ hooks:
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(slices.DeleteFunc(runs, func(r store.HookRun) bool { return r.Phase != hooks.CreateBeforeEngines.String() }))
+		return len(slices.DeleteFunc(runs, func(r store.HookRun) bool { return r.Phase != hooks.Setup.String() }))
 	}
 	t.Cleanup(func() { _ = daemon.TeardownWorktree(ctx, daemonState, repoRoot, wtPath, true, env) })
 
@@ -337,9 +338,9 @@ func waitFor(t *testing.T, path string, timeout time.Duration) {
 func TestDormantWorktreeDeleteIsACheckoutRemoval(t *testing.T) {
 	f := newDormantFixture(t, dormantStores+`
 hooks:
-  delete-before-engines:
+  delete:
     - run: "touch ../../delete-hook-ran"
-  delete-after-engines:
+  deleted:
     - run: "touch ../../delete-hook-ran"
 `)
 	if err := daemon.FinalizeWorktree(f.ctx, f.state, f.repoRoot, f.wtPath, f.env, false); err != nil {

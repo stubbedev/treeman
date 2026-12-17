@@ -751,7 +751,7 @@ run a hook phase
 
 run a hook phase in a worktree using its repo's config
 
-Usage: `treeman hook run <create-before-engines|create-after-engines|delete-before-engines|delete-after-engines|checkout|reset-after-engines> [worktree]`
+Usage: `treeman hook run <setup|ready|checkout|delete|deleted|reset> [worktree]`
 
 The worktree is named as in [Naming a worktree](#naming-a-worktree).
 

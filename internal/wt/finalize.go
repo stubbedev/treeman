@@ -79,21 +79,21 @@ type localFinalize struct {
 }
 
 func (r *localFinalize) runTrigger(ctx context.Context, trigger hooks.Trigger) error {
-	actions := trigger.Actions(&r.cfg.Hooks)
-	if len(actions) == 0 {
+	entries := trigger.Entries(r.cfg)
+	if len(entries) == 0 {
 		return nil
 	}
 	hw, err := HookWorktree(ctx, r.st, r.cfg, r.repoRoot, r.wtPath, Identity{Slug: r.sl, WtID: r.wtID, IsMain: r.isMain})
 	if err != nil {
 		return fmt.Errorf("%s: %w", trigger, err)
 	}
-	out, runIDs, err := hooks.RunTrigger(ctx, r.st, r.repoID, r.wtID, trigger, actions, hw, r.env)
+	out, runIDs, err := hooks.RunTriggerEntries(ctx, r.st, r.repoID, r.wtID, trigger, entries, hw, r.env)
 	r.summary.Record(trigger, out, runIDs)
 	if err != nil {
 		return err
 	}
 	r.sink.Info("%s: %d action(s) complete (logs in %s/)",
-		trigger, len(actions), hooks.WorktreeLogDir(r.wtPath))
+		trigger, len(entries), hooks.WorktreeLogDir(r.wtPath))
 	return nil
 }
 
@@ -127,11 +127,11 @@ func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (setupFinis
 			return false, err
 		}
 	}
-	if err := r.runTrigger(ctx, hooks.CreateBeforeEngines); err != nil {
+	if err := r.runTrigger(ctx, hooks.Setup); err != nil {
 		return false, err
 	}
 	if skipPrepare || len(r.cfg.Stores) == 0 {
-		return true, r.runTrigger(ctx, hooks.CreateAfterEngines)
+		return true, r.runTrigger(ctx, hooks.Ready)
 	}
 	outs, err := prepare.Run(ctx, r.cfg, r.wtPath, r.sl, r.st, r.repoID, r.wtID, r.env)
 	for _, o := range outs {
@@ -139,10 +139,10 @@ func (r *localFinalize) steps(ctx context.Context, skipPrepare bool) (setupFinis
 			o.Engine, o.SourceDB, o.TemplateName, len(o.Clones))
 	}
 	if err != nil {
-		// Fail the run, as the daemon's finalize does: create-after-engines
-		// hooks assume ready databases, and exiting 0 here reported success
-		// over a stale or half-built database (#123).
+		// Fail the run, as the daemon's finalize does: ready hooks assume
+		// ready databases, and exiting 0 here reported success over a
+		// stale or half-built database (#123).
 		return true, fmt.Errorf("prepare: %w", err)
 	}
-	return true, r.runTrigger(ctx, hooks.CreateAfterEngines)
+	return true, r.runTrigger(ctx, hooks.Ready)
 }

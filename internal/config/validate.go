@@ -79,6 +79,12 @@ func (c *Config) Validate() error {
 		seenMain[spec.Main] = name
 	}
 
+	for _, name := range slices.Sorted(maps.Keys(c.Setup)) {
+		if !IDPattern.MatchString(name) {
+			errs = append(errs, fmt.Errorf("setup.%s: step name %q must match %s", name, name, IDPattern))
+		}
+	}
+
 	for _, path := range slices.Sorted(maps.Keys(c.Files)) {
 		errs = appendIfErr(errs, validateFileRule(path, c.Files[path], template.Scope{Refs: &refs}))
 	}
@@ -485,11 +491,10 @@ func (r ContainerRef) validate(path string) error {
 // validateS3 enforces the object-store constraints for an `engine: s3`
 // store, whose name renders the per-worktree bucket name. The object
 // store has no schema, so dump/migrate/seed are rejected (populate the
-// bucket from a `hooks.create-after-engines` action). `per: branch` IS
-// supported — each branch keeps its own durable bucket copied
-// server-side — but workers (fingerprint-cached snapshot fan-out) are
-// not.
-const s3PopulateHint = "populate the bucket from a `hooks.create-after-engines` action"
+// bucket from a `hooks.ready` action). `per: branch` IS supported —
+// each branch keeps its own durable bucket copied server-side — but
+// workers (fingerprint-cached snapshot fan-out) are not.
+const s3PopulateHint = "populate the bucket from a `hooks.ready` action"
 
 func (d StoreConfig) validateS3(path string) error {
 	if d.Dump != nil {

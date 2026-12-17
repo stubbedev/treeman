@@ -53,7 +53,7 @@ func Reflect() *jsonschema.Schema {
 	s := r.Reflect(&config.Config{})
 	injectEngineEnum(s)
 	injectNamedConnections(s)
-	injectIDKeys(s, "stores", "ports")
+	injectIDKeys(s, "stores", "ports", "setup")
 	injectKeyPattern(s, "services", config.ServiceIDPattern.String())
 	return s
 }

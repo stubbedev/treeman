@@ -18,7 +18,7 @@ func TestPrepareOfADormantWorktreeQueuesItsSetupOnTheDaemon(t *testing.T) {
 	t.Setenv("TREEMAN_CONFIG", "")
 	t.Setenv("TREEMAN_DB_PATH", filepath.Join(t.TempDir(), "t.db"))
 	repo := newTempRepo(t)
-	cfg := "auto_fetch:\n  enabled: false\nhooks:\n  create-after-engines:\n    - run: touch after-ran\n"
+	cfg := "auto_fetch:\n  enabled: false\nhooks:\n  ready:\n    - run: touch after-ran\n"
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}

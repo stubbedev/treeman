@@ -121,8 +121,7 @@ func (s *Store) PendingCreateRetries(ctx context.Context) ([]PendingCreateRetry,
 }
 
 // SetupFailure returns the worktree:create:error that left wtID's setup
-// (its create-before-engines step) unfinished, when no lifecycle op has
-// run since. It reads the newest lifecycle op only: a standalone
+// (its setup step) unfinished, when no lifecycle op has run since. It reads the newest lifecycle op only: a standalone
 // prepare run since then does not count as setup having succeeded.
 // Pending batched events are flushed first, so an op the caller just
 // opened is seen.

@@ -260,7 +260,7 @@ func (id *taskIdentity) hookTarget(task rpc.Task) hookTarget {
 // setUpDormant sets the task's worktree up when it never was and
 // reports whether it did. A dormant worktree has neither its
 // dependencies nor its databases, so a prepare or db reset alone would
-// run migrations without what the create-before-engines hooks install.
+// run migrations without what the setup hooks install.
 func setUpDormant(ctx context.Context, st *State, task rpc.Task) (bool, error) {
 	setUp, err := st.Store.WorktreeAtPathSetUp(ctx, task.RepoPath, task.WorktreePath)
 	if err != nil || setUp {
@@ -283,7 +283,7 @@ func runTaskPrepare(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	}
 	// Same post-hook contract as finalize: prepare mutated engine
 	// content, so hooks that react to fresh data (cache flushes) fire.
-	if err := runTriggerActions(ctx, st, hooks.CreateAfterEngines, &id.cfg.Hooks, id.hookTarget(task), task.InheritedEnv); err != nil {
+	if err := runTriggerActions(ctx, st, hooks.Ready, &id.cfg, id.hookTarget(task), task.InheritedEnv); err != nil {
 		return nil, err
 	}
 	return json.Marshal(cliout.Preparation{Outcomes: prepare.OutcomesJSON(outs)})
@@ -323,7 +323,7 @@ func runTaskDBReset(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 		return nil, err
 	}
 	// db_reset re-seeded content — post-hooks fire like any prepare.
-	if err := runTriggersActions(ctx, st, []hooks.Trigger{hooks.CreateAfterEngines, hooks.ResetAfterEngines},
+	if err := runTriggersActions(ctx, st, []hooks.Trigger{hooks.Ready, hooks.Reset},
 		id.hookTarget(task), task.InheritedEnv); err != nil {
 		return nil, err
 	}
@@ -359,7 +359,7 @@ func runTaskHookRun(ctx context.Context, st *State, task rpc.Task) (json.RawMess
 	if err != nil {
 		return nil, fmt.Errorf("run_plan hook_run: %w", err)
 	}
-	out, _, err := hooks.RunTrigger(ctx, st.Store, id.repoID, id.wtID, trigger, trigger.Actions(&id.cfg.Hooks), hw, task.InheritedEnv)
+	out, _, err := hooks.RunTriggerEntries(ctx, st.Store, id.repoID, id.wtID, trigger, trigger.Entries(&id.cfg), hw, task.InheritedEnv)
 	if err != nil {
 		return nil, err
 	}

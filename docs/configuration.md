@@ -17,7 +17,7 @@ config against the global-scoped one (`treeman schema install` /
 | Scope | Keys | Lives in |
 |-------|------|----------|
 | **global** | `daemon`, `snapshots`, `logs`, `status`, `notifications` | `~/.config/treeman/config.yaml` only |
-| **repo** | `stores`, `files`, `hooks`, `services`, `main_worktree`, `env_sources` | `.treeman.yaml` only |
+| **repo** | `stores`, `files`, `setup`, `hooks`, `services`, `main_worktree`, `env_sources` | `.treeman.yaml` only |
 | **both** | `connections`, `worktrees`, `auto_fetch`, `ports`, `frameworks`, `debounce_ms` | either (global = default, repo overrides) |
 
 For the full per-key reference + auto-generated examples see
@@ -90,27 +90,30 @@ stores:                                   # keyed by store id: [a-z][a-z0-9_]*
                                            # auto = one copy per CPU when the detected framework parallelizes per-worker;
                                            # copies are named {name}_test_{n} (myapp_testing_<slug>_test_1, …)
 
+setup:
+  # Setup steps run in PARALLEL after files are brought in and BEFORE
+  # engine prepare. `run:` takes a string (one command) or a list
+  # (commands run in sequence with `&&` — failure short-circuits).
+  composer:                             # engine DBs do not exist yet in setup
+    run:
+      - composer install --no-interaction --prefer-dist
+      - composer run-script post-autoload-dump
+  node:
+    run: yarn install --frozen-lockfile
+  frontend:                             # multi-command step with cwd
+    cwd: frontend
+    run:
+      - yarn install
+      - yarn build:dev
+
 hooks:
-  # Every entry under a trigger key is an action; actions in one
-  # list run in PARALLEL. `run:` itself takes a string (one step) or
-  # a list (steps chain sequentially with `&&` — failure short-circuits).
-  create-before-engines:                # fires after patches + bring-in, BEFORE engine prepare
-    # NB: engine DBs don't exist yet in this phase. Dependency installs
-    # belong here (so migrate finds vendor/), but anything that BOOTS the
-    # app and queries the DB will fail with "Unknown database" — move that
-    # to create-after-engines. A failure here leaves the worktree in
-    # `failed`; recover with `treeman worktree finalize`.
-    - run: "git pull --ff-only"
-  create-after-engines:                 # fires after engine prepare
-    - run: composer install --no-interaction --prefer-dist
-    - run: yarn install --frozen-lockfile
-    - cwd: frontend                        # multi-step action — cd + build chain sequentially
-      run:
-        - yarn install
-        - yarn build:dev
-  delete-before-engines:                # fires BEFORE engine drop + git remove
+  # Each event key holds a list of actions; actions in the same list run
+  # in PARALLEL. `run:` takes a string or a list chained with `&&`.
+  ready:                                # fires after engine prepare
+    - run: php artisan cache:clear
+  delete:                               # fires BEFORE engine drop + git remove
     - run: "echo dropping caches"
-  file-change:                          # filtered by `match:` against input labels
+  change:                               # filtered by `match:` against input labels
     - match: migrations                    # accepts string or list (e.g. [migrations, seeders])
       run: "echo migrations changed"
 
@@ -250,10 +253,9 @@ custom layouts.
 ### When setup runs
 
 A new worktree is **dormant** until its setup is asked for: it has its
-checkout, `files:` links and copies, ports and patches, but no hook has
-run and no engine holds anything for it. Setup is the
-`create-before-engines` hooks, prepare and the `create-after-engines`
-hooks. It runs for a dormant worktree when you ask for it
+checkout, `files:` links and copies, ports and patches, but no setup step
+has run and no engine holds anything for it. Setup is the `setup:` steps,
+prepare and the `hooks.ready` actions. It runs for a dormant worktree when you ask for it
 (`treeman worktree finalize`). Once a worktree has
 been set up, a branch switch re-runs setup as before; in a dormant
 worktree a branch switch only re-applies `files:`, ports and patches,
@@ -264,51 +266,58 @@ worktree runs no delete hook and connects to no engine.
 runs its setup right after it is created. The main worktree is always
 set up.
 
-## Hooks
+## Setup steps and hooks
 
-Each entry under a trigger key (e.g. `create-after-engines`) is
-one **action**. Actions in the same list run in **parallel**. The
-`run:` field inside one action is the action's step list — steps
-chain sequentially with `&&` so the first non-zero exit aborts the
-remaining steps of that action.
+The `setup:` map declares the worktree's dependency setup. Each key is a
+named step matching `^[a-z][a-z0-9_]*$`; steps run in **parallel**, and the
+commands inside one step run in **sequence**. A step has `run` (string or
+list), `cwd`, `continue_on_error` and the container keys below. Setup runs
+after `files:` bring-in + patches and **before the engine databases exist**;
+logs are named `setup-<step>.log` in `.treeman-hooks/`.
 
-Every action must be a mapping with at minimum a `run:` field
-(bare-string entries like `- "composer install"` were removed in
-2.x — wrap them as `- run: "composer install"`).
+Each key under `hooks:` is an event name, and its value is a list of
+**actions**. Actions in the same list run in **parallel**; the `run:` field
+inside one action is the action's command list — commands chain sequentially
+with `&&` so the first non-zero exit aborts the rest of that action. Every
+step and action must be a mapping with at minimum a `run:` field
+(bare-string entries like `"composer install"` were removed in 2.x).
 
 ```yaml
-hooks:
-  create-after-engines:
-    # single-step action — `run:` is a string
-    - run: "composer install"
+setup:
+  composer:
+    run: "composer install --no-interaction"
+  node:
+    run: [yarn install, yarn build]
+    cwd: frontend
 
-    # action that pins cwd (host-side) and runs ONE step
+hooks:
+  ready:
+    # single-command action — `run:` is a string
+    - run: "php artisan cache:clear"
+
+    # action that pins cwd (host-side) and runs ONE command
     - cwd: frontend
       run: "yarn build"
 
-    # multi-step action — steps chain with &&, abort on first failure
+    # multi-command action — commands chain with &&, abort on first failure
     - cwd: frontend
       run:
         - "yarn install"
         - "yarn build:dev"
 ```
 
-Available triggers: `create-before-engines`,
-`create-after-engines`, `delete-before-engines`,
-`delete-after-engines`, `checkout`, `reset-after-engines`,
-`file-change`. The `*-before-engines` variants run before treeman
-touches its managed engines, the `*-after-engines` variants after.
-Worktree creation is async-dispatched: the CLI returns a queued result,
-while the daemon waits for each hook phase before proceeding to the next
-lifecycle phase.
+Available events: `ready`, `checkout`, `delete`, `deleted`, `reset`,
+`change`. Setup runs before treeman touches its managed engines; `ready`
+runs after engine prepare. Worktree creation is async-dispatched: the CLI
+returns a queued result, while the daemon waits for each phase before
+proceeding to the next lifecycle phase.
 
-`delete-before-engines` runs in the checkout before it is removed.
-`delete-after-engines` runs after the checkout is gone, once the
-background engine cleanup has dropped the worktree's databases, so its
-actions run with the repo root as cwd and their logs go under
-`$XDG_STATE_HOME/treeman/lifecycle-logs/`, as for a worktree removed
-with plain `git worktree remove`. `TREEMAN_WORKTREE` and `TREEMAN_SLUG`
-still name the deleted worktree.
+`delete` runs in the checkout before it is removed. `deleted` runs after
+the checkout is gone, once the background engine cleanup has dropped the
+worktree's databases, so its actions run with the repo root as cwd and
+their logs go under `$XDG_STATE_HOME/treeman/lifecycle-logs/`, as for a
+worktree removed with plain `git worktree remove`. `TREEMAN_WORKTREE` and
+`TREEMAN_SLUG` still name the deleted worktree.
 
 ### Flushing caches after a branch switch or reset
 
@@ -320,52 +329,54 @@ Two triggers fire once the data under that name has changed:
 
 - `checkout` runs last in the finalize a branch switch re-runs: after
   engine prepare has finished the per-branch capture/restore and
-  after `create-after-engines`. Its actions see the new branch's
-  restored data. A switch made while a finalize is running fires it once
-  the queued re-run completes; a re-run that fails, or is deferred by a
-  merge or rebase in progress, does not fire it. A failing `checkout`
-  action is recorded and logged but does not fail the finalize.
-- `reset-after-engines` runs after `treeman db reset` (and the MCP
-  `db_reset` tool) has re-seeded every reset namespace, after
-  `create-after-engines`. Its runs are recorded under
-  `treeman logs hooks` like any other phase.
+  after `ready`. Its actions see the new branch's restored data. A switch
+  made while a finalize is running fires it once the queued re-run
+  completes; a re-run that fails, or is deferred by a merge or rebase in
+  progress, does not fire it. A failing `checkout` action is recorded and
+  logged but does not fail the finalize.
+- `reset` runs after `treeman db reset` (and the MCP `db_reset` tool) has
+  re-seeded every reset namespace, after `ready`. Its runs are recorded
+  under `treeman logs hooks` like any other phase.
 
 ```yaml
 hooks:
   checkout:
     - run: php artisan lada-cache:flush --no-interaction
-  reset-after-engines:
+  reset:
     - run: php artisan lada-cache:flush --no-interaction
 ```
 
-Both can also be run on demand with `treeman hook run checkout` /
-`treeman hook run reset-after-engines`.
+`setup` and the hook events can also be run on demand with
+`treeman hook run <event>` (for example `treeman hook run checkout` /
+`treeman hook run reset`).
 
 ### Optional hook failures
 
-Hooks are fatal at lifecycle barriers by default: a failed
-`create-before-engines` action prevents database preparation, and a failed
-`create-after-engines` action fails finalize. Set **`continue_on_error: true`**
-on an independent action to allow its non-zero command exit without
-aborting subsequent phases:
+Hooks are fatal at lifecycle barriers by default: a failed `setup` step
+prevents database preparation, and a failed `ready` action fails finalize.
+Set **`continue_on_error: true`** on an independent step or action to
+allow its non-zero command exit without aborting subsequent phases:
 
 ```yaml
+setup:
+  composer:
+    run: "composer install --no-interaction --no-scripts"
+  frontend:
+    cwd: frontend
+    run: "npm ci"
+    continue_on_error: true
 hooks:
-  create-before-engines:
-    - run: "composer install --no-interaction --no-scripts"
-    - cwd: frontend
-      run: "npm ci"
-      continue_on_error: true
-  create-after-engines:
+  ready:
     - run: "composer install --no-interaction"
 ```
 
 Here an invalid frontend lockfile still fails `npm ci`, but databases are
-prepared and after-engines hooks run if the required Composer install
+prepared and `ready` actions run if the required Composer install
 succeeds. Keep prerequisites for database migrations fatal. The setting
-applies to the whole action, not individual steps. Steps still short-circuit
-on failure, sibling actions still run in parallel, and the daemon still
-**waits** for completion: this is non-fatal, not fire-and-forget execution.
+applies to the whole step or action, not individual commands. Commands still
+short-circuit on failure, sibling steps/actions still run in parallel, and
+the daemon still **waits** for completion: this is non-fatal, not
+fire-and-forget execution.
 Omitting the field or setting it to `false` preserves fail-fast behavior.
 Rendering/container-resolution errors, process launch errors, and lifecycle
 cancellation are not suppressed.
@@ -380,14 +391,14 @@ A successful retry with `treeman worktree finalize` clears the current warning
 state without erasing historical failures. Standalone hook runs continue to
 report actual exit codes, including opted-in failures.
 
-### The `create-before-engines` contract
+### The `setup:` contract
 
-`create-before-engines` runs after `files:` bring-in + patches but **before the
-engine databases exist**. Dependency installs belong there so `migrate`
-finds `vendor/` — but a package manager whose post-install script boots
-the framework (Laravel's `post-autoload-dump` → `artisan
-package:discover` / `vendor:publish`, an npm `postinstall` that calls the
-framework CLI) connects to a database that is not there yet and dies with
+`setup:` runs after `files:` bring-in + patches but **before the engine
+databases exist**. Dependency installs belong there so `migrate` finds
+`vendor/` — but a package manager whose post-install script boots the
+framework (Laravel's `post-autoload-dump` → `artisan package:discover` /
+`vendor:publish`, an npm `postinstall` that calls the framework CLI)
+connects to a database that is not there yet and dies with
 `SQLSTATE[HY000] [1049] Unknown database`.
 
 It fails *intermittently*: only the boots that happen to touch the DB
@@ -401,10 +412,11 @@ Two working recipes for a Laravel repo. Pick one:
 ```yaml
 # A — split it: resolve deps early (so migrate sees vendor/), run the
 #     boot scripts once the databases exist.
+setup:
+  composer:
+    run: "composer install --no-interaction --no-scripts"
 hooks:
-  create-before-engines:
-    - run: "composer install --no-interaction --no-scripts"
-  create-after-engines:
+  ready:
     - run: "composer install --no-interaction"      # scripts armed, DB exists
     - run: "yarn install --frozen-lockfile"
 ```
@@ -413,7 +425,7 @@ hooks:
 # B — move it: the whole install after engines. Simpler; only valid when
 #     nothing in the migrate/seed step needs vendor/ before it runs.
 hooks:
-  create-after-engines:
+  ready:
     - run: "composer install --no-interaction"
     - run: "yarn install --frozen-lockfile"
 ```
@@ -428,21 +440,25 @@ and `stores.<id>.seed.env` (the framework-runner step), not on
 hook actions. Use the inherited shell environment + `cwd:` to
 control hook subprocesses.
 
-### Running hooks inside a container
+### Running steps and hooks inside a container
 
-Hook entries accept a `container:` (or `compose_service:`) directive
-that wraps every step in `<engine> exec` so the command runs inside
-the named container rather than on the host. Useful for
+Setup steps and hook actions accept a `container:` (or `compose_service:`)
+directive that wraps every command in `<engine> exec` so the command runs
+inside the named container rather than on the host. Useful for
 `composer install`, `npm ci`, `php artisan migrate`,
 `bundle install`, … that depend on the dev container's toolchain.
 
 ```yaml
+setup:
+  composer:
+    run: "composer install"
+    container: myapp-php
 hooks:
-  create-after-engines:
-    # Single-step action, in a named container.
+  ready:
+    # Single-command action, in a named container.
     - { run: "composer install", container: myapp-php }
 
-    # Multi-step action, in a compose service.
+    # Multi-command action, in a compose service.
     - compose_service: app
       compose_project: myapp
       run:
@@ -450,10 +466,10 @@ hooks:
         - "php artisan migrate"
 ```
 
-An action takes the same container keys as a connection block
+A step or action takes the same container keys as a connection block
 (`container`, `compose_service`, `compose_project`, `container_engine`,
 `container_network`; see [Connecting to DBs in a container](#connecting-to-dbs-in-a-container)),
-so a container resolves identically for hooks and engines.
+so a container resolves identically for setup, hooks and engines.
 
 `action.cwd` becomes `-w <cwd>` on the `exec` call (interpreted
 inside the container's filesystem). Leave unset to use the
@@ -481,9 +497,9 @@ can take longer; the error then says that the load timed out, after how long,
 and what the limit was. The nix daemon keeps building after the timeout, so
 treemand re-runs a create that failed this way on its own, up to three times
 (after 30 seconds, 2 minutes and 8 minutes). Until a create's
-`create-before-engines` step has succeeded, prepare refuses to run against the
-worktree (`treeman prepare`, `db reset`, the MCP prepare tools, watch
-re-prepares): its migrate steps would run without what setup installs.
+setup step has succeeded, prepare refuses to run against the worktree
+(`treeman prepare`, `db reset`, the MCP prepare tools, watch re-prepares):
+its migrate steps would run without what setup installs.
 
 Hooks additionally get four scoping variables treeman sets unconditionally:
 
@@ -494,13 +510,13 @@ Hooks additionally get four scoping variables treeman sets unconditionally:
 | `TREEMAN_SLUG`     | The slug used to name resources for this run (e.g. `kon_1234_1a2b3c4d`, `main_develop_5e6f7a8b`). |
 | `TREEMAN_IS_MAIN`  | `"1"` when the firing worktree is the repo root with main-wt enabled, else `"0"`. Branch on this to skip dev-only setup on linked worktrees, or vice versa. |
 
-`file-change` hooks additionally receive `TREEMAN_WATCH_PATH`,
+`change` hooks additionally receive `TREEMAN_WATCH_PATH`,
 `TREEMAN_WATCH_LABEL`, `TREEMAN_WATCH_ENGINE`, `TREEMAN_WATCH_DB_NAME`
 so the script can branch on the trigger details.
 
 ```yaml
 hooks:
-  create-after-engines:
+  ready:
     - run: |
         if [ "$TREEMAN_IS_MAIN" = "1" ]; then
           composer install --no-dev
@@ -520,9 +536,9 @@ checkout doesn't get its own per-branch databases.
 enabled, flipping a branch at the repo root produces per-branch
 databases keyed by `main_<branch>_<tag>`, where the tag is a hash of
 the exact branch name (instead of every non-ticket
-branch collapsing to one path-hash slug), and the checkout /
-file-change / create-* hooks fire against the repo root the
-same way they do for linked worktrees.
+branch collapsing to one path-hash slug), and the checkout / change /
+setup / ready hooks fire against the repo root the same way they do for
+linked worktrees.
 
 ```yaml
 main_worktree:
@@ -556,7 +572,7 @@ ports:
 
 Flip on with `treeman main enable` — this patches `.treeman.yaml`,
 asks the daemon to reload, then dispatches a finalize against the
-repo root so `create-*` hooks run immediately. Reverse with
+repo root so setup and ready hooks run immediately. Reverse with
 `treeman main disable` (config flag flips, watcher stops, databases
 remain). Add `--purge` to drop every per-branch DB the
 `main_<branch>` slug owns across all local branches.

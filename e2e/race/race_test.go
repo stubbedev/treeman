@@ -115,11 +115,12 @@ func TestDeleteDuringFinalize(t *testing.T) {
 worktrees:
   root: .worktrees
   setup: on-create
-hooks:
-  create-before-engines:
-    - run: sleep 2
-    - run: sleep 2
-    - run: sleep 2
+setup:
+  deps:
+    run:
+      - sleep 2
+      - sleep 2
+      - sleep 2
 connections:
   mysql:
     host: 127.0.0.1

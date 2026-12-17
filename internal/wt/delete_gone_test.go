@@ -25,7 +25,7 @@ func TestInlineDeleteOfWorktreeWhoseDirectoryIsGone(t *testing.T) {
 	gitRunT(t, "", "init", "-q", "-b", "main", repo)
 	gitRunT(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
 	marker := filepath.Join(t.TempDir(), "hook-slug")
-	cfg := "hooks:\n  delete-before-engines:\n    - run: 'printf %s \"$TREEMAN_SLUG\" > " + marker + "'\n"
+	cfg := "hooks:\n  delete:\n    - run: 'printf %s \"$TREEMAN_SLUG\" > " + marker + "'\n"
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestInlineDeleteOfWorktreeWhoseDirectoryIsGone(t *testing.T) {
 	}
 	got, err := os.ReadFile(marker)
 	if err != nil {
-		t.Fatalf("delete-before-engines hook did not run: %v", err)
+		t.Fatalf("delete hook did not run: %v", err)
 	}
 	if strings.TrimSpace(string(got)) != registered {
 		t.Errorf("hook saw TREEMAN_SLUG=%q, want the registry slug %q", got, registered)

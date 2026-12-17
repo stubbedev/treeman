@@ -201,15 +201,15 @@ type worktreeScope struct {
 
 // runTrigger runs trigger's actions for the scope's worktree.
 func (sc *worktreeScope) runTrigger(ctx context.Context, trigger hooks.Trigger, env map[string]string) (hooks.RunOutcome, error) {
-	actions := trigger.Actions(&sc.cfg.Hooks)
-	if len(actions) == 0 {
+	entries := trigger.Entries(&sc.cfg)
+	if len(entries) == 0 {
 		return hooks.RunOutcome{}, nil
 	}
 	hw, err := wtpkg.HookWorktree(ctx, sc.st, &sc.cfg, sc.repoRoot, sc.wt, sc.id)
 	if err != nil {
 		return hooks.RunOutcome{}, fmt.Errorf("%s: %w", trigger, err)
 	}
-	out, _, err := hooks.RunTrigger(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, actions, hw, env)
+	out, _, err := hooks.RunTriggerEntries(ctx, sc.st, sc.repoID, sc.id.WtID, trigger, entries, hw, env)
 	return out, err
 }
 
@@ -261,7 +261,7 @@ type engineRun struct {
 // queueSetupIfDormant hands a dormant worktree's setup to the daemon
 // and reports whether it did. A dormant worktree has neither its
 // dependencies nor its databases, so a bare prepare would run
-// migrations without what the create-before-engines hooks install; the
+// migrations without what the setup hooks install; the
 // daemon's finalize runs those hooks first, and keeps the worktree's
 // lifecycle state in one place.
 func queueSetupIfDormant(ctx context.Context, sc *worktreeScope) (bool, error) {
@@ -288,7 +288,7 @@ func runPrepare(ctx context.Context, worktree, repoOverride string) (engineRun, 
 	if err != nil {
 		return engineRun{Outcomes: outs}, err
 	}
-	if err := runPostEngineHooks(ctx, sc, hooks.CreateAfterEngines); err != nil {
+	if err := runPostEngineHooks(ctx, sc, hooks.Ready); err != nil {
 		return engineRun{Outcomes: outs}, err
 	}
 	return engineRun{Outcomes: outs}, nil
@@ -313,8 +313,8 @@ func runPostEngineHooks(ctx context.Context, sc *worktreeScope, triggers ...hook
 // task: drops every branch_scoped database's active
 // namespace + current durable copy, then re-runs prepare so each is
 // re-seeded from the live base branch — both under the worktree's
-// prepare lock (prepare.ResetAndReseed) — then fires create-after-engines
-// and reset-after-engines. engineFilter (lowercased) restricts the reset
+// prepare lock (prepare.ResetAndReseed) — then fires ready
+// and reset. engineFilter (lowercased) restricts the reset
 // to one engine family when non-empty. Returns only the branch_scoped
 // outcomes the reset actually re-seeded.
 func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string) (engineRun, error) {
@@ -331,7 +331,7 @@ func runDbReset(ctx context.Context, worktree, repoOverride, engineFilter string
 	if err != nil {
 		return engineRun{Outcomes: outs}, err
 	}
-	if err := runPostEngineHooks(ctx, sc, hooks.CreateAfterEngines, hooks.ResetAfterEngines); err != nil {
+	if err := runPostEngineHooks(ctx, sc, hooks.Ready, hooks.Reset); err != nil {
 		return engineRun{Outcomes: outs}, err
 	}
 	return engineRun{Outcomes: outs}, nil

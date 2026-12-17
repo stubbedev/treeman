@@ -217,7 +217,7 @@ stores:
     engine: mysql
     name: tm_{slug}
 hooks:
-  delete-before-engines:
+  delete:
     - run: 'touch %s/"$TREEMAN_SLUG"'
 `, testsock.ClosedLoopbackPort(t), markers)
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {
@@ -294,9 +294,9 @@ stores:
     engine: mysql
     name: tm_{slug}
 hooks:
-  delete-before-engines:
+  delete:
     - run: 'if [ -d "$TREEMAN_WORKTREE" ]; then echo before:checkout >> %[2]s; else echo before:gone >> %[2]s; fi'
-  delete-after-engines:
+  deleted:
     - run: 'if [ -d "$TREEMAN_WORKTREE" ]; then echo after:checkout >> %[2]s; else echo after:gone >> %[2]s; fi; echo "after:$(pwd)" >> %[2]s'
 `, testsock.ClosedLoopbackPort(t), hookLog)
 	if err := os.WriteFile(filepath.Join(repo, ".treeman.yaml"), []byte(cfg), 0o644); err != nil {

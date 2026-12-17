@@ -17,9 +17,21 @@ func RunTrigger(
 	wt Worktree,
 	inheritedEnv map[string]string,
 ) (RunOutcome, []int64, error) {
-	return runRecorded(ctx, hookRecord{st: st, repoID: repoID, wtID: wtID}, trigger, len(actions),
+	return RunTriggerEntries(ctx, st, repoID, wtID, trigger, namedEntries(actions), wt, inheritedEnv)
+}
+
+func RunTriggerEntries(
+	ctx context.Context,
+	st *store.Store,
+	repoID, wtID int64,
+	trigger Trigger,
+	entries []Entry,
+	wt Worktree,
+	inheritedEnv map[string]string,
+) (RunOutcome, []int64, error) {
+	return runRecorded(ctx, hookRecord{st: st, repoID: repoID, wtID: wtID}, trigger, len(entries),
 		func(ctx context.Context) (RunOutcome, error) {
-			return RunHooks(ctx, trigger, actions, wt, inheritedEnv, true)
+			return RunHooksEntries(ctx, trigger, entries, wt, inheritedEnv, true)
 		})
 }
 
@@ -33,9 +45,22 @@ func RunOrphanTrigger(
 	logDir string,
 	inheritedEnv map[string]string,
 ) (RunOutcome, []int64, error) {
-	return runRecorded(ctx, hookRecord{st: st, repoID: repoID, wtID: wtID}, trigger, len(actions),
+	return RunOrphanTriggerEntries(ctx, st, repoID, wtID, trigger, namedEntries(actions), wt, logDir, inheritedEnv)
+}
+
+func RunOrphanTriggerEntries(
+	ctx context.Context,
+	st *store.Store,
+	repoID, wtID int64,
+	trigger Trigger,
+	entries []Entry,
+	wt Worktree,
+	logDir string,
+	inheritedEnv map[string]string,
+) (RunOutcome, []int64, error) {
+	return runRecorded(ctx, hookRecord{st: st, repoID: repoID, wtID: wtID}, trigger, len(entries),
 		func(ctx context.Context) (RunOutcome, error) {
-			return RunHooksOrphan(ctx, trigger, actions, wt, logDir, inheritedEnv, true)
+			return RunHooksOrphanEntries(ctx, trigger, entries, wt, logDir, inheritedEnv, true)
 		})
 }
 

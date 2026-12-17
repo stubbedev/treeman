@@ -185,7 +185,7 @@ func recoverBranchScoped(
 	// and for the main worktree the active bucket IS the developer's live
 	// overlay bucket. Dropping it on an unrelated failure — a wedged
 	// prepare the watchdog cancels, a daemon restart, a
-	// create-after-engines hook exit — is silent data loss (#22). A
+	// ready hook exit — is silent data loss (#22). A
 	// partially copied bucket from an interrupted branch swap is the
 	// lesser evil, and `treeman db reset --engine s3` still re-seeds it
 	// when the user explicitly asks for that.

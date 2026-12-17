@@ -23,7 +23,7 @@ treeman worktree delete PROJ-123   # hooks + drop databases + remove
   lockfiles: new worktrees are cloned, not re-migrated.
 - One database clone per parallel test worker (paratest, pytest-xdist,
   jest, vitest, cargo-nextest, …).
-- Create, delete, checkout and file-change hooks; a file watcher and
+- Setup steps and ready, delete, checkout and change hooks; a file watcher and
   auto-fetch that keep worktrees current.
 - Git helpers with a built-in picker, an MCP server for AI agents, and a
   daemon-less mode for CI.

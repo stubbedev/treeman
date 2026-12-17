@@ -167,8 +167,8 @@ func pathsEqual(a, b string) bool {
 // dispatching to the daemon. Used by the explicit `--detached` mode
 // and as the automatic fallback when the daemon is unreachable. With
 // no daemon to hand the engine cleanup to, it runs it synchronously,
-// in the daemon's order: delete-before-engines hooks, checkout removal,
-// engine drops, delete-after-engines hooks from the repo root. The
+// in the daemon's order: delete hooks, checkout removal, engine drops,
+// deleted hooks from the repo root. The
 // cleanup is recorded as pending with the row's deletion, so one this
 // process does not finish is the daemon's to retry.
 func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, env map[string]string, sink Sink) (err error) {
@@ -201,8 +201,8 @@ func inlineTeardown(ctx context.Context, repoRoot, wtPath string, force bool, en
 		return fmt.Errorf("teardown of %s: %w", wtPath, err)
 	}
 	if setUp {
-		if err := runDeleteBeforeEngines(ctx, st, &cfg, target); err != nil {
-			sink.Warn("%s hooks failed for %s (teardown continues): %v", hooks.DeleteBeforeEngines, wtPath, err)
+		if err := runDeleteHooks(ctx, st, &cfg, target); err != nil {
+			sink.Warn("%s hooks failed for %s (teardown continues): %v", hooks.Delete, wtPath, err)
 		}
 	}
 	if err := removeCheckout(ctx, cfg, repoRoot, wtPath, force); err != nil {
@@ -265,13 +265,13 @@ func removeCheckout(ctx context.Context, cfg config.Config, repoRoot, wtPath str
 	return nil
 }
 
-// runDeleteBeforeEngines runs t's delete-before-engines hooks in its
-// checkout, or from the repo root when the checkout is already gone.
-func runDeleteBeforeEngines(ctx context.Context, st *store.Store, cfg *config.Config, t enginecleanup.Target) error {
+// runDeleteHooks runs t's delete hooks in its checkout, or from the
+// repo root when the checkout is already gone.
+func runDeleteHooks(ctx context.Context, st *store.Store, cfg *config.Config, t enginecleanup.Target) error {
 	if _, err := os.Stat(t.WtPath); errors.Is(err, fs.ErrNotExist) {
-		return enginecleanup.RunOrphanHooks(ctx, st, cfg, hooks.DeleteBeforeEngines, t)
+		return enginecleanup.RunOrphanHooks(ctx, st, cfg, hooks.Delete, t)
 	}
-	return enginecleanup.RunHooks(ctx, st, cfg, hooks.DeleteBeforeEngines, t)
+	return enginecleanup.RunHooks(ctx, st, cfg, hooks.Delete, t)
 }
 
 // registeredTarget is the teardown target of a worktree whose directory

@@ -493,7 +493,7 @@ func (o orphanTeardown) writeStart(ctx context.Context, st *State, message strin
 	_ = st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeReapStart, message, o.repoID, o.row.ID, "", 0, nil)
 }
 
-// teardownSetUpOrphan runs the delete-before-engines hooks from the
+// teardownSetUpOrphan runs the delete hooks from the
 // repo root (the tree is gone), forgets the worktree and leaves its
 // engines to a background cleanup under a lifecycle slot.
 func teardownSetUpOrphan(ctx context.Context, st *State, o orphanTeardown) error {
@@ -503,8 +503,8 @@ func teardownSetUpOrphan(ctx context.Context, st *State, o orphanTeardown) error
 		return fmt.Errorf("load config for the orphan teardown of %s: %w", o.wtPath, err)
 	}
 	target := o.cleanupTarget()
-	if err := enginecleanup.RunOrphanHooks(ctx, st.Store, &cfg, hooks.DeleteBeforeEngines, target); err != nil {
-		slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", hooks.DeleteBeforeEngines, "wt", o.wtPath, "err", err)
+	if err := enginecleanup.RunOrphanHooks(ctx, st.Store, &cfg, hooks.Delete, target); err != nil {
+		slog.Warn("lifecycle teardown: hooks failed; teardown continues", "trigger", hooks.Delete, "wt", o.wtPath, "err", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err

@@ -32,14 +32,14 @@ func lifecycleEvents(t *testing.T, st *State, wtID int64, types ...string) []sto
 	return evs
 }
 
-// blockOnceHookConfig is a config whose delete-before-engines hook
+// blockOnceHookConfig is a config whose delete hook
 // blocks the first time it runs, after creating started, and returns at
 // once on every later run.
 func blockOnceHookConfig(t *testing.T) (cfg, started string) {
 	t.Helper()
 	started = filepath.Join(t.TempDir(), "hook-started")
 	cfg = fmt.Sprintf(
-		"auto_fetch:\n  enabled: false\nhooks:\n  delete-before-engines:\n    - run: 'if [ ! -e %[1]s ]; then touch %[1]s; sleep 300; fi'\n",
+		"auto_fetch:\n  enabled: false\nhooks:\n  delete:\n    - run: 'if [ ! -e %[1]s ]; then touch %[1]s; sleep 300; fi'\n",
 		started,
 	)
 	return cfg, started

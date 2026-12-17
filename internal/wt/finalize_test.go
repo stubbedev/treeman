@@ -89,7 +89,7 @@ func (f finalizeFixture) finalize(ctx context.Context, cfg *config.Config, skipP
 
 // TestRunLocalFinalizeFailsOnPrepareError: a database that fails to
 // prepare must fail `finalize --local` (non-zero exit) and skip the
-// create-after-engines hooks, instead of reporting success over a stale
+// ready hooks, instead of reporting success over a stale
 // database (#123).
 func TestRunLocalFinalizeFailsOnPrepareError(t *testing.T) {
 	f := newFinalizeFixture(t)
@@ -98,14 +98,14 @@ func TestRunLocalFinalizeFailsOnPrepareError(t *testing.T) {
 		Stores: map[string]config.StoreConfig{
 			"sqlite": {Engine: "sqlite", Name: "data/fail_{slug}.db", Migrate: &config.Step{Run: "exit 1"}},
 		},
-		Hooks: config.HooksConfig{OnCreateAfterEngines: []config.Action{{Run: []string{"touch " + after}}}},
+		Hooks: config.HooksConfig{OnReady: []config.Action{{Run: []string{"touch " + after}}}},
 	}
 	err := f.run(context.Background(), cfg, nil)
 	if err == nil || !strings.HasPrefix(err.Error(), "prepare: ") {
 		t.Fatalf("err = %v, want the prepare failure", err)
 	}
 	if _, serr := os.Stat(after); serr == nil {
-		t.Fatal("create-after-engines ran after a failed prepare")
+		t.Fatal("ready ran after a failed prepare")
 	}
 }
 
@@ -232,7 +232,7 @@ func TestRunLocalFinalizeWaitsForRunningFinalize(t *testing.T) {
 	}
 }
 
-func TestRunLocalFinalizeFailsOnBeforeEnginesHook(t *testing.T) {
+func TestRunLocalFinalizeFailsOnSetupStep(t *testing.T) {
 	f := newFinalizeFixture(t)
 	migrated := filepath.Join(f.wt, "migrated")
 	dbFile := filepath.Join(f.wt, "data", "ok_wtslug.db")
@@ -240,23 +240,25 @@ func TestRunLocalFinalizeFailsOnBeforeEnginesHook(t *testing.T) {
 		Stores: map[string]config.StoreConfig{
 			"sqlite": {Engine: "sqlite", Name: "data/ok_{slug}.db", Migrate: &config.Step{Run: "touch " + dbFile + " " + migrated}},
 		},
-		Hooks: config.HooksConfig{OnCreateBeforeEngines: []config.Action{{Run: []string{"exit 3"}}}},
+		Setup: map[string]config.SetupStep{
+			"deps": {Action: config.Action{Run: []string{"exit 3"}}},
+		},
 	}
 	err := f.run(context.Background(), cfg, nil)
-	if err == nil || !strings.Contains(err.Error(), hooks.CreateBeforeEngines.String()) {
-		t.Fatalf("err = %v, want the create-before-engines hook failure", err)
+	if err == nil || !strings.Contains(err.Error(), hooks.Setup.String()) {
+		t.Fatalf("err = %v, want the setup hook failure", err)
 	}
 	if _, serr := os.Stat(migrated); serr == nil {
-		t.Fatal("prepare ran after a failed create-before-engines hook")
+		t.Fatal("prepare ran after a failed setup hook")
 	}
 	last := f.latestStateEvent(t)
-	if last.EventType != store.EvtWorktreeCreateError || last.Phase != store.PhaseBeforeEngines {
-		t.Fatalf("latest state event = %+v, want %s in phase %s", last, store.EvtWorktreeCreateError, store.PhaseBeforeEngines)
+	if last.EventType != store.EvtWorktreeCreateError || last.Phase != store.PhaseSetup {
+		t.Fatalf("latest state event = %+v, want %s in phase %s", last, store.EvtWorktreeCreateError, store.PhaseSetup)
 	}
 }
 
 func TestRunLocalFinalizeRecordsAfterEnginesFailureWithoutPrepare(t *testing.T) {
-	failing := config.HooksConfig{OnCreateAfterEngines: []config.Action{{Run: []string{"exit 4"}}}}
+	failing := config.HooksConfig{OnReady: []config.Action{{Run: []string{"exit 4"}}}}
 	cases := []struct {
 		name string
 		run  func(finalizeFixture, *config.Config) error
@@ -282,8 +284,8 @@ func TestRunLocalFinalizeRecordsAfterEnginesFailureWithoutPrepare(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFinalizeFixture(t)
 			err := tc.run(f, tc.cfg)
-			if err == nil || !strings.Contains(err.Error(), hooks.CreateAfterEngines.String()) {
-				t.Fatalf("err = %v, want the create-after-engines hook failure", err)
+			if err == nil || !strings.Contains(err.Error(), hooks.Ready.String()) {
+				t.Fatalf("err = %v, want the ready hook failure", err)
 			}
 			last := f.latestStateEvent(t)
 			if last.EventType != store.EvtWorktreeCreateError || last.Phase != store.FinalizeEngines.EventPhase() {
@@ -305,7 +307,7 @@ func TestRunLocalFinalizeWarnsOnContinueOnErrorHook(t *testing.T) {
 	f := newFinalizeFixture(t)
 	const failing = "echo optional-step-broke >&2; exit 5"
 	cfg := &config.Config{
-		Hooks: config.HooksConfig{OnCreateBeforeEngines: []config.Action{{Run: []string{failing}, ContinueOnError: true}}},
+		Hooks: config.HooksConfig{OnReady: []config.Action{{Run: []string{failing}, ContinueOnError: true}}},
 	}
 	if err := f.run(context.Background(), cfg, nil); err != nil {
 		t.Fatalf("a continue_on_error hook failure must not fail the run: %v", err)

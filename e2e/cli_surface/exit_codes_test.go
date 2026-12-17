@@ -18,14 +18,14 @@ import (
 // timeout the tests pass, then leaves a marker behind.
 const slowSetupConfig = `worktrees:
   root: .worktrees
-hooks:
-  create-before-engines:
-    - run: "sleep 4 && touch slow-setup-done"
+setup:
+  slow:
+    run: "sleep 4 && touch slow-setup-done"
 `
 
 // failingHookConfig makes every prepare fail in its hook.
 const failingHookConfig = `hooks:
-  create-after-engines:
+  ready:
     - run: "exit 17"
 `
 

@@ -96,13 +96,19 @@ type Config struct {
 	// stores does so in StoreIDs order.
 	Stores map[string]StoreConfig `yaml:"stores,omitempty" scope:"repo"`
 
+	// Setup is the worktree's dependency setup, keyed by step name
+	// (matching `^[a-z][a-z0-9_]*$`). Steps run in parallel after the
+	// worktree's files are brought in and before engine prepare; the
+	// commands inside one step run in sequence. A step has `run`
+	// (string or list), `cwd`, `continue_on_error` and the container
+	// keys of Action.
+	Setup map[string]SetupStep `yaml:"setup,omitempty" scope:"repo"`
+
 	// Lifecycle hooks fired around worktree create/delete/checkout,
 	// after `treeman db reset`, and on watched-file changes. A flat
-	// block of trigger-keyed action lists (create-before-engines,
-	// create-after-engines, delete-before-engines,
-	// delete-after-engines, checkout, reset-after-engines,
-	// file-change); see HooksConfig. Dispatched non-blocking via the
-	// daemon; when the daemon is unreachable they run inline
+	// block of event-keyed action lists (ready, checkout, delete,
+	// deleted, reset, change); see HooksConfig. Dispatched non-blocking
+	// via the daemon; when the daemon is unreachable they run inline
 	// (blocking) in the CLI.
 	Hooks HooksConfig `yaml:"hooks,omitempty" scope:"repo"`
 
@@ -1258,10 +1264,10 @@ type WorktreesConfig struct {
 	// `../foo-worktrees` for the sibling-dir convention.
 	Root string `yaml:"root,omitempty"`
 
-	// When a new worktree runs its setup (create-before-engines hooks,
-	// engine prepare, create-after-engines hooks). `on-use` (the
-	// default) leaves a new worktree dormant, with only its checkout,
-	// files, ports and patches, until its setup is asked for.
+	// When a new worktree runs its setup (setup steps, engine prepare,
+	// ready hooks). `on-use` (the default) leaves a new worktree
+	// dormant, with only its checkout, files, ports and patches, until
+	// its setup is asked for.
 	// `on-create` runs setup as soon as the worktree is created.
 	Setup SetupMode `yaml:"setup,omitempty" jsonschema:"enum=on-use,enum=on-create,default=on-use"`
 }
@@ -1458,90 +1464,74 @@ func (FileRule) JSONSchema() *jsonschema.Schema {
 	}
 }
 
-// HooksConfig — `hooks:` block. A flat set of trigger-keyed action
+// HooksConfig — `hooks:` block. A flat set of event-keyed action
 // lists. Each key's value is a list of Actions that fire when that
-// trigger happens. Actions in the same list run in parallel; the
-// trigger key itself encodes BOTH the lifecycle phase AND the timing
-// point, so there's no separate `when:` field anywhere.
+// event happens. Actions in the same list run in parallel; the key
+// itself names the event, so there's no separate `when:` field
+// anywhere.
 //
-// Triggers (all optional — omit any you don't need):
+// Events (all optional — omit any you don't need):
 //
-//   - create-before-engines — during `worktree create`, after patches +
-//     bring-in (copies/links), BEFORE engine prepare. Standard
-//     home of dependency installs (composer/yarn/pip) so migrate
-//     can find vendor/. The engine databases do NOT exist yet in
-//     this phase, so a hook that BOOTS THE APP and queries the DB
-//     (e.g. a Laravel `composer install` whose post-autoload-dump
-//     runs a framework command) fails with "Unknown database". Keep
-//     DB-touching work in create-after-engines.
-//   - create-after-engines — during `worktree create`, after engine
-//     prepare. Use when actions need a populated database
-//     (cache warming, seed verification).
-//   - delete-before-engines — during `worktree delete`, in the
-//     checkout, before it is removed and before any DB drop.
-//     Graceful shutdown: drain queues, docker compose stop.
-//   - delete-after-engines — after `worktree delete` has removed the
-//     checkout, once the background engine cleanup has dropped the
-//     DBs. The checkout is gone, so actions run with the repo root
-//     as cwd; TREEMAN_WORKTREE and TREEMAN_SLUG still name the
-//     deleted worktree. External notifications (Slack, CDN purge)
-//     that should announce only once the data is gone.
-//     Both delete triggers undo setup, so the delete of a dormant
-//     worktree (never set up) runs neither.
-//   - checkout — fires when the HEAD watcher sees a branch
-//     switch inside an existing worktree, as the last step of the
-//     finalize that switch re-runs: after engine prepare has
-//     finished the per-branch capture/restore and after
-//     create-after-engines, so its actions see the new branch's
-//     restored data. A switch made while a finalize runs fires it
-//     once the queued re-run completes; a re-run that fails or is
-//     deferred by a merge/rebase in progress does not fire it. A
-//     failing checkout action is recorded but does not fail the
-//     finalize.
-//   - reset-after-engines — during `treeman db reset` (CLI and the
-//     MCP db_reset tool), after every reset per-branch namespace
-//     has been re-seeded and after create-after-engines. The
-//     active namespace keeps its name across a reset, so this is
-//     where caches keyed on the database name are flushed.
-//   - file-change — fires when any `stores.<id>.inputs[]` glob
-//     matches a filesystem event. Each action can optionally
-//     `match: <label>` to filter by the input entry's label.
+//   - ready — during `worktree create`, after engine prepare. Use
+//     when actions need a populated database (cache warming, seed
+//     verification). Setup steps (the `setup:` map) run before the
+//     engine databases exist, so dependency installs belong there.
+//   - checkout — fires when the HEAD watcher sees a branch switch
+//     inside an existing worktree, as the last step of the finalize
+//     that switch re-runs: after engine prepare has finished the
+//     per-branch capture/restore and after ready, so its actions see
+//     the new branch's restored data. A switch made while a finalize
+//     runs fires it once the queued re-run completes; a re-run that
+//     fails or is deferred by a merge/rebase in progress does not
+//     fire it. A failing checkout action is recorded but does not
+//     fail the finalize.
+//   - delete — during `worktree delete`, in the checkout, before it
+//     is removed and before any DB drop. Graceful shutdown: drain
+//     queues, docker compose stop.
+//   - deleted — after `worktree delete` has removed the checkout, once
+//     the background engine cleanup has dropped the DBs. The checkout
+//     is gone, so actions run with the repo root as cwd;
+//     TREEMAN_WORKTREE and TREEMAN_SLUG still name the deleted
+//     worktree. External notifications (Slack, CDN purge) that should
+//     announce only once the data is gone. Both delete events undo
+//     setup, so the delete of a dormant worktree (never set up) runs
+//     neither.
+//   - reset — during `treeman db reset` (CLI and the MCP db_reset
+//     tool), after every reset per-branch namespace has been re-seeded
+//     and after ready. The active namespace keeps its name across a
+//     reset, so this is where caches keyed on the database name are
+//     flushed.
+//   - change — fires when any `stores.<id>.inputs[]` glob matches a
+//     filesystem event. Each action can optionally `match: <label>` to
+//     filter by the input entry's label.
 //
 // Daemon execution is always non-blocking from the CLI's
 // perspective — each list of actions dispatches in parallel.
 type HooksConfig struct {
-	// OnCreateBeforeEngines — actions fire after worktree create +
-	// patches + bring-in, before engine prepare. The engine databases
-	// do not exist yet: a hook that boots the app and touches the DB
-	// here fails with "Unknown database" — put DB-touching work in
-	// create-after-engines.
-	OnCreateBeforeEngines []Action `yaml:"create-before-engines,omitempty"`
+	// OnReady — actions fire after setup steps and engine prepare complete.
+	OnReady []Action `yaml:"ready,omitempty"`
 
-	// OnCreateAfterEngines — actions fire after engine prepare completes.
-	OnCreateAfterEngines []Action `yaml:"create-after-engines,omitempty"`
-
-	// OnDeleteBeforeEngines — actions fire in the checkout on delete,
-	// before it is removed and before any DB drop.
-	OnDeleteBeforeEngines []Action `yaml:"delete-before-engines,omitempty"`
-
-	// OnDeleteAfterEngines — actions fire on delete once the checkout
-	// is removed and the background engine cleanup has dropped the
-	// DBs, with the repo root as cwd.
-	OnDeleteAfterEngines []Action `yaml:"delete-after-engines,omitempty"`
-
-	// OnCheckout — actions fire when the HEAD watcher detects a
-	// branch switch inside an existing worktree, once the finalize
-	// that switch re-runs has completed: the per-branch
-	// capture/restore is finished and create-after-engines has run.
+	// OnCheckout — actions fire when the HEAD watcher detects a branch
+	// switch inside an existing worktree, once the finalize that switch
+	// re-runs has completed: the per-branch capture/restore is finished
+	// and ready has run.
 	OnCheckout []Action `yaml:"checkout,omitempty"`
 
-	// OnResetAfterEngines — actions fire after `treeman db reset`
-	// has re-seeded every reset per-branch namespace and
-	// create-after-engines has run.
-	OnResetAfterEngines []Action `yaml:"reset-after-engines,omitempty"`
+	// OnDelete — actions fire in the checkout on delete, before it is
+	// removed and before any DB drop.
+	OnDelete []Action `yaml:"delete,omitempty"`
 
-	// OnFileChange — actions fire when any `stores.<id>.inputs[]`
-	// glob matches a filesystem event. Each action can optionally
+	// OnDeleted — actions fire on delete once the checkout is removed
+	// and the background engine cleanup has dropped the DBs, with the
+	// repo root as cwd.
+	OnDeleted []Action `yaml:"deleted,omitempty"`
+
+	// OnReset — actions fire after `treeman db reset` has re-seeded
+	// every reset per-branch namespace and ready has run.
+	OnReset []Action `yaml:"reset,omitempty"`
+
+	// OnChange — actions fire when any `stores.<id>.inputs[]` glob
+	// matches a filesystem event. Each action can optionally
 	// `match: <label>` to fire only when the matched input entry
 	// carries that label; actions without `match:` fire for every
 	// input event (any engine, any label).
@@ -1551,12 +1541,32 @@ type HooksConfig struct {
 	//   TREEMAN_WATCH_LABEL  — the label on the matched watch entry (or "")
 	//   TREEMAN_WATCH_ENGINE — engine of the owning store (mysql, postgres, …)
 	//   TREEMAN_WATCH_DB_NAME — rendered name of the owning store
-	OnFileChange []FilteredAction `yaml:"file-change,omitempty"`
+	OnChange []FilteredAction `yaml:"change,omitempty"`
 }
 
-// Action — one entry in a `hooks.<trigger>` list (e.g.
-// `hooks.create-before-engines`). Every action is a mapping;
-// there are no shorthand forms.
+// SetupStep is one named step of the `setup:` map. Its shape is an
+// Action: `run`, `cwd`, `continue_on_error` and the container keys.
+// Steps run in parallel; commands inside a step run in sequence.
+type SetupStep struct {
+	Action `yaml:",inline"`
+}
+
+func (s *SetupStep) UnmarshalYAML(node *yaml.Node) error {
+	a, err := decodeAction("setup step", node)
+	if err != nil {
+		return err
+	}
+	s.Action = a
+	return nil
+}
+
+// MarshalYAML writes the embedded Action as the step's mapping.
+func (s SetupStep) MarshalYAML() (any, error) {
+	return s.Action, nil
+}
+
+// Action — one entry in a `hooks.<event>` list or one `setup:` step.
+// Every action is a mapping; there are no shorthand forms.
 //
 //   - `run` is the work, as either a single shell string (one
 //     command) or a list of shell strings (sequenced steps chained
@@ -1571,7 +1581,7 @@ type HooksConfig struct {
 //     and chained with `&&`. The container keys are the same
 //     ContainerRef keys a connection block takes.
 //
-// Actions within one trigger's list run in parallel; steps within
+// Actions within one event's list run in parallel; steps within
 // one action run sequentially.
 type Action struct {
 	// Run is the shell command(s) for this action. The YAML accepts
@@ -1641,10 +1651,19 @@ type plainAction Action
 // UnmarshalYAML decodes one action map. Accepts both `run: string`
 // and `run: [string, ...]`.
 func (a *Action) UnmarshalYAML(node *yaml.Node) error {
+	decoded, err := decodeAction("action", node)
+	if err != nil {
+		return err
+	}
+	*a = decoded
+	return nil
+}
+
+func decodeAction(owner string, node *yaml.Node) (Action, error) {
 	if node.Kind != yaml.MappingNode {
-		return fmt.Errorf(
-			"action (line %d): want a mapping; bare strings + list shorthands have been removed — wrap each action in `{ run: ... }`",
-			node.Line,
+		return Action{}, fmt.Errorf(
+			"%s (line %d): want a mapping; bare strings + list shorthands have been removed — wrap each action in `{ run: ... }`",
+			owner, node.Line,
 		)
 	}
 	var run *yaml.Node
@@ -1658,26 +1677,35 @@ func (a *Action) UnmarshalYAML(node *yaml.Node) error {
 		rest.Content = append(rest.Content, key, value)
 	}
 	if run == nil {
-		return fmt.Errorf("action (line %d): `run:` is required", node.Line)
+		return Action{}, fmt.Errorf("%s (line %d): `run:` is required", owner, node.Line)
 	}
 	var decoded plainAction
 	if err := rest.Decode(&decoded); err != nil {
-		return fmt.Errorf("action (line %d): %w", node.Line, err)
+		return Action{}, fmt.Errorf("%s (line %d): %w", owner, node.Line, err)
 	}
-	cmds, err := decodeRun("action", run)
+	cmds, err := decodeRun(owner, run)
 	if err != nil {
-		return err
+		return Action{}, err
 	}
 	decoded.Run = cmds
-	if err := decoded.validate(fmt.Sprintf("action (line %d)", node.Line)); err != nil {
-		return err
+	if err := decoded.validate(fmt.Sprintf("%s (line %d)", owner, node.Line)); err != nil {
+		return Action{}, err
 	}
-	*a = Action(decoded)
-	return nil
+	return Action(decoded), nil
 }
 
 func (*Action) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
 	walkMapping[plainAction](w, node, at)
+}
+
+func (*SetupStep) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
+	walkMapping[plainAction](w, node, at)
+}
+
+func (SetupStep) JSONSchema() *jsonschema.Schema {
+	s := Action{}.JSONSchema()
+	s.Description = "One named setup step: a `run` (string or list of strings) plus optional cwd + container wrapping. Steps run in parallel; commands inside a step run in sequence."
+	return s
 }
 
 func decodeRun(owner string, run *yaml.Node) ([]string, error) {
@@ -1894,7 +1922,7 @@ type StoreConfig struct {
 	//      change auto-invalidates the cached template).
 	//   2. Subscribes fsnotify in a set-up worktree so changes trigger
 	//      a re-prep; a dormant worktree does not watch its inputs.
-	//   3. Carries an optional `label:` that `hooks.file-change`
+	//   3. Carries an optional `label:` that `hooks.change`
 	//      actions can match against.
 	//
 	// Glob patterns are repo-root-relative. Every matched file is
@@ -2296,7 +2324,7 @@ type Input struct {
 	// Required.
 	Glob string `yaml:"glob"`
 
-	// Optional label that `hooks.file-change` actions can match
+	// Optional label that `hooks.change` actions can match
 	// against via their `match:` field. Multiple entries can share a
 	// label so one action handles a logical group of file types.
 	Label string `yaml:"label,omitempty"`
@@ -2347,7 +2375,7 @@ func LockfileGlobs(inputs []Input) map[string]struct{} {
 func (Input) JSONSchema() *jsonschema.Schema {
 	props := orderedmap.New[string, *jsonschema.Schema]()
 	props.Set("glob", &jsonschema.Schema{Type: "string", Description: "Glob pattern (repo-root-relative). Required."})
-	props.Set("label", &jsonschema.Schema{Type: "string", Description: "Optional label for `hooks.file-change` matchers."})
+	props.Set("label", &jsonschema.Schema{Type: "string", Description: "Optional label for `hooks.change` matchers."})
 	props.Set("kind", &jsonschema.Schema{
 		Type:        "string",
 		Enum:        []any{inputKindMigrationsName, string(InputKindLockfile)},
@@ -2390,7 +2418,7 @@ func (*Input) walkKeys(w *keyWalker, node *yaml.Node, at keyPath) {
 
 // FilteredAction is an Action with an optional `match:` that
 // filters which watch labels can trigger it. Used by
-// `hooks.file-change`.
+// `hooks.change`.
 type FilteredAction struct {
 	// Match restricts the action to a set of watch labels. Accepts
 	// either a single string (`match: migrations`) or a list of
@@ -2421,7 +2449,7 @@ func (FilteredAction) JSONSchema() *jsonschema.Schema {
 			Description: "Restrict this action to watch events carrying one of the named labels. Omit to fire for every event.",
 		})
 	}
-	base.Description = "On-file-change action with optional label filter. Same shape as a hook Action plus a `match:` field (string or list)."
+	base.Description = "On-change action with optional label filter. Same shape as a hook Action plus a `match:` field (string or list)."
 	return base
 }
 
@@ -2430,7 +2458,7 @@ func (FilteredAction) JSONSchema() *jsonschema.Schema {
 // Action's UnmarshalYAML.
 func (f *FilteredAction) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
-		return fmt.Errorf("file-change action (line %d): want a mapping", node.Line)
+		return fmt.Errorf("change action (line %d): want a mapping", node.Line)
 	}
 	rest := *node
 	rest.Content = make([]*yaml.Node, 0, len(node.Content))
@@ -2448,12 +2476,12 @@ func (f *FilteredAction) UnmarshalYAML(node *yaml.Node) error {
 			f.Match = make([]string, 0, len(v.Content))
 			for _, child := range v.Content {
 				if child.Kind != yaml.ScalarNode {
-					return fmt.Errorf("file-change (line %d): every `match` entry must be a string label", child.Line)
+					return fmt.Errorf("change (line %d): every `match` entry must be a string label", child.Line)
 				}
 				f.Match = append(f.Match, child.Value)
 			}
 		default:
-			return fmt.Errorf("file-change (line %d): `match` must be a string or list of strings", v.Line)
+			return fmt.Errorf("change (line %d): `match` must be a string or list of strings", v.Line)
 		}
 	}
 	return f.Action.UnmarshalYAML(&rest)

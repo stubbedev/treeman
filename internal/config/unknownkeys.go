@@ -15,7 +15,13 @@ import (
 // `[]` stands for any sequence index. Both the loader and `treeman
 // doctor` report through this table.
 var removedKeys = map[string]string{
-	"hooks.on-create-before-engines": "renamed to hooks.create-before-engines",
+	"hooks.on-create-before-engines": "replaced by setup: {<step>: ...}; run `treeman config migrate --write` to convert",
+	"hooks.create-before-engines":    "replaced by setup: {<step>: ...}; run `treeman config migrate --write` to convert",
+	"hooks.create-after-engines":     "renamed to hooks.ready; run `treeman config migrate --write` to convert",
+	"hooks.delete-before-engines":    "renamed to hooks.delete; run `treeman config migrate --write` to convert",
+	"hooks.delete-after-engines":     "renamed to hooks.deleted; run `treeman config migrate --write` to convert",
+	"hooks.reset-after-engines":      "renamed to hooks.reset; run `treeman config migrate --write` to convert",
+	"hooks.file-change":              "renamed to hooks.change; run `treeman config migrate --write` to convert",
 	"paratest":                       "renamed to stores.<id>.workers",
 	"env_scoping":                    "renamed to env_sources",
 	"migrations":                     "replaced by stores.<id>.inputs",
