@@ -1641,13 +1641,14 @@ See also: `treeman git diff`, `treeman worktree show`.
 
 ### `treeman git switch [branch]`
 
-Switch the current worktree to another branch
+Switch the current worktree to a branch, creating it if needed
 
 Examples:
 
 ```
 treeman git switch
 treeman git switch develop
+treeman git switch feature/KON-1234-new-thing
 ```
 
 See also: `treeman go`, `treeman git pull`.

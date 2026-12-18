@@ -22,6 +22,7 @@ import (
 	"github.com/stubbedev/treeman/internal/git_workflow"
 	"github.com/stubbedev/treeman/internal/tui"
 	"github.com/stubbedev/treeman/internal/ui"
+	"github.com/stubbedev/treeman/internal/worktree"
 )
 
 // GitCmd — `treeman git <verb>`. Ports the git workflow that used to
@@ -409,13 +410,15 @@ func gitStatus() *cli.Command {
 }
 
 // gitSwitch — `treeman git switch` (was gcb). Switches the CURRENT
-// worktree to another branch in place; `treeman go` is the command that
-// moves to a branch's own worktree. No arg → picker over the branches no
-// worktree has checked out.
+// worktree to another branch in place, creating it off the current one
+// when neither a local nor an origin branch has that name; `treeman go`
+// is the command that moves to a branch's own worktree. No arg → picker
+// over the branches no worktree has checked out, where Ctrl+C or Enter
+// on an unmatched query creates the typed branch.
 func gitSwitch() *cli.Command {
 	cmd := &cli.Command{
 		Name:          "switch",
-		Usage:         "Switch the current worktree to another branch",
+		Usage:         "Switch the current worktree to a branch, creating it if needed",
 		ShellComplete: branchArgComplete,
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()
@@ -424,21 +427,55 @@ func gitSwitch() *cli.Command {
 			}
 			branch := gitSwitchSpec.first(c)
 			if branch == "" {
-				branch, err = pickBranch(switchableBranches(dir), tui.Options{Argument: branchArgument, Prompt: "switch to"})
+				branch, err = pickSwitchTarget(dir)
 				if err != nil || branch == "" {
 					return err
 				}
 			}
-			return runGit(ctx, dir, "switch", branch)
+			return switchBranch(ctx, dir, branch)
 		},
 	}
 	return withSeeAlso(withExamples(withArgs(cmd, gitSwitchSpec),
 		`treeman git switch`,
 		`treeman git switch develop`,
+		`treeman git switch feature/KON-1234-new-thing`,
 	), "treeman go", "treeman git pull")
 }
 
 var gitSwitchSpec = argsSpec{usage: "[branch]", max: 1}
+
+func pickSwitchTarget(dir string) (string, error) {
+	branches := switchableBranches(dir)
+	res, err := tui.Select(branches, tui.Options{
+		Argument: branchArgument, Prompt: "switch to", Secondary: &tui.Secondary{Hint: "create"},
+	})
+	if err != nil {
+		return "", err
+	}
+	switch res.Outcome {
+	case tui.OutcomeAccept:
+		return branches[res.Index], nil
+	case tui.OutcomeSecondary:
+		return strings.TrimSpace(res.Query), nil
+	case tui.OutcomeQuit:
+	}
+	return "", nil
+}
+
+func switchBranch(ctx context.Context, dir, branch string) error {
+	if worktree.RefExistsLocal(ctx, dir, branch) || worktree.RefExistsRemote(ctx, dir, branch) {
+		return runGit(ctx, dir, "switch", branch)
+	}
+	base, err := currentBranch(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if err := runGit(ctx, dir, "switch", "-c", branch); err != nil {
+		return err
+	}
+	git_cmd.RecordBranchBase(ctx, dir, branch, base)
+	return nil
+}
 
 // gitPull — `treeman git pull` (was gg / ggo). --all pulls all
 // branches; --pick pulls a selected origin branch; --base pulls the

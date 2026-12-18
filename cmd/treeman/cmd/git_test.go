@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/fs_path"
+	"github.com/stubbedev/treeman/internal/git_cmd"
 	"github.com/stubbedev/treeman/internal/git_workflow"
 )
 
@@ -154,6 +155,27 @@ func TestGitSwitchMovesTheCurrentWorktreeInPlace(t *testing.T) {
 	}
 	if got, err := currentBranch(ctx, repo); err != nil || got != "main" {
 		t.Errorf("main worktree branch = %q, %v; want main", got, err)
+	}
+}
+
+func TestGitSwitchCreatesAMissingBranchInPlace(t *testing.T) {
+	repo, run := newGitRepo(t)
+	linked := filepath.Join(fs_path.Canonical(t.TempDir()), "linked")
+	run("worktree", "add", "-q", "-b", "develop", linked)
+	t.Chdir(linked)
+
+	if err := gitSwitch().Run(context.Background(), []string{"switch", "feature/KON-13"}); err != nil {
+		t.Fatalf("git switch feature/KON-13: %v", err)
+	}
+	ctx := context.Background()
+	if got, err := currentBranch(ctx, linked); err != nil || got != "feature/KON-13" {
+		t.Errorf("linked worktree branch = %q, %v; want feature/KON-13", got, err)
+	}
+	if got, err := currentBranch(ctx, repo); err != nil || got != "main" {
+		t.Errorf("main worktree branch = %q, %v; want main", got, err)
+	}
+	if got := git_cmd.BranchBase(ctx, linked, "feature/KON-13"); got != "develop" {
+		t.Errorf("recorded base = %q, want develop", got)
 	}
 }
 
