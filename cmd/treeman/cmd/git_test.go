@@ -138,6 +138,41 @@ func TestCurrentBranchBaseUsesRecordedBase(t *testing.T) {
 	}
 }
 
+func TestGitSwitchMovesTheCurrentWorktreeInPlace(t *testing.T) {
+	repo, run := newGitRepo(t)
+	run("branch", "other")
+	linked := filepath.Join(fs_path.Canonical(t.TempDir()), "linked")
+	run("worktree", "add", "-q", "-b", "feature/KON-11", linked)
+	t.Chdir(linked)
+
+	if err := gitSwitch().Run(context.Background(), []string{"switch", "other"}); err != nil {
+		t.Fatalf("git switch other: %v", err)
+	}
+	ctx := context.Background()
+	if got, err := currentBranch(ctx, linked); err != nil || got != "other" {
+		t.Errorf("linked worktree branch = %q, %v; want other", got, err)
+	}
+	if got, err := currentBranch(ctx, repo); err != nil || got != "main" {
+		t.Errorf("main worktree branch = %q, %v; want main", got, err)
+	}
+}
+
+func TestSwitchableBranchesSkipsCheckedOutBranches(t *testing.T) {
+	repo, run := newGitRepo(t)
+	run("branch", "free")
+	run("worktree", "add", "-q", "-b", "feature/KON-12", filepath.Join(fs_path.Canonical(t.TempDir()), "linked"))
+	run("remote", "add", "origin", repo)
+	run("fetch", "-q", "origin")
+	run("branch", "-q", "-D", "free")
+
+	if got, want := switchableBranches(repo), []string{"free"}; !slices.Equal(got, want) {
+		t.Errorf("switchableBranches = %v, want %v", got, want)
+	}
+	if got, want := allBranches(repo), []string{"feature/KON-12", "free", "main"}; !slices.Equal(got, want) {
+		t.Errorf("allBranches = %v, want %v", got, want)
+	}
+}
+
 func TestCurrentBranchBaseInfersForkParentWithoutRecordedBase(t *testing.T) {
 	repo, run := newGitRepo(t)
 	run("switch", "-q", "-c", "develop")

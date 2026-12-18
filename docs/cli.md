@@ -1639,6 +1639,19 @@ treeman git status
 
 See also: `treeman git diff`, `treeman worktree show`.
 
+### `treeman git switch [branch]`
+
+Switch the current worktree to another branch
+
+Examples:
+
+```
+treeman git switch
+treeman git switch develop
+```
+
+See also: `treeman go`, `treeman git pull`.
+
 ### `treeman git pull`
 
 Pull the current branch from origin

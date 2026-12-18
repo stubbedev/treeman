@@ -9,6 +9,7 @@ treeman git commit            # message prompt, ticket prefix taken from the bra
 treeman git commit fix login  # same, prompt pre-filled (commits directly when scripted)
 treeman git push              # guards protected branches and upstream divergence
 treeman git add               # multi-select stage: M → add -p, D/A → add
+treeman git switch            # switch this worktree in place; picker lists branches no worktree holds
 treeman git log               # interactive log: show / cherry-pick / revert / copy hash
 treeman git diff --pick       # three-dot diff against a picked branch (--patch writes a .diff)
 treeman git pull --base       # pull the origin branch the current branch was forked off (recorded, upstream, else inferred from history)

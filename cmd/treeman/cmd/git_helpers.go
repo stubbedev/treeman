@@ -31,41 +31,67 @@ import (
 // wizard routes it to `release/<tag>`.
 var tagRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$`)
 
-// allBranches returns local + remote-only branch names (origin/ prefix
-// stripped, origin/HEAD dropped), unique and sorted. One git fork —
-// this is on the interactive completion path (fires per <TAB>), so the
-// two-fork local+remote split isn't worth it.
-func allBranches(dir string) []string {
+type branchRef struct {
+	name         string
+	worktreePath string
+}
+
+// listBranches returns local + remote-only branches (origin/HEAD
+// dropped), unique and sorted. One git fork: this is on the interactive
+// completion path (fires per <TAB>), so the two-fork local+remote split
+// isn't worth it. for-each-ref lists refs/heads before refs/remotes, so
+// a branch with a local ref keeps that ref's worktree.
+func listBranches(dir string) []branchRef {
 	out, err := git_cmd.Output(context.Background(), dir,
-		"for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin")
+		"for-each-ref", "--format=%(refname:short)\t%(worktreepath)", "refs/heads", "refs/remotes/origin")
 	if err != nil {
 		return nil
 	}
-	set := map[string]struct{}{}
-	var names []string
+	seen := map[string]struct{}{}
+	var refs []branchRef
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		b := strings.TrimSpace(line)
+		name, worktreePath, _ := strings.Cut(line, "\t")
 		// `refs/remotes/origin/HEAD` short-forms to bare "origin" — the
 		// default-branch symref, not a real branch. Drop it (and its
 		// long form) before stripping the remote prefix.
-		if b == "" || b == "origin" || b == "origin/HEAD" {
+		if name == "" || name == "origin" || name == "origin/HEAD" {
 			continue
 		}
-		b = strings.TrimPrefix(b, "origin/")
-		if _, dup := set[b]; dup {
+		name = strings.TrimPrefix(name, "origin/")
+		if _, dup := seen[name]; dup {
 			continue
 		}
-		set[b] = struct{}{}
-		names = append(names, b)
+		seen[name] = struct{}{}
+		refs = append(refs, branchRef{name: name, worktreePath: worktreePath})
 	}
-	sort.Strings(names)
+	slices.SortFunc(refs, func(a, b branchRef) int { return cmp.Compare(a.name, b.name) })
+	return refs
+}
+
+func allBranches(dir string) []string {
+	refs := listBranches(dir)
+	names := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		names = append(names, ref.name)
+	}
 	return names
 }
 
-// pickBranch shows a branch picker. Returns the selected branch, or ""
-// when there is none to pick or the user quit.
-func pickBranch(dir string, opts tui.Options) (string, error) {
-	branches := allBranches(dir)
+// switchableBranches returns the branches no worktree has checked out:
+// the ones `git switch` can move a worktree onto.
+func switchableBranches(dir string) []string {
+	var names []string
+	for _, ref := range listBranches(dir) {
+		if ref.worktreePath == "" {
+			names = append(names, ref.name)
+		}
+	}
+	return names
+}
+
+// pickBranch shows a picker over branches. Returns the selected branch,
+// or "" when there is none to pick or the user quit.
+func pickBranch(branches []string, opts tui.Options) (string, error) {
 	if len(branches) == 0 {
 		return "", nil
 	}
@@ -410,7 +436,7 @@ func branchWizard(ctx context.Context, repoRoot, initial string) (name, base str
 	prefix := prefixChoices[pres.Index]
 
 	if prefix == "hotfix" {
-		base, err = pickBranch(repoRoot, tui.Options{Prompt: "select base branch for hotfix"})
+		base, err = pickBranch(allBranches(repoRoot), tui.Options{Prompt: "select base branch for hotfix"})
 		if err != nil || base == "" {
 			return "", "", err
 		}

@@ -40,6 +40,7 @@ func GitCmd() *cli.Command {
 			needsTerminal(gitAdd()),
 			gitDiff(),
 			gitStatus(),
+			gitSwitch(),
 			gitPull(),
 			gitFetch(),
 			gitStash(),
@@ -338,7 +339,7 @@ func gitDiff() *cli.Command {
 			}
 			target := gitDiffSpec.first(c)
 			if target == "" && c.Bool("pick") {
-				target, err = pickBranch(dir, tui.Options{Argument: branchArgument, Prompt: "diff against"})
+				target, err = pickBranch(allBranches(dir), tui.Options{Argument: branchArgument, Prompt: "diff against"})
 				if err != nil {
 					return err
 				}
@@ -407,6 +408,38 @@ func gitStatus() *cli.Command {
 	}, `treeman git status`), "treeman git diff", "treeman worktree show")
 }
 
+// gitSwitch — `treeman git switch` (was gcb). Switches the CURRENT
+// worktree to another branch in place; `treeman go` is the command that
+// moves to a branch's own worktree. No arg → picker over the branches no
+// worktree has checked out.
+func gitSwitch() *cli.Command {
+	cmd := &cli.Command{
+		Name:          "switch",
+		Usage:         "Switch the current worktree to another branch",
+		ShellComplete: branchArgComplete,
+		Action: func(ctx context.Context, c *cli.Command) error {
+			dir, err := gitWorkdir()
+			if err != nil {
+				return err
+			}
+			branch := gitSwitchSpec.first(c)
+			if branch == "" {
+				branch, err = pickBranch(switchableBranches(dir), tui.Options{Argument: branchArgument, Prompt: "switch to"})
+				if err != nil || branch == "" {
+					return err
+				}
+			}
+			return runGit(ctx, dir, "switch", branch)
+		},
+	}
+	return withSeeAlso(withExamples(withArgs(cmd, gitSwitchSpec),
+		`treeman git switch`,
+		`treeman git switch develop`,
+	), "treeman go", "treeman git pull")
+}
+
+var gitSwitchSpec = argsSpec{usage: "[branch]", max: 1}
+
 // gitPull — `treeman git pull` (was gg / ggo). --all pulls all
 // branches; --pick pulls a selected origin branch; --base pulls the
 // origin branch the current branch was forked off.
@@ -435,7 +468,7 @@ func gitPull() *cli.Command {
 				return runGit(ctx, dir, "pull", "origin", base)
 			}
 			if c.Bool("pick") {
-				branch, err := pickBranch(dir, tui.Options{Prompt: "select branch to pull from origin"})
+				branch, err := pickBranch(allBranches(dir), tui.Options{Prompt: "select branch to pull from origin"})
 				if err != nil || branch == "" {
 					return err
 				}
