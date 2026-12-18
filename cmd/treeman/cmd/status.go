@@ -94,7 +94,10 @@ func StatusCmd() *cli.Command {
 		Usage: "Summarize worktree health across all repos",
 		Description: `Aggregates every active worktree across all registered repos into
 four buckets — stable (ready), up (queued or preparing), down (queued
-or tearing down), failed (last finalize errored) — and renders them.
+or tearing down), failed (last finalize or teardown errored) — and
+renders them. A deleted worktree stays listed, tearing down, until
+the background drop of its databases has finished, and as failed
+while that drop keeps failing.
 
 Formats (--format):
   table   aligned per-worktree table, colored states + relative age
@@ -212,10 +215,11 @@ func collectStatusWithServices(ctx context.Context, repoFilter string, needServi
 	}
 	defer func() { _ = st.Close() }()
 
+	//nolint:gosec // only the compile-time store.ListedWorktree predicate is concatenated; values are parameterized
 	query := `
 		SELECT w.id, COALESCE(w.slug,''), COALESCE(w.branch,''), w.path, w.is_main, r.path
 		FROM worktrees w JOIN repos r ON r.id = w.repo_id
-		WHERE w.deleted_at IS NULL`
+		WHERE ` + store.ListedWorktree
 	args := []any{}
 	if repoFilter != "" {
 		query += ` AND r.path = ? COLLATE NOCASE`

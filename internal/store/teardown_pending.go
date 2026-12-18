@@ -72,6 +72,55 @@ func (s *Store) TeardownPending(ctx context.Context, worktreeID int64) (bool, er
 	return pending, nil
 }
 
+// ListedWorktree is a SQL predicate over worktrees aliased w that holds
+// for a live worktree and for a deleted one whose engine cleanup is
+// still outstanding, so status lists a teardown until its databases
+// are dropped. Its first term matches idx_worktrees_listed_page.
+var ListedWorktree = `(w.deleted_at IS NULL OR w.teardown_error IS NOT NULL)
+		AND (w.deleted_at IS NULL OR NOT ` + liveSlugHolder("w.repo_id", "w.slug") + `)`
+
+// OutstandingEngineCleanups returns the teardown_error of every listed
+// worktree that is deleted with its engine cleanup still outstanding.
+func (s *Store) OutstandingEngineCleanups(ctx context.Context, wtIDs []int64) (map[int64]string, error) {
+	out := map[int64]string{}
+	if len(wtIDs) == 0 {
+		return out, nil
+	}
+	//nolint:gosec // only `?` placeholders are concatenated; values are parameterized
+	rows, err := s.DB.QueryContext(ctx,
+		"SELECT id, teardown_error FROM worktrees WHERE deleted_at IS NOT NULL AND teardown_error IS NOT NULL AND id IN ("+
+			placeholders(len(wtIDs))+")", int64Args(wtIDs)...)
+	if err != nil {
+		return nil, fmt.Errorf("read the outstanding engine cleanups of worktrees %v: %w", wtIDs, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			id  int64
+			msg string
+		)
+		if err := rows.Scan(&id, &msg); err != nil {
+			return nil, fmt.Errorf("scan the outstanding engine cleanups of worktrees %v: %w", wtIDs, err)
+		}
+		out[id] = msg
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the outstanding engine cleanups of worktrees %v: %w", wtIDs, err)
+	}
+	return out, nil
+}
+
+// EngineCleanupEvent is the state-defining event of a deleted worktree
+// whose engine cleanup is outstanding with teardownError: still running
+// while it is EngineCleanupPending, failed otherwise. teardownOp is the
+// worktree's newest lifecycle-op event, whose time it keeps.
+func EngineCleanupEvent(teardownOp Event, teardownError string) Event {
+	if teardownError == EngineCleanupPending {
+		return Event{EventType: EvtDBTeardownProgress, Level: LevelInfo, Ts: teardownOp.Ts, Message: teardownError}
+	}
+	return Event{EventType: EvtDBTeardownError, Level: LevelError, Ts: teardownOp.Ts, Message: teardownError}
+}
+
 // liveSlugHolder is a SQL predicate fragment that holds when a live
 // worktree of the repo at repoIDExpr has the slug at slugExpr. Its
 // namespaces are that worktree's, so no cleanup may drop them.

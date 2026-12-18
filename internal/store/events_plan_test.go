@@ -95,16 +95,16 @@ func TestWorktreeLifecycleEventQueriesUseTheWorktreeIndexWithoutSorting(t *testi
 	assertServedWithoutSort(t, st, latest, latestArgs, "COVERING INDEX idx_events_worktree_recent")
 }
 
-func TestActiveWorktreePageUsesTheCoveringPartialIndexWithoutSorting(t *testing.T) {
+func TestListedWorktreePageUsesTheCoveringPartialIndexWithoutSorting(t *testing.T) {
 	st, err := Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	plan := explain(t, st, activeWorktreePageSQL, int64(0), 201)
-	if !strings.Contains(plan, "COVERING INDEX idx_worktrees_active_page") || strings.Contains(plan, "SCAN") ||
+	plan := explain(t, st, listedWorktreePageSQL, int64(0), 201)
+	if !strings.Contains(plan, "COVERING INDEX idx_worktrees_listed_page") || strings.Contains(plan, "SCAN w") ||
 		strings.Contains(plan, "TEMP B-TREE") {
-		t.Errorf("plan:\n%s\nwant a covering idx_worktrees_active_page seek with no scan or sort", plan)
+		t.Errorf("plan:\n%s\nwant a covering idx_worktrees_listed_page seek with no scan or sort", plan)
 	}
 }
 

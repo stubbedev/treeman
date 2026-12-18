@@ -96,11 +96,11 @@ func DeriveWorktreeState(last Event) (state, bucket string) {
 	case EvtWorktreeCreateDormant:
 		return StateDormant, BucketStable
 	case EvtWorktreeCreateError, EvtWorktreePrepareError, EvtWorktreeResetError,
-		EvtWorktreeDeleteError, EvtWorktreeReapError:
+		EvtWorktreeDeleteError, EvtWorktreeReapError, EvtDBTeardownError:
 		if last.Level == LevelError {
 			return StateError, BucketFailed
 		}
-	case EvtWorktreeDeleteStart, EvtWorktreeReapStart:
+	case EvtWorktreeDeleteStart, EvtWorktreeReapStart, EvtDBTeardownProgress:
 		return StateTeardown, BucketDown
 	}
 	return StateReady, BucketStable
@@ -193,6 +193,13 @@ func (s *Store) LatestWorktreeStates(ctx context.Context, wtIDs []int64) (map[in
 		if _, ok := ops[id]; !ok {
 			out[id] = engineOp
 		}
+	}
+	cleanups, err := s.OutstandingEngineCleanups(ctx, wtIDs)
+	if err != nil {
+		return nil, err
+	}
+	for id, teardownError := range cleanups {
+		out[id] = EngineCleanupEvent(out[id], teardownError)
 	}
 	dormant, err := s.DormantWorktrees(ctx, wtIDs)
 	if err != nil {

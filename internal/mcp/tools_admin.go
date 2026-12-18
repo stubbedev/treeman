@@ -351,7 +351,7 @@ func statusOverview(ctx context.Context, st *store.Store, in statusOverviewIn) (
 	if limit < 0 || limit > statusOverviewMaxLimit {
 		return statusOverviewOut{}, fmt.Errorf("status overview: limit %d out of range 1..%d", in.Limit, statusOverviewMaxLimit)
 	}
-	page, err := st.ActiveWorktreePage(ctx, in.AfterID, limit+1)
+	page, err := st.ListedWorktreePage(ctx, in.AfterID, limit+1)
 	if err != nil {
 		return statusOverviewOut{}, fmt.Errorf("status overview: %w", err)
 	}

@@ -254,3 +254,84 @@ func TestQueuedTeardownHidesWorktreeAndIsResumable(t *testing.T) {
 		t.Errorf("interrupted teardowns = %+v, want the queued one so a restart resumes it", interrupted)
 	}
 }
+
+func TestADeletedWorktreeStaysListedUntilItsEngineCleanupFinishes(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		teardownError string
+		clearCleanup  bool
+		reuseSlug     bool
+		wantListed    bool
+		wantState     string
+		wantBucket    string
+	}{
+		{name: "cleanup running", teardownError: EngineCleanupPending, wantListed: true, wantState: StateTeardown, wantBucket: BucketDown},
+		{name: "cleanup failed", teardownError: "mysql: too many connections", wantListed: true, wantState: StateError, wantBucket: BucketFailed},
+		{name: "cleanup finished", teardownError: EngineCleanupPending, clearCleanup: true},
+		{name: "slug taken by a live worktree", teardownError: EngineCleanupPending, reuseSlug: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, err := Open(ctx, filepath.Join(t.TempDir(), "treeman.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			repoID, _ := st.EnsureRepo(ctx, "/tmp/repo", "repo")
+			gone := deleteWithCleanupOutstanding(t, st, repoID, tc.teardownError)
+			if tc.clearCleanup {
+				if err := st.ClearTeardownError(ctx, gone); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.reuseSlug {
+				if _, err := st.EnsureWorktree(ctx, repoID, "/tmp/repo/again", "gone", "b"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			page, err := st.ListedWorktreePage(ctx, 0, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed := false
+			for _, w := range page {
+				listed = listed || w.ID == gone
+			}
+			if listed != tc.wantListed {
+				t.Fatalf("listed = %v, want %v", listed, tc.wantListed)
+			}
+			if !tc.wantListed {
+				return
+			}
+			states, err := st.LatestWorktreeStates(ctx, []int64{gone})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state, bucket := DeriveWorktreeState(states[gone]); state != tc.wantState || bucket != tc.wantBucket {
+				t.Errorf("state = %q/%q, want %q/%q", state, bucket, tc.wantState, tc.wantBucket)
+			}
+		})
+	}
+}
+
+func deleteWithCleanupOutstanding(t *testing.T, st *Store, repoID int64, teardownError string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	gone, err := st.EnsureWorktree(ctx, repoID, "/tmp/repo/gone", "gone", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkWorktreeSetUp(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeDeleteStart, "teardown beginning", repoID, gone, "", 0, nil)
+	if err := st.SetTeardownError(ctx, gone, teardownError); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkWorktreeDeleted(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.WriteEvent(ctx, LevelInfo, EvtWorktreeDeleteEnd, "teardown complete", repoID, gone, "", 0, nil)
+	return gone
+}

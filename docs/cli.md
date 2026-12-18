@@ -988,7 +988,10 @@ Summarize worktree health across all repos
 ```
 Aggregates every active worktree across all registered repos into
 four buckets — stable (ready), up (queued or preparing), down (queued
-or tearing down), failed (last finalize errored) — and renders them.
+or tearing down), failed (last finalize or teardown errored) — and
+renders them. A deleted worktree stays listed, tearing down, until
+the background drop of its databases has finished, and as failed
+while that drop keeps failing.
 
 Formats (--format):
   table   aligned per-worktree table, colored states + relative age
