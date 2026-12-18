@@ -229,12 +229,11 @@ blocks until the teardown is complete, its background engine cleanup
 included (live spinner on a TTY). If the daemon can't be reached (even after
 autostart), the teardown runs in-process instead (blocks until done).
 
-A worktree that another process is still using (its working
-directory, executable, or an open or mapped file is inside the
-worktree) is refused, naming each process, even with --force: deleting
-it would pull vendor/, node_modules/ and binaries out from under a
-running deploy, server or editor. The invoking shell and treemand's
-own processes don't count.
+Processes still using the worktree (their working directory,
+executable, or an open or mapped file is inside it) are stopped
+first, each one named: SIGTERM, then SIGKILL after 5 seconds. The
+invoking shell and treemand's own processes are left alone; the
+teardown stops treemand's.
 
 Several targets may be given, and the no-argument picker is a
 Tab-toggle multi-select — both delete every named worktree in one

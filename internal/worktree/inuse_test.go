@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stubbedev/treeman/internal/proc_use"
 	"github.com/stubbedev/treeman/internal/tmux"
@@ -51,6 +52,34 @@ func TestDeleteRefusesWorktreeInUse(t *testing.T) {
 	}
 }
 
+func TestDeleteStopsProcessesUsingTheWorktree(t *testing.T) {
+	withTempStore(t)
+	repoRoot := t.TempDir()
+	wtPath := filepath.Join(repoRoot, ".worktrees", "develop")
+	if err := os.MkdirAll(wtPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exited := startInside(t, wtPath, "exec sleep 60")
+
+	_, err := Delete(t.Context(), DeleteRequest{
+		RepoRoot: repoRoot,
+		WtPath:   wtPath,
+		Force:    true,
+		Detached: true,
+		Panes:    noTmux{},
+		Holders:  StopHolders,
+	}, NoopSink{})
+
+	if inUse := (*InUseError)(nil); errors.As(err, &inUse) {
+		t.Fatalf("delete with StopHolders must stop the holder, not refuse: %v", err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("the process using the worktree is still running")
+	}
+}
+
 func TestEnsureNotInUseIgnoresTheCallingProcess(t *testing.T) {
 	withoutDaemon(t)
 	wtPath := t.TempDir()
@@ -62,6 +91,64 @@ func TestEnsureNotInUseIgnoresTheCallingProcess(t *testing.T) {
 
 	if err := EnsureNotInUse(context.Background(), wtPath, noTmux{}); err != nil {
 		t.Fatalf("the deleting process itself must not count as a holder: %v", err)
+	}
+}
+
+func startInside(t *testing.T, dir, script string) <-chan struct{} {
+	t.Helper()
+	holder := exec.CommandContext(t.Context(), "sh", "-c", script)
+	holder.Dir = dir
+	if err := holder.Start(); err != nil {
+		t.Fatalf("start process inside worktree: %v", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = holder.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() { _ = holder.Process.Kill() })
+	return exited
+}
+
+func TestStopUsersStopsProcessesInsideTheWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		script string
+	}{
+		{"exits on SIGTERM", "exec sleep 60"},
+		{"ignores SIGTERM", `trap "" TERM; exec sleep 60`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withoutDaemon(t)
+			wtPath := t.TempDir()
+			exited := startInside(t, wtPath, tc.script)
+			sink := &recordingSink{}
+			schedule := stopSchedule{terminateGrace: 300 * time.Millisecond, killGrace: 2 * time.Second, poll: 20 * time.Millisecond}
+
+			if err := stopUsers(t.Context(), wtPath, noTmux{}, sink, schedule); err != nil {
+				t.Fatalf("stopUsers: %v", err)
+			}
+			select {
+			case <-exited:
+			case <-time.After(time.Second):
+				t.Fatal("the process using the worktree is still running")
+			}
+			if len(sink.lines) != 1 || !strings.Contains(sink.lines[0], `INFO: stopping pid`) ||
+				!strings.Contains(sink.lines[0], `"sleep 60"`) {
+				t.Fatalf("stopped processes must be named, got %q", sink.lines)
+			}
+		})
+	}
+}
+
+func TestStopUsersLeavesAnUnusedWorktreeAlone(t *testing.T) {
+	withoutDaemon(t)
+	sink := &recordingSink{}
+	if err := StopUsers(t.Context(), t.TempDir(), noTmux{}, sink); err != nil {
+		t.Fatalf("StopUsers: %v", err)
+	}
+	if len(sink.lines) != 0 {
+		t.Fatalf("nothing to stop, got %q", sink.lines)
 	}
 }
 
