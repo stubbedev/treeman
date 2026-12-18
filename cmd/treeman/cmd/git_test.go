@@ -138,6 +138,20 @@ func TestCurrentBranchBaseUsesRecordedBase(t *testing.T) {
 	}
 }
 
+func TestCurrentBranchBaseInfersForkParentWithoutRecordedBase(t *testing.T) {
+	repo, run := newGitRepo(t)
+	run("switch", "-q", "-c", "develop")
+	run("commit", "-q", "--allow-empty", "-m", "develop work")
+	run("switch", "-q", "--no-track", "-c", "feature/KON-10")
+	run("commit", "-q", "--allow-empty", "-m", "feature work")
+	run("remote", "add", "origin", repo)
+	run("fetch", "-q", "origin")
+
+	if got, err := currentBranchBase(context.Background(), repo); err != nil || got != "develop" {
+		t.Fatalf("currentBranchBase = %q, %v; want develop", got, err)
+	}
+}
+
 func TestCurrentBranchBaseFailsWithoutKnownBase(t *testing.T) {
 	repo, run := newGitRepo(t)
 	run("switch", "-q", "--no-track", "-c", "feature/KON-9", "main")

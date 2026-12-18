@@ -467,12 +467,15 @@ func currentBranchBase(ctx context.Context, dir string) (string, error) {
 	if branch == "" {
 		return "", errors.New("detached HEAD: no current branch to resolve a base branch for")
 	}
-	base := git_cmd.ResolveBranchBase(ctx, dir, branch)
+	if base := git_cmd.ResolveBranchBase(ctx, dir, branch); base != "" {
+		return base, nil
+	}
+	base, err := git_cmd.ForkParent(ctx, dir, branch, defaultBranch(ctx, dir))
+	if err != nil {
+		return "", fmt.Errorf("infer the base branch of %q: %w", branch, err)
+	}
 	if base == "" {
-		return "", fmt.Errorf(
-			"no base branch known for %q: it has no recorded treeman base and no upstream other than itself (use --pick)",
-			branch,
-		)
+		return "", fmt.Errorf("no base branch found for %q: no other origin branch shares its history (use --pick)", branch)
 	}
 	return base, nil
 }

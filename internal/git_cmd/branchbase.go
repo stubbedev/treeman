@@ -1,7 +1,10 @@
 package git_cmd
 
 import (
+	"cmp"
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -69,6 +72,68 @@ func ResolveBranchBase(ctx context.Context, dir, branch string) string {
 		return b
 	}
 	return ""
+}
+
+// ForkParent infers from history alone the origin branch `branch` was
+// forked off, or "" when none shares its fork point. Like
+// nearestBaseCandidate in prepare, a branch strictly descending from
+// `branch` is a child, never the parent. Siblings forked off the same
+// parent hold the fork point too, so ties go to defaultBranch, then the
+// shallowest name (`develop` over `feature/x`).
+func ForkParent(ctx context.Context, dir, branch, defaultBranch string) (string, error) {
+	tip, err := String(ctx, dir, "rev-parse", "--verify", "--quiet", branch+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve the tip of %q: %w", branch, err)
+	}
+	holders, err := String(ctx, dir, "for-each-ref", "--format=%(objectname) %(refname:lstrip=3)",
+		"--contains="+tip, "refs/remotes/origin")
+	if err != nil {
+		return "", fmt.Errorf("list the origin branches holding %q: %w", branch, err)
+	}
+	revListArgs := []string{"rev-list", "--first-parent", tip, "--not", "--exclude=origin/HEAD"}
+	for line := range strings.SplitSeq(holders, "\n") {
+		object, name, _ := strings.Cut(line, " ")
+		if name != "" && (object != tip || name == branch) {
+			revListArgs = append(revListArgs, "--exclude=origin/"+name)
+		}
+	}
+	unique, err := String(ctx, dir, append(revListArgs, "--remotes=origin")...)
+	if err != nil {
+		return "", fmt.Errorf("list the commits of %q no other origin branch holds: %w", branch, err)
+	}
+	candidateArgs := []string{"for-each-ref", "--format=%(refname:lstrip=3)"}
+	if unique == "" {
+		candidateArgs = append(candidateArgs, "--points-at="+tip)
+	} else {
+		lines := strings.Split(unique, "\n")
+		firstOwn := lines[len(lines)-1]
+		if !Exists(ctx, dir, firstOwn+"^") {
+			return "", nil
+		}
+		candidateArgs = append(candidateArgs, "--contains="+firstOwn+"^", "--no-contains="+firstOwn)
+	}
+	out, err := String(ctx, dir, append(candidateArgs, "refs/remotes/origin")...)
+	if err != nil {
+		return "", fmt.Errorf("list the origin branches holding the fork point of %q: %w", branch, err)
+	}
+	var candidates []string
+	for name := range strings.SplitSeq(out, "\n") {
+		if name != "" && name != "HEAD" && name != branch {
+			candidates = append(candidates, name)
+		}
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	depth := func(name string) int {
+		if name == defaultBranch {
+			return -1
+		}
+		return strings.Count(name, "/")
+	}
+	return slices.MinFunc(candidates, func(a, b string) int {
+		return cmp.Or(cmp.Compare(depth(a), depth(b)), cmp.Compare(a, b))
+	}), nil
 }
 
 // StripRemotePrefix removes a leading `<remote>/` from `ref` when the

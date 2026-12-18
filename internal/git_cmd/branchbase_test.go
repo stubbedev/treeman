@@ -79,3 +79,94 @@ func TestResolveBranchBaseEmptyWithoutBaseOrUpstream(t *testing.T) {
 		t.Fatalf("ResolveBranchBase = %q, want \"\"", got)
 	}
 }
+
+func TestForkParent(t *testing.T) {
+	cases := []struct {
+		name   string
+		setup  func(run func(args ...string))
+		branch string
+		want   string
+	}{
+		{
+			name: "pushed feature off a moved-on develop, beside a sibling",
+			setup: func(run func(args ...string)) {
+				run("switch", "-q", "-c", "develop")
+				run("commit", "-q", "--allow-empty", "-m", "develop work")
+				run("switch", "-q", "-c", "feature/a")
+				run("commit", "-q", "--allow-empty", "-m", "a")
+				run("switch", "-q", "-c", "feature/b", "develop")
+				run("commit", "-q", "--allow-empty", "-m", "b")
+				run("switch", "-q", "develop")
+				run("commit", "-q", "--allow-empty", "-m", "more develop work")
+			},
+			branch: "feature/a",
+			want:   "develop",
+		},
+		{
+			name: "feature off another feature",
+			setup: func(run func(args ...string)) {
+				run("switch", "-q", "-c", "develop")
+				run("commit", "-q", "--allow-empty", "-m", "develop work")
+				run("switch", "-q", "-c", "feature/a")
+				run("commit", "-q", "--allow-empty", "-m", "a")
+				run("switch", "-q", "-c", "feature/a-follow-up")
+				run("commit", "-q", "--allow-empty", "-m", "follow-up")
+			},
+			branch: "feature/a-follow-up",
+			want:   "feature/a",
+		},
+		{
+			name: "a branch forked off this one is not its parent",
+			setup: func(run func(args ...string)) {
+				run("switch", "-q", "-c", "develop")
+				run("commit", "-q", "--allow-empty", "-m", "develop work")
+				run("switch", "-q", "-c", "feature/a")
+				run("commit", "-q", "--allow-empty", "-m", "a")
+				run("switch", "-q", "-c", "child")
+				run("commit", "-q", "--allow-empty", "-m", "child")
+			},
+			branch: "feature/a",
+			want:   "develop",
+		},
+		{
+			name: "fresh branch without commits of its own",
+			setup: func(run func(args ...string)) {
+				run("switch", "-q", "-c", "develop")
+				run("commit", "-q", "--allow-empty", "-m", "develop work")
+				run("branch", "feature/a")
+			},
+			branch: "feature/a",
+			want:   "develop",
+		},
+		{
+			name: "default branch wins a tie",
+			setup: func(run func(args ...string)) {
+				run("branch", "develop")
+				run("switch", "-q", "-c", "feature/a")
+				run("commit", "-q", "--allow-empty", "-m", "a")
+			},
+			branch: "feature/a",
+			want:   "main",
+		},
+		{
+			name: "orphan branch shares no history",
+			setup: func(run func(args ...string)) {
+				run("switch", "-q", "--orphan", "feature/orphan")
+				run("commit", "-q", "--allow-empty", "-m", "orphan")
+			},
+			branch: "feature/orphan",
+			want:   "",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, run := newBranchBaseRepo(t)
+			c.setup(run)
+			run("fetch", "-q", "origin")
+			got, err := ForkParent(context.Background(), repo, c.branch, "main")
+			if err != nil || got != c.want {
+				t.Fatalf("ForkParent(%s) = %q, %v; want %q", c.branch, got, err, c.want)
+			}
+		})
+	}
+}
