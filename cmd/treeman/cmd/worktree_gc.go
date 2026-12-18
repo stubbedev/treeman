@@ -69,6 +69,9 @@ func WtGcCmd() *cli.Command {
                the checkout, branch, and registry row stay; a later
                finalize rebuilds them.
 
+Processes still using a worktree are stopped first, as in
+worktree delete.
+
 With no selector, --stale 30d applies (the safe default). --dry-run
 prints the plan and reclaimable bytes without touching anything.`,
 		Flags: append([]cli.Flag{
@@ -395,7 +398,7 @@ func gcExecute(ctx context.Context, cands []gcCandidate, w waitSpec) (cli_out.Re
 			done.Candidates = append(done.Candidates, cand.JSON())
 			done.Bytes += cand.bytes
 		case "caches":
-			if err := worktree.EnsureNotInUse(ctx, cand.row.Path, tmux.Server{}); err != nil {
+			if err := worktree.StopUsers(ctx, cand.row.Path, tmux.Server{}, cliSink{out}); err != nil {
 				errs = append(errs, fmt.Errorf("caches %s: %w", cand.row.Path, err))
 				continue
 			}

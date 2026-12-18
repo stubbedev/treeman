@@ -31,8 +31,8 @@ const (
 	KindDaemonUnavailable
 	// KindTimeout is a wait that gave up; the work may still be running.
 	KindTimeout
-	// KindConflict is a refusal by a safety check: a dirty worktree, one
-	// in use by another process, or a confirmation that was declined.
+	// KindConflict is a refusal by a safety check: a dirty worktree, the
+	// worktree you are in, or a confirmation that was declined.
 	KindConflict
 	// KindInterrupted is a command stopped by SIGINT or SIGTERM.
 	KindInterrupted

@@ -24,8 +24,8 @@ var codeMeanings = map[cli_out.ErrorCode]string{
 	cli_out.CodeAmbiguous:         "a name matches several worktrees equally well; the message lists them",
 	cli_out.CodeDaemonUnavailable: "the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon status --verbose`, `daemon reload`, `worktree sync`)",
 	cli_out.CodeTimeout:           "a wait (`--wait --timeout`, `worktree wait --timeout`) gave up; the work may still be running",
-	cli_out.CodeConflict: "a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, a worktree in use by another process " +
-		"or the one you are in, a file `init` would overwrite, a repo with active worktrees",
+	cli_out.CodeConflict: "a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, deleting the worktree you are in, " +
+		"a file `init` would overwrite, a repo with active worktrees",
 	cli_out.CodeInterrupted: "SIGINT or SIGTERM stopped the command; a second signal stops it at once",
 	cli_out.CodeFailed:      "the operation ran and failed: a hook exited non-zero, an engine refused",
 }

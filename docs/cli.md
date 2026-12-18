@@ -463,6 +463,9 @@ Plans and executes a reclaim across every registered repo
                the checkout, branch, and registry row stay; a later
                finalize rebuilds them.
 
+Processes still using a worktree are stopped first, as in
+worktree delete.
+
 With no selector, --stale 30d applies (the safe default). --dry-run
 prints the plan and reclaimable bytes without touching anything.
 ```
@@ -1936,6 +1939,6 @@ A script can branch on the exit status alone:
 | 3 | `daemon_unavailable` | the command needs treemand and it is not reachable: `daemon status --fail-if-down`, `--require-daemon`, or a command that only talks to the daemon (`daemon status --verbose`, `daemon reload`, `worktree sync`) |
 | 4 | `not_found` | a name matches nothing: no such worktree (the message lists up to five close names), repo, generation or log |
 | 5 | `timeout` | a wait (`--wait --timeout`, `worktree wait --timeout`) gave up; the work may still be running |
-| 6 | `conflict` | a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, a worktree in use by another process or the one you are in, a file `init` would overwrite, a repo with active worktrees |
+| 6 | `conflict` | a safety check refused, one that `--force` or `--yes` would pass: a declined confirmation, deleting the worktree you are in, a file `init` would overwrite, a repo with active worktrees |
 | 130 | `interrupted` | SIGINT or SIGTERM stopped the command; a second signal stops it at once |
 

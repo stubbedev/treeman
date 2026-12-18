@@ -704,7 +704,6 @@ func deleteWorktreeTarget(
 		Force:    opts.force,
 		Env:      shell_env.Inherited(),
 		Panes:    tmux.Server{},
-		Holders:  worktree.StopHolders,
 		Detached: opts.detached,
 	}
 	return nil, teardown(ctx, req, opts.wait)

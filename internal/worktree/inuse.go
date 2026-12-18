@@ -9,7 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stubbedev/treeman/internal/cli_err"
 	"github.com/stubbedev/treeman/internal/proc_use"
 	"github.com/stubbedev/treeman/internal/tmux"
 	"github.com/stubbedev/treeman/pkg/rpc"
@@ -28,10 +27,6 @@ type InUseHolder struct {
 	Pane *tmux.Pane
 }
 
-func (h InUseHolder) paneShell() bool {
-	return h.Pane != nil && h.Pane.PID == h.PID
-}
-
 func (h InUseHolder) String() string {
 	if h.Pane == nil {
 		return h.Holder.String()
@@ -46,24 +41,11 @@ type InUseError struct {
 
 func (e *InUseError) Error() string {
 	holders := make([]string, len(e.Holders))
-	allPaneShells := true
 	for i, h := range e.Holders {
 		holders[i] = h.String()
-		allPaneShells = allPaneShells && h.paneShell()
 	}
-	remedy := "stop those processes or move them out of it"
-	if allPaneShells {
-		remedy = "cd out of it in those panes, or close them"
-	}
-	return fmt.Sprintf("worktree %s is in use by %s; %s, then retry", e.Path, strings.Join(holders, ", "), remedy)
+	return fmt.Sprintf("worktree %s is still in use after SIGKILL by %s", e.Path, strings.Join(holders, ", "))
 }
-
-type HolderPolicy int
-
-const (
-	RefuseHolders HolderPolicy = iota
-	StopHolders
-)
 
 type stopSchedule struct {
 	terminateGrace time.Duration
@@ -103,20 +85,21 @@ func (s holderScanner) scan(ctx context.Context) ([]InUseHolder, error) {
 	return locateHolders(ctx, holders, scan, s.panes), nil
 }
 
-func (s holderScanner) inUse(holders []InUseHolder) *InUseError {
-	return &InUseError{Path: s.wtPath, Holders: holders}
-}
-
-func EnsureNotInUse(ctx context.Context, wtPath string, panes PaneLister) error {
-	scanner, err := newHolderScanner(ctx, wtPath, panes)
-	if err != nil {
-		return err
+func (s holderScanner) awaitRelease(ctx context.Context, grace, poll time.Duration) ([]InUseHolder, error) {
+	deadline := time.Now().Add(grace)
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		holders, err := s.scan(ctx)
+		if err != nil || len(holders) == 0 || !time.Now().Before(deadline) {
+			return holders, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
 	}
-	holders, err := scanner.scan(ctx)
-	if err != nil || len(holders) == 0 {
-		return err
-	}
-	return cli_err.Classify(cli_err.KindConflict, scanner.inUse(holders))
 }
 
 func StopUsers(ctx context.Context, wtPath string, panes PaneLister, sink Sink) error {
@@ -147,34 +130,7 @@ func stopUsers(ctx context.Context, wtPath string, panes PaneLister, sink Sink, 
 			return err
 		}
 	}
-	return cli_err.Classify(cli_err.KindConflict, fmt.Errorf("processes survived SIGKILL: %w", scanner.inUse(holders)))
-}
-
-func (s holderScanner) awaitRelease(ctx context.Context, grace, poll time.Duration) ([]InUseHolder, error) {
-	deadline := time.Now().Add(grace)
-	ticker := time.NewTicker(poll)
-	defer ticker.Stop()
-	for {
-		holders, err := s.scan(ctx)
-		if err != nil || len(holders) == 0 || !time.Now().Before(deadline) {
-			return holders, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-ticker.C:
-		}
-	}
-}
-
-func clearHolders(ctx context.Context, wtPath string, req DeleteRequest, sink Sink) error {
-	switch req.Holders {
-	case StopHolders:
-		return StopUsers(ctx, wtPath, req.Panes, sink)
-	case RefuseHolders:
-		return EnsureNotInUse(ctx, wtPath, req.Panes)
-	}
-	return fmt.Errorf("unknown holder policy %d", req.Holders)
+	return &InUseError{Path: wtPath, Holders: holders}
 }
 
 func signalHolders(holders []InUseHolder, signal os.Signal) error {

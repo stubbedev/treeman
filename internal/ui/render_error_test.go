@@ -57,7 +57,7 @@ func TestRenderErrorOutput(t *testing.T) {
 	})
 
 	t.Run("a single-target delete refusal renders its message once", func(t *testing.T) {
-		msg := `worktree /home/x/.worktrees/9.63.0 is in use by pid 165801 "-zsh" (working directory); stop those processes or move them out of it, then retry`
+		msg := `teardown already in progress for /home/x/.worktrees/9.63.0 (use --force to run it again)`
 		serr := render(errors.Join(cli_err.Classify(cli_err.KindConflict, errors.New(msg))))
 		if n := strings.Count(serr, msg); n != 1 {
 			t.Errorf("message rendered %d times, want once:\n%s", n, serr)
