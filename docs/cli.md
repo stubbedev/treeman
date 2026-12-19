@@ -1641,7 +1641,7 @@ See also: `treeman git diff`, `treeman worktree show`.
 
 ### `treeman git switch [branch]`
 
-Switch the current worktree to a branch, creating it if needed
+Switch this worktree to a branch, creating it if needed
 
 Examples:
 
