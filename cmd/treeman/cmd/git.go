@@ -418,7 +418,7 @@ func gitStatus() *cli.Command {
 func gitSwitch() *cli.Command {
 	cmd := &cli.Command{
 		Name:          "switch",
-		Usage:         "Switch the current worktree to a branch, creating it if needed",
+		Usage:         "Switch this worktree to a branch, creating it if needed",
 		ShellComplete: branchArgComplete,
 		Action: func(ctx context.Context, c *cli.Command) error {
 			dir, err := gitWorkdir()

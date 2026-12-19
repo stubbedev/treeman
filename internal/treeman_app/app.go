@@ -90,7 +90,6 @@ var removedCommands = map[string]string{
 	"worktree switch":     "go",
 	"worktree back":       "go",
 	"worktree prev":       "go",
-	"git switch":          "go",
 }
 
 // RemovedCommandReplacement returns the spelling that replaced the old
