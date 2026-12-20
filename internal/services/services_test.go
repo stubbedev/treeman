@@ -925,11 +925,16 @@ func TestBeforeStartRunsOncePerStartBeforeTheProcessAndSkipsFollowers(t *testing
 	}
 }
 
+// TestReadyTimeoutDoesNotBoundBeforeStart runs a BeforeStart that
+// outlasts the ready timeout, which itself leaves the helper room to
+// start listening on a loaded machine: the request is answered only if
+// the ready clock starts once BeforeStart is done.
 func TestReadyTimeoutDoesNotBoundBeforeStart(t *testing.T) {
 	root := t.TempDir()
 	port := freePort(t)
+	const ready = time.Second
 	web := testService(helperRun(), "web", "", time.Hour)
-	web.Ready = config.Duration(100 * time.Millisecond)
+	web.Ready = config.Duration(ready)
 	set := newTestSet(t, SetSpec{
 		WorktreeRoot: root,
 		WorktreeID:   1,
@@ -938,7 +943,7 @@ func TestReadyTimeoutDoesNotBoundBeforeStart(t *testing.T) {
 		PublicPorts:  map[string]uint16{"web": port},
 		EnvFunc:      helperEnv("slow-setup"),
 		BeforeStart: func(context.Context) error {
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(2 * ready)
 			return nil
 		},
 		LogDir: filepath.Join(root, "logs"),

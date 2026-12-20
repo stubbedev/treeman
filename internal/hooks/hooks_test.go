@@ -48,12 +48,22 @@ func waitUntil(cond func() bool, maxMs int) {
 	}
 }
 
+// awaitFile is a shell step that waits up to ten seconds for name to
+// exist and fails if it never does.
+func awaitFile(name string) string {
+	return "for i in $(seq 200); do [ -e " + name + " ] && break; sleep 0.05; done; [ -e " + name + " ]"
+}
+
+// rendezvous is a group that announces itself, then waits for peer to
+// announce itself before it writes self: run one after the other, the
+// first never sees its peer and fails without writing, so parallelism
+// is proven without timing.
+func rendezvous(self, peer string) string {
+	return "touch " + self + ".started && " + awaitFile(peer+".started") + " && touch " + self
+}
+
 func TestSetupStepsRunParallelAndLogByName(t *testing.T) {
 	wt := t.TempDir()
-	rendezvous := func(self, peer string) string {
-		return "touch " + self + ".started && " +
-			"for i in $(seq 200); do [ -e " + peer + ".started ] && touch " + self + " && exit 0; sleep 0.05; done; exit 1"
-	}
 	cfg := config.Config{Setup: map[string]config.SetupStep{
 		"composer": {Action: config.Action{Run: []string{rendezvous("composer", "node")}}},
 		"node":     {Action: config.Action{Run: []string{rendezvous("node", "composer")}}},
@@ -110,42 +120,57 @@ func TestGroupRunsSequenceWithin(t *testing.T) {
 	}
 }
 
-func TestGroupsRunParallelAcross(t *testing.T) {
-	wt := t.TempDir()
-	started := time.Now()
-	entries := []config.Action{
-		{Run: []string{"sleep 0.5 && touch one"}},
-		{Run: []string{"sleep 0.5 && touch two"}},
-	}
-	_, err := RunHooks(context.Background(), Setup, entries, linked(wt), emptyEnv(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(started); elapsed > 300*time.Millisecond {
-		t.Errorf("RunHooks blocked for %v — should be <300ms", elapsed)
+// expectFiles waits for each of names to appear in dir, for longer than
+// awaitFile and rendezvous wait, and reports the ones that never do.
+func expectFiles(t *testing.T, dir, why string, names ...string) {
+	t.Helper()
+	exist := func(name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
 	}
 	waitUntil(func() bool {
-		_, e1 := os.Stat(filepath.Join(wt, "one"))
-		_, e2 := os.Stat(filepath.Join(wt, "two"))
-		return e1 == nil && e2 == nil
-	}, 1500)
-	total := time.Since(started)
-	if total > 900*time.Millisecond {
-		t.Errorf("parallel groups took %v — should be <900ms", total)
+		for _, name := range names {
+			if !exist(name) {
+				return false
+			}
+		}
+		return true
+	}, 15000)
+	for _, name := range names {
+		if !exist(name) {
+			t.Errorf("%s missing: %s", name, why)
+		}
 	}
 }
 
-func TestRunHooksReturnsFastRegardlessOfCommandDuration(t *testing.T) {
+func TestGroupsRunParallelAcross(t *testing.T) {
 	wt := t.TempDir()
-	entries := []config.Action{{Run: []string{"sleep 10"}}}
-	started := time.Now()
+	entries := []config.Action{
+		{Run: []string{rendezvous("one", "two")}},
+		{Run: []string{rendezvous("two", "one")}},
+	}
 	_, err := RunHooks(context.Background(), Setup, entries, linked(wt), emptyEnv(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(started); elapsed > 300*time.Millisecond {
-		t.Errorf("RunHooks blocked for %v", elapsed)
+	expectFiles(t, wt, "the groups did not run in parallel", "one", "two")
+}
+
+// TestRunHooksReturnsBeforeItsGroupsFinish holds the group until the test
+// releases it after RunHooks returns: a RunHooks that waited for it would
+// leave it to give up.
+func TestRunHooksReturnsBeforeItsGroupsFinish(t *testing.T) {
+	wt := t.TempDir()
+	const released = "released"
+	entries := []config.Action{{Run: []string{awaitFile(released) + " && touch done"}}}
+	_, err := RunHooks(context.Background(), Setup, entries, linked(wt), emptyEnv(), false)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(wt, released), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	expectFiles(t, wt, "RunHooks waited for its group", "done")
 }
 
 // TestRunHooksWaitBlocksUntilGroupsExit proves the wait=true contract
@@ -154,13 +179,6 @@ func TestRunHooksReturnsFastRegardlessOfCommandDuration(t *testing.T) {
 // return until every group has actually completed.
 func TestRunHooksWaitBlocksUntilGroupsExit(t *testing.T) {
 	wt := t.TempDir()
-	// Each group announces itself, then waits for the other before it
-	// finishes: run sequentially, the first group would never see its
-	// peer and exit 1, so parallelism is proven without timing.
-	rendezvous := func(self, peer string) string {
-		return "touch " + self + ".started && " +
-			"for i in $(seq 200); do [ -e " + peer + ".started ] && touch " + self + " && exit 0; sleep 0.05; done; exit 1"
-	}
 	entries := []config.Action{
 		{Run: []string{rendezvous("a", "b")}},
 		{Run: []string{rendezvous("b", "a")}},
