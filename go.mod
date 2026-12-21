@@ -23,7 +23,7 @@ require (
 	github.com/pb33f/ordered-map/v2 v2.3.2
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/stubbedev/fsd v0.0.0-20261221112942-886e21732d64
+	github.com/stubbedev/fsd v0.0.0-20261221160705-c1a038c8ce9e
 	github.com/ulikunitz/xz v0.5.18
 	github.com/urfave/cli/v3 v3.14.0
 	go.mongodb.org/mongo-driver/v2 v2.10.1

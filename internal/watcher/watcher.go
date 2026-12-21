@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -110,15 +111,19 @@ func New(repoPath string, paths []config.WatcherPath, debounceMs uint64, dispatc
 }
 
 func watcherOptions(repoPath string, paths []config.WatcherPath) []fsd.Option {
+	root := fsd.Literal(repoPath)
 	globs := make([]string, 0, len(paths))
 	for _, p := range paths {
-		globs = append(globs, p.Glob)
+		globs = append(globs, path.Join(root, p.Glob))
 	}
 	opts := []fsd.Option{
 		fsd.WithBaseDir(repoPath),
 		fsd.WithPaths(globs...),
 	}
 	if excludes := noiseExcludePatterns(paths); len(excludes) > 0 {
+		for i, ex := range excludes {
+			excludes[i] = path.Join(root, ex)
+		}
 		opts = append(opts, fsd.WithExclude(excludes...))
 	}
 	return opts
@@ -172,6 +177,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 	armed := false
 
 	for {
+		queued := false
 		select {
 		case <-ctx.Done():
 			return nil
@@ -180,30 +186,43 @@ func (w *Watcher) Start(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			if !w.enqueue(ev.Path) {
-				continue
-			}
-			// Arm the debounce window on the first event of a burst.
-			// Subsequent events ride the same window (no reset) so a
-			// steady stream can't starve the flush past debounceMs.
-			// Resetting only when disarmed keeps the timer channel
-			// drained, so Reset never races a pending tick.
-			if !armed {
-				timer.Reset(w.debounce)
-				armed = true
-			}
+			queued = w.enqueue(ev.Path)
 
 		case err, ok := <-w.fw.Errors():
 			if !ok {
 				return nil
 			}
-			slog.Warn("fsd error", "repo", w.repoPath, "err", err)
+			queued = w.onError(err)
 
 		case <-timer.C:
 			armed = false
 			w.flush(ctx)
 		}
+		// Arm the debounce window on the first event of a burst.
+		// Subsequent events ride the same window (no reset) so a
+		// steady stream can't starve the flush past debounceMs.
+		// Resetting only when disarmed keeps the timer channel
+		// drained, so Reset never races a pending tick.
+		if queued && !armed {
+			timer.Reset(w.debounce)
+			armed = true
+		}
 	}
+}
+
+func (w *Watcher) onError(err error) bool {
+	slog.Warn("fsd error", "repo", w.repoPath, "err", err)
+	if !errors.Is(err, fsd.ErrOverflow) {
+		return false
+	}
+	var matches []Match
+	for _, p := range w.paths {
+		if !hasStore(matches, p.Store) {
+			matches = append(matches, Match{Store: p.Store, Label: p.Label})
+		}
+	}
+	w.put(w.repoPath, matches)
+	return len(matches) > 0
 }
 
 // Stop closes the underlying fsd.Watcher; Start unblocks.
@@ -215,13 +234,16 @@ func (w *Watcher) Stop() {
 
 // enqueue records path as pending when it matches an input, reporting
 // whether it did.
-func (w *Watcher) enqueue(path string) bool {
-	matches := w.classify(path)
+func (w *Watcher) enqueue(evPath string) bool {
+	return w.put(evPath, w.classify(evPath))
+}
+
+func (w *Watcher) put(evPath string, matches []Match) bool {
 	if len(matches) == 0 {
 		return false
 	}
 	w.mu.Lock()
-	w.pending[path] = Event{RepoPath: w.repoPath, Path: path, Matches: matches}
+	w.pending[evPath] = Event{RepoPath: w.repoPath, Path: evPath, Matches: matches}
 	w.mu.Unlock()
 	return true
 }
@@ -257,15 +279,15 @@ var noiseDirNames = map[string]struct{}{
 // order, labelled by that store's first matching glob. Unmatched
 // paths drop on the floor (the user explicitly listed which paths
 // matter via inputs:; everything else is noise).
-func (w *Watcher) classify(path string) []Match {
-	rel, err := filepath.Rel(w.repoPath, path)
+func (w *Watcher) classify(evPath string) []Match {
+	rel, err := filepath.Rel(w.repoPath, evPath)
 	if err != nil {
 		return nil
 	}
 	rel = filepath.ToSlash(rel)
 	var matches []Match
 	for _, p := range w.paths {
-		if slices.ContainsFunc(matches, func(m Match) bool { return m.Store == p.Store }) {
+		if hasStore(matches, p.Store) {
 			continue
 		}
 		if ok, _ := doublestar.PathMatch(p.Glob, rel); ok {
@@ -273,6 +295,10 @@ func (w *Watcher) classify(path string) []Match {
 		}
 	}
 	return matches
+}
+
+func hasStore(matches []Match, store string) bool {
+	return slices.ContainsFunc(matches, func(m Match) bool { return m.Store == store })
 }
 
 // flush dispatches every pending event then clears the buffer.

@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -87,6 +89,10 @@ func NewHeadWatcher(
 	}, nil
 }
 
+func fsdPattern(dir, rel string) string {
+	return path.Join(fsd.Literal(dir), rel)
+}
+
 func headWatcherOptions(headDir, headPath string, watchIndex bool) []fsd.Option {
 	names := []string{filepath.Base(headPath)}
 	if watchIndex {
@@ -96,9 +102,12 @@ func headWatcherOptions(headDir, headPath string, watchIndex bool) []fsd.Option 
 		names = append(names, name)
 	}
 	slices.Sort(names)
+	for i, name := range names {
+		names[i] = fsdPattern(headDir, fsd.Literal(name))
+	}
 	return []fsd.Option{
 		fsd.WithBaseDir(headDir),
-		fsd.WithPaths("*"),
+		fsd.WithPaths(fsdPattern(headDir, "*")),
 		fsd.WithInclude(names...),
 	}
 }
@@ -155,8 +164,19 @@ func (h *HeadWatcher) Start(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			slog.Warn("head watcher fsd error", "wt", h.worktreePath, "err", err)
+			h.onError(ctx, err)
 		}
+	}
+}
+
+func (h *HeadWatcher) onError(ctx context.Context, err error) {
+	slog.Warn("head watcher fsd error", "wt", h.worktreePath, "err", err)
+	if !errors.Is(err, fsd.ErrOverflow) {
+		return
+	}
+	h.schedule(ctx)
+	if h.onIndex != nil {
+		h.scheduleIndex(ctx)
 	}
 }
 

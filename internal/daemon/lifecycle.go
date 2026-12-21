@@ -103,8 +103,8 @@ func EnsureLifecycleWatcher(ctx context.Context, st *State, repoID int64, repoPa
 func lifecycleWatcherOptions(commonDir string) []fsd.Option {
 	return []fsd.Option{
 		fsd.WithBaseDir(commonDir),
-		fsd.WithPaths("*", "worktrees/*"),
-		fsd.WithInclude("worktrees", "worktrees/*"),
+		fsd.WithPaths(fsdPattern(commonDir, "*"), fsdPattern(commonDir, "worktrees/*")),
+		fsd.WithInclude(fsdPattern(commonDir, "worktrees"), fsdPattern(commonDir, "worktrees/*")),
 		fsd.WithKinds(fsd.Create, fsd.Delete),
 	}
 }
@@ -154,9 +154,21 @@ func (lw *LifecycleWatcher) loop(ctx context.Context) {
 			if !ok {
 				return
 			}
-			slog.Warn("lifecycle fsd error", "repo", lw.repoPath, "err", err)
+			lw.onError(ctx, err)
 		}
 	}
+}
+
+func (lw *LifecycleWatcher) onError(ctx context.Context, err error) {
+	slog.Warn("lifecycle fsd error", "repo", lw.repoPath, "err", err)
+	if !errors.Is(err, fsd.ErrOverflow) {
+		return
+	}
+	safeGo(lblLifecycle, lw.repoPath, func() {
+		if err := lw.reconcile(ctx); err != nil {
+			slog.Warn("lifecycle reconcile failed", "repo", lw.repoPath, "err", err)
+		}
+	})
 }
 
 // scheduleCreate debounces the CREATE — git writes the admin dir,

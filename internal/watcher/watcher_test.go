@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/treeman/internal/config"
 )
@@ -300,6 +303,50 @@ func TestAtomicReplaceIsSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Rename(tmp, lock); err != nil {
+		t.Fatal(err)
+	}
+	wait("composer.lock")
+}
+
+func TestOverflowRedispatchesEveryStore(t *testing.T) {
+	repoRoot := t.TempDir()
+	var events []Event
+	w, err := New(repoRoot, []config.WatcherPath{
+		{Glob: "database/migrations/**", Label: "migrations", Store: "app"},
+		{Glob: "composer.lock", Label: "lockfile", Store: "app"},
+		{Glob: "database/migrations/**", Label: "migrations", Store: "testing"},
+	}, 50, func(_ context.Context, ev Event) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Stop)
+	if w.onError(errors.New("boom")) {
+		t.Fatal("a non-overflow error queued a rescan")
+	}
+	if !w.onError(fsd.ErrOverflow) {
+		t.Fatal("an overflow did not queue a rescan")
+	}
+	w.flush(t.Context())
+	want := []Match{{Store: "app", Label: "migrations"}, {Store: "testing", Label: "migrations"}}
+	if len(events) != 1 || events[0].Path != repoRoot || !slices.Equal(events[0].Matches, want) {
+		t.Fatalf("events = %+v, want one rescan of %s matching %+v", events, repoRoot, want)
+	}
+}
+
+func TestInputsUnderAGlobLikeRootAreSeen(t *testing.T) {
+	repoRoot := filepath.Join(t.TempDir(), "repo[1]{a,b}")
+	if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(repoRoot, "composer.lock")
+	if err := os.WriteFile(lock, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wait := collect(t, repoRoot, []config.WatcherPath{{Glob: "composer.lock"}})
+	if err := os.WriteFile(lock, []byte(`{"x":1}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wait("composer.lock")

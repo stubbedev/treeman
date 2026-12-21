@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/treeman/internal/config"
 	"github.com/stubbedev/treeman/internal/resolve"
@@ -404,4 +407,25 @@ ports:
 	if len(rows) != 0 {
 		t.Fatalf("main ports after disabling = %v, want none", rows)
 	}
+}
+
+func TestConfigReloaderOverflowReloadsEveryRepo(t *testing.T) {
+	f := newReloadFixture(t)
+	t.Cleanup(func() { _ = f.cr.fw.Close() })
+	f.cr.debounce = 10 * time.Millisecond
+	f.cr.AddRepo(f.repo)
+	f.cr.onError(errors.New("boom"))
+	time.Sleep(100 * time.Millisecond)
+	if f.cancelled.Load() != 0 {
+		t.Fatal("a non-overflow error reloaded the config")
+	}
+	f.cr.onError(fsd.ErrOverflow)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.cancelled.Load() > 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("an overflow did not reload the config")
 }

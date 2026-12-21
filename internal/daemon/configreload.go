@@ -233,7 +233,7 @@ func (cr *ConfigReloader) removeFileLocked(scope, file string) {
 // watchDirPattern matches the direct children of dir. A literal fsd
 // directory pattern would recurse through the whole tree.
 func watchDirPattern(dir string) string {
-	return filepath.Join(dir, "*")
+	return fsdPattern(dir, "*")
 }
 
 func (cr *ConfigReloader) loop(ctx context.Context) {
@@ -251,8 +251,15 @@ func (cr *ConfigReloader) loop(ctx context.Context) {
 			if !ok {
 				return
 			}
-			slog.Warn("config reloader: fsd error", "err", err)
+			cr.onError(err)
 		}
+	}
+}
+
+func (cr *ConfigReloader) onError(err error) {
+	slog.Warn("config reloader: fsd error", "err", err)
+	if errors.Is(err, fsd.ErrOverflow) {
+		cr.scheduleReload(globalConfigScope)
 	}
 }
 

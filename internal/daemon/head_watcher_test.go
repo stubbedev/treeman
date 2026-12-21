@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/fsd"
+
 	"github.com/stubbedev/treeman/internal/config"
 )
 
@@ -266,5 +268,50 @@ func TestPatchedIndexHookOnlyForPatchedLinkedWorktrees(t *testing.T) {
 	}
 	if patchedIndexHook("/wt", "/repo", patched) == nil {
 		t.Error("a patched linked worktree needs the index hook")
+	}
+}
+
+func TestHeadWatcherOverflowRereadsHeadAndIndex(t *testing.T) {
+	requireGitHW(t)
+	repo := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	run("config", "user.email", "t@t")
+	run("config", "user.name", "t")
+	run("commit", "--allow-empty", "-m", "init")
+
+	got := make(chan string, 1)
+	indexed := make(chan struct{}, 1)
+	hw, err := NewHeadWatcher(repo, 10*time.Millisecond, func(_ context.Context, ref string) {
+		got <- ref
+	}, func(context.Context) {
+		indexed <- struct{}{}
+	})
+	if err != nil {
+		t.Fatalf("NewHeadWatcher: %v", err)
+	}
+	hw.Stop()
+	hw.lastSeen = "ref: refs/heads/main"
+	run("checkout", "-q", "-b", "feature")
+
+	hw.onError(t.Context(), fsd.ErrOverflow)
+	select {
+	case ref := <-got:
+		if !contains(ref, "refs/heads/feature") {
+			t.Errorf("ref = %q, want feature", ref)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("overflow did not re-read HEAD")
+	}
+	select {
+	case <-indexed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("overflow did not re-run the index hook")
 	}
 }
