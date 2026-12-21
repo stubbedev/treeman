@@ -20,8 +20,8 @@
         # hash so the sandboxed build is reproducible. Bump after
         # any `go get` / `go mod tidy` that changes go.sum — `nix
         # build` will print the expected hash on mismatch.
-        # go-sum: ff76a5f72c74bddb09be5c9ceaab7b89cde88240e78849224ea21e6e76271c8e
-        vendorHash = "sha256-F3hZ4Q8JqmeVoBWwhgbunpSIQT4YokNpSGWkuGztmEY=";
+        # go-sum: ae1b13ca7e56017a962159ac4e9a38eb380c597e4e6ec4449b241467291bb6e2
+        vendorHash = "sha256-RXjflDjbqa7NjA1Zl1xssGDKFGCTnHHOjoQWiVdlCQw=";
         # subPackages also scopes the default checkPhase — `go test`
         # only runs against these two paths (neither has test files),
         # so `nix build` / `nix profile install` finishes the check
