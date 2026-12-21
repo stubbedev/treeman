@@ -24,6 +24,7 @@ import (
 	"github.com/stubbedev/treeman/internal/slug"
 	"github.com/stubbedev/treeman/internal/snapshot"
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/internal/tmux"
 	"github.com/stubbedev/treeman/internal/worktree"
 	"github.com/stubbedev/treeman/internal/worktree_registry"
 	"github.com/stubbedev/treeman/pkg/cli_out"
@@ -226,7 +227,17 @@ func runTaskWorktreeFinalize(ctx context.Context, st *State, task rpc.Task) (jso
 }
 
 func runTaskWorktreeTeardown(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
-	return nil, TeardownWorktree(ctx, st, task.RepoPath, task.WorktreePath, rpc.FlagParam(task, rpc.ParamForce), task.InheritedEnv)
+	args, err := rpc.WorktreeTeardownArgsOf(task)
+	if err != nil {
+		return nil, err
+	}
+	var stopUsers beforeTeardown
+	if args.StopUsersExcept != nil {
+		stopUsers = func(ctx context.Context) error {
+			return worktree.StopUsersFromDaemon(ctx, task.WorktreePath, args.StopUsersExcept, tmux.Server{})
+		}
+	}
+	return nil, teardownWorktree(ctx, st, task.RepoPath, task.WorktreePath, args.Force, task.InheritedEnv, stopUsers)
 }
 
 // taskIdentity bundles the resolved config + row identity a worktree-

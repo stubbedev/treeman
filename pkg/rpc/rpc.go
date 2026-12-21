@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -228,26 +229,27 @@ const (
 // contract so the CLI producers and daemon consumers can't drift on a
 // typo. snake_case, matching the RPC method/task convention.
 const (
-	ParamBranch       = "branch"
-	ParamFrom         = "from"
-	ParamPath         = "path"
-	ParamPhase        = "phase"
-	ParamForce        = "force"
-	ParamBody         = "body"
-	ParamEngineFilter = "engine_filter"
-	ParamNoFetch      = "no_fetch"
-	ParamSkipHooks    = "skip_hooks"
-	ParamSkipPrepare  = "skip_prepare"
-	ParamForceSetup   = "force_setup"
-	ParamWait         = "wait"
-	ParamSetup        = "setup"
-	ParamFresh        = "fresh"
-	ParamLevels       = "levels"
-	ParamEventTypes   = "event_types"
-	ParamUntilMs      = "until_ms"
-	ParamRepo         = "repo"
-	ParamWorktreeID   = "worktree_id"
-	ParamSlug         = "slug"
+	ParamBranch          = "branch"
+	ParamFrom            = "from"
+	ParamPath            = "path"
+	ParamPhase           = "phase"
+	ParamForce           = "force"
+	ParamBody            = "body"
+	ParamEngineFilter    = "engine_filter"
+	ParamNoFetch         = "no_fetch"
+	ParamSkipHooks       = "skip_hooks"
+	ParamSkipPrepare     = "skip_prepare"
+	ParamForceSetup      = "force_setup"
+	ParamWait            = "wait"
+	ParamSetup           = "setup"
+	ParamStopUsersExcept = "stop_users_except"
+	ParamFresh           = "fresh"
+	ParamLevels          = "levels"
+	ParamEventTypes      = "event_types"
+	ParamUntilMs         = "until_ms"
+	ParamRepo            = "repo"
+	ParamWorktreeID      = "worktree_id"
+	ParamSlug            = "slug"
 )
 
 // RepoRegisterArgs — Register or update a repo.
@@ -473,6 +475,47 @@ func WorktreeCreateArgsOf(t Task) WorktreeCreateArgs {
 		Setup:       FlagParam(t, ParamSetup),
 		Wait:        FlagParam(t, ParamWait),
 	}
+}
+
+// WorktreeTeardownArgs is the typed form of a TaskWorktreeTeardown's
+// Params.
+type WorktreeTeardownArgs struct {
+	// Force carries on past a failed `git worktree remove`.
+	Force bool
+	// StopUsersExcept, when set, stops the processes using the worktree
+	// before it is removed, sparing these pids: the caller and its
+	// ancestors, which the daemon cannot trace once the caller exited.
+	StopUsersExcept []int
+}
+
+// Task builds the TaskWorktreeTeardown of the worktree at worktreePath
+// in repoPath, carrying the caller's inherited env.
+func (a WorktreeTeardownArgs) Task(repoPath, worktreePath string, inheritedEnv map[string]string) Task {
+	params := map[string]string{}
+	setFlagParam(params, ParamForce, a.Force)
+	pids := make([]string, len(a.StopUsersExcept))
+	for i, pid := range a.StopUsersExcept {
+		pids[i] = strconv.Itoa(pid)
+	}
+	setParam(params, ParamStopUsersExcept, strings.Join(pids, ","))
+	return Task{Type: TaskWorktreeTeardown, RepoPath: repoPath, WorktreePath: worktreePath, Params: params, InheritedEnv: inheritedEnv}
+}
+
+// WorktreeTeardownArgsOf decodes a TaskWorktreeTeardown's Params.
+func WorktreeTeardownArgsOf(t Task) (WorktreeTeardownArgs, error) {
+	args := WorktreeTeardownArgs{Force: FlagParam(t, ParamForce)}
+	raw := t.Params[ParamStopUsersExcept]
+	if raw == "" {
+		return args, nil
+	}
+	for field := range strings.SplitSeq(raw, ",") {
+		pid, err := strconv.Atoi(field)
+		if err != nil {
+			return WorktreeTeardownArgs{}, fmt.Errorf("%s: parse %s %q: %w", t.Type, ParamStopUsersExcept, raw, err)
+		}
+		args.StopUsersExcept = append(args.StopUsersExcept, pid)
+	}
+	return args, nil
 }
 
 // WorktreeFinalizeArgs is the typed form of a TaskWorktreeFinalize's

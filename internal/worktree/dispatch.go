@@ -17,17 +17,8 @@ func DispatchFinalize(ctx context.Context, repoRoot, wtPath string, env map[stri
 }
 
 // DispatchTeardown is the wt-delete twin of DispatchFinalize.
-func DispatchTeardown(ctx context.Context, repoRoot, wtPath string, force bool, env map[string]string, sink Sink) bool {
-	task := rpc.Task{
-		Type:         rpc.TaskWorktreeTeardown,
-		RepoPath:     repoRoot,
-		WorktreePath: wtPath,
-		InheritedEnv: env,
-	}
-	if force {
-		task.Params = map[string]string{rpc.ParamForce: "1"}
-	}
-	return dispatchToDaemon(ctx, rpc.Plan(false, rpc.One(task)),
+func DispatchTeardown(ctx context.Context, repoRoot, wtPath string, args rpc.WorktreeTeardownArgs, env map[string]string, sink Sink) bool {
+	return dispatchToDaemon(ctx, rpc.Plan(false, rpc.One(args.Task(repoRoot, wtPath, env))),
 		"teardown + DB teardown + git remove detached to daemon — follow with `treeman logs tail --follow`", sink)
 }
 

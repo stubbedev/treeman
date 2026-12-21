@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -62,18 +63,22 @@ func Under(ctx context.Context, dir string) (Scan, error) {
 	return scan, nil
 }
 
-func (s Scan) Descends(pid, ancestor int) bool {
-	for range len(s.parents) + 1 {
-		if pid == ancestor {
-			return true
-		}
+// Lineage returns pid and its ancestors, nearest first.
+func (s Scan) Lineage(pid int) []int {
+	lineage := []int{pid}
+	for range len(s.parents) {
 		parent, ok := s.parents[pid]
 		if !ok || parent == pid {
-			return false
+			break
 		}
+		lineage = append(lineage, parent)
 		pid = parent
 	}
-	return false
+	return lineage
+}
+
+func (s Scan) Descends(pid, ancestor int) bool {
+	return slices.Contains(s.Lineage(pid), ancestor)
 }
 
 func within(root string) func(string) bool {

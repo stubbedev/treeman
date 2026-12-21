@@ -232,6 +232,8 @@ autostart), the teardown runs in-process instead (blocks until done).
 Processes still using the worktree (their working directory,
 executable, or an open or mapped file is inside it) are stopped
 first, each one named: SIGTERM, then SIGKILL after 5 seconds. The
+daemon does the stopping, so the CLI does not wait for it; a process
+that survives fails the teardown and leaves the worktree intact. The
 invoking shell and treemand's own processes are left alone; the
 teardown stops treemand's.
 

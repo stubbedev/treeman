@@ -19,6 +19,7 @@ import (
 	"github.com/stubbedev/treeman/internal/prepare"
 	"github.com/stubbedev/treeman/internal/resolve"
 	"github.com/stubbedev/treeman/internal/store"
+	"github.com/stubbedev/treeman/pkg/rpc"
 )
 
 // DeleteRequest is the input to Delete. WtPath is the absolute path of
@@ -111,18 +112,24 @@ func Delete(ctx context.Context, req DeleteRequest, sink Sink) (DeleteResult, er
 		}
 	}
 
-	if err := StopUsers(ctx, wtPath, req.Panes, sink); err != nil {
-		return DeleteResult{WtPath: wtPath}, err
-	}
-
 	if req.Detached {
+		if err := StopUsers(ctx, wtPath, req.Panes, sink); err != nil {
+			return DeleteResult{WtPath: wtPath}, err
+		}
 		if err := inlineTeardown(ctx, req.RepoRoot, wtPath, req.Force, req.Env, sink); err != nil {
 			return DeleteResult{WtPath: wtPath}, err
 		}
 		return DeleteResult{WtPath: wtPath, Status: DeleteInline}, nil
 	}
 
-	if queued := DispatchTeardown(ctx, req.RepoRoot, wtPath, req.Force, req.Env, sink); queued {
+	// The daemon stops the processes using the worktree: one that ignores
+	// SIGTERM, as an interactive shell does, takes seconds to give up on.
+	spared, err := announceUsers(ctx, wtPath, req.Panes, sink)
+	if err != nil {
+		return DeleteResult{WtPath: wtPath}, err
+	}
+	args := rpc.WorktreeTeardownArgs{Force: req.Force, StopUsersExcept: spared}
+	if queued := DispatchTeardown(ctx, req.RepoRoot, wtPath, args, req.Env, sink); queued {
 		return DeleteResult{WtPath: wtPath, Status: DeleteQueued}, nil
 	}
 	// Daemon unreachable even after an autostart attempt (see
@@ -131,6 +138,9 @@ func Delete(ctx context.Context, req DeleteRequest, sink Sink) (DeleteResult, er
 	// submitPlan. Blocks until done (rm -rf + DB drops run foreground),
 	// but never forks a CLI child and never strands the worktree.
 	sink.Warn("daemon unreachable — running teardown in-process (blocks until done; `treeman daemon start` restores detached dispatch)")
+	if err := StopUsers(ctx, wtPath, req.Panes, sink); err != nil {
+		return DeleteResult{WtPath: wtPath}, err
+	}
 	if err := inlineTeardown(ctx, req.RepoRoot, wtPath, req.Force, req.Env, sink); err != nil {
 		return DeleteResult{WtPath: wtPath}, err
 	}

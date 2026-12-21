@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -63,6 +64,7 @@ type holderScanner struct {
 	wtPath string
 	panes  PaneLister
 	daemon int
+	spared []int
 }
 
 func newHolderScanner(ctx context.Context, wtPath string, panes PaneLister) (holderScanner, error) {
@@ -78,11 +80,15 @@ func (s holderScanner) scan(ctx context.Context) ([]InUseHolder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("check whether worktree %s is in use: %w", s.wtPath, err)
 	}
-	holders := foreignHolders(scan, os.Getpid(), s.daemon)
+	return s.locateForeign(ctx, scan), nil
+}
+
+func (s holderScanner) locateForeign(ctx context.Context, scan proc_use.Scan) []InUseHolder {
+	holders := foreignHolders(scan, append(scan.Lineage(os.Getpid()), s.spared...), s.daemon)
 	if len(holders) == 0 {
-		return nil, nil
+		return nil
 	}
-	return locateHolders(ctx, holders, scan, s.panes), nil
+	return locateHolders(ctx, holders, scan, s.panes)
 }
 
 func (s holderScanner) awaitRelease(ctx context.Context, grace, poll time.Duration) ([]InUseHolder, error) {
@@ -102,35 +108,65 @@ func (s holderScanner) awaitRelease(ctx context.Context, grace, poll time.Durati
 	}
 }
 
+// StopUsers stops the processes using the worktree at wtPath, naming
+// each one, and returns once they are gone. It spares the calling
+// process, its ancestors and the daemon's processes.
 func StopUsers(ctx context.Context, wtPath string, panes PaneLister, sink Sink) error {
-	return stopUsers(ctx, wtPath, panes, sink, defaultStopSchedule)
-}
-
-func stopUsers(ctx context.Context, wtPath string, panes PaneLister, sink Sink, schedule stopSchedule) error {
 	scanner, err := newHolderScanner(ctx, wtPath, panes)
 	if err != nil {
 		return err
 	}
-	holders, err := scanner.scan(ctx)
-	if err != nil || len(holders) == 0 {
-		return err
+	return scanner.stop(ctx, sink, defaultStopSchedule)
+}
+
+// StopUsersFromDaemon is StopUsers run by the daemon for a caller that
+// already named them with announceUsers and does not wait: spared is
+// what announceUsers returned.
+func StopUsersFromDaemon(ctx context.Context, wtPath string, spared []int, panes PaneLister) error {
+	scanner := holderScanner{wtPath: wtPath, panes: panes, daemon: os.Getpid(), spared: spared}
+	return scanner.stop(ctx, NoopSink{}, defaultStopSchedule)
+}
+
+// announceUsers names the processes the daemon is about to stop and
+// returns the pids it must spare: this process and its ancestors.
+func announceUsers(ctx context.Context, wtPath string, panes PaneLister, sink Sink) ([]int, error) {
+	scanner, err := newHolderScanner(ctx, wtPath, panes)
+	if err != nil {
+		return nil, err
 	}
+	scan, err := proc_use.Under(ctx, wtPath)
+	if err != nil {
+		return nil, fmt.Errorf("check whether worktree %s is in use: %w", wtPath, err)
+	}
+	announceStop(sink, scanner.locateForeign(ctx, scan))
+	return scan.Lineage(os.Getpid()), nil
+}
+
+func announceStop(sink Sink, holders []InUseHolder) {
 	for _, h := range holders {
 		sink.Info("stopping %s", h)
 	}
+}
+
+func (s holderScanner) stop(ctx context.Context, sink Sink, schedule stopSchedule) error {
+	holders, err := s.scan(ctx)
+	if err != nil || len(holders) == 0 {
+		return err
+	}
+	announceStop(sink, holders)
 	for _, step := range []struct {
 		signal os.Signal
 		grace  time.Duration
 	}{{syscall.SIGTERM, schedule.terminateGrace}, {os.Kill, schedule.killGrace}} {
 		if err := signalHolders(holders, step.signal); err != nil {
-			return fmt.Errorf("stop the processes using worktree %s: %w", wtPath, err)
+			return fmt.Errorf("stop the processes using worktree %s: %w", s.wtPath, err)
 		}
-		holders, err = scanner.awaitRelease(ctx, step.grace, schedule.poll)
+		holders, err = s.awaitRelease(ctx, step.grace, schedule.poll)
 		if err != nil || len(holders) == 0 {
 			return err
 		}
 	}
-	return &InUseError{Path: wtPath, Holders: holders}
+	return &InUseError{Path: s.wtPath, Holders: holders}
 }
 
 func signalHolders(holders []InUseHolder, signal os.Signal) error {
@@ -155,10 +191,10 @@ func signalProcess(pid int, signal os.Signal) error {
 	return err
 }
 
-func foreignHolders(scan proc_use.Scan, self, daemon int) []proc_use.Holder {
+func foreignHolders(scan proc_use.Scan, spared []int, daemon int) []proc_use.Holder {
 	var foreign []proc_use.Holder
 	for _, h := range scan.Holders {
-		if scan.Descends(self, h.PID) || (daemon > 0 && scan.Descends(h.PID, daemon)) {
+		if slices.Contains(spared, h.PID) || (daemon > 0 && scan.Descends(h.PID, daemon)) {
 			continue
 		}
 		foreign = append(foreign, h)

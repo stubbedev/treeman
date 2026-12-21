@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/stubbedev/treeman/internal/test_socket"
@@ -277,6 +278,22 @@ func TestWorktreeCreateArgsRoundTrip(t *testing.T) {
 	}
 	if p := (WorktreeCreateArgs{Branch: "b"}).Task("/r", nil).Params; len(p) != 1 {
 		t.Errorf("unset fields leaked onto the wire: %v", p)
+	}
+}
+
+func TestWorktreeTeardownArgsRoundTrip(t *testing.T) {
+	for _, in := range []WorktreeTeardownArgs{{}, {Force: true}, {Force: true, StopUsersExcept: []int{4242, 1}}} {
+		got, err := WorktreeTeardownArgsOf(in.Task("/repo", "/repo/wt", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, in) {
+			t.Errorf("round trip = %+v, want %+v", got, in)
+		}
+	}
+	bad := Task{Type: TaskWorktreeTeardown, Params: map[string]string{ParamStopUsersExcept: "12,x"}}
+	if _, err := WorktreeTeardownArgsOf(bad); err == nil {
+		t.Error("a malformed pid must not decode as a list that spares fewer processes")
 	}
 }
 

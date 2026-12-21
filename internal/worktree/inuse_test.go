@@ -59,6 +59,27 @@ func TestStopUsersSparesTheCallingProcess(t *testing.T) {
 	}
 }
 
+func TestStopUsersFromDaemonSparesTheCallersLineage(t *testing.T) {
+	wtPath := t.TempDir()
+	holder := exec.CommandContext(t.Context(), "sleep", "60")
+	holder.Dir = wtPath
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = holder.Process.Kill()
+		_ = holder.Wait()
+	})
+	scanner := holderScanner{wtPath: wtPath, panes: noTmux{}, spared: []int{holder.Process.Pid}}
+	holders, err := scanner.scan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(holders) != 0 {
+		t.Fatalf("the caller's own process would be stopped: %v", holders)
+	}
+}
+
 func startInside(t *testing.T, dir, script string) <-chan struct{} {
 	t.Helper()
 	holder := exec.CommandContext(t.Context(), "sh", "-c", script)
@@ -90,8 +111,8 @@ func TestStopUsersStopsProcessesInsideTheWorktree(t *testing.T) {
 			sink := &recordingSink{}
 			schedule := stopSchedule{terminateGrace: 300 * time.Millisecond, killGrace: 2 * time.Second, poll: 20 * time.Millisecond}
 
-			if err := stopUsers(t.Context(), wtPath, noTmux{}, sink, schedule); err != nil {
-				t.Fatalf("stopUsers: %v", err)
+			if err := (holderScanner{wtPath: wtPath, panes: noTmux{}}).stop(t.Context(), sink, schedule); err != nil {
+				t.Fatalf("stop: %v", err)
 			}
 			select {
 			case <-exited:

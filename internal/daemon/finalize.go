@@ -1271,6 +1271,22 @@ func TeardownWorktree(
 	repoPath, worktreePath string,
 	force bool,
 	inheritedEnv map[string]string,
+) error {
+	return teardownWorktree(ctx, st, repoPath, worktreePath, force, inheritedEnv, nil)
+}
+
+// beforeTeardown runs once a teardown reads as started and before it
+// touches the worktree; its failure fails the teardown with the
+// worktree intact. Nil runs nothing.
+type beforeTeardown func(context.Context) error
+
+func teardownWorktree(
+	ctx context.Context,
+	st *State,
+	repoPath, worktreePath string,
+	force bool,
+	inheritedEnv map[string]string,
+	before beforeTeardown,
 ) (err error) {
 	repoRoot := repoPath
 	wtRoot := worktreePath
@@ -1335,7 +1351,7 @@ func TeardownWorktree(
 	if err != nil {
 		return fmt.Errorf("teardown of %s: %w", wtRoot, err)
 	}
-	req := teardownRequest{repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID, row: row, force: force}
+	req := teardownRequest{repoRoot: repoRoot, wtRoot: wtRoot, repoID: repoID, row: row, force: force, before: before}
 	defer func() {
 		if err == nil {
 			return
@@ -1359,6 +1375,16 @@ type teardownRequest struct {
 	repoID           int64
 	row              store.WorktreeRow
 	force            bool
+	before           beforeTeardown
+}
+
+// start records the teardown as started, then runs its before step.
+func (r teardownRequest) start(ctx context.Context, st *State, message string) error {
+	r.writeStart(ctx, st, message)
+	if r.before == nil {
+		return nil
+	}
+	return r.before(ctx)
 }
 
 func (r teardownRequest) writeStart(ctx context.Context, st *State, message string) {
@@ -1375,7 +1401,9 @@ func (r teardownRequest) loadConfig() (config.Config, error) {
 }
 
 func teardownDormantWorktree(ctx context.Context, st *State, req teardownRequest) error {
-	req.writeStart(ctx, st, "dormant worktree: checkout removal beginning")
+	if err := req.start(ctx, st, "dormant worktree: checkout removal beginning"); err != nil {
+		return err
+	}
 	cfg, err := req.loadConfig()
 	if err != nil {
 		return err
@@ -1388,7 +1416,9 @@ func teardownDormantWorktree(ctx context.Context, st *State, req teardownRequest
 // under a lifecycle slot: the path and the ports are free as soon as
 // the hooks have run.
 func teardownSetUpWorktree(ctx context.Context, st *State, req teardownRequest, inheritedEnv map[string]string) error {
-	req.writeStart(ctx, st, "delete hooks + checkout removal beginning; engine cleanup follows in the background")
+	if err := req.start(ctx, st, "delete hooks + checkout removal beginning; engine cleanup follows in the background"); err != nil {
+		return err
+	}
 	cfg, err := req.loadConfig()
 	if err != nil {
 		return err

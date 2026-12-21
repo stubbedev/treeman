@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -181,4 +182,29 @@ func TestOrphanTeardownOfDormantWorktreeIgnoresABrokenConfig(t *testing.T) {
 		t.Fatalf("a dormant orphan needs no config to be forgotten: %v", err)
 	}
 	assertRowDeleted(t, st, repoID, wtID, true)
+}
+
+func TestTeardownLeavesTheWorktreeWhenItsUsersCannotBeStopped(t *testing.T) {
+	for _, setup := range []string{"dormant", "set up"} {
+		t.Run(setup, func(t *testing.T) {
+			st, repo, wtPath, wtID := newDormantWorktree(t, "on-use")
+			if setup == "set up" {
+				if err := st.Store.MarkWorktreeSetUp(t.Context(), wtID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stuck := errors.New("still in use")
+			err := teardownWorktree(t.Context(), st, repo, wtPath, false, nil, func(context.Context) error {
+				assertWorktreeState(t, st, wtID, store.StateTeardown)
+				return stuck
+			})
+			if !errors.Is(err, stuck) {
+				t.Fatalf("err = %v, want %v", err, stuck)
+			}
+			if _, err := os.Stat(wtPath); err != nil {
+				t.Fatalf("the worktree was removed under its users: %v", err)
+			}
+			assertWorktreeState(t, st, wtID, store.StateError)
+		})
+	}
 }
