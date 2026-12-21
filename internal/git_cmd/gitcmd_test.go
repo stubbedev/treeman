@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCommandPathOverride(t *testing.T) {
@@ -123,5 +125,38 @@ func TestPipeOutput(t *testing.T) {
 		[]string{"log", "-p", "no-such-ref"},
 		[]string{"patch-id", "--stable"}); err == nil {
 		t.Fatal("PipeOutput with a bogus src ref should error")
+	}
+}
+
+func TestCancelLetsGitCleanUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows cannot deliver SIGTERM")
+	}
+	bin, dir := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\ntrap 'rm index.lock; exit 1' TERM\ntouch index.lock\nwhile :; do sleep 0.02; done\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(dir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, "", "status") }()
+	lock := filepath.Join(dir, "index.lock")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(lock); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the fake git never took its lock")
+		}
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("a cancelled git reported success")
+	}
+	if _, err := os.Stat(lock); err == nil {
+		t.Fatal("cancelling git left its index.lock behind")
 	}
 }

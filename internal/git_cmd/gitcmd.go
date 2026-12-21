@@ -36,6 +36,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // pathCtxKey scopes a per-call PATH override onto a context.Context.
@@ -277,6 +279,8 @@ func command(ctx context.Context, dir string, readOnly bool, args ...string) *ex
 		full = append([]string{"-C", dir}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Cancel = func() error { return terminate(cmd.Process) }
+	cmd.WaitDelay = terminateGrace
 
 	env := os.Environ()
 	env = append(env, "GIT_TERMINAL_PROMPT=0")
@@ -289,6 +293,21 @@ func command(ctx context.Context, dir string, readOnly bool, args ...string) *ex
 	env = withSelfOnPath(env)
 	cmd.Env = env
 	return cmd
+}
+
+// terminateGrace is how long a cancelled git may take to clean up
+// before it is killed.
+const terminateGrace = 2 * time.Second
+
+// terminate asks a cancelled git to stop. Killed outright it leaves its
+// index.lock behind, and every later git command in that worktree fails
+// on it. Windows cannot deliver SIGTERM, so git is killed there.
+func terminate(p *os.Process) error {
+	err := p.Signal(syscall.SIGTERM)
+	if err == nil || errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return p.Kill()
 }
 
 // setEnvKey replaces (or appends) `name=val` in `env`, returning the
