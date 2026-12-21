@@ -148,6 +148,7 @@ func (lw *LifecycleWatcher) loop(ctx context.Context) {
 			case fsd.Delete:
 				lw.cancelPendingCreate(ev.Path)
 				lw.onRemove(ctx, ev.Path)
+			case fsd.Modify:
 			}
 		case err, ok := <-lw.fw.Errors():
 			if !ok {
