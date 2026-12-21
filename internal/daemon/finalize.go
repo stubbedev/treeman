@@ -1020,9 +1020,13 @@ func afterPrepare(lease *finalizeLease, prepErr error) (context.Context, error) 
 	return lease.ctx, fmt.Errorf("%w: %w", stalled, prepErr)
 }
 
-// loadSettledConfig waits for a git operation rewriting wtRoot to finish,
-// then loads the worktree's resolved config.
+// loadSettledConfig finishes a checkout that is still pending in wtRoot
+// and waits for a git operation rewriting it to finish, then loads the
+// worktree's resolved config.
 func loadSettledConfig(ctx context.Context, repoRoot, wtRoot string) (config.Config, error) {
+	if err := worktree.FinishCheckout(ctx, wtRoot); err != nil {
+		return config.Config{}, err
+	}
 	if err := awaitIndexUnlocked(ctx, wtRoot, indexLockWait, indexLockPoll); err != nil {
 		return config.Config{}, err
 	}

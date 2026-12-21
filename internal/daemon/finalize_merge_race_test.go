@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/treeman/internal/git_env"
 	"github.com/stubbedev/treeman/internal/store"
 )
 
@@ -35,7 +36,7 @@ func TestFinalizeFailedDuringMergeReRunsWhenMergeClears(t *testing.T) {
 		t.Fatal("a finalize whose setup hook failed left no HEAD watcher to observe the merge")
 	}
 
-	gitDir, err := resolveGitDir(wt)
+	gitDir, err := git_env.GitDir(wt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestFinalizeWaitsForGitToReleaseTheIndex(t *testing.T) {
 	writeRepoConfig(t, repo, "worktrees:\n  setup: on-create\n")
 	wt := filepath.Join(repo, ".worktrees", "feat")
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "feat", wt)
-	gitDir, err := resolveGitDir(wt)
+	gitDir, err := git_env.GitDir(wt)
 	if err != nil {
 		t.Fatal(err)
 	}

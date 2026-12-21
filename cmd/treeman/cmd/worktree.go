@@ -124,7 +124,7 @@ func worktreeActionPicker(ctx context.Context, repoRoot string) error {
 		if werr != nil || name == "" {
 			return werr
 		}
-		created, cerr := spawnWorktree(ctx, repoRoot, rpc.WorktreeCreateArgs{Branch: name, From: base}, waitSpec{})
+		created, cerr := spawnWorktree(ctx, repoRoot, rpc.WorktreeCreateArgs{Branch: name, From: base, DeferCheckout: true}, waitSpec{})
 		if cerr != nil {
 			return cerr
 		}

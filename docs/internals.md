@@ -53,6 +53,11 @@ client that round-trips JSON over the unix socket. Why a daemon:
 2. **Hook drivers** are detached into their own session (`setsid`),
    so they survive the CLI exit and `worktree create` returns promptly
    regardless of how slow the hooks themselves are.
+   `treeman go` in a terminal does not even wait for the checkout: the
+   daemon registers the worktree with `git worktree add --no-checkout`,
+   answers, then writes the files. A marker in the worktree's git dir
+   says the checkout is pending, and the next finalize finishes one a
+   daemon stop interrupted.
 3. **Snapshot cache** is shared across shells; two terminals
    creating two worktrees on the same branch share the cached
    template DB.

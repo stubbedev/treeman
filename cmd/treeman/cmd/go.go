@@ -44,7 +44,11 @@ through the branch wizard; otherwise a valid branch name gets its
 worktree created and its path printed, except that a ticket key is
 refused rather than becoming a bare branch. --no-create never creates
 and never opens the wizard. treeman go never checks a branch out in the
-main worktree; use git switch there. --wait
+main worktree; use git switch there.
+
+In a terminal a new worktree's path is printed before its files are
+there: the daemon checks them out and sets the worktree up in the
+background. Without a terminal the files are in place first. --wait
 blocks until the worktree's setup has finished, failing when it failed.
 --follow opens $SHELL in the worktree instead of printing it, so you land
 there without a shell shim; exit that shell to return.
@@ -366,7 +370,7 @@ func goSpawnWorktree(ctx context.Context, repoRoot, branch string, opts spawnOpt
 		opts.from = branch
 	}
 	path, err := spawnWorktree(ctx, repoRoot,
-		rpc.WorktreeCreateArgs{Branch: branch, From: opts.from, Setup: true}, opts.wait)
+		rpc.WorktreeCreateArgs{Branch: branch, From: opts.from, Setup: true, DeferCheckout: goSessionOf(ctx) == goInteractive}, opts.wait)
 	if err != nil {
 		return "", err
 	}

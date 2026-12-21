@@ -104,6 +104,7 @@ String-keyed side-channel on a Task (booleans encoded as `"1"`).
 | `force_setup` | `rpc.ParamForceSetup` |  |
 | `wait` | `rpc.ParamWait` |  |
 | `setup` | `rpc.ParamSetup` |  |
+| `defer_checkout` | `rpc.ParamDeferCheckout` |  |
 | `stop_users_except` | `rpc.ParamStopUsersExcept` |  |
 | `fresh` | `rpc.ParamFresh` |  |
 | `levels` | `rpc.ParamLevels` |  |

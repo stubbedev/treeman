@@ -34,7 +34,11 @@ type CreateRequest struct {
 	NoFetch     bool
 	SkipHooks   bool
 	SkipPrepare bool
-	Env         map[string]string
+	// DeferCheckout registers the worktree without writing its files and
+	// leaves that as CreateTail.Checkout. SkipHooks brings files into the
+	// checkout inline, so the two exclude each other.
+	DeferCheckout bool
+	Env           map[string]string
 }
 
 // CreateStatus categorizes the terminal state of a Create call.
@@ -92,13 +96,17 @@ func (r CreateRequest) validate() error {
 	if r.RepoRoot == "" {
 		return errors.New("repo_root is required")
 	}
+	if r.DeferCheckout && r.SkipHooks {
+		return errors.New("a create that skips hooks cannot defer its checkout")
+	}
 	return nil
 }
 
 // CreateTail is the work CreateInStore leaves for its caller to run off
-// the create's latency path: the base refresh, then the hooks+prepare
-// finalize.
+// the create's latency path: the deferred checkout, the base refresh,
+// then the hooks+prepare finalize.
 type CreateTail struct {
+	Checkout *DeferredCheckout
 	Finalize bool
 	Refresh  *BaseRefresh
 }
@@ -227,14 +235,20 @@ func CreateInStore(ctx context.Context, req CreateRequest, st *store.Store, sink
 	}
 
 	result, finalize, err := resolveCreateTail(ctx, &cfg, req, wtPath, tplCtx, result, sink)
-	return result, CreateTail{Finalize: finalize, Refresh: refresh}, err
+	tail := CreateTail{Finalize: finalize, Refresh: refresh}
+	if req.DeferCheckout {
+		tail.Checkout = &DeferredCheckout{cfg: &cfg, repoRoot: req.RepoRoot, wtPath: wtPath, tplCtx: tplCtx}
+	}
+	return result, tail, err
 }
 
 // resolveCreateTail decides the terminal create outcome after the row +
 // ports exist: SkipHooks runs the bring-in + patch inline (no daemon
 // tail) and reports no_finalize; an otherwise-empty config reports
 // no_finalize too; anything that needs hooks/copies/patches/prepare
-// reports needsFinalize=true so the caller runs FinalizeWorktree.
+// reports needsFinalize=true so the caller runs FinalizeWorktree. A
+// deferred checkout always needs it: the finalize patches the files,
+// records a failed checkout, and redoes one the daemon was stopped in.
 func resolveCreateTail(
 	ctx context.Context,
 	cfg *config.Config,
@@ -250,6 +264,9 @@ func resolveCreateTail(
 		}
 		result.Status = CreatedNoFinalize
 		return result, false, nil
+	}
+	if req.DeferCheckout {
+		return result, true, nil
 	}
 	if !createNeedsWork(cfg, req) {
 		result.Status = CreatedNoFinalize
@@ -367,19 +384,22 @@ func addGitWorktree(ctx context.Context, req CreateRequest, wtPath *string) (*Ba
 			return nil, err
 		}
 	}
-	var gitArgs []string
+	gitArgs := []string{"worktree", "add", "--quiet"}
+	if req.DeferCheckout {
+		gitArgs = append(gitArgs, "--no-checkout")
+	}
 	if branchExists {
-		gitArgs = []string{"worktree", "add", "--quiet", *wtPath, req.Branch}
+		gitArgs = append(gitArgs, *wtPath, req.Branch)
 	} else {
-		gitArgs = []string{"worktree", "add", "--quiet", "-b", req.Branch, *wtPath, base}
 		// A branch forked off another base must not adopt `origin/<base>`
 		// as its upstream, or it never reads `[gone]` after its own remote
 		// branch is merged and deleted (see git_cmd.RecordBranchBase); the
 		// base is recorded in git config instead, below. A remote-only
 		// checkout (base == branch) keeps tracking its own origin ref.
 		if baseName != req.Branch {
-			gitArgs = []string{"worktree", "add", "--quiet", "--no-track", "-b", req.Branch, *wtPath, base}
+			gitArgs = append(gitArgs, "--no-track")
 		}
+		gitArgs = append(gitArgs, "-b", req.Branch, *wtPath, base)
 	}
 	// Route git's output to stderr (not stdout) so the --print-path
 	// shell idiom — `cd "$(treeman worktree create x --print-path)"` —
@@ -398,6 +418,11 @@ func addGitWorktree(ctx context.Context, req CreateRequest, wtPath *string) (*Ba
 	}
 	if abs, err := filepath.Abs(*wtPath); err == nil {
 		*wtPath = abs
+	}
+	if req.DeferCheckout {
+		if err := markCheckoutPending(*wtPath); err != nil {
+			return nil, err
+		}
 	}
 	if branchExists {
 		return nil, nil

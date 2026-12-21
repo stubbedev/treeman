@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/stubbedev/treeman/internal/git_env"
 )
 
 // gitOpMarkers are the entries in a worktree's git directory that
@@ -33,20 +35,6 @@ func isGitOpMarker(base string) bool {
 	return ok
 }
 
-// resolveGitDir returns the per-worktree git directory — where HEAD,
-// MERGE_HEAD, rebase-*/ etc. live. For a linked worktree this is the
-// admin dir under <common>/worktrees/<name>/ (NOT the repo's shared
-// common dir), which is exactly where git records merge/rebase state
-// per worktree. Reuses resolveHeadPath's gitlink handling: the git dir
-// is the parent of the resolved HEAD path.
-func resolveGitDir(worktreePath string) (string, error) {
-	headPath, err := resolveHeadPath(worktreePath)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Dir(headPath), nil
-}
-
 // gitOpInProgress reports the in-progress conflict-prone git operation
 // in gitDir ("merge"|"rebase"|"cherry-pick"|"revert"), or "" when the
 // tree is clean. A worktree mid-merge/-rebase carries conflict markers
@@ -66,7 +54,7 @@ func gitOpInProgress(gitDir string) string {
 // watcher's problem to surface, not a reason to silently defer prepare
 // forever.
 func worktreeGitOp(worktreePath string) string {
-	gitDir, err := resolveGitDir(worktreePath)
+	gitDir, err := git_env.GitDir(worktreePath)
 	if err != nil {
 		return ""
 	}
@@ -92,11 +80,11 @@ const indexLockPoll = 100 * time.Millisecond
 // still held after `timeout`, or ctx's error when ctx ends first.
 // Proceeds when the git dir can't be resolved, like worktreeGitOp.
 func awaitIndexUnlocked(ctx context.Context, wtRoot string, timeout, poll time.Duration) error {
-	gitDir, err := resolveGitDir(wtRoot)
+	gitDir, err := git_env.GitDir(wtRoot)
 	if err != nil {
 		return nil //nolint:nilerr // an unresolvable git dir is the watcher's to surface, not a reason to block
 	}
-	lock := filepath.Join(gitDir, "index.lock")
+	lock := filepath.Join(gitDir, git_env.IndexLock)
 	deadline := time.Now().Add(timeout)
 	for {
 		if _, err := os.Stat(lock); errors.Is(err, fs.ErrNotExist) {

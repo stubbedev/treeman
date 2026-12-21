@@ -196,6 +196,22 @@ func HeadPath(worktree string) (string, error) {
 	return filepath.Join(gitdir, "HEAD"), nil
 }
 
+// IndexLock names the file in a git dir that git holds while it
+// rewrites the index.
+const IndexLock = "index.lock"
+
+// GitDir returns the git directory of a working tree, where its HEAD,
+// index and merge or rebase state live. For a linked worktree that is
+// the admin dir under <common>/worktrees/<name>/, not the repo's shared
+// common dir.
+func GitDir(worktree string) (string, error) {
+	headPath, err := HeadPath(worktree)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(headPath), nil
+}
+
 // DetectBranch reads the HEAD of a worktree (handles gitlink files
 // for linked worktrees). Returns "" if detached HEAD or unreadable.
 func DetectBranch(_ context.Context, worktree string) string {

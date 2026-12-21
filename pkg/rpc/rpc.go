@@ -242,6 +242,7 @@ const (
 	ParamForceSetup      = "force_setup"
 	ParamWait            = "wait"
 	ParamSetup           = "setup"
+	ParamDeferCheckout   = "defer_checkout"
 	ParamStopUsersExcept = "stop_users_except"
 	ParamFresh           = "fresh"
 	ParamLevels          = "levels"
@@ -444,6 +445,9 @@ type WorktreeCreateArgs struct {
 	// Setup sets the worktree up (create hooks + engine prepare) right
 	// after the create instead of leaving it dormant until first use.
 	Setup bool
+	// DeferCheckout returns once the worktree is registered and writes
+	// its files as the first part of the tail.
+	DeferCheckout bool
 	// Wait runs the hooks + prepare tail before the task returns and
 	// fails the task when it fails, instead of detaching it.
 	Wait bool
@@ -459,6 +463,7 @@ func (a WorktreeCreateArgs) Task(repoPath string, inheritedEnv map[string]string
 	setFlagParam(params, ParamSkipHooks, a.SkipHooks)
 	setFlagParam(params, ParamSkipPrepare, a.SkipPrepare)
 	setFlagParam(params, ParamSetup, a.Setup)
+	setFlagParam(params, ParamDeferCheckout, a.DeferCheckout)
 	setFlagParam(params, ParamWait, a.Wait)
 	return Task{Type: TaskWorktreeCreate, RepoPath: repoPath, Params: params, InheritedEnv: inheritedEnv}
 }
@@ -466,14 +471,15 @@ func (a WorktreeCreateArgs) Task(repoPath string, inheritedEnv map[string]string
 // WorktreeCreateArgsOf decodes a TaskWorktreeCreate's Params.
 func WorktreeCreateArgsOf(t Task) WorktreeCreateArgs {
 	return WorktreeCreateArgs{
-		Branch:      t.Params[ParamBranch],
-		From:        t.Params[ParamFrom],
-		Path:        t.Params[ParamPath],
-		NoFetch:     FlagParam(t, ParamNoFetch),
-		SkipHooks:   FlagParam(t, ParamSkipHooks),
-		SkipPrepare: FlagParam(t, ParamSkipPrepare),
-		Setup:       FlagParam(t, ParamSetup),
-		Wait:        FlagParam(t, ParamWait),
+		Branch:        t.Params[ParamBranch],
+		From:          t.Params[ParamFrom],
+		Path:          t.Params[ParamPath],
+		NoFetch:       FlagParam(t, ParamNoFetch),
+		SkipHooks:     FlagParam(t, ParamSkipHooks),
+		SkipPrepare:   FlagParam(t, ParamSkipPrepare),
+		Setup:         FlagParam(t, ParamSetup),
+		DeferCheckout: FlagParam(t, ParamDeferCheckout),
+		Wait:          FlagParam(t, ParamWait),
 	}
 }
 

@@ -83,20 +83,28 @@ func announceQueuedFinalizes(ctx context.Context, st *State, groups [][]rpc.Task
 		if len(lane) == 0 || lane[0].Type != rpc.TaskWorktreeFinalize {
 			continue
 		}
-		wtPath := lane[0].WorktreePath
-		row, err := st.Store.LookupActiveWorktreeByPath(ctx, wtPath)
-		if err != nil {
-			return fmt.Errorf("look up the worktree at %s to record its finalize as queued: %w", wtPath, err)
-		}
-		if row.ID == 0 {
-			continue
-		}
-		if err := st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateQueued,
-			"queued: finalize accepted by the daemon", row.RepoID, row.ID, "", 0, queuedPayload(ctx, wtPath)); err != nil {
-			return fmt.Errorf("record the finalize of %s as queued: %w", wtPath, err)
+		if err := announceQueued(ctx, st, lane[0].WorktreePath, "queued: finalize accepted by the daemon"); err != nil {
+			return err
 		}
 	}
 	st.Store.FlushEvents(ctx)
+	return nil
+}
+
+// announceQueued records worktree:create:queued for the worktree at
+// wtPath, when it is registered.
+func announceQueued(ctx context.Context, st *State, wtPath, message string) error {
+	row, err := st.Store.LookupActiveWorktreeByPath(ctx, wtPath)
+	if err != nil {
+		return fmt.Errorf("look up the worktree at %s to record its finalize as queued: %w", wtPath, err)
+	}
+	if row.ID == 0 {
+		return nil
+	}
+	if err := st.Store.WriteEvent(ctx, store.LevelInfo, store.EvtWorktreeCreateQueued,
+		message, row.RepoID, row.ID, "", 0, queuedPayload(ctx, wtPath)); err != nil {
+		return fmt.Errorf("record the finalize of %s as queued: %w", wtPath, err)
+	}
 	return nil
 }
 
@@ -612,25 +620,25 @@ func waitedCreateStatus(ctx context.Context, st *State, wtID int64) (worktree.Cr
 
 // runTaskWorktreeCreate performs the git-front of worktree creation
 // (git worktree add + register + port alloc) on the daemon's warm store,
-// then runs the tail: the base refresh (fetch + fast-forward, kept off
-// the create's latency path) and the hooks+prepare finalize. By default
-// the tail is kicked asynchronously (under BgCtx, so it outlives the
-// result RPC) and the task returns the new path + ids at once. With
-// args.Wait, or with no daemon to outlive the call (SyncFinalize), the
-// tail runs inline on the plan's run id — a foreground caller streams
-// its events — and a finalize failure fails the task (#129).
-// FinalizeWorktree records the failure event itself either way.
+// then runs the create's tail. By default the tail is kicked
+// asynchronously (under BgCtx, so it outlives the result RPC) and the
+// task returns the new path + ids at once. With args.Wait, or with no
+// daemon to outlive the call (SyncFinalize), the tail runs inline on the
+// plan's run id — a foreground caller streams its events — and a
+// finalize failure fails the task (#129). FinalizeWorktree records the
+// failure event itself either way.
 func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.RawMessage, error) {
 	args := rpc.WorktreeCreateArgsOf(task)
 	req := worktree.CreateRequest{
-		RepoRoot:    task.RepoPath,
-		Branch:      args.Branch,
-		From:        args.From,
-		Path:        args.Path,
-		NoFetch:     args.NoFetch,
-		SkipHooks:   args.SkipHooks,
-		SkipPrepare: args.SkipPrepare,
-		Env:         task.InheritedEnv,
+		RepoRoot:      task.RepoPath,
+		Branch:        args.Branch,
+		From:          args.From,
+		Path:          args.Path,
+		NoFetch:       args.NoFetch,
+		SkipHooks:     args.SkipHooks,
+		SkipPrepare:   args.SkipPrepare,
+		DeferCheckout: args.DeferCheckout,
+		Env:           task.InheritedEnv,
 	}
 	unmark := st.MarkCreateInFlight(req.RepoRoot)
 	res, tail, err := worktree.CreateInStore(ctx, req, st.Store, nil)
@@ -641,24 +649,10 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 	if !tail.Finalize && tail.Refresh == nil {
 		return json.Marshal(res)
 	}
-	repoRoot, wtPath, env := req.RepoRoot, res.WtPath, req.Env
-	runTail := func(ctx context.Context) error {
-		if tail.Refresh != nil {
-			if err := tail.Refresh.Apply(git_cmd.WithPath(ctx, env["PATH"]), repoRoot, wtPath); err != nil {
-				slog.Warn("create base refresh", "wt", wtPath, "err", err)
-			}
-		}
-		if !tail.Finalize {
-			return nil
-		}
-		if args.Setup {
-			return SetUpWorktree(ctx, st, repoRoot, wtPath, env, req.SkipPrepare)
-		}
-		return FinalizeWorktree(ctx, st, repoRoot, wtPath, env, req.SkipPrepare)
-	}
+	run := createTailRun{st: st, tail: tail, req: req, wtPath: res.WtPath, setup: args.Setup}
 	if args.Wait || st.SyncFinalize {
-		if err := runTail(ctx); err != nil {
-			return nil, fmt.Errorf("worktree %s was created but its setup failed: %w", wtPath, err)
+		if err := run.claimed(ctx)(); err != nil {
+			return nil, fmt.Errorf("worktree %s was created but its setup failed: %w", res.WtPath, err)
 		}
 		if tail.Finalize {
 			if res.Status, err = waitedCreateStatus(ctx, st, res.WorktreeID); err != nil {
@@ -667,14 +661,93 @@ func runTaskWorktreeCreate(ctx context.Context, st *State, task rpc.Task) (json.
 		}
 		return json.Marshal(res)
 	}
+	bg := git_cmd.WithPath(inheritTrigger(run_id.With(st.BgCtx, run_id.New()), ctx), req.Env["PATH"])
+	if tail.Checkout != nil {
+		if err := announceQueued(bg, st, res.WtPath, "queued: checking out the files"); err != nil {
+			slog.Warn("create: the worktree does not read as queued while its files are checked out", "wt", res.WtPath, "err", err)
+		}
+		st.Store.FlushEvents(ctx)
+	}
+	runTail := run.claimed(bg)
 	safeGo(lblWorktreeFinalize, "", func() {
-		bg := inheritTrigger(run_id.With(st.BgCtx, run_id.New()), ctx)
-		if err := runTail(bg); err != nil {
-			slog.Warn("create finalize", "wt", wtPath, "err", err)
+		if err := runTail(); err != nil {
+			slog.Warn("create finalize", "wt", res.WtPath, "err", err)
 		}
 	})
 	if tail.Finalize {
 		res.Status = worktree.CreatedQueued
 	}
 	return json.Marshal(res)
+}
+
+// createTailRun runs what a create left off its latency path: the
+// deferred checkout, the base refresh (fetch + fast-forward), then the
+// hooks+prepare finalize.
+type createTailRun struct {
+	st     *State
+	tail   worktree.CreateTail
+	req    worktree.CreateRequest
+	wtPath string
+	setup  bool
+}
+
+// claimed takes the worktree's finalize claim for a deferred checkout
+// and returns the tail to run. The claim is taken before the create
+// answers, so no finalize sees the worktree before its files are there
+// and a teardown can cancel the checkout. A claim someone else got
+// first leaves the checkout to them: every finalize finishes a pending
+// one.
+func (r createTailRun) claimed(ctx context.Context) func() error {
+	if r.tail.Checkout == nil {
+		return func() error {
+			r.refresh(ctx)
+			return r.finalize(ctx)
+		}
+	}
+	checkoutCtx, cancel := context.WithCancelCause(ctx)
+	claimed := r.st.MarkFinalizeInFlight(r.wtPath, cancel)
+	return func() error {
+		defer cancel(nil)
+		checkedOut := claimed && r.checkOut(checkoutCtx)
+		if preempted(checkoutCtx) {
+			return nil
+		}
+		if checkedOut {
+			r.refresh(ctx)
+		}
+		return r.finalize(ctx)
+	}
+}
+
+// checkOut writes the files, gives the claim up and reports whether the
+// files are there. A failure is only logged: the finalize that follows
+// retries the checkout and records what still fails. The base refresh
+// must not run before then, since its merge would leave an index that
+// makes the checkout read as finished.
+func (r createTailRun) checkOut(ctx context.Context) bool {
+	defer releaseClaim(r.st, r.wtPath)
+	err := r.tail.Checkout.Apply(ctx, worktree.NoopSink{})
+	if err != nil && !preempted(ctx) {
+		slog.Warn("create checkout", "wt", r.wtPath, "err", err)
+	}
+	return err == nil
+}
+
+func (r createTailRun) refresh(ctx context.Context) {
+	if r.tail.Refresh == nil {
+		return
+	}
+	if err := r.tail.Refresh.Apply(git_cmd.WithPath(ctx, r.req.Env["PATH"]), r.req.RepoRoot, r.wtPath); err != nil {
+		slog.Warn("create base refresh", "wt", r.wtPath, "err", err)
+	}
+}
+
+func (r createTailRun) finalize(ctx context.Context) error {
+	if !r.tail.Finalize {
+		return nil
+	}
+	if r.setup {
+		return SetUpWorktree(ctx, r.st, r.req.RepoRoot, r.wtPath, r.req.Env, r.req.SkipPrepare)
+	}
+	return FinalizeWorktree(ctx, r.st, r.req.RepoRoot, r.wtPath, r.req.Env, r.req.SkipPrepare)
 }
