@@ -87,6 +87,17 @@ func runGit(ctx context.Context, dir string, args ...string) error {
 	return git_cmd.RunInteractive(ctx, dir, os.Stdin, os.Stdout, os.Stderr, args...)
 }
 
+// runGitOnPaths runs one git command over all of paths, fed on stdin so
+// their number is not bounded by the argument-list limit. No paths, no
+// run.
+func runGitOnPaths(ctx context.Context, dir string, paths []string, args ...string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	return git_cmd.RunInteractive(ctx, dir, strings.NewReader(strings.Join(paths, "\x00")), os.Stdout, os.Stderr,
+		append(args, "--pathspec-from-file=-", "--pathspec-file-nul")...)
+}
+
 // gitCommit — `treeman git commit` (was gcm). Prompts for a message,
 // auto-prefixes the branch ticket key, and opens $EDITOR when the
 // message ends with a trailing backslash.
@@ -252,17 +263,22 @@ func gitAdd() *cli.Command {
 			if err != nil || res.Outcome != tui.OutcomeAccept {
 				return err
 			}
+			var whole []string // deleted and untracked files have no hunks to choose from
+			for _, idx := range res.Indices {
+				if r := rows[idx]; r.Kind != git_workflow.StageModified {
+					whole = append(whole, r.Path)
+				}
+			}
+			if err := runGitOnPaths(ctx, dir, whole, "add"); err != nil {
+				return err
+			}
 			for _, idx := range res.Indices {
 				r := rows[idx]
-				switch r.Kind {
-				case git_workflow.StageModified:
-					if err := runGit(ctx, dir, "add", "-p", r.Path); err != nil {
-						return err
-					}
-				default: // StageDeleted, StageAdded
-					if err := runGit(ctx, dir, "add", r.Path); err != nil {
-						return err
-					}
+				if r.Kind != git_workflow.StageModified {
+					continue
+				}
+				if err := runGit(ctx, dir, "add", "-p", r.Path); err != nil {
+					return err
 				}
 			}
 			return runGit(ctx, dir, "status", "--short")

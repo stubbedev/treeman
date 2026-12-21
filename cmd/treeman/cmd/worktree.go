@@ -577,14 +577,19 @@ func confirmBatchDelete(ctx context.Context, targets []worktree.Checkout) (batch
 		label   string
 		reasons []string
 	}
+	risks := make([][]string, len(targets))
+	probeErrs := make([]error, len(targets))
+	parallelWtRows(ctx, len(targets), func(ctx context.Context, i int) {
+		risks[i], probeErrs[i] = deleteTargetRisks(ctx, targets[i].Path)
+	})
 	risky := make([]bool, len(targets))
 	var findings []finding
 	for i, target := range targets {
 		wtPath := target.Path
-		reasons, err := deleteTargetRisks(ctx, wtPath)
-		if err != nil {
+		if err := probeErrs[i]; err != nil {
 			return batchDeletePlan{}, fmt.Errorf("delete target %s: %w", wtPath, err)
 		}
+		reasons := risks[i]
 		if len(reasons) == 0 {
 			continue
 		}

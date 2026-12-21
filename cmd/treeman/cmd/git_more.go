@@ -110,18 +110,19 @@ func gitDiscard() *cli.Command {
 			); err != nil {
 				return err
 			}
+			var tracked []string
 			for _, idx := range res.Indices {
 				r := rows[idx]
-				switch r.Kind {
-				case git_workflow.StageAdded: // untracked → remove from disk
-					if err := os.RemoveAll(filepath.Join(dir, r.Path)); err != nil {
-						ui.OutputFrom(ctx).Warn("rm %s: %v", r.Path, err)
-					}
-				default: // StageModified, StageDeleted → restore from index
-					if err := git_cmd.Run(ctx, dir, "restore", "--", r.Path); err != nil {
-						ui.OutputFrom(ctx).Warn("restore %s: %v", r.Path, err)
-					}
+				if r.Kind != git_workflow.StageAdded {
+					tracked = append(tracked, r.Path)
+					continue
 				}
+				if err := os.RemoveAll(filepath.Join(dir, r.Path)); err != nil {
+					ui.OutputFrom(ctx).Warn("rm %s: %v", r.Path, err)
+				}
+			}
+			if err := runGitOnPaths(ctx, dir, tracked, "restore"); err != nil {
+				return err
 			}
 			return runGit(ctx, dir, "status", "--short")
 		},
