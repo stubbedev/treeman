@@ -6,11 +6,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/treeman/internal/git_env"
 )
@@ -22,10 +23,9 @@ import (
 // worktree.
 //
 // Implementation note: git rewrites HEAD atomically (tmp file +
-// rename), which invalidates an fsnotify watch on the file itself.
-// We watch the *parent directory* and filter events to the HEAD
-// path; on every matching event we re-read HEAD and compare to the
-// last seen value before dispatching.
+// rename). fsd watches the direct entries of the parent directory
+// and reports the replaced HEAD path; on every matching event we
+// re-read HEAD and compare to the last seen value before dispatching.
 type HeadWatcher struct {
 	worktreePath string
 	headPath     string // absolute path to the actual HEAD file
@@ -40,7 +40,7 @@ type HeadWatcher struct {
 	lastOp       string // last observed in-progress git op (merge/rebase/…), "" when clean
 	pending      *time.Timer
 	pendingIndex *time.Timer
-	fsw          *fsnotify.Watcher
+	fw           *fsd.Watcher
 }
 
 const indexName = "index"
@@ -56,7 +56,7 @@ func resolveHeadPath(worktreePath string) (string, error) {
 // NewHeadWatcher constructs a HeadWatcher. onIndex, when non-nil, runs
 // (debounced like onChange) whenever git rewrites the worktree's index.
 // Returns an error when the HEAD path can't be resolved (corrupt .git
-// pointer) or when fsnotify init fails.
+// pointer) or when the fsd watcher fails to start.
 func NewHeadWatcher(
 	worktreePath string,
 	debounce time.Duration,
@@ -70,31 +70,44 @@ func NewHeadWatcher(
 	if debounce <= 0 {
 		debounce = 500 * time.Millisecond
 	}
-	fsw, err := fsnotify.NewWatcher()
+	headDir := filepath.Dir(headPath)
+	fw, err := fsd.New(headWatcherOptions(headDir, headPath, onIndex != nil)...)
 	if err != nil {
-		return nil, fmt.Errorf("fsnotify new: %w", err)
+		return nil, fmt.Errorf("fsd new: %w", err)
 	}
 	return &HeadWatcher{
 		worktreePath: worktreePath,
 		headPath:     headPath,
-		headDir:      filepath.Dir(headPath),
+		headDir:      headDir,
 		headName:     filepath.Base(headPath),
 		onChange:     onChange,
 		onIndex:      onIndex,
 		debounce:     debounce,
-		fsw:          fsw,
+		fw:           fw,
 	}, nil
 }
 
-// Start subscribes to the HEAD's parent directory and loops until
-// ctx is cancelled. The first read seeds `lastSeen`, so the initial
-// HEAD state never fires `onChange` — only subsequent edits do.
-func (h *HeadWatcher) Start(ctx context.Context) error {
-	defer func() { _ = h.fsw.Close() }()
-
-	if err := h.fsw.Add(h.headDir); err != nil {
-		return fmt.Errorf("watcher add %s: %w", h.headDir, err)
+func headWatcherOptions(headDir, headPath string, watchIndex bool) []fsd.Option {
+	names := []string{filepath.Base(headPath)}
+	if watchIndex {
+		names = append(names, indexName)
 	}
+	for name := range gitOpMarkers {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return []fsd.Option{
+		fsd.WithBaseDir(headDir),
+		fsd.WithPaths("*"),
+		fsd.WithInclude(names...),
+	}
+}
+
+// Start loops over fsd events for the HEAD directory until ctx is
+// cancelled. The first read seeds `lastSeen`, so the initial HEAD
+// state never fires `onChange` — only subsequent edits do.
+func (h *HeadWatcher) Start(ctx context.Context) error {
+	defer func() { _ = h.fw.Close() }()
 
 	// Seed lastSeen with the initial HEAD so the first real edit is
 	// the first dispatched change. Seed lastOp too (h.headDir IS the
@@ -114,19 +127,19 @@ func (h *HeadWatcher) Start(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case ev, ok := <-h.fsw.Events:
+		case ev, ok := <-h.fw.Events():
 			if !ok {
 				return nil
 			}
 			// HEAD edits AND git-op markers (MERGE_HEAD, rebase-*/,
 			// CHERRY_PICK_HEAD, REVERT_HEAD) are interesting — the
 			// markers live in this same dir and signal the start/clear
-			// of a merge/rebase. fsnotify reports the post-rename name
-			// on macOS / Linux when git does its tmp + rename dance, so
-			// basename matching is reliable in practice.
-			base := filepath.Base(ev.Name)
+			// of a merge/rebase. fsd reports the post-rename name when
+			// git does its tmp + rename dance, so basename matching is
+			// reliable in practice.
+			base := filepath.Base(ev.Path)
 			if base == indexName && h.onIndex != nil {
-				if ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename) != 0 {
+				if ev.Kind != fsd.Delete {
 					h.scheduleIndex(ctx)
 				}
 				continue
@@ -134,24 +147,21 @@ func (h *HeadWatcher) Start(ctx context.Context) error {
 			if base != h.headName && !isGitOpMarker(base) {
 				continue
 			}
-			// Remove matters here: a `git merge --abort` (or the commit
+			// Delete matters here: a `git merge --abort` (or the commit
 			// that finishes a merge) deletes MERGE_HEAD, and that clear
 			// is the trigger for the recovery re-run.
-			if ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename|fsnotify.Remove) == 0 {
-				continue
-			}
 			h.schedule(ctx)
-		case err, ok := <-h.fsw.Errors:
+		case err, ok := <-h.fw.Errors():
 			if !ok {
 				return nil
 			}
-			slog.Warn("head watcher fsnotify error", "wt", h.worktreePath, "err", err)
+			slog.Warn("head watcher fsd error", "wt", h.worktreePath, "err", err)
 		}
 	}
 }
 
-// Stop closes the underlying fsnotify watcher; Start unblocks.
-func (h *HeadWatcher) Stop() { _ = h.fsw.Close() }
+// Stop closes the underlying fsd watcher; Start unblocks.
+func (h *HeadWatcher) Stop() { _ = h.fw.Close() }
 
 // schedule resets the debounce timer. On expiry, fire() reads HEAD
 // and dispatches `onChange` if the value moved.

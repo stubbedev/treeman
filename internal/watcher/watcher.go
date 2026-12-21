@@ -11,14 +11,12 @@
 package watcher
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,7 +24,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/treeman/internal/config"
 )
@@ -65,7 +63,7 @@ type Watcher struct {
 	dispatch Dispatcher
 	debounce time.Duration
 
-	fsw *fsnotify.Watcher
+	fw *fsd.Watcher
 
 	// Pending events keyed by (path, mode) so duplicates inside the
 	// debounce window collapse.
@@ -82,10 +80,6 @@ func New(repoPath string, paths []config.WatcherPath, debounceMs uint64, dispatc
 	if dispatch == nil {
 		return nil, errors.New("watcher: nil dispatcher")
 	}
-	fsw, err := fsnotify.NewWatcher()
-	if err != nil {
-		return nil, fmt.Errorf("fsnotify new: %w", err)
-	}
 	// Clamp before the int64 conversion so a pathological config value
 	// can't wrap time.Duration. maxDebounceMs is the largest ms window
 	// that still multiplies cleanly into an int64 nanosecond duration.
@@ -97,32 +91,71 @@ func New(repoPath string, paths []config.WatcherPath, debounceMs uint64, dispatc
 	if debounce == 0 {
 		debounce = 500 * time.Millisecond
 	}
-	return &Watcher{
+	w := &Watcher{
 		repoPath: repoPath,
 		paths:    paths,
 		dispatch: dispatch,
 		debounce: debounce,
-		fsw:      fsw,
 		pending:  map[string]Event{},
-	}, nil
+	}
+	if len(paths) == 0 {
+		return w, nil
+	}
+	fw, err := fsd.New(watcherOptions(repoPath, paths)...)
+	if err != nil {
+		return nil, fmt.Errorf("fsd new: %w", err)
+	}
+	w.fw = fw
+	return w, nil
 }
 
-// Start runs the watch loop until ctx is cancelled or fsnotify
-// errors fatally. Adds every existing dir under each glob's prefix
-// to fsnotify on first call (fsnotify is non-recursive on Linux);
-// new subdirectories are picked up via the Create event handler.
-func (w *Watcher) Start(ctx context.Context) error {
-	defer func() { _ = w.fsw.Close() }()
+func watcherOptions(repoPath string, paths []config.WatcherPath) []fsd.Option {
+	globs := make([]string, 0, len(paths))
+	for _, p := range paths {
+		globs = append(globs, p.Glob)
+	}
+	opts := []fsd.Option{
+		fsd.WithBaseDir(repoPath),
+		fsd.WithPaths(globs...),
+	}
+	if excludes := noiseExcludePatterns(paths); len(excludes) > 0 {
+		opts = append(opts, fsd.WithExclude(excludes...))
+	}
+	return opts
+}
 
-	if len(w.paths) == 0 {
+// noiseExcludePatterns turns noiseDirNames into fsd exclude globs while
+// leaving any noise directory named explicitly by a configured glob
+// reachable.
+func noiseExcludePatterns(paths []config.WatcherPath) []string {
+	explicit := map[string]bool{}
+	for _, p := range paths {
+		for seg := range strings.SplitSeq(filepath.ToSlash(staticPrefix(p.Glob)), "/") {
+			if _, noisy := noiseDirNames[seg]; noisy {
+				explicit[seg] = true
+			}
+		}
+	}
+	excludes := make([]string, 0, len(noiseDirNames))
+	for name := range noiseDirNames {
+		if !explicit[name] {
+			excludes = append(excludes, "**/"+name+"/**")
+		}
+	}
+	slices.Sort(excludes)
+	return excludes
+}
+
+// Start runs the watch loop until ctx is cancelled or fsd closes.
+func (w *Watcher) Start(ctx context.Context) error {
+	if w.fw == nil {
 		// No globs declared — nothing to watch. Sleep until ctx
 		// cancels so the WatcherEntry tracking stays alive (caller
 		// uses our presence to count active watchers).
 		<-ctx.Done()
 		return nil
 	}
-
-	w.addAllDirs()
+	defer func() { _ = w.fw.Close() }()
 
 	// Debounce timer, armed only on the first event of a burst and
 	// disarmed after each flush. This coalesces a burst (e.g. a `git
@@ -143,25 +176,11 @@ func (w *Watcher) Start(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 
-		case ev, ok := <-w.fsw.Events:
+		case ev, ok := <-w.fw.Events():
 			if !ok {
 				return nil
 			}
-			// A directory created where matches can live is subscribed
-			// with everything already inside it: `mkdir -p` or a
-			// checkout lands a whole subtree before its Create event
-			// is read, and fsnotify (non-recursive on Linux) would
-			// otherwise miss both the nested dirs and the files
-			// written into them.
-			queued := w.enqueue(ev.Name)
-			if ev.Op&fsnotify.Create != 0 {
-				if fi, err := os.Stat(ev.Name); err == nil && fi.IsDir() {
-					w.subscribe(ev.Name, func(file string) {
-						queued = w.enqueue(file) || queued
-					})
-				}
-			}
-			if !queued {
+			if !w.enqueue(ev.Path) {
 				continue
 			}
 			// Arm the debounce window on the first event of a burst.
@@ -174,11 +193,11 @@ func (w *Watcher) Start(ctx context.Context) error {
 				armed = true
 			}
 
-		case err, ok := <-w.fsw.Errors:
+		case err, ok := <-w.fw.Errors():
 			if !ok {
 				return nil
 			}
-			slog.Warn("fsnotify error", "repo", w.repoPath, "err", err)
+			slog.Warn("fsd error", "repo", w.repoPath, "err", err)
 
 		case <-timer.C:
 			armed = false
@@ -187,8 +206,12 @@ func (w *Watcher) Start(ctx context.Context) error {
 	}
 }
 
-// Stop closes the underlying fsnotify.Watcher; Start unblocks.
-func (w *Watcher) Stop() { _ = w.fsw.Close() }
+// Stop closes the underlying fsd.Watcher; Start unblocks.
+func (w *Watcher) Stop() {
+	if w.fw != nil {
+		_ = w.fw.Close()
+	}
+}
 
 // enqueue records path as pending when it matches an input, reporting
 // whether it did.
@@ -204,14 +227,10 @@ func (w *Watcher) enqueue(path string) bool {
 }
 
 // noiseDirNames is the set of directory basenames we refuse to
-// recurse into during addAllDirs. fsnotify is non-recursive on Linux
-// but the WalkDir below would still descend node_modules/ and
-// vendor/ if a glob's static prefix happened to enclose them — and
-// even one inotify watch on a deep node_modules generates wakeups
-// every time webpack or composer touches it. Filtering at subscribe
-// time means the kernel never delivers the events at all. storage/
-// is treeman's own per-worktree dump dir (~3G) — a walk over it at
-// every watcher start was pure cost.
+// descend into. Even one watch on a deep node_modules generates
+// wakeups every time webpack or composer touches it, and storage/ is
+// treeman's own per-worktree dump dir (~3G). storage/ is excluded the
+// same way.
 var noiseDirNames = map[string]struct{}{
 	".git":         {},
 	"node_modules": {},
@@ -231,93 +250,6 @@ var noiseDirNames = map[string]struct{}{
 	"coverage":     {},
 	"venv":         {},
 	".venv":        {},
-}
-
-// watchRoot is where one input glob's matches can appear: dir
-// (repo-relative, "." for the repo root) and, for a glob with
-// wildcards, every directory below it. A literal path (composer.lock)
-// can only change inside its parent directory, so only that one
-// directory is watched — walking it would subscribe the whole repo.
-type watchRoot struct {
-	dir       string
-	recursive bool
-}
-
-func rootOf(glob string) watchRoot {
-	if !strings.ContainsAny(glob, "*?[{") {
-		return watchRoot{dir: filepath.Dir(filepath.Clean(glob))}
-	}
-	return watchRoot{dir: filepath.Clean(cmp.Or(staticPrefix(glob), ".")), recursive: true}
-}
-
-// relevant reports whether the repo-relative directory rel can hold a
-// match, or lies on the way to a root that does not exist yet.
-func (w *Watcher) relevant(rel string) bool {
-	for _, p := range w.paths {
-		r := rootOf(p.Glob)
-		if rel == r.dir || isUnder(r.dir, rel) || (r.recursive && isUnder(rel, r.dir)) {
-			return true
-		}
-	}
-	return false
-}
-
-// isUnder reports whether path lies strictly inside dir (both
-// repo-relative, cleaned).
-func isUnder(path, dir string) bool {
-	return dir == "." && path != "." || strings.HasPrefix(path, dir+string(filepath.Separator))
-}
-
-// addAllDirs subscribes every input glob's watch root. A root that does
-// not exist yet is covered by watching its nearest existing ancestor,
-// whose Create event then subscribes the root once it appears.
-func (w *Watcher) addAllDirs() {
-	for _, p := range w.paths {
-		dir := filepath.Join(w.repoPath, rootOf(p.Glob).dir)
-		for {
-			if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
-				break
-			}
-			parent := filepath.Dir(dir)
-			if parent == dir || !strings.HasPrefix(parent, w.repoPath) {
-				break
-			}
-			dir = parent
-		}
-		w.subscribe(dir, nil)
-	}
-}
-
-// subscribe adds dir and every relevant directory below it to fsnotify
-// (fsnotify reports events for a directory's entries without
-// recursing), skipping noise trees below dir. onFile, when set, sees
-// every regular file found on the way.
-func (w *Watcher) subscribe(dir string, onFile func(string)) {
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil //nolint:nilerr // skip unreadable entries and keep walking
-		}
-		if !d.IsDir() {
-			if onFile != nil {
-				onFile(path)
-			}
-			return nil
-		}
-		rel, rerr := filepath.Rel(w.repoPath, path)
-		if rerr != nil || !w.relevant(rel) {
-			return filepath.SkipDir
-		}
-		// Skip noise dirs entirely — never subscribe inside them. The
-		// subscribed dir itself is always added (a glob pointed at
-		// `node_modules/**` means it).
-		if _, noisy := noiseDirNames[d.Name()]; noisy && path != dir {
-			return filepath.SkipDir
-		}
-		if err := w.fsw.Add(path); err != nil {
-			slog.Debug("fsnotify add skipped", "path", path, "err", err)
-		}
-		return nil
-	})
 }
 
 // classify resolves an event path against the configured globs and

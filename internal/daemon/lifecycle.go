@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/treeman/internal/engine_cleanup"
 	"github.com/stubbedev/treeman/internal/fs_path"
@@ -34,8 +34,8 @@ type LifecycleWatcher struct {
 	repoPath  string
 	adminRoot string
 
-	fsw *fsnotify.Watcher
-	st  *State
+	fw *fsd.Watcher
+	st *State
 
 	mu       sync.Mutex
 	seen     map[string]string // adminDir → workingTreePath
@@ -57,24 +57,16 @@ func startLifecycleWatcher(ctx context.Context, st *State, repoID int64, repoPat
 		return fmt.Errorf("lifecycle: resolve common-dir: %w", err)
 	}
 	adminRoot := filepath.Join(commonDir, "worktrees")
-	fsw, err := fsnotify.NewWatcher()
+	fw, err := fsd.New(lifecycleWatcherOptions(commonDir)...)
 	if err != nil {
-		return fmt.Errorf("lifecycle: fsnotify new: %w", err)
-	}
-	if err := fsw.Add(commonDir); err != nil {
-		_ = fsw.Close()
-		return fmt.Errorf("lifecycle: add %s: %w", commonDir, err)
-	}
-	if err := fsw.Add(adminRoot); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		_ = fsw.Close()
-		return fmt.Errorf("lifecycle: add %s: %w", adminRoot, err)
+		return fmt.Errorf("lifecycle: fsd new: %w", err)
 	}
 
 	lw := &LifecycleWatcher{
 		repoID:        repoID,
 		repoPath:      repoPath,
 		adminRoot:     adminRoot,
-		fsw:           fsw,
+		fw:            fw,
 		st:            st,
 		seen:          map[string]string{},
 		debounce:      750 * time.Millisecond,
@@ -90,7 +82,7 @@ func startLifecycleWatcher(ctx context.Context, st *State, repoID int64, repoPat
 		RepoPath: repoPath,
 		Cancel: func() {
 			cancel()
-			_ = fsw.Close()
+			_ = fw.Close()
 		},
 	}
 	st.RegisterLifecycleWatcher(repoPath, entry)
@@ -106,11 +98,18 @@ func EnsureLifecycleWatcher(ctx context.Context, st *State, repoID int64, repoPa
 	return startLifecycleWatcher(ctx, st, repoID, repoPath)
 }
 
-func (lw *LifecycleWatcher) rearmAdminRoot(ctx context.Context) {
-	if err := lw.fsw.Add(lw.adminRoot); err != nil {
-		slog.Warn("lifecycle: re-watch admin root", "repo", lw.repoPath, "admin_root", lw.adminRoot, "err", err)
-		return
+// lifecycleWatcherOptions watches the admin root itself (so its removal
+// and recreation are seen) and its direct subdirectories.
+func lifecycleWatcherOptions(commonDir string) []fsd.Option {
+	return []fsd.Option{
+		fsd.WithBaseDir(commonDir),
+		fsd.WithPaths("*", "worktrees/*"),
+		fsd.WithInclude("worktrees", "worktrees/*"),
+		fsd.WithKinds(fsd.Create, fsd.Delete),
 	}
+}
+
+func (lw *LifecycleWatcher) rearmAdminRoot(ctx context.Context) {
 	entries, err := os.ReadDir(lw.adminRoot)
 	if err != nil {
 		slog.Warn("lifecycle: read admin root", "repo", lw.repoPath, "admin_root", lw.adminRoot, "err", err)
@@ -123,38 +122,38 @@ func (lw *LifecycleWatcher) rearmAdminRoot(ctx context.Context) {
 	}
 }
 
-// loop drains the fsnotify channel, filtering to direct subdirs of
-// the administrative root.
+// loop drains the fsd channel, filtering to direct subdirs of the
+// administrative root.
 func (lw *LifecycleWatcher) loop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case ev, ok := <-lw.fsw.Events:
+		case ev, ok := <-lw.fw.Events():
 			if !ok {
 				return
 			}
-			if ev.Name == lw.adminRoot {
-				if ev.Op&fsnotify.Create != 0 {
+			if ev.Path == lw.adminRoot {
+				if ev.Kind == fsd.Create {
 					lw.rearmAdminRoot(ctx)
 				}
 				continue
 			}
-			if filepath.Dir(ev.Name) != lw.adminRoot {
+			if filepath.Dir(ev.Path) != lw.adminRoot {
 				continue
 			}
-			switch {
-			case ev.Op&fsnotify.Create != 0:
-				lw.scheduleCreate(ctx, ev.Name)
-			case ev.Op&fsnotify.Remove != 0:
-				lw.cancelPendingCreate(ev.Name)
-				lw.onRemove(ctx, ev.Name)
+			switch ev.Kind {
+			case fsd.Create:
+				lw.scheduleCreate(ctx, ev.Path)
+			case fsd.Delete:
+				lw.cancelPendingCreate(ev.Path)
+				lw.onRemove(ctx, ev.Path)
 			}
-		case err, ok := <-lw.fsw.Errors:
+		case err, ok := <-lw.fw.Errors():
 			if !ok {
 				return
 			}
-			slog.Warn("lifecycle fsnotify error", "repo", lw.repoPath, "err", err)
+			slog.Warn("lifecycle fsd error", "repo", lw.repoPath, "err", err)
 		}
 	}
 }
@@ -207,7 +206,7 @@ func (lw *LifecycleWatcher) onCreate(ctx context.Context, adminDir string) {
 	lw.mu.Unlock()
 
 	// CLI coexistence guards. `treeman worktree create` shells out to
-	// `git worktree add` which fires the same fsnotify CREATE event
+	// `git worktree add` which fires the same fsd CREATE event
 	// we're handling here — without these checks the CLI flow and
 	// the lifecycle flow both register the worktree and both run
 	// setup hooks, fighting on file locks (composer install

@@ -18,7 +18,7 @@ import (
 // TestLockRepoSerialisesConcurrentReloads verifies the per-repo
 // mutex added to ConfigReloader prevents two reloadOne goroutines
 // from interleaving on the same repo. Uses lockRepo directly since
-// the full reloadOne path needs a real git repo + fsnotify; the
+// the full reloadOne path needs a real git repo + fsd; the
 // mutex itself is the contract we care about.
 func TestLockRepoSerialisesConcurrentReloads(t *testing.T) {
 	ctx := context.Background()
@@ -107,7 +107,7 @@ func TestConfigReloaderWatchesGlobalConfigPathDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cr.fsw.Close() })
+	t.Cleanup(func() { _ = cr.fw.Close() })
 	gp, ok := config.GlobalConfigPath()
 	if !ok {
 		t.Fatal("no global config path")
@@ -151,6 +151,36 @@ func TestReloadTriggeredByIncludedFragmentEdit(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("editing an included fragment did not trigger a config reload")
+}
+
+func TestReloadTriggeredByAtomicConfigReplace(t *testing.T) {
+	f := newReloadFixture(t)
+	cfg := filepath.Join(f.repo, ".treeman.yaml")
+	f.write(t, cfg, "debounce_ms: 101\n")
+	f.cr.AddRepo(f.repo)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		f.cr.loop(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	tmp := filepath.Join(f.repo, ".treeman.yaml.tmp")
+	f.write(t, tmp, "debounce_ms: 202\n")
+	if err := os.Rename(tmp, cfg); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.cancelled.Load() > 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("atomically replacing the config file did not trigger a reload")
 }
 
 func TestReloadAllResizesLifecycleSlots(t *testing.T) {

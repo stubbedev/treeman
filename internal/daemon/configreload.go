@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/stubbedev/treeman/internal/config"
@@ -25,23 +25,23 @@ const globalConfigScope = ""
 // ConfigReloader watches the YAML files that feed `resolve.LoadResolved`
 // and reacts to edits by invalidating the resolved-config cache and
 // restarting the per-repo watchers that snapshotted their config at
-// boot (worktree fsnotify watchers, lifecycle
+// boot (worktree fsd watchers, lifecycle
 // watcher).
 //
 // Two reload entry points:
 //
-//   - fsnotify events on the watched directories (debounced 500ms).
+//   - fsd events on the watched directories (debounced 500ms).
 //   - explicit `ReloadAll` / `ReloadRepo` calls — invoked by SIGHUP and
 //     by the `config_reload` RPC.
 //
-// Directories — not individual files — are added to the fsnotify
-// watcher. Most editors (vim's atomic rename, `yamlpatch.AtomicWrite`)
-// replace `.treeman.yaml` via rename, which breaks file-level watches
-// because the new inode isn't the one being watched. Watching the
-// parent and filtering by basename catches every write pattern.
+// Directories — not individual files — are watched. Most editors
+// (vim's atomic rename, `yamlpatch.AtomicWrite`) replace `.treeman.yaml`
+// via rename, which breaks file-level watches because the new inode
+// isn't the one being watched. Watching direct children of the parent
+// directory and filtering by basename catches every write pattern.
 type ConfigReloader struct {
 	st       *State
-	fsw      *fsnotify.Watcher
+	fw       *fsd.Watcher
 	debounce time.Duration
 
 	mu         sync.Mutex
@@ -55,7 +55,7 @@ type ConfigReloader struct {
 
 	// reloadLksMu guards reloadLks. Per-repo mutexes serialise
 	// concurrent reloadOne goroutines against the same repo so a
-	// SIGHUP + RPC + fsnotify burst can't fire three overlapping
+	// SIGHUP + RPC + fsd burst can't fire three overlapping
 	// EnrollMainWorktree / unregister / re-spawn sequences on the
 	// same target. Without serialisation the watcher restart can
 	// race the worktrees row teardown and leak goroutines.
@@ -66,15 +66,15 @@ type ConfigReloader struct {
 // NewConfigReloader creates the watcher and pre-registers the
 // directories of the global config files LoadGlobal reads. Repo
 // config files are added later via `AddRepo`. Returns a non-nil error
-// only when fsnotify itself fails to start.
+// only when fsd itself fails to start.
 func NewConfigReloader(st *State) (*ConfigReloader, error) {
-	fsw, err := fsnotify.NewWatcher()
+	fw, err := fsd.New()
 	if err != nil {
 		return nil, err
 	}
 	cr := &ConfigReloader{
 		st:         st,
-		fsw:        fsw,
+		fw:         fw,
 		debounce:   500 * time.Millisecond,
 		dirRefs:    map[string]int{},
 		fileScopes: map[string]map[string]struct{}{},
@@ -96,7 +96,7 @@ func NewConfigReloader(st *State) (*ConfigReloader, error) {
 	return cr, nil
 }
 
-// Start spawns the fsnotify drain loop. The loop exits when ctx is
+// Start spawns the fsd drain loop. The loop exits when ctx is
 // cancelled — that closes the underlying watcher.
 func (cr *ConfigReloader) Start(ctx context.Context) {
 	safeGo(lblConfigReload, "", func() { cr.loop(ctx) })
@@ -201,8 +201,8 @@ func (cr *ConfigReloader) addFileLocked(scope, file string) bool {
 	}
 	dir := filepath.Dir(file)
 	if cr.dirRefs[dir] == 0 {
-		if err := cr.fsw.Add(dir); err != nil {
-			slog.Warn("config reloader: fsnotify add failed", "dir", dir, "err", err)
+		if err := cr.fw.Add(watchDirPattern(dir)); err != nil {
+			slog.Warn("config reloader: fsd add failed", "dir", dir, "err", err)
 			return false
 		}
 	}
@@ -226,38 +226,34 @@ func (cr *ConfigReloader) removeFileLocked(scope, file string) {
 	cr.dirRefs[dir]--
 	if cr.dirRefs[dir] <= 0 {
 		delete(cr.dirRefs, dir)
-		_ = cr.fsw.Remove(dir)
+		_ = cr.fw.Remove(watchDirPattern(dir))
 	}
 }
 
+// watchDirPattern matches the direct children of dir. A literal fsd
+// directory pattern would recurse through the whole tree.
+func watchDirPattern(dir string) string {
+	return filepath.Join(dir, "*")
+}
+
 func (cr *ConfigReloader) loop(ctx context.Context) {
-	defer func() { _ = cr.fsw.Close() }()
+	defer func() { _ = cr.fw.Close() }()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case ev, ok := <-cr.fsw.Events:
+		case ev, ok := <-cr.fw.Events():
 			if !ok {
 				return
 			}
-			if !isInterestingConfigEvent(ev) {
-				continue
-			}
-			cr.scheduleEvent(ev.Name)
-		case err, ok := <-cr.fsw.Errors:
+			cr.scheduleEvent(ev.Path)
+		case err, ok := <-cr.fw.Errors():
 			if !ok {
 				return
 			}
-			slog.Warn("config reloader: fsnotify error", "err", err)
+			slog.Warn("config reloader: fsd error", "err", err)
 		}
 	}
-}
-
-// isInterestingConfigEvent filters out chmod and unrelated fsnotify
-// operations. Relevance is decided by the watched file set, not by a
-// hard-coded basename list.
-func isInterestingConfigEvent(ev fsnotify.Event) bool {
-	return ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0
 }
 
 func (cr *ConfigReloader) scheduleEvent(name string) {
@@ -308,7 +304,7 @@ func (cr *ConfigReloader) scheduleReload(scope string) {
 }
 
 // ReloadAll invalidates the resolved-config cache and reloads watchers
-// for every registered repo. Invoked by the global-dir fsnotify path
+// for every registered repo. Invoked by the global-dir fsd path
 // and by SIGHUP / `config_reload` RPC with empty repo path. Repos
 // reload concurrently (bounded): each one re-pays a full addAllDirs
 // walk per worktree, and serialising them made a reload of a
@@ -406,7 +402,7 @@ func (cr *ConfigReloader) reloadOne(ctx context.Context, repoPath string) error 
 		return nil
 	}
 	// Serialise per-repo. SIGHUP, the `config_reload` RPC, and the
-	// debounced fsnotify timer all reach this function; without a
+	// debounced fsd timer all reach this function; without a
 	// per-repo gate two reload goroutines can interleave their
 	// EnrollMainWorktree / unregister / re-spawn sequences against
 	// the same repo, leaking watchers or producing inconsistent

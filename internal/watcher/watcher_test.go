@@ -91,8 +91,8 @@ func TestIgnoresUnmatchedPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// node_modules isn't under any watched glob — fsnotify won't
-	// even be added there. Mutate it anyway as a control.
+	// node_modules is excluded from the watched tree. Mutate it
+	// anyway as a control.
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
 	go func() { _ = w.Start(ctx) }()
@@ -270,18 +270,37 @@ func TestNestedTreeCreatedAtOnceIsSeen(t *testing.T) {
 	wait("001_init.sql")
 }
 
-func TestRootOf(t *testing.T) {
-	for _, tc := range []struct {
-		glob string
-		want watchRoot
-	}{
-		{"composer.lock", watchRoot{dir: "."}},
-		{"backend/package-lock.json", watchRoot{dir: "backend"}},
-		{"database/migrations/**", watchRoot{dir: "database/migrations", recursive: true}},
-		{"**/migrations/*.py", watchRoot{dir: ".", recursive: true}},
-	} {
-		if got := rootOf(tc.glob); got != tc.want {
-			t.Errorf("rootOf(%q) = %+v, want %+v", tc.glob, got, tc.want)
+func TestNoiseExcludePatternsKeepExplicitDirs(t *testing.T) {
+	got := noiseExcludePatterns([]config.WatcherPath{
+		{Glob: "database/migrations/**"},
+		{Glob: "vendor/composer/**"},
+	})
+	if slices.Contains(got, "**/vendor/**") {
+		t.Errorf("explicitly watched vendor dir was excluded: %v", got)
+	}
+	for _, want := range []string{"**/node_modules/**", "**/.git/**"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("excludes %v missing %q", got, want)
 		}
 	}
+	if !slices.IsSorted(got) {
+		t.Errorf("excludes not sorted: %v", got)
+	}
+}
+
+func TestAtomicReplaceIsSeen(t *testing.T) {
+	repoRoot := t.TempDir()
+	lock := filepath.Join(repoRoot, "composer.lock")
+	if err := os.WriteFile(lock, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wait := collect(t, repoRoot, []config.WatcherPath{{Glob: "composer.lock"}})
+	tmp := filepath.Join(repoRoot, ".composer.lock.tmp")
+	if err := os.WriteFile(tmp, []byte(`{"x":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, lock); err != nil {
+		t.Fatal(err)
+	}
+	wait("composer.lock")
 }

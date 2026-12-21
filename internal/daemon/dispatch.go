@@ -861,7 +861,7 @@ func startHeadWatcher(ctx context.Context, st *State, repoPath, wtPath string) e
 	}
 
 	// 100ms debounce is plenty: git rewrites HEAD atomically (tmp
-	// file + rename = one fsnotify event), so we only need to coalesce
+	// file + rename = one fsd event), so we only need to coalesce
 	// against the rare ref-pack race. A tight window means `git
 	// checkout` → prefetch starts within ~100ms instead of ~500ms
 	// perceived latency.
@@ -917,7 +917,7 @@ func startHeadWatcher(ctx context.Context, st *State, repoPath, wtPath string) e
 	return nil
 }
 
-// startInputsWatcher adds the fsnotify watcher over every database's
+// startInputsWatcher adds the fsd watcher over every database's
 // inputs to the registered HEAD watcher of wtPath. Only a set-up
 // worktree runs it: its directories are what the daemon's inotify
 // watches mostly go to, and a dormant worktree ignores input changes
@@ -943,7 +943,7 @@ func startInputsWatcher(ctx context.Context, st *State, repoPath, wtPath string)
 	}
 	w, err := watcher.New(wtPath, paths, cfg.DebounceMs, makeWtFSDispatcher(st, repoPath, repoID, wtPath))
 	if err != nil {
-		return fmt.Errorf("fsnotify watcher init: %w", err)
+		return fmt.Errorf("inputs watcher init: %w", err)
 	}
 	wctx, cancel := context.WithCancel(st.BgCtx)
 	stop := func() {
@@ -956,7 +956,7 @@ func startInputsWatcher(ctx context.Context, st *State, repoPath, wtPath string)
 	}
 	safeGo(lblWatcherFS, wtPath, func() {
 		if err := w.Start(wctx); err != nil {
-			slog.Warn("fsnotify watcher exit", "wt", wtPath, "err", err)
+			slog.Warn("inputs watcher exit", "wt", wtPath, "err", err)
 		}
 	})
 	slog.Info("worktree inputs watcher started", "repo", repoPath, "wt", wtPath)
@@ -980,8 +980,8 @@ func patchedIndexHook(wtPath, repoPath string, cfg *config.Config) func(context.
 }
 
 // aggregateWatches walks every `stores.<id>.inputs[]` block, in
-// StoreIDs order, and returns the flat list of paths the fsnotify
-// driver subscribes to. Each entry is tagged with its store id so the
+// StoreIDs order, and returns the flat list of paths the fsd
+// watcher subscribes to. Each entry is tagged with its store id so the
 // dispatcher can route the event back to its owning store. The optional
 // `label:` on each input passes through for filtered hook dispatch.
 func aggregateWatches(cfg *config.Config) []config.WatcherPath {

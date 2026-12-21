@@ -287,7 +287,7 @@ services:
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cr.fsw.Close() })
+	t.Cleanup(func() { _ = cr.fw.Close() })
 	if err := cr.reloadOne(t.Context(), repo); err != nil {
 		t.Fatal(err)
 	}
