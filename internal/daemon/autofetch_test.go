@@ -33,6 +33,25 @@ func TestAutoFetchInterval(t *testing.T) {
 	}
 }
 
+func TestBackoffCapRetriesOnNextTick(t *testing.T) {
+	interval := autoFetchInterval(config.AutoFetchConfig{IntervalMinutes: 30})
+	tick := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	repos := []string{"/src/a", "/src/b", "/home/u/git/treeman", "/home/u/git/private/xilo", "/w/x"}
+	fetchTimes := []time.Duration{0, 2*time.Minute + 30*time.Second, 14 * time.Minute}
+	failures := []int{len(syncBackoffSchedule), len(syncBackoffSchedule) + 10}
+	for _, repo := range repos {
+		for _, took := range fetchTimes {
+			for _, n := range failures {
+				until := tick.Add(took).Add(backoffFor(n))
+				if !backoffElapsed(tick.Add(interval), until, repo) {
+					t.Errorf("repo %s (jitter %v), fetch took %v, %d failures: parked until %v, skipped on next tick %v",
+						repo, repoJitter(repo), took, n, until, tick.Add(interval))
+				}
+			}
+		}
+	}
+}
+
 // requireGit skips when the host doesn't have git on PATH.
 func requireGitAutofetch(t *testing.T) {
 	t.Helper()

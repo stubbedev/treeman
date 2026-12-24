@@ -34,17 +34,18 @@ const (
 	SyncSkipRebaseFail = "rebase_conflict"
 )
 
-// Backoff curve for repeated fetch failures. Doubling exponential from
-// 1 min up to 1 h. Capping at 1 h prevents an offline laptop from
-// retrying every 15 min forever; resuming after the cap is still fast
-// enough that a returning network is noticed within an hour.
+// Backoff curve for repeated fetch failures, capped at 15 min. The
+// backoff is only checked on the auto-fetch tick, so a cap at or above
+// the tick interval makes the sweep skip whole ticks: with a 30 min
+// interval and a 1 h cap, a failed fetch that ends a few minutes after
+// its tick left the repo parked past the next tick, and a returning
+// remote was noticed only up to 90 min later. Below the interval every
+// tick retries; shorter intervals are still held back by the backoff.
 var syncBackoffSchedule = []time.Duration{
 	1 * time.Minute,
 	2 * time.Minute,
 	5 * time.Minute,
 	15 * time.Minute,
-	30 * time.Minute,
-	1 * time.Hour,
 }
 
 // backoffFor maps a 1-indexed consecutive-failure count to the next
@@ -72,6 +73,10 @@ func repoJitter(repoPath string) time.Duration {
 	const span = int64(60 * time.Second)
 	off := int64(h.Sum32())%span - span/2
 	return time.Duration(off)
+}
+
+func backoffElapsed(now, until time.Time, repoPath string) bool {
+	return until.IsZero() || !now.Add(repoJitter(repoPath)).Before(until)
 }
 
 // autoFetchInterval maps the configured `auto_fetch.interval_minutes`
@@ -162,10 +167,10 @@ func runAutoFetchSweep(ctx context.Context, st *State) {
 				return nil
 			}
 			// Backoff gate: an offline / auth-failing repo is parked for
-			// up to 1h, with jitter so the unlock time isn't perfectly
+			// up to 15 min, with jitter so the unlock time isn't perfectly
 			// aligned across repos.
 			until := st.SyncBackoffUntil(r.Path)
-			if !until.IsZero() && now.Add(repoJitter(r.Path)).Before(until) {
+			if !backoffElapsed(now, until, r.Path) {
 				slog.Debug("auto_fetch skip (backoff)", "repo", r.Path, "until", until)
 				return nil
 			}

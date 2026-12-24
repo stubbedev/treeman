@@ -132,7 +132,7 @@ type State struct {
 	// the user can override an offline-mode pause.
 	syncBackoff map[string]time.Time
 	// syncFailCount[repoPath] is the consecutive-failure count used to
-	// derive the next backoff window (exponential, capped at 1h).
+	// derive the next backoff window (exponential, capped at 15 min).
 	syncFailCount map[string]int
 	// syncLastFetch[repoPath] is the unix time of the most recent
 	// successful `git fetch` for the repo. Read by `sync_status` so

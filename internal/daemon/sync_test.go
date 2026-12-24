@@ -164,8 +164,8 @@ func TestBackoffSchedule(t *testing.T) {
 		{0, 0},
 		{1, 1 * time.Minute},
 		{2, 2 * time.Minute},
-		{6, 1 * time.Hour},
-		{99, 1 * time.Hour},
+		{4, 15 * time.Minute},
+		{99, 15 * time.Minute},
 	}
 	for _, tc := range cases {
 		if got := backoffFor(tc.failures); got != tc.want {
